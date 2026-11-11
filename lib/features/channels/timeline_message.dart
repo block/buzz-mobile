@@ -386,11 +386,17 @@ List<TimelineMessage> formatTimeline(
   String? currentPubkey,
   Map<String, String> agentOwners = const {},
   String? relayPubkey,
+  List<int> contentKinds = const [
+    EventKind.streamMessage,
+    EventKind.streamMessageV2,
+    EventKind.streamMessageDiff,
+  ],
 }) => _formatTimeline(
   events,
   currentPubkey: currentPubkey,
   agentOwners: agentOwners,
   relayPubkey: relayPubkey,
+  contentKinds: contentKinds,
 );
 
 List<TimelineMessage> _formatTimeline(
@@ -399,6 +405,11 @@ List<TimelineMessage> _formatTimeline(
   Map<String, String> agentOwners = const {},
   String? relayPubkey,
   TimelineFormatter? formatter,
+  List<int> contentKinds = const [
+    EventKind.streamMessage,
+    EventKind.streamMessageV2,
+    EventKind.streamMessageDiff,
+  ],
 }) {
   assert(() {
     debugOnFormatTimeline?.call();
@@ -550,9 +561,7 @@ List<TimelineMessage> _formatTimeline(
       continue;
     }
 
-    if (event.kind == EventKind.streamMessage ||
-        event.kind == EventKind.streamMessageV2 ||
-        event.kind == EventKind.streamMessageDiff) {
+    if (contentKinds.contains(event.kind)) {
       final edit = edits.isEmpty ? null : edits[event.id.toLowerCase()];
       final previous = previousById?[event.id];
       if (previous != null &&
