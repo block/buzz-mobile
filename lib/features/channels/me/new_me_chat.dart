@@ -109,6 +109,7 @@ Future<Channel> _createMeChat(
   final container = ProviderScope.containerOf(ref.context, listen: false);
   final messenger = ScaffoldMessenger.maybeOf(ref.context);
   final pending = MeChatCreation.pending(sync);
+  final stamp = ClientStamp.now();
   final initialMessage = initialContent == null
       ? null
       : pending?.initialMessage ??
@@ -120,8 +121,10 @@ Future<Channel> _createMeChat(
                   ['h', channelId],
                   ['p', assistant],
                   ...initialMediaTags,
+                  ...stamp.tags,
                 ],
                 secretKey: sync.privateHex,
+                createdAt: stamp.createdAt,
               ).toMap(),
             );
   // Desktop's unified record can arrive mid-creation and owns filings then.

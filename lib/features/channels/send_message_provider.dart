@@ -104,14 +104,20 @@ class SendMessage {
         authorPubkey: authorPubkey,
         dmRecipientPubkeys: dmRecipientPubkeys,
       );
+      // A saved event was stamped when it was signed, so compare it without
+      // the stamp tags `tags` doesn't have.
+      final savedTags = saved?.tags
+          .where((tag) => !ClientStamp.isStampTag(tag))
+          .toList();
       if (saved != null &&
+          savedTags != null &&
           (saved.pubkey != authorPubkey ||
               saved.kind != EventKind.streamMessage ||
               saved.content != content ||
-              saved.tags.length != tags.length ||
+              savedTags.length != tags.length ||
               !Iterable<int>.generate(
                 tags.length,
-              ).every((i) => listEquals(saved.tags[i], tags[i])))) {
+              ).every((i) => listEquals(savedTags[i], tags[i])))) {
         throw QueuedEventChanged();
       }
     } on Exception catch (error) {
@@ -140,10 +146,12 @@ class SendMessage {
       }
 
       Future<void> signAndSend() async {
+        final stamp = ClientStamp.now();
         await _signedEventRelay.submit(
           kind: EventKind.streamMessage,
           content: content,
-          tags: tags,
+          tags: [...tags, ...stamp.tags],
+          createdAt: stamp.createdAt,
           onSigned: (event) async {
             await journal?.persist(event);
             await insert(event);
