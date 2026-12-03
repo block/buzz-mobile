@@ -12,6 +12,7 @@ class _ThreadMessageList extends HookWidget {
   final ItemScrollController itemScrollController;
   final ItemPositionsListener itemPositionsListener;
   final List<TimelineMessage> replies;
+  final String? unreadDividerId;
   final List<TypingEntry> inlineTyping;
   final Set<String> knownAgents;
   final AsyncValue<List<NostrEvent>> relayReplyState;
@@ -48,6 +49,7 @@ class _ThreadMessageList extends HookWidget {
     required this.itemScrollController,
     required this.itemPositionsListener,
     required this.replies,
+    required this.unreadDividerId,
     required this.inlineTyping,
     required this.knownAgents,
     required this.relayReplyState,
@@ -323,6 +325,7 @@ class _ThreadMessageList extends HookWidget {
                         // Chronological list: index 1 = oldest reply.
                         final chronologicalIndex = index - 1;
                         final reply = replies[chronologicalIndex];
+                        final showUnreadDivider = reply.id == unreadDividerId;
                         final previousReply = chronologicalIndex > 0
                             ? replies[chronologicalIndex - 1]
                             : null;
@@ -338,6 +341,7 @@ class _ThreadMessageList extends HookWidget {
                             previousReply?.hasAttachments == true ||
                             previousReply == null ||
                             showDayDivider ||
+                            showUnreadDivider ||
                             previousReply.pubkey.toLowerCase() !=
                                 reply.pubkey.toLowerCase() ||
                             (reply.createdAt - previousReply.createdAt) > 300;
@@ -350,6 +354,7 @@ class _ThreadMessageList extends HookWidget {
                             reply.hasAttachments ||
                             nextReply?.hasAttachments == true ||
                             nextReply == null ||
+                            nextReply.id == unreadDividerId ||
                             !isSameDay(reply.createdAt, nextReply.createdAt) ||
                             nextReply.pubkey.toLowerCase() !=
                                 reply.pubkey.toLowerCase() ||
@@ -377,6 +382,7 @@ class _ThreadMessageList extends HookWidget {
                             nextReply == null && inlineTyping.isNotEmpty;
                         final inputs = [
                           showDayDivider,
+                          showUnreadDivider,
                           showAuthor,
                           showAvatar,
                           endsDay,
@@ -433,6 +439,8 @@ class _ThreadMessageList extends HookWidget {
                                         stickyDayTimestamp: stickyDayTimestamp,
                                         scrollVisible: dateScrollActivity,
                                       ),
+                                    if (showUnreadDivider)
+                                      const UnreadMessagesDivider(),
                                     _ThreadMessage(
                                       message: reply,
                                       startsDay: showDayDivider,

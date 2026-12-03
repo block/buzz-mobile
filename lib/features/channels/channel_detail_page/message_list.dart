@@ -87,10 +87,7 @@ class _MessageList extends HookConsumerWidget {
       [entries],
     );
     final slotIndexById = useMemoized(
-      () => <String, int>{
-        for (var i = 0; i < displayEntries.length; i++)
-          displayEntries[i].first.message.id: i,
-      },
+      () => _timelineSlotIndexes(displayEntries),
       [displayEntries],
     );
     final readAllMessages = useLatestMessagesReader(allMessages);
@@ -289,16 +286,12 @@ class _MessageList extends HookConsumerWidget {
     final showUnreadNavigation =
         !isUnreadNavigationDismissed.value &&
         oldestUnreadMessageId.value != null;
+    final unreadDividerId = unreadBoundaryLoadFailed.value
+        ? null
+        : oldestUnreadMessageId.value;
 
-    int? reversedIndexOf(String? messageId) {
-      if (messageId == null) return null;
-      final chronologicalIndex = displayEntries.indexWhere(
-        (group) => group.any((entry) => entry.message.id == messageId),
-      );
-      return chronologicalIndex < 0
-          ? null
-          : displayEntries.length - 1 - chronologicalIndex;
-    }
+    int? reversedIndexOf(String? messageId) =>
+        _reversedTimelineIndexOf(displayEntries, messageId);
 
     double latestAlignment() {
       final viewportHeight = timelineViewportHeight.value;
@@ -1028,10 +1021,17 @@ class _MessageList extends HookConsumerWidget {
                   final entry = entryGroup.first;
                   final message = entry.message;
 
-                  // Day boundary for all messages, against the change that
-                  // dates the previous group (see the day index above).
-                  final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
-                      _rowDisplayFlags(displayEntries, chronIdx);
+                  final (
+                    :showDayDivider,
+                    :showUnreadDivider,
+                    :showAuthor,
+                    :showAvatar,
+                    :endsDay,
+                  ) = _rowDisplayFlags(
+                    displayEntries,
+                    chronIdx,
+                    unreadDividerId,
+                  );
                   final animate = isRecentLocalMessageSendAnimation(
                     localSendAnimations,
                     message.id,
@@ -1044,6 +1044,7 @@ class _MessageList extends HookConsumerWidget {
                     chronIdx == 0,
                     index == 0,
                     showDayDivider,
+                    showUnreadDivider,
                     showAuthor,
                     showAvatar,
                     endsDay,
@@ -1088,6 +1089,7 @@ class _MessageList extends HookConsumerWidget {
                               stickyDayTimestamp: stickyDayTimestamp,
                               scrollVisible: dateScrollActivity,
                             ),
+                          if (showUnreadDivider) const UnreadMessagesDivider(),
                           if (message.isSystem)
                             _SystemMessageRow(
                               message: message,

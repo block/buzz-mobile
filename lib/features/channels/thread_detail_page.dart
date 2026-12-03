@@ -1,7 +1,9 @@
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
 import 'message_author_visibility.dart';
+
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+
 import 'message_swipe_reply.dart';
 import '../../shared/widgets/ios_scroll_to_top.dart';
 import 'message_footer_layout.dart';
@@ -78,6 +80,8 @@ import 'date_header_scroll_activity.dart';
 import 'reading_marks.dart';
 import 'saved_channel_page.dart';
 import 'timeline_message.dart';
+import 'thread_unread_divider.dart';
+import 'unread_messages_divider.dart';
 
 part 'thread_detail_page/nested_thread_summary_row.dart';
 part 'thread_detail_page/message_list.dart';
@@ -215,17 +219,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       ready: initialTargetReadyForHighlight.value,
     );
 
-    // Index all messages by parentId so we can find direct children of any
-    // message and compute thread summaries for nested threads.
-    final childrenByParent = useMemoized(() {
-      final byParent = <String, List<TimelineMessage>>{};
-      for (final msg in allMsgs) {
-        final pid = msg.parentId;
-        if (pid == null) continue;
-        byParent.putIfAbsent(pid, () => []).add(msg);
-      }
-      return byParent;
-    }, [allMsgs]);
+    final childrenByParent = _useThreadChildren(allMsgs);
 
     final replies = childrenByParent[threadHead.id] ?? const [];
     final showingSavedReplies = replies.any(
@@ -741,9 +735,10 @@ class _ThreadDetailView extends HookConsumerWidget {
       ],
     );
     final appInUse = isAppInUse(useAppLifecycleState());
-    final readStateReady = ref.watch(
-      readStateProvider.select((state) => state.isReady),
-    );
+    final (readStateReady, unreadDividerId) = useThreadUnreadDivider(ref, (
+      scope: repliesArgs,
+      headId: threadHead.id,
+    ), relayRepliesAvailable ? replies : null);
     final route = ModalRoute.of(context);
     final pageReadable =
         threadViewportVisible && !accessDenied && readStateReady && appInUse;
@@ -1103,6 +1098,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                       itemScrollController: itemScrollController,
                       itemPositionsListener: itemPositionsListener,
                       replies: replies,
+                      unreadDividerId: unreadDividerId,
                       knownAgents: threadTyping.isEmpty
                           ? const {}
                           : ref.watch(meAgentInventoryProvider).value ??
