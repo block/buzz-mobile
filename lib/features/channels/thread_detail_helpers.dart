@@ -1,5 +1,18 @@
 part of 'thread_detail_page.dart';
 
+/// Indexes direct replies for the open thread and nested thread summaries.
+Map<String, List<TimelineMessage>> _useThreadChildren(
+  List<TimelineMessage> messages,
+) => useMemoized(() {
+  final byParent = <String, List<TimelineMessage>>{};
+  for (final message in messages) {
+    final parentId = message.parentId;
+    if (parentId == null) continue;
+    byParent.putIfAbsent(parentId, () => []).add(message);
+  }
+  return byParent;
+}, [messages]);
+
 const _landingHighlightDuration = Duration(seconds: 3);
 const _landingHighlightDelay = Duration(milliseconds: 50);
 const _landingHighlightTransitionDuration = Duration(milliseconds: 300);

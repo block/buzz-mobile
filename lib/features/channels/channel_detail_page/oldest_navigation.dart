@@ -1,5 +1,25 @@
 part of '../channel_detail_page.dart';
 
+Map<String, int> _timelineSlotIndexes(
+  List<List<MainTimelineEntry>> displayEntries,
+) => {
+  for (var i = 0; i < displayEntries.length; i++)
+    displayEntries[i].first.message.id: i,
+};
+
+int? _reversedTimelineIndexOf(
+  List<List<MainTimelineEntry>> displayEntries,
+  String? messageId,
+) {
+  if (messageId == null) return null;
+  final chronologicalIndex = displayEntries.indexWhere(
+    (group) => group.any((entry) => entry.message.id == messageId),
+  );
+  return chronologicalIndex < 0
+      ? null
+      : displayEntries.length - 1 - chronologicalIndex;
+}
+
 // Each provider page is bounded; a gesture must also bound its page count.
 const _oldestNavigationPageLimit = 3;
 

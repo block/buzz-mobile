@@ -100,6 +100,7 @@ import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/features/channels/channel_link_navigation.dart';
+import 'package:buzz/features/channels/unread_messages_divider.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -5134,10 +5135,10 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final readState = _SynchronousReadStateNotifier(
-        const ReadStateState(
+        ReadStateState(
           isReady: true,
           pubkey: 'self',
-          contexts: {},
+          contexts: {threadActivityContextKey(threadIdRoot): 1100},
           version: 0,
         ),
       );
@@ -5165,6 +5166,22 @@ void main() {
           messages: [root],
           threadReplies: {threadIdRoot: replies},
           readStateNotifier: readState,
+          channelsNotifier: _FakeChannelsNotifier(
+            [_testChannel],
+            observedUnread: {
+              _channelId: [
+                for (final reply in replies)
+                  makeObservedUnreadEvent(
+                    id: reply.id,
+                    createdAt: reply.createdAt,
+                    rootId: threadIdRoot,
+                    highPriority: false,
+                    channelType: 'stream',
+                    isThreadedReply: true,
+                  ),
+              ],
+            },
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -5172,7 +5189,10 @@ void main() {
       expect(readState.markedContexts, {_channelId: 1000});
       readState.markedContexts.clear();
 
-      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+      final navigator = Navigator.of(
+        tester.element(find.byType(ChannelDetailPage)),
+      );
+      Future<void> openThread() => navigator.push(
         MaterialPageRoute<void>(
           builder: (_) => ThreadDetailPage(
             threadHead: formatTimeline([root]).single,
@@ -5184,8 +5204,19 @@ void main() {
           ),
         ),
       );
+      unawaited(openThread());
       await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 300));
+
+      final divider = find.text('New messages');
+      expect(divider, findsOneWidget);
+      expect(
+        tester.getCenter(divider).dy,
+        inExclusiveRange(
+          tester.getCenter(findRichText('Reply 0')).dy,
+          tester.getCenter(findRichText('Reply 1')).dy,
+        ),
+      );
 
       // A catch-up mark reads the thread. Each visible reply keeps its own
       // mark too, as in `buzz-app`: the thread mark reads a reply only while
@@ -5196,6 +5227,12 @@ void main() {
         'msg:reply1': 1101,
         'msg:reply2': 1102,
       });
+
+      navigator.pop();
+      await tester.pumpAndSettle();
+      unawaited(openThread());
+      await tester.pumpAndSettle();
+      expect(divider, findsNothing);
     });
 
     testWidgets('a thread opened directly reads its head', (tester) async {
@@ -10095,6 +10132,7 @@ void main() {
         find.byKey(const ValueKey('channel-jump-to-oldest-unread')),
         findsNothing,
       );
+      expect(find.text('New messages'), findsNothing);
     });
 
     testWidgets('jumps to the oldest unread with compact inverse controls', (
@@ -10575,6 +10613,7 @@ void main() {
           await tester.pumpWidget(
             _buildTestable(
               personalChat: personal,
+              chatColor: '#ec4899',
               messages: const [],
               messagesNotifier: messagesNotifier,
               channelsNotifier: channelsNotifier,
@@ -10609,6 +10648,20 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(findRichText('Message 21'), findsOneWidget);
+          final divider = find.text('New messages');
+          expect(divider, findsOneWidget);
+          expect(
+            tester.getCenter(divider).dy,
+            lessThan(tester.getCenter(findRichText('Message 21')).dy),
+          );
+          final lines = tester.widgetList<Divider>(
+            find.descendant(
+              of: find.byType(UnreadMessagesDivider),
+              matching: find.byType(Divider),
+            ),
+          );
+          final accent = ChatColors.of(tester.element(divider)).outgoing;
+          expect(lines.map((line) => line.color), [accent, accent]);
           expect(findRichText('Message 50'), findsNothing);
           expect(messagesNotifier.fetchOlderCalls, 1);
         },
