@@ -58,6 +58,11 @@ class _MessageBubble extends HookConsumerWidget {
         }),
       ),
     );
+    // A reply-less "Send to channel" copy replies into the original thread.
+    final redirectSentFromThread = !hasReplies && !hasLocalReplies;
+    final sentFromOriginal = redirectSentFromThread && allMessages != null
+        ? sentFromThreadOriginal(message, allMessages!, hasReplies: false)
+        : null;
     // Watch only this user's profile to avoid rebuilding on unrelated cache changes.
     final pk = message.pubkey.toLowerCase();
     final ownMessage = currentPubkey?.toLowerCase() == pk;
@@ -133,6 +138,7 @@ class _MessageBubble extends HookConsumerWidget {
         currentPubkey: currentPubkey,
         isMember: isMember,
         isArchived: isArchived,
+        redirectSentFromThread: redirectSentFromThread,
         anchorRect: details.anchorRect,
         captureAnchorSnapshot: details.captureSnapshot,
         onPopoverPreviewVisibilityChanged: details.setSourceHidden,
@@ -187,7 +193,10 @@ class _MessageBubble extends HookConsumerWidget {
               child: MessageFooterLayout(
                 animateSize: true,
                 overlap: message.reactions.isNotEmpty ? Grid.xs : 0,
-                footer: message.reactions.isNotEmpty || replyFooter != null
+                footer:
+                    message.reactions.isNotEmpty ||
+                        replyFooter != null ||
+                        sentFromOriginal != null
                     ? Align(
                         alignment: ownMessage
                             ? Alignment.centerRight
@@ -222,6 +231,27 @@ class _MessageBubble extends HookConsumerWidget {
                                       context: context,
                                       ref: ref,
                                       message: message,
+                                    ),
+                                  ),
+                                ),
+                              if (sentFromOriginal != null)
+                                SentFromThreadLink(
+                                  key: ValueKey(
+                                    'sent-from-thread-${message.id}',
+                                  ),
+                                  label: parseSentFromThread(
+                                    message.tags,
+                                  )?.label,
+                                  onTap: () => Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => ThreadDetailPage(
+                                        threadHead: sentFromOriginal,
+                                        allMessages: allMessages!,
+                                        channelId: currentChannelId,
+                                        currentPubkey: currentPubkey,
+                                        isMember: isMember,
+                                        isArchived: isArchived,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -382,7 +412,9 @@ class _MessageBubble extends HookConsumerWidget {
                                                 MaterialPageRoute<void>(
                                                   builder: (_) =>
                                                       ThreadDetailPage(
-                                                        threadHead: message,
+                                                        threadHead:
+                                                            sentFromOriginal ??
+                                                            message,
                                                         allMessages:
                                                             allMessages!,
                                                         channelId:
@@ -496,6 +528,7 @@ class _MessageBubble extends HookConsumerWidget {
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
+      redirectSentFromThread: redirectSentFromThread,
       child: content,
     );
   }

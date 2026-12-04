@@ -34,6 +34,7 @@ import '../../shared/emoji/recent_emoji_provider.dart';
 import '../../shared/read_state/message_read_state.dart';
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
+import 'sent_from_thread.dart';
 import 'thread_detail_page.dart';
 import 'thread_follows/thread_follows_provider.dart';
 import 'timeline_message.dart';
@@ -83,6 +84,7 @@ Future<void> showMessageActions({
   FocusNode? composerFocusNode,
   VoidCallback? restoreComposerFocus,
   bool isArchived = false,
+  bool redirectSentFromThread = false,
   EdgeInsets popoverSpotlightPadding = const EdgeInsets.all(Grid.xxs),
 }) async {
   if (!context.mounted) return;
@@ -136,6 +138,7 @@ Future<void> showMessageActions({
                       currentPubkey: currentPubkey,
                       isMember: isMember,
                       isArchived: isArchived,
+                      redirectSentFromThread: redirectSentFromThread,
                       pageContext: context,
                     ),
                     // Section cards supply the other half of the 16pt gap.
@@ -660,6 +663,7 @@ class _MessageQuickActionsRow extends ConsumerWidget {
   final String? currentPubkey;
   final bool isMember;
   final bool isArchived;
+  final bool redirectSentFromThread;
 
   /// The long-pressed message's page context — survives the sheet pop, used
   /// for the thread push and the copy-link snackbar.
@@ -672,6 +676,7 @@ class _MessageQuickActionsRow extends ConsumerWidget {
     required this.currentPubkey,
     required this.isMember,
     required this.isArchived,
+    required this.redirectSentFromThread,
     required this.pageContext,
   });
 
@@ -691,7 +696,11 @@ class _MessageQuickActionsRow extends ConsumerWidget {
             Navigator.of(pageContext).push(
               MaterialPageRoute<void>(
                 builder: (_) => ThreadDetailPage(
-                  threadHead: message,
+                  threadHead: replyThreadHead(
+                    message,
+                    messages,
+                    hasReplies: !redirectSentFromThread,
+                  ),
                   allMessages: messages,
                   channelId: channelId,
                   currentPubkey: currentPubkey,

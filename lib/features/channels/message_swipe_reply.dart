@@ -12,6 +12,7 @@ import '../../shared/theme/theme.dart';
 import 'channels_provider.dart';
 import 'thread_detail_page.dart';
 import 'message_reply_drag_target.dart';
+import 'sent_from_thread.dart';
 import 'timeline_message.dart';
 
 /// Reveals the existing reply action as a message is dragged to the left.
@@ -26,6 +27,10 @@ class MessageSwipeReply extends HookConsumerWidget {
   final bool isArchived;
   final Widget child;
 
+  /// Whether replying to a reply-less "Send to channel" copy opens the
+  /// original thread. Set for top-level rows that have no replies of their own.
+  final bool redirectSentFromThread;
+
   /// The visible content, excluding author metadata and reply/reaction footers.
   final GlobalKey contentKey;
 
@@ -39,6 +44,7 @@ class MessageSwipeReply extends HookConsumerWidget {
     required this.isArchived,
     required this.child,
     required this.contentKey,
+    this.redirectSentFromThread = false,
   });
 
   @override
@@ -154,7 +160,11 @@ class MessageSwipeReply extends HookConsumerWidget {
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
                         builder: (_) => ThreadDetailPage(
-                          threadHead: message,
+                          threadHead: replyThreadHead(
+                            message,
+                            messages,
+                            hasReplies: !redirectSentFromThread,
+                          ),
                           allMessages: messages,
                           channelId: channelId,
                           currentPubkey: currentPubkey,

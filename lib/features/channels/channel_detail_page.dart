@@ -114,6 +114,7 @@ import '../profile/user_profile_sheet.dart';
 import 'small_avatar.dart';
 import 'sticky_date_header.dart';
 import 'date_header_scroll_activity.dart';
+import 'sent_from_thread.dart';
 import 'thread_detail_page.dart';
 import 'thread_replies_provider.dart';
 import 'open_channel_routes.dart';
