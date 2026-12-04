@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../shared/plugins/web_plugin_page.dart';
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_transcription_control.dart';
 import '../../shared/widgets/native_route_controls.dart';
@@ -211,6 +212,17 @@ class HomePage extends HookConsumerWidget {
           onPressed: () => openPage(communityInvitePageBuilder!),
         ),
       (label: 'Agents', symbol: 'agent', onPressed: () => onAgents(context)),
+      (
+        label: 'Docs',
+        symbol: 'doc',
+        onPressed: () => openPage(
+          (_) => const WebPluginPage(
+            plugin: 'buzz.docs',
+            title: 'Docs',
+            asset: 'assets/plugins/docs/index.html',
+          ),
+        ),
+      ),
       if (communityAppearancePageBuilder != null)
         (
           label: 'Appearance',
