@@ -93,11 +93,13 @@ class _FeedCard extends HookConsumerWidget {
       CatchUpEntry item, {
       bool focusComposer = false,
       String? selectedId,
+      String? threadRootId,
     }) {
+      final thread = threadRootId ?? item.threadId;
       final messageId = selectedId ?? item.messageId;
       final pane = ConversationPaneScope.maybeOf(context);
       final compactThread =
-          item.threadId != null &&
+          thread != null &&
           !usesConversationPanes(
             context,
             windowSize: MediaQuery.sizeOf(context),
@@ -106,8 +108,7 @@ class _FeedCard extends HookConsumerWidget {
         channel: item.channel,
         initialMessageId: messageId,
         focusComposer: focusComposer,
-        initialThreadRootId:
-            item.threadId ?? (openOnStack ? item.replyHeadId : null),
+        initialThreadRootId: thread ?? (openOnStack ? item.replyHeadId : null),
         initialThreadRouteBehavior:
             openOnStack || compactThread || duoRoute || pane == null
             ? InitialThreadRouteBehavior.replaceCurrentRoute
@@ -429,11 +430,11 @@ class _FeedCard extends HookConsumerWidget {
                       ? _ThreadExchange(
                           cachedPreview: openOnStack,
                           item: item,
-                          avatar: (author) => senderAvatar(
-                            author,
-                            size: item.channelMessages.isNotEmpty
-                                ? messageAvatarSize
-                                : 64,
+                          avatar: senderAvatar,
+                          openThread: (id) => openMessage(
+                            item,
+                            selectedId: id,
+                            threadRootId: id,
                           ),
                           reactionBubble: reactionBubble,
                         )

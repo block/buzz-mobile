@@ -1,4 +1,4 @@
-import '../relay/nostr_models.dart';
+import 'relay.dart';
 
 final _effectiveMilliseconds = Expando<int>();
 

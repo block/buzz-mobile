@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-import '../../shared/relay/relay.dart';
-import '../../shared/channels/channel_event_order.dart';
+import 'relay.dart';
+import 'channel_event_order.dart';
 
 class ChannelPageCursor {
   final int createdAt;

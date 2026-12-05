@@ -3384,6 +3384,30 @@ Photos
         expect(_hasBoldSpan(tester, 'design discussion'), isTrue);
       });
 
+      testWidgets('a message link fits a narrow bubble', (tester) async {
+        const channelId = '580ca78b-9dae-46f3-8854-bd671853ba32';
+        final id = 'cd' * 32;
+        await tester.pumpWidget(
+          _testable(
+            SizedBox(
+              width: 180,
+              child: MessageContent(
+                content: 'buzz://message?channel=$channelId&id=$id',
+                channelNames: const {'proj-mobile-quality': channelId},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.bySemanticsLabel(
+            'Open message cdcdcdcd in channel proj-mobile-quality',
+          ),
+          findsOneWidget,
+        );
+      });
+
       testWidgets(
         'renders message, channel, repo, PR, and issue links as chips',
         (tester) async {

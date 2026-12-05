@@ -130,6 +130,11 @@ class MessageContent extends HookConsumerWidget {
   /// Distinguishes messages authored by the signed-in identity.
   final bool ownMessage;
 
+  /// The caller paints the bubble and supplies its padding.
+  final bool externalBubble;
+
+  bool get _onOutgoingBubble => ownMessage && (bubble || externalBubble);
+
   /// Lets an adjacent day divider own spacing after the final text segment.
   final bool trimTrailingSpacing;
 
@@ -209,6 +214,7 @@ class MessageContent extends HookConsumerWidget {
     this.bubble = false,
     this.additionalTextWidth = 0,
     this.ownMessage = false,
+    this.externalBubble = false,
     this.trimTrailingSpacing = false,
     this.bubbleEnd = true,
     this.bubbleStart = true,
@@ -277,7 +283,7 @@ class MessageContent extends HookConsumerWidget {
                 context.textTheme.bodyMedium?.copyWith(
                   color: context.colors.onSurface,
                 ))
-            ?.copyWith(color: bubble && ownMessage ? ownTextColor : null);
+            ?.copyWith(color: _onOutgoingBubble ? ownTextColor : null);
     final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
     final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
       ref,
@@ -410,7 +416,7 @@ class MessageContent extends HookConsumerWidget {
     }, [markdownContent, mentionPresentationKey, mentionLabels]);
 
     final inlinePatterns = _useMessageInlinePatterns(
-      ownBubble: bubble && ownMessage,
+      ownBubble: _onOutgoingBubble,
       content: content,
       finalContent: finalContent,
       mentionNames: resolvedMentionNames,
@@ -426,7 +432,7 @@ class MessageContent extends HookConsumerWidget {
       onMentionTap: onMentionTap,
       onChannelTap: resolvedChannelTap,
     );
-    final editedStyle = editedMarkerStyle(context, own: bubble && ownMessage);
+    final editedStyle = editedMarkerStyle(context, own: _onOutgoingBubble);
     // An authored slot is drawn as written; the marker takes its own line.
     final markerSlot = edited && !finalContent.contains(editedSlot);
     final components = useMemoized(
@@ -447,7 +453,7 @@ class MessageContent extends HookConsumerWidget {
         child: GptMarkdown(
           text,
           style: style,
-          styleSheet: bubble
+          styleSheet: bubble || externalBubble
               ? GptMarkdownStyleSheet(
                   blockQuote: BlockQuoteStyle(barColor: bubbleInk),
                   hr: HrStyle(color: bubbleInk.withValues(alpha: 0.3)),
@@ -470,7 +476,7 @@ class MessageContent extends HookConsumerWidget {
             // Inline code scales with the body text, so the fence does too.
             fontSize: codeFontSize,
             bubble: bubble,
-            ink: bubble && ownMessage ? ownTextColor : null,
+            ink: _onOutgoingBubble ? ownTextColor : null,
           ),
           // Chips, media links and taps are handled in _buildLink, so the
           // package's own tap is not used.
@@ -513,6 +519,16 @@ class MessageContent extends HookConsumerWidget {
     Widget renderBody(String text, {required bool last}) => editedInBody && last
         ? markedEditedBody(text, renderMarkdown, editedStyle, slot: markerSlot)
         : renderMarkdown(text);
+    Widget themedBody(String text, {required bool last}) => Theme(
+      data: Theme.of(context).copyWith(
+        extensions: [...Theme.of(context).extensions.values, chatColors],
+        colorScheme: context.colors.copyWith(primary: linkColor),
+      ),
+      child: GptMarkdownTheme(
+        gptThemeData: bubbleMarkdownTheme,
+        child: renderBody(text, last: last),
+      ),
+    );
     final markdown = bubble
         ? Column(
             crossAxisAlignment: ownMessage
@@ -569,23 +585,9 @@ class MessageContent extends HookConsumerWidget {
                                   ? Grid.xs
                                   : messageBubbleVerticalInset,
                             ),
-                            child: Theme(
-                              data: Theme.of(context).copyWith(
-                                extensions: [
-                                  ...Theme.of(context).extensions.values,
-                                  chatColors,
-                                ],
-                                colorScheme: context.colors.copyWith(
-                                  primary: linkColor,
-                                ),
-                              ),
-                              child: GptMarkdownTheme(
-                                gptThemeData: bubbleMarkdownTheme,
-                                child: renderBody(
-                                  segment.text,
-                                  last: index == segments.length - 1,
-                                ),
-                              ),
+                            child: themedBody(
+                              segment.text,
+                              last: index == segments.length - 1,
                             ),
                           ),
                         ),
@@ -594,6 +596,8 @@ class MessageContent extends HookConsumerWidget {
                   ),
             ],
           )
+        : externalBubble
+        ? themedBody(finalContent, last: true)
         : renderBody(finalContent, last: true);
     if (trailingGallery == null) {
       return edited && !editedInBody

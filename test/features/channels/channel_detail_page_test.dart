@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/buzz_toast_host.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
@@ -76,7 +77,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
-import 'package:buzz/features/channels/channel_window.dart';
+import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
@@ -17073,8 +17074,7 @@ void main() {
         of: row,
         matching: find.byWidgetPredicate(
           (widget) =>
-              widget is CustomPaint &&
-              widget.painter.runtimeType.toString() == '_ReplyConnector',
+              widget is CustomPaint && widget.painter is ReplyConnectorPainter,
         ),
       );
       // The channel's typing row, by its line of the spoken status. The

@@ -43,6 +43,9 @@ const author =
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const root = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
+const nestedParentId =
+    'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+
 class _ConnectingRelay extends RelaySessionNotifier {
   @override
   SessionState build() => const SessionState(status: SessionStatus.connecting);
@@ -96,7 +99,10 @@ Future<void> _openHome(
   List<NostrEvent> history = const [],
   List<NostrEvent>? timeline,
   String viewer = 'reader',
+  String openerBody = 'Which shot should we keep?',
   String mentionBody = 'Which frame?',
+  int openerKind = 9,
+  bool relayParents = false,
 }) async {
   final rows = [
     ...?inbox,
@@ -129,28 +135,29 @@ Future<void> _openHome(
         if (relay != null) relaySessionProvider.overrideWith(() => relay),
         if (relay != null)
           homeAuxObserverProvider.overrideWithValue(relay.observe),
-        catchUpReactionHistoryProvider.overrideWith(
-          (ref, channelId) async => [
-            ...history,
-            if (reactions != null)
-              for (final target in ['Walkthrough prep', 'earlier'])
-                for (final (emoji, sender) in [
-                  if (hasExistingReaction) ('🌱', author),
-                  if (reactions.target == target) ('👍', viewer),
-                ])
-                  NostrEvent(
-                    id: 'reaction-$target-$sender',
-                    pubkey: sender,
-                    createdAt: 110,
-                    kind: EventKind.reaction,
-                    tags: [
-                      ['e', target],
-                    ],
-                    content: emoji,
-                    sig: '',
-                  ),
-          ],
-        ),
+        if (!relayParents)
+          catchUpReactionHistoryProvider.overrideWith(
+            (ref, channelId) async => [
+              ...history,
+              if (reactions != null)
+                for (final target in ['Walkthrough prep', 'earlier'])
+                  for (final (emoji, sender) in [
+                    if (hasExistingReaction) ('🌱', author),
+                    if (reactions.target == target) ('👍', viewer),
+                  ])
+                    NostrEvent(
+                      id: 'reaction-$target-$sender',
+                      pubkey: sender,
+                      createdAt: 110,
+                      kind: EventKind.reaction,
+                      tags: [
+                        ['e', target],
+                      ],
+                      content: emoji,
+                      sig: '',
+                    ),
+            ],
+          ),
         if (timeline != null)
           channelMessagesProvider(
             'mobile',
@@ -170,19 +177,22 @@ Future<void> _openHome(
           }),
         catchUpCountReadyProvider.overrideWithValue(historyReady),
         savedPrefsProvider.overrideWithValue(prefs),
-        catchUpParentProvider.overrideWith(
-          (ref, target) async => NostrEvent(
-            id: target.messageId,
-            pubkey: 'reader',
-            createdAt: 50,
-            kind: 9,
-            tags: [
-              ['h', target.channelId],
-            ],
-            content: 'Which shot should we keep?',
-            sig: '',
+        if (!relayParents)
+          catchUpParentProvider.overrideWith(
+            (ref, target) async => NostrEvent(
+              id: target.messageId,
+              pubkey: target.messageId == nestedParentId ? author : 'reader',
+              createdAt: 50,
+              kind: openerKind,
+              tags: [
+                ['h', target.channelId],
+              ],
+              content: target.messageId == nestedParentId
+                  ? 'The wide one?'
+                  : openerBody,
+              sig: '',
+            ),
           ),
-        ),
 
         channelsProvider.overrideWith(
           () => _Channels(
@@ -904,7 +914,10 @@ void main() {
         matching: find.byType(ReactionRow),
       );
       expect(tester.getSize(avatar), const Size.square(messageAvatarSize));
-      expect(tester.getBottomLeft(avatar).dy, tester.getBottomLeft(bubble).dy);
+      expect(
+        tester.getBottomLeft(avatar).dy,
+        closeTo(tester.getBottomLeft(bubble).dy, 0.001),
+      );
       expect(
         tester.getBottomLeft(reactions).dy,
         greaterThan(tester.getBottomLeft(avatar).dy),
@@ -1725,6 +1738,183 @@ void main() {
     });
   }
 
+  for (final viewer in [
+    'reader',
+    'later-participant',
+    'reply-author',
+    'both',
+  ]) {
+    testWidgets('thread exchange avatar size for $viewer', (tester) async {
+      await _openHome(
+        tester,
+        viewer: viewer == 'both' ? 'reader' : viewer,
+        inbox: viewer == 'both'
+            ? buildInboxItems([
+                const FeedItem(
+                  id: 'reply',
+                  kind: 9,
+                  pubkey: 'reader',
+                  content: 'Keep the wide shot.',
+                  createdAt: 100,
+                  channelId: 'mobile',
+                  channelName: 'mobile',
+                  tags: [
+                    ['e', root, '', 'reply'],
+                  ],
+                  category: 'activity',
+                ),
+              ])
+            : null,
+      );
+      await tester.tap(find.text('1 thread reply'));
+      await tester.pumpAndSettle();
+      final card = find.ancestor(
+        of: find.text('Keep the wide shot.'),
+        matching: find.byType(Card),
+      );
+      expect(
+        find.descendant(of: card, matching: find.text('View thread')),
+        findsOneWidget,
+      );
+      final avatars = find.descendant(
+        of: card,
+        matching: find.byType(AvatarImage),
+      );
+      expect(avatars, findsNWidgets(2));
+      for (final avatar in avatars.evaluate()) {
+        expect(
+          tester.getSize(find.byElementPredicate((e) => e == avatar)),
+          const Size.square(messageAvatarSize),
+        );
+      }
+    });
+  }
+
+  for (final viewer in ['reader', 'observer']) {
+    testWidgets('compact nested thread starts with its opener for $viewer', (
+      tester,
+    ) async {
+      final long = viewer == 'observer';
+      final body = long
+          ? 'Which shot should we keep? ' * 16
+          : 'Which shot should we keep?';
+      final pane = ConversationPaneController();
+      await _openHome(
+        tester,
+        viewer: viewer,
+        history: [
+          if (viewer == 'reader')
+            NostrEvent(
+              id: 'root-reaction',
+              pubkey: author,
+              createdAt: 101,
+              kind: EventKind.reaction,
+              tags: const [
+                ['e', root],
+              ],
+              content: '🌱',
+              sig: '',
+            ),
+        ],
+        pane: pane,
+        openerBody: body,
+        relay: _ReactionRelay(serveThreadWindow: !long),
+        inbox: buildInboxItems([
+          const FeedItem(
+            id: 'nested-reply',
+            kind: 9,
+            pubkey: 'reply-author',
+            content: 'Keep the wide shot.',
+            createdAt: 100,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: [
+              ['e', root, '', 'root'],
+              ['e', nestedParentId, '', 'reply'],
+            ],
+            category: 'activity',
+          ),
+        ]),
+      );
+      await tester.tap(find.text('1 thread reply'));
+      await tester.pumpAndSettle();
+      final opener = find.text(body.trim());
+      expect(opener, findsOneWidget);
+      expect(
+        tester.getTopLeft(opener).dy,
+        lessThan(tester.getTopLeft(find.text('The wide one?')).dy),
+      );
+      final row = find.ancestor(of: opener, matching: find.byType(Row)).first;
+      expect(
+        find.descendant(of: row, matching: find.byType(AvatarImage)),
+        findsOneWidget,
+      );
+      final bubble = find
+          .ancestor(
+            of: opener,
+            matching: find.byWidgetPredicate(
+              (w) => w is Container && w.decoration is BoxDecoration,
+            ),
+          )
+          .first;
+      final context = tester.element(bubble);
+      final decoration =
+          tester.widget<Container>(bubble).decoration! as BoxDecoration;
+      expect(
+        decoration.color,
+        viewer == 'reader'
+            ? ChatColors.of(context).outgoing
+            : Theme.of(context).colorScheme.surface,
+      );
+      final card = find.ancestor(of: opener, matching: find.byType(Card));
+      expect(
+        tester.widget<Row>(row).textDirection,
+        viewer == 'reader' ? TextDirection.rtl : TextDirection.ltr,
+      );
+      final more = find.descendant(of: card, matching: find.text('See more'));
+      if (long) {
+        final before = tester.getTopLeft(find.text('The wide one?')).dy;
+        await tester.ensureVisible(more);
+        await tester.tap(more);
+        await tester.pumpAndSettle();
+        expect(find.text('Show less'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('The wide one?')).dy,
+          greaterThan(before),
+        );
+      } else {
+        expect(more, findsNothing);
+      }
+      final countLink = find.descendant(
+        of: card,
+        matching: find.text(long ? 'View thread' : '5 replies'),
+      );
+      if (viewer == 'reader') {
+        expect(
+          find.descendant(of: card, matching: find.byType(ReactionRow)),
+          findsWidgets,
+        );
+      }
+      final bubbleBounds = tester.getRect(bubble);
+      final linkBounds = tester.getRect(countLink);
+      expect(linkBounds.top - bubbleBounds.bottom, closeTo(8, 0.001));
+      expect(
+        viewer == 'reader'
+            ? bubbleBounds.right - linkBounds.right
+            : linkBounds.left - bubbleBounds.left,
+        closeTo(24 - messageAvatarSize / 2 - Grid.xxs, 1),
+      );
+      await tester.ensureVisible(countLink);
+      await tester.tap(countLink);
+      await tester.pumpAndSettle();
+      final page =
+          pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+              as ChannelDetailPage;
+      expect(page.initialThreadRootId, root);
+      expect(page.initialMessageId, root);
+    });
+  }
+
   testWidgets('Home shows summary links and cards without an options button', (
     tester,
   ) async {
@@ -1742,5 +1932,107 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Keep the wide shot.').hitTestable(), findsOneWidget);
     expect(find.byType(AndroidExpandingMenuButton), findsNothing);
+  });
+
+  testWidgets('a forum opener shows View thread without a count lookup', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    await _openHome(
+      tester,
+      viewer: 'observer',
+      openerKind: EventKind.forumPost,
+      relay: relay,
+      inbox: buildInboxItems([
+        const FeedItem(
+          id: 'forum-comment',
+          kind: EventKind.forumComment,
+          pubkey: 'reply-author',
+          content: 'Keep the wide shot.',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: [
+            ['e', root, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    await tester.tap(find.text('1 thread reply'));
+    await tester.pumpAndSettle();
+    final card = find.ancestor(
+      of: find.text('Keep the wide shot.'),
+      matching: find.byType(Card),
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('View thread')),
+      findsOneWidget,
+    );
+    expect(
+      relay.queries
+          .expand((query) => query)
+          .where((filter) => filter.extensions['include_summaries'] == true),
+      isEmpty,
+    );
+  });
+
+  testWidgets('a nested opener shares the parent history and reactions reads', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    NostrEvent event(String id, String pubkey, String content) => NostrEvent(
+      id: id,
+      pubkey: pubkey,
+      createdAt: 50,
+      kind: 9,
+      tags: const [
+        ['h', 'mobile'],
+      ],
+      content: content,
+      sig: '',
+    );
+    relay.parentEvents.addAll([
+      event(root, 'reader', 'Which shot should we keep?'),
+      event(nestedParentId, author, 'The wide one?'),
+    ]);
+    await _openHome(
+      tester,
+      viewer: 'observer',
+      relay: relay,
+      relayParents: true,
+      inbox: buildInboxItems([
+        const FeedItem(
+          id: 'nested-reply',
+          kind: 9,
+          pubkey: 'reply-author',
+          content: 'Keep the wide shot.',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: [
+            ['e', root, '', 'root'],
+            ['e', nestedParentId, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    await tester.tap(find.text('1 thread reply'));
+    await tester.pumpAndSettle();
+    expect(find.text('Which shot should we keep?'), findsOneWidget);
+    final histories = [for (final filter in relay.parents) ?filter.ids];
+    expect(histories.single, unorderedEquals([nestedParentId, root]));
+    final reactionReads = [
+      for (final filters in relay.queries)
+        for (final filter in filters)
+          if (filter.tags['#h']?.contains('mobile') ?? false)
+            ?filter.tags['#e'],
+    ];
+    // The reply mounts first; its opener and parent then share one read.
+    expect(
+      reactionReads.where((ids) => ids.contains(root)).single,
+      contains(nestedParentId),
+    );
   });
 }

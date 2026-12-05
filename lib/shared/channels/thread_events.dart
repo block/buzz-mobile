@@ -1,5 +1,5 @@
 import '../relay/nostr_models.dart';
-import 'channel_event_order.dart';
+import '../relay/channel_event_order.dart';
 
 /// Merges events by ID in thread order. The second input wins at duplicate IDs.
 List<NostrEvent> mergeThreadEvents(

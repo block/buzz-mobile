@@ -1,4 +1,4 @@
-import 'package:buzz/shared/channels/channel_event_order.dart';
+import 'package:buzz/shared/relay/channel_event_order.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 
