@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 
 import '../channels/dm_channel_labels.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
@@ -226,6 +227,36 @@ final catchUpMessageAuxProvider = Provider.autoDispose
           const <NostrEvent>[];
       final live = ref.watch(_messageLiveAuxProvider(target)).values;
       return mergeThreadEvents(history, live);
+    });
+
+// The Messages drill-down previews the activity already on this device. Only
+// Home initiates the additional history requests used by its richer recaps.
+final channelThreadPreviewAuxProvider = Provider.autoDispose
+    .family<List<NostrEvent>, CatchUpReactionTarget>((ref, target) {
+      final history = catchUpReactionHistoryProvider(target);
+      final cached = ref.exists(history) ? ref.watch(history).value : null;
+      return mergeThreadEvents(
+        cached ?? const [],
+        ref.watch(_messageLiveAuxProvider(target)).values,
+      );
+    });
+
+final channelThreadPreviewParentProvider = Provider.autoDispose
+    .family<NostrEvent?, CatchUpReactionTarget>((ref, target) {
+      final parent = catchUpParentProvider(target);
+      if (ref.exists(parent)) {
+        final cached = ref.watch(parent).value;
+        if (cached != null) return cached;
+      }
+      final messages = channelMessagesProvider(target.channelId);
+      if (!ref.exists(messages)) return null;
+      return ref.watch(
+        messages.select(
+          (state) => state.value
+              ?.where((event) => event.id == target.messageId)
+              .firstOrNull,
+        ),
+      );
     });
 
 final catchUpReactionsProvider = Provider.autoDispose
@@ -539,18 +570,49 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
 });
 
 /// One Home-style card per unread thread conversation, newest first.
-final channelThreadCardsProvider = Provider((ref) {
-  final grouped = <String, List<CatchUpEntry>>{};
-  for (final entry in ref.watch(_unreadConversationActivityProvider)) {
-    if (entry.section == 'Thread replies') {
-      (grouped[entry.channel.id] ??= []).add(entry);
+final channelThreadCardsProvider = NotifierProvider.autoDispose
+    .family<_ChannelThreadCards, List<CatchUpEntry>, String>(
+      _ChannelThreadCards.new,
+    );
+
+class _ChannelThreadCards extends Notifier<List<CatchUpEntry>> {
+  _ChannelThreadCards(this.channelId);
+  final String channelId;
+
+  @override
+  List<CatchUpEntry> build() =>
+      ref
+          .watch(_unreadConversationActivityProvider)
+          .where(
+            (entry) =>
+                entry.channel.id == channelId &&
+                entry.section == 'Thread replies',
+          )
+          .toList()
+        ..sort((a, b) => b.at.compareTo(a.at));
+
+  @override
+  bool updateShouldNotify(
+    List<CatchUpEntry> previous,
+    List<CatchUpEntry> next,
+  ) {
+    if (previous.length != next.length) return true;
+    for (var i = 0; i < next.length; i++) {
+      final a = previous[i], b = next[i];
+      // The signed message ID identifies immutable author, tags and timestamp.
+      // Group membership, channel metadata and display content may still change.
+      if (a.messageId != b.messageId ||
+          a.channel != b.channel ||
+          a.threadId != b.threadId ||
+          a.source != b.source ||
+          a.message != b.message ||
+          !mapEquals(a.marks, b.marks)) {
+        return true;
+      }
     }
+    return false;
   }
-  for (final cards in grouped.values) {
-    cards.sort((a, b) => b.at.compareTo(a.at));
-  }
-  return grouped;
-});
+}
 
 /// Unread mentions and thread replies addressed to this account.
 final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {

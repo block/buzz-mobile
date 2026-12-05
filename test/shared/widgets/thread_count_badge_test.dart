@@ -49,6 +49,15 @@ void main() {
         }
         previous = bounds.width;
       }
+      tester.platformDispatcher.textScaleFactorTestValue = 3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      final label = find.text('22');
+      final scaled = tester.getRect(
+        find.ancestor(of: label, matching: find.byType(ThreadCountBadge)),
+      );
+      expect(scaled.height, greaterThan(28));
+      expect(scaled.height, greaterThan(tester.getSize(label).height));
     },
   );
 }

@@ -120,7 +120,12 @@ class _FeedCard extends HookConsumerWidget {
       initial: const [],
       equals: listEquals,
       read: (ref) => ref.watch(
-        catchUpMessageAuxProvider((channelId: channelId, messageId: event.id)),
+        (openOnStack
+            ? channelThreadPreviewAuxProvider
+            : catchUpMessageAuxProvider)((
+          channelId: channelId,
+          messageId: event.id,
+        )),
       ),
       builder: (aux) => HookConsumer(
         builder: (context, ref, _) {
@@ -403,6 +408,7 @@ class _FeedCard extends HookConsumerWidget {
                           item.section == 'Channels' ||
                           (item.section == 'DMs' && item.threadId != null))
                       ? _ThreadExchange(
+                          cachedPreview: openOnStack,
                           item: item,
                           avatar: (author) => senderAvatar(
                             author,

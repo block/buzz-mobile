@@ -2,18 +2,21 @@ part of '../catch_up_page.dart';
 
 /// The unread conversations behind a channel's Threads row in Messages.
 class ChannelThreadsPage extends ConsumerWidget {
-  const ChannelThreadsPage({super.key, required this.channelId});
+  const ChannelThreadsPage({
+    super.key,
+    required this.channelId,
+    this.onGoToChannel,
+  });
   final String channelId;
+  final VoidCallback? onGoToChannel;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final cards =
-        ref.watch(channelThreadCardsProvider)[channelId] ??
-        const <CatchUpEntry>[];
+    final cards = ref.watch(channelThreadCardsProvider(channelId));
     final current = ModalRoute.isCurrentOf(context) == true;
     final ready =
-        ref.watch(channelsProvider).hasValue &&
-        ref.watch(readStateProvider).isReady;
+        ref.watch(channelsProvider.select((state) => state.hasValue)) &&
+        ref.watch(readStateProvider.select((state) => state.isReady));
     final theme = Theme.of(context);
     final colors = _catchUpColors(theme);
     final strokeColor = context.colors.surface;
@@ -51,8 +54,10 @@ class ChannelThreadsPage extends ConsumerWidget {
                           label: 'Go to channel',
                           backgroundColor: theme.brightness == Brightness.light
                               ? Colors.white
-                              : null,
-                          onPressed: () => Navigator.pop(context, true),
+                              : colors.card,
+                          onPressed:
+                              onGoToChannel ??
+                              () => Navigator.pop(context, true),
                         ),
                       ],
                     ),
@@ -69,6 +74,7 @@ class ChannelThreadsPage extends ConsumerWidget {
                   Grid.gutter,
                   MediaQuery.paddingOf(context).bottom + Grid.half,
                 ),
+                scrollCacheExtent: const ScrollCacheExtent.pixels(0),
                 itemCount: cards.length,
                 itemBuilder: (context, index) {
                   final card = cards[index];

@@ -293,7 +293,27 @@ void main() {
       await tester.pumpAndSettle();
       final context = tester.element(find.byType(ChannelThreadsPage));
       final container = ProviderScope.containerOf(context);
-      final cards = container.read(channelThreadCardsProvider)['mobile']!;
+      final cards = container.read(channelThreadCardsProvider('mobile'));
+      for (final card in cards) {
+        expect(
+          container.exists(
+            catchUpParentProvider((
+              channelId: 'mobile',
+              messageId: card.replyHeadId,
+            )),
+          ),
+          isFalse,
+        );
+        expect(
+          container.exists(
+            catchUpReactionHistoryProvider((
+              channelId: 'mobile',
+              messageId: card.messageId,
+            )),
+          ),
+          isFalse,
+        );
+      }
       expect(cards.map((c) => c.messageId), ['newest', 'other']);
       expect(find.text(cards.first.message), findsOneWidget);
       expect(find.text(cards.last.message), findsOneWidget);

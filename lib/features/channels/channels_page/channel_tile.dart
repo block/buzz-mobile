@@ -67,7 +67,7 @@ class _ChannelTile extends ConsumerWidget {
         child: Padding(
           padding: EdgeInsets.only(
             left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
-            right: hasStatus ? 0 : Grid.gutter - Grid.xxs,
+            right: Grid.gutter - Grid.xxs,
           ),
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -185,11 +185,13 @@ class _ChannelTile extends ConsumerWidget {
                             ],
                             if (threadCount > 1)
                               InventoryStatusSlot(
+                                trailingInset: Grid.gutter - Grid.xxs,
                                 child: ThreadCountBadge(count: threadCount),
                               )
                             else if (showAttention) ...[
                               const SizedBox(width: Grid.xxs),
                               InventoryStatusSlot(
+                                trailingInset: Grid.gutter - Grid.xxs,
                                 child: Container(
                                   key: ValueKey(
                                     'channel-attention-dot-${channel.id}',

@@ -5,7 +5,6 @@ import '../../../shared/read_state/read_state_format.dart';
 import '../../../shared/read_state/read_state_provider.dart';
 import '../../../shared/relay/nostr_models.dart';
 import '../../activity/activity_provider.dart';
-import '../../home/catch_up_feed.dart';
 import '../../activity/inbox_item.dart';
 import '../../activity/inbox_local_state_provider.dart';
 import '../../activity/inbox_read_state.dart';
@@ -59,17 +58,8 @@ class _MessagesActivityTargets
     if (!read.isReady) return const {};
     final local = ref.watch(inboxLocalStateProvider);
     final items = ref.watch(messagesActivityItemsProvider);
-    final targets = <String, MessagesActivityTarget>{
-      for (final group in ref.watch(channelThreadCardsProvider).entries)
-        group.key: (
-          section: MessagesActivitySection.threads,
-          messageId: group.value.first.messageId,
-          threadHeadId:
-              group.value.first.threadId ?? group.value.first.replyHeadId,
-          at: group.value.first.at,
-          threadCount: group.value.length,
-        ),
-    };
+    final targets = <String, MessagesActivityTarget>{};
+    final conversations = <String, Set<String>>{};
     for (final row in items) {
       late final rawReadAt = inboxItemReadAt(
         row,
@@ -83,13 +73,25 @@ class _MessagesActivityTargets
                 event.kind != EventKind.streamMessageV2)) {
           continue;
         }
-        if (event.category != 'mention') continue;
-        const section = MessagesActivitySection.mentions;
+        final section = switch (event.category) {
+          'mention' => MessagesActivitySection.mentions,
+          'activity'
+              when isThreadReply(event.tags) ||
+                  isChannelSentReply(event.tags) =>
+            MessagesActivitySection.threads,
+          _ => null,
+        };
+        if (section == null) continue;
         final baseline = local.unreadBaselines[event.id];
         if (!read.isForcedUnread(msgContextKey(event.id)) &&
             isInboxEventRead(event, markerOf: read.effectiveTimestamp) &&
             (baseline == null || rawReadAt > baseline)) {
           continue;
+        }
+        if (section == MessagesActivitySection.threads) {
+          (conversations[channelId] ??= {}).add(
+            inboxConversationId(event.tags, event.id),
+          );
         }
         final previous = targets[channelId];
         if (previous != null) {
@@ -112,6 +114,18 @@ class _MessagesActivityTargets
               : null,
           at: event.createdAt,
           threadCount: 0,
+        );
+      }
+    }
+    for (final entry in conversations.entries) {
+      final target = targets[entry.key]!;
+      if (target.section == MessagesActivitySection.threads) {
+        targets[entry.key] = (
+          section: target.section,
+          messageId: target.messageId,
+          threadHeadId: target.threadHeadId,
+          at: target.at,
+          threadCount: entry.value.length,
         );
       }
     }

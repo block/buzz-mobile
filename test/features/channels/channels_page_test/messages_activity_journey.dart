@@ -218,14 +218,22 @@ void _messagesActivityJourney(
     await tester.pump();
     expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
     await tester.pumpAndSettle();
-    expect(find.text('Threads'), findsWidgets);
-    expect(find.byType(Dismissible), findsWidgets);
+    expect(pane.selectedId, threadOnly.id);
+    final wrapper =
+        pane.detailBuilder!(tester.element(find.byType(ChannelsPage)))
+            as CoveredRouteKeyboardInsets;
+    final threads = wrapper.child as ChannelThreadsPage;
+    expect(threads.channelId, threadOnly.id);
     read.markContextRead(msgContextKey(secondThread.id), now);
-    read.markContextRead(msgContextKey(otherReply.id), now);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Go to channel'));
+    threads.onGoToChannel!();
     await tester.pumpAndSettle();
     expectDestination(threadOnly, null, null);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text(threadOnly.name));
+    await tester.pumpAndSettle();
+    expectDestination(threadOnly, otherReply.id, null);
+    read.markContextRead(msgContextKey(otherReply.id), now);
     await tester.pumpAndSettle();
 
     mutes.setMute(muted: true, relayMuted: true);

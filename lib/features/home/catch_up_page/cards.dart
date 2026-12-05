@@ -620,10 +620,12 @@ class _CardByline extends ConsumerWidget {
 class _ThreadExchange extends ConsumerWidget {
   const _ThreadExchange({
     required this.item,
+    required this.cachedPreview,
     required this.avatar,
     required this.reactionBubble,
   });
   final CatchUpEntry item;
+  final bool cachedPreview;
   final Widget Function(String author) avatar;
   final _BubbleBuilder reactionBubble;
 
@@ -694,14 +696,21 @@ class _ThreadExchange extends ConsumerWidget {
             key: ValueKey((item.channel.id, item.replyHeadId)),
             initial: null,
             requireCurrentRoute: true,
-            read: (ref) => ref
-                .watch(
-                  catchUpParentProvider((
-                    channelId: item.channel.id,
-                    messageId: item.replyHeadId,
-                  )),
-                )
-                .value,
+            read: (ref) => cachedPreview
+                ? ref.watch(
+                    channelThreadPreviewParentProvider((
+                      channelId: item.channel.id,
+                      messageId: item.replyHeadId,
+                    )),
+                  )
+                : ref
+                      .watch(
+                        catchUpParentProvider((
+                          channelId: item.channel.id,
+                          messageId: item.replyHeadId,
+                        )),
+                      )
+                      .value,
             builder: (parent) {
               if (parent == null) return const SizedBox.shrink();
               ref.read(userCacheProvider.notifier).requestLinked([

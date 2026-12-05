@@ -587,9 +587,29 @@ class _SliverChannelsList extends HookConsumerWidget {
         return;
       }
       if (target.threadCount > 1) {
+        final pane = ConversationPaneScope.maybeOf(context);
+        if (pane != null) {
+          pane.open(
+            channel.id,
+            (_) => CoveredRouteKeyboardInsets(
+              child: ChannelThreadsPage(
+                channelId: channel.id,
+                onGoToChannel: () => pane.open(
+                  channel.id,
+                  (_) => buildDetail(channel),
+                  reopen: true,
+                ),
+              ),
+            ),
+            reopen: true,
+          );
+          return;
+        }
         final goToChannel = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
-            builder: (_) => ChannelThreadsPage(channelId: channel.id),
+            builder: (_) => CoveredRouteKeyboardInsets(
+              child: ChannelThreadsPage(channelId: channel.id),
+            ),
           ),
         );
         if (goToChannel == true && context.mounted) openChat(channel);
