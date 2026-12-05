@@ -9,7 +9,7 @@ import '../../shared/relay/relay.dart';
 /// its newest history, or to the failure that stopped it. A catch-up after a
 /// reconnect is not an open, so callers time only a channel's first load.
 ///
-/// The relay and its member are fixed when the request starts. An open that
+/// The relay and its member are fixed when the open starts. An open that
 /// finishes after the reporter moved to another member belonged to someone
 /// else, and one that spanned a move to the background measured the time
 /// away, so neither is counted. Nor is one started in the background.

@@ -316,6 +316,39 @@ void main() {
     });
   });
 
+  test('a thread refusal after leaving and returning during the live '
+      'subscription still counts', () {
+    fakeAsync((async) {
+      final (:relay, :counts, :container, :opens) = _start(async);
+      final req = relay.holdReq();
+      final held = relay.holdQuery();
+      var page = container.listen(channelMessagesProvider(_channel), (_, _) {});
+      async.elapse(const Duration(milliseconds: 100));
+      // Leave and come back while the subscription is still unconfirmed.
+      page.close();
+      async.elapse(const Duration(milliseconds: 50));
+      page = container.listen(channelMessagesProvider(_channel), (_, _) {});
+      req.complete();
+      async.elapse(const Duration(milliseconds: 50));
+      expect(relay.queries, hasLength(1), reason: 'the history is asked for');
+      container
+          .read(channelMessagesProvider(_channel).notifier)
+          .denyAccessFromThread(
+            Exception('restricted: not a channel member'),
+            StackTrace.current,
+          );
+      held.complete();
+      async.elapse(const Duration(seconds: 1));
+      expect(page.read().hasError, isTrue);
+      final open = opens().single;
+      expect(open.failure, NetworkFailure.relayRefused);
+      expect(
+        open.duration,
+        greaterThanOrEqualTo(const Duration(milliseconds: 200)),
+      );
+    });
+  });
+
   for (final away in [false, true]) {
     test(
       'a refusal that arrives before the history asks '
