@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -460,7 +461,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     return ReadStateState(
       isReady: isReady,
       pubkey: manager.pubkey,
-      retentionFloor: readStateFloor(currentUnixSeconds()),
+      retentionFloor: readStateFloor(dateTimeToUnixSeconds(clock.now())!),
       contexts: manager.effectiveContexts,
       version: (previousVersion ?? 0) + 1,
       forcedUnreadContexts: Map.unmodifiable({
