@@ -460,9 +460,9 @@ void _editAuthorizationTests() {
     );
     await tester.pumpAndSettle();
 
-    // The first request for both timed out. The agent's row asks again for
-    // its missing profile, but nothing else asks for the restored one.
-    expect(session.profileReads, greaterThan(1));
+    // The first request for both timed out. A live connection does not
+    // resend it, so neither edit can show until the relay reconnects.
+    expect(session.profileReads, greaterThanOrEqualTo(1));
     expect(findRichText('Restored agent message'), findsOneWidget);
 
     session.setStatus(SessionStatus.reconnecting);

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -188,7 +189,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     final floorTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (_manager != manager) return;
       manager.maintainOverrideClock();
-      _emitManagerState(manager);
+      _emitManagerState(manager, quiet: true);
     });
 
     ref.onDispose(() {
@@ -407,7 +408,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     return _manager;
   }
 
-  void _emitManagerState(ReadStateManager manager) {
+  void _emitManagerState(ReadStateManager manager, {bool quiet = false}) {
     if (_manager != manager) return;
     final advances = manager.drainSyncedAdvances();
     for (final contextId in advances) {
@@ -426,12 +427,30 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
           ) >
           force.baseline,
     );
-    state = _stateFromManager(
+    final next = _stateFromManager(
       manager,
       isReady: _isInitialized,
       previousVersion: state.version,
     );
+    // The clock tick publishes only a real change. The retention floor moves
+    // every second, so the tick counts it once per hour.
+    if (quiet && _sameApartFromClock(state, next)) return;
+    state = next;
   }
+
+  static bool _sameApartFromClock(ReadStateState a, ReadStateState b) =>
+      a.isReady == b.isReady &&
+      a.pubkey == b.pubkey &&
+      a.retentionFloor ~/ 3600 == b.retentionFloor ~/ 3600 &&
+      mapEquals(a.contexts, b.contexts) &&
+      mapEquals(a.forcedUnreadContexts, b.forcedUnreadContexts) &&
+      mapEquals(a.threadFollows, b.threadFollows) &&
+      a.threadFollowsIncomplete == b.threadFollowsIncomplete &&
+      identical(a.syncError, b.syncError) &&
+      a.syncUnsupported == b.syncUnsupported &&
+      a.syncFailed == b.syncFailed &&
+      a.loadPending == b.loadPending &&
+      setEquals(a.failedClears, b.failedClears);
 
   ReadStateState _stateFromManager(
     ReadStateManager manager, {

@@ -293,6 +293,50 @@ void main() {
     );
   });
 
+  test('a reconnect that rereads the same names does not notify', () async {
+    final session = _DirectorySession();
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    var notifications = 0;
+    final sub = container.listen(
+      agentDirectoryDisplayNamesProvider,
+      (_, _) => notifications++,
+    );
+    addTearDown(sub.close);
+    await container.read(agentDirectoryProvider.future);
+    expect(container.read(agentDirectoryDisplayNamesProvider), {
+      'a' * 64: 'Helper',
+    });
+    notifications = 0;
+
+    // Every visible message watches these names.
+    session.drop();
+    await container.read(agentDirectoryProvider.future);
+    await _pumpEventQueue();
+    session.goOnline();
+    await container.read(agentDirectoryProvider.future);
+    await _pumpEventQueue();
+    container.read(agentDirectoryDisplayNamesProvider);
+    expect(session.fetches, 2);
+    expect(notifications, 0);
+
+    session.agentKey = 'b' * 64;
+    session.drop();
+    session.goOnline();
+    await container.read(agentDirectoryProvider.future);
+    await _pumpEventQueue();
+    expect(container.read(agentDirectoryDisplayNamesProvider), {
+      'b' * 64: 'Helper',
+    });
+    expect(notifications, 1);
+    expect(
+      () => container.read(agentDirectoryDisplayNamesProvider)['c'] = 'x',
+      throwsUnsupportedError,
+    );
+  });
+
   test('blank profile labels defer to the directory label', () {
     const pubkey = 'deadbeef0123456789';
 

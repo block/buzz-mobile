@@ -162,12 +162,26 @@ final agentDirectoryDisplayNamesProvider = Provider<Map<String, String>>((ref) {
   final agents =
       ref.watch(agentDirectoryProvider).asData?.value ??
       const <AgentDirectoryEntry>[];
-  return Map.unmodifiable({
+  // Equal names must not notify every visible message on reconnect.
+  return _NameMap({
     for (final agent in agents)
       if (agent.displayName?.trim().isNotEmpty == true)
         agent.pubkey.toLowerCase(): agent.displayName!.trim(),
   });
 });
+
+class _NameMap extends UnmodifiableMapView<String, String> {
+  _NameMap(Map<String, String> names) : super(Map.unmodifiable(names));
+
+  @override
+  bool operator ==(Object other) =>
+      other is Map<String, String> && mapEquals(this, other);
+
+  @override
+  int get hashCode => Object.hashAllUnordered(
+    entries.map((entry) => Object.hash(entry.key, entry.value)),
+  );
+}
 
 /// Adds channel bot roles to relay-wide agent identities.
 Set<String> agentPubkeysWithChannelBots({
