@@ -92,6 +92,7 @@ import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
+import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 
 import '../../shared/community/community_storage_test.dart'
@@ -107,6 +108,7 @@ part 'channels_page_test/filter_feedback_tests.dart';
 part 'channels_page_test/home_community_flight.dart';
 part 'channels_page_test/read_seed_journey.dart';
 part 'channels_page_test/messages_activity_journey.dart';
+part 'channels_page_test/live_list_work.dart';
 
 Future<void> _chooseSectionOption(
   WidgetTester tester,
@@ -260,6 +262,7 @@ void main() {
   ];
 
   _messagesActivityJourney(buildTestable, () => emptyPrefs, testChannels);
+  _liveListWorkTests(buildTestable, testChannels);
 
   testWidgets('See all uses the portrait row throughout the route push', (
     tester,
