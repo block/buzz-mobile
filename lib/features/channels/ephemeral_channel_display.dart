@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
 import 'channel.dart';
@@ -55,8 +56,9 @@ EphemeralChannelDisplay? ephemeralChannelDisplay(
   );
 }
 
-/// [ephemeralChannelDisplay] for a widget, rebuilt as a cleanup deadline's
-/// countdown reaches its next whole minute.
+/// [ephemeralChannelDisplay] for a widget, rebuilt when a cleanup deadline's
+/// countdown labels next change, and on resume, since timers can run late
+/// across device sleep.
 EphemeralChannelDisplay? useEphemeralChannelDisplay(Channel channel) {
   final now = clock.now();
   // The same whole milliseconds the label counts down from.
@@ -65,20 +67,35 @@ EphemeralChannelDisplay? useEphemeralChannelDisplay(Channel channel) {
       : channel.ttlDeadline!.millisecondsSinceEpoch -
             now.millisecondsSinceEpoch;
   final ticks = useState(0);
+  useOnAppLifecycleStateChange((_, state) {
+    if (state == AppLifecycleState.resumed) ticks.value++;
+  });
   useEffect(() {
     if (remaining == null || remaining <= 0) return null;
-    final untilNextMinute = remaining % Duration.millisecondsPerMinute;
     final timer = Timer(
-      Duration(
-        milliseconds: untilNextMinute == 0
-            ? Duration.millisecondsPerMinute
-            : untilNextMinute,
-      ),
+      Duration(milliseconds: ephemeralLabelStepMillis(remaining)),
       () => ticks.value++,
     );
     return timer.cancel;
   }, [channel.ttlDeadline, ticks.value]);
   return ephemeralChannelDisplay(channel, now: now);
+}
+
+/// Milliseconds from [remainingMillis] until the countdown labels next
+/// change: per minute under an hour, per hour under a day, per day beyond.
+@visibleForTesting
+int ephemeralLabelStepMillis(int remainingMillis) {
+  const minute = 60, hour = 60 * 60, day = 60 * 60 * 24;
+  // Whole seconds, rounded up as in [ephemeralChannelDisplay].
+  final s = (remainingMillis / 1000).ceil();
+  // The labels round up, and switch units one second below each boundary
+  // ("1 day" to "24 hours", "1 hour" to "60 minutes").
+  final next = s >= day
+      ? math.max((s - 1) ~/ day * day, day - 1)
+      : s >= hour
+      ? math.max((s - 1) ~/ hour * hour, hour - 1)
+      : (s - 1) ~/ minute * minute;
+  return remainingMillis - next * 1000;
 }
 
 String formatCompactRemaining(int remainingSeconds) {

@@ -1,5 +1,13 @@
 part of '../channels_page.dart';
 
+// Top level, so a cached tile's tap holds only the handler ref and its
+// channel, not the build that created it.
+VoidCallback _tapVia(
+  ObjectRef<void Function(Channel)?> handler,
+  Channel channel,
+) =>
+    () => handler.value?.call(channel);
+
 class _ChannelsBody extends StatelessWidget {
   final GlobalKey? optionsKey;
   final Widget? soloSliver;
@@ -513,9 +521,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         return widget;
       }
       final widget = tile(
-        activity
-            ? () => activityLatest.value?.call(channel)
-            : () => openLatest.value(channel),
+        _tapVia(activity ? activityLatest : openLatest, channel),
       );
       tileCache.value[cacheKey] = (channel, inputs, widget);
       return widget;
