@@ -1139,6 +1139,32 @@ void main() {
     },
   );
 
+  test(
+    'drops a local send rolled back during the initial window query',
+    () async {
+      final window = Completer<List<NostrEvent>>();
+      final relay = _RecordingRelaySessionNotifier(
+        queryResults: [window.future],
+      );
+      final container = _buildContainer(relay);
+      addTearDown(container.dispose);
+      final provider = channelMessagesProvider(_channelId);
+      container.read(provider);
+      await relay.subscribed;
+      await _pumpEventQueue();
+
+      final notifier = container.read(provider.notifier);
+      notifier.addLocalMessage(_event(id: 'rejected', createdAt: 20));
+      notifier.removeLocalMessage('rejected');
+      window.complete([_event(id: 'history', createdAt: 10), _bounds()]);
+      await _pumpEventQueue();
+
+      expect(container.read(provider).requireValue.map((e) => e.id), [
+        'history',
+      ]);
+    },
+  );
+
   test('caps replies from the initial window query per root', () async {
     final window = Completer<List<NostrEvent>>();
     final relay = _RecordingRelaySessionNotifier(queryResults: [window.future]);
