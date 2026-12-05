@@ -1,3 +1,5 @@
+import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/features/channels/reply_summary_link.dart';
 import 'package:flutter/semantics.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
@@ -40,6 +42,9 @@ part 'catch_up_wes_cases.dart';
 const author =
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const root = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+const nestedParentId =
+    'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
 
 class _ConnectingRelay extends RelaySessionNotifier {
   @override
@@ -114,6 +119,7 @@ Future<void> _openHome(
   List<NostrEvent> history = const [],
   List<NostrEvent>? timeline,
   String viewer = 'reader',
+  String openerBody = 'Which shot should we keep?',
   String mentionBody = 'Which frame?',
 }) async {
   final rows = [
@@ -188,16 +194,25 @@ Future<void> _openHome(
           }),
         catchUpCountReadyProvider.overrideWithValue(historyReady),
         savedPrefsProvider.overrideWithValue(prefs),
+        homeThreadSummaryProvider.overrideWith(
+          (ref, target) async => ThreadSummary(
+            threadHeadId: target.messageId,
+            replyCount: 5,
+            participantPubkeys: const [],
+          ),
+        ),
         catchUpParentProvider.overrideWith(
           (ref, target) async => NostrEvent(
             id: target.messageId,
-            pubkey: 'reader',
+            pubkey: target.messageId == nestedParentId ? author : 'reader',
             createdAt: 50,
             kind: 9,
             tags: [
               ['h', target.channelId],
             ],
-            content: 'Which shot should we keep?',
+            content: target.messageId == nestedParentId
+                ? 'The wide one?'
+                : openerBody,
             sig: '',
           ),
         ),
@@ -1231,6 +1246,137 @@ void main() {
       expect(tray.combined, isTrue);
       expect(tray.reactions.map((r) => r.emoji), containsAll(['🌱', '👍']));
       expect(reactions.target, 'Walkthrough prep');
+    });
+  }
+
+  for (final (viewer, size) in [
+    ('reader', 64.0),
+    ('later-participant', messageAvatarSize),
+  ]) {
+    testWidgets('thread exchange avatar size for $viewer', (tester) async {
+      await _openHome(tester, viewer: viewer);
+      await tester.tap(find.text('1 thread reply'));
+      await tester.pumpAndSettle();
+      final card = find.ancestor(
+        of: find.text('Keep the wide shot.'),
+        matching: find.byType(Card),
+      );
+      final avatars = find.descendant(
+        of: card,
+        matching: find.byType(AvatarImage),
+      );
+      expect(avatars, findsNWidgets(viewer == 'reader' ? 2 : 1));
+      for (final avatar in avatars.evaluate()) {
+        expect(
+          tester.getSize(find.byElementPredicate((e) => e == avatar)),
+          Size.square(size),
+        );
+      }
+    });
+  }
+
+  for (final viewer in ['reader', 'observer']) {
+    testWidgets('compact nested thread starts with its opener for $viewer', (
+      tester,
+    ) async {
+      final long = viewer == 'observer';
+      final body = long
+          ? 'Which shot should we keep? ' * 16
+          : 'Which shot should we keep?';
+      final pane = ConversationPaneController();
+      await _openHome(
+        tester,
+        viewer: viewer,
+        pane: pane,
+        openerBody: body,
+        inbox: buildInboxItems([
+          const FeedItem(
+            id: 'nested-reply',
+            kind: 9,
+            pubkey: 'reply-author',
+            content: 'Keep the wide shot.',
+            createdAt: 100,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: [
+              ['e', root, '', 'root'],
+              ['e', nestedParentId, '', 'reply'],
+            ],
+            category: 'activity',
+          ),
+        ]),
+      );
+      await tester.tap(find.text('1 thread reply'));
+      await tester.pumpAndSettle();
+      final opener = find.text(body.trim());
+      expect(opener, findsOneWidget);
+      expect(
+        tester.getTopLeft(opener).dy,
+        lessThan(tester.getTopLeft(find.text('The wide one?')).dy),
+      );
+      final row = find.ancestor(of: opener, matching: find.byType(Row)).first;
+      expect(
+        find.descendant(of: row, matching: find.byType(AvatarImage)),
+        findsNothing,
+      );
+      final bubble = find
+          .ancestor(
+            of: opener,
+            matching: find.byWidgetPredicate(
+              (w) => w is Container && w.decoration is BoxDecoration,
+            ),
+          )
+          .first;
+      final context = tester.element(bubble);
+      final decoration =
+          tester.widget<Container>(bubble).decoration! as BoxDecoration;
+      expect(
+        decoration.color,
+        viewer == 'reader'
+            ? ChatColors.of(context).subtle ??
+                  Theme.of(context).colorScheme.surface
+            : Theme.of(context).colorScheme.surface,
+      );
+      final card = find.ancestor(of: opener, matching: find.byType(Card));
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.byWidgetPredicate(
+            (w) => w is CustomPaint && w.painter is ReplyConnectorPainter,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<Row>(row).textDirection,
+        viewer == 'reader' ? TextDirection.rtl : TextDirection.ltr,
+      );
+      final more = find.descendant(of: card, matching: find.text('See more'));
+      if (long) {
+        final before = tester.getTopLeft(find.text('The wide one?')).dy;
+        await tester.ensureVisible(more);
+        await tester.tap(more);
+        await tester.pumpAndSettle();
+        expect(find.text('Show less'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('The wide one?')).dy,
+          greaterThan(before),
+        );
+      } else {
+        expect(more, findsNothing);
+      }
+      final countLink = find.descendant(
+        of: card,
+        matching: find.text('3 older replies'),
+      );
+      await tester.ensureVisible(countLink);
+      await tester.tap(countLink);
+      await tester.pumpAndSettle();
+      final page =
+          pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+              as ChannelDetailPage;
+      expect(page.initialThreadRootId, root);
+      expect(page.initialMessageId, root);
     });
   }
 

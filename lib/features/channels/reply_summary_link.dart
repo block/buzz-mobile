@@ -76,7 +76,7 @@ class ReplySummaryLink extends ConsumerWidget {
             top: connectorTop,
             child: IgnorePointer(
               child: CustomPaint(
-                painter: _ReplyConnector(
+                painter: ReplyConnectorPainter(
                   context.colors.outlineVariant,
                   mirrored ? TextDirection.rtl : TextDirection.ltr,
                   connectorTop,
@@ -217,8 +217,8 @@ class _AvatarStack extends StatelessWidget {
   );
 }
 
-class _ReplyConnector extends CustomPainter {
-  const _ReplyConnector(this.color, this.direction, this.topOffset);
+class ReplyConnectorPainter extends CustomPainter {
+  const ReplyConnectorPainter(this.color, this.direction, this.topOffset);
   final Color color;
   final TextDirection direction;
   final double topOffset;
@@ -254,7 +254,7 @@ class _ReplyConnector extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_ReplyConnector oldDelegate) =>
+  bool shouldRepaint(ReplyConnectorPainter oldDelegate) =>
       color != oldDelegate.color ||
       direction != oldDelegate.direction ||
       topOffset != oldDelegate.topOffset;

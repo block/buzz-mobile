@@ -121,62 +121,69 @@ void bubbleContentTests() {
   }
 
   for (final dark in [false, true]) {
-    testWidgets('outgoing headings, mentions and links contrast in dark=$dark', (
-      tester,
-    ) async {
-      String? tapped;
-      await tester.pumpWidget(
-        _testable(
-          MessageContent(
-            content:
-                '# H1\n\n## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n\n@Alice @Helper [Website](https://example.com)',
-            bubble: true,
-            ownMessage: true,
-            mentionNames: const {'person': 'Alice', 'agent': 'Helper'},
-            agentMentionPubkeys: const {'agent'},
-            onMentionTap: (pubkey) => tapped = pubkey,
-          ),
-          dark: dark,
-        ),
-      );
-      await tester.pumpAndSettle();
-      final foreground = ChatColors.of(
-        tester.element(find.byType(MessageContent)),
-      ).foreground;
-      for (final heading in ['H1', 'H2', 'H3', 'H4', 'H5', 'H6']) {
-        final text = tester.widget<RichText>(_findRich(heading).last);
-        final colors = <Color?>[];
-        void inspect(InlineSpan span, TextStyle? inherited) {
-          final effective = inherited?.merge(span.style) ?? span.style;
-          if (span is TextSpan) {
-            if (span.text?.contains(heading) == true) {
-              colors.add(effective?.color);
+    for (final external in [false, true]) {
+      testWidgets(
+        'outgoing headings, mentions and links contrast in dark=$dark external=$external',
+        (tester) async {
+          String? tapped;
+          await tester.pumpWidget(
+            _testable(
+              MessageContent(
+                content:
+                    '# H1\n\n## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n\n@Alice @Helper [Website](https://example.com)',
+                bubble: !external,
+                externalBubble: external,
+                ownMessage: true,
+                mentionNames: const {'person': 'Alice', 'agent': 'Helper'},
+                agentMentionPubkeys: const {'agent'},
+                onMentionTap: (pubkey) => tapped = pubkey,
+              ),
+              dark: dark,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final foreground = ChatColors.of(
+            tester.element(find.byType(MessageContent)),
+          ).foreground;
+          for (final heading in ['H1', 'H2', 'H3', 'H4', 'H5', 'H6']) {
+            final text = tester.widget<RichText>(_findRich(heading).last);
+            final colors = <Color?>[];
+            void inspect(InlineSpan span, TextStyle? inherited) {
+              final effective = inherited?.merge(span.style) ?? span.style;
+              if (span is TextSpan) {
+                if (span.text?.contains(heading) == true) {
+                  colors.add(effective?.color);
+                }
+                for (final child in span.children ?? const <InlineSpan>[]) {
+                  inspect(child, effective);
+                }
+              }
             }
-            for (final child in span.children ?? const <InlineSpan>[]) {
-              inspect(child, effective);
-            }
-          }
-        }
 
-        inspect(text.text, null);
-        expect(colors, [foreground]);
-      }
-      final linkColor = ChatColors.of(
-        tester.element(find.byType(MessageContent)),
-      ).foreground;
-      for (final label in ['Alice', 'Helper']) {
-        expect(tester.widget<Text>(find.text(label)).style?.color, linkColor);
-      }
-      expect(
-        tester.widget<BuzzAgentIcon>(find.byType(BuzzAgentIcon)).color,
-        linkColor,
+            inspect(text.text, null);
+            expect(colors, [foreground]);
+          }
+          final linkColor = ChatColors.of(
+            tester.element(find.byType(MessageContent)),
+          ).foreground;
+          for (final label in ['Alice', 'Helper']) {
+            expect(
+              tester.widget<Text>(find.text(label)).style?.color,
+              linkColor,
+            );
+          }
+          expect(
+            tester.widget<BuzzAgentIcon>(find.byType(BuzzAgentIcon)).color,
+            linkColor,
+          );
+          expect(linkStyle(tester, 'Website')?.color, linkColor);
+          await tester.tap(find.text('Alice'));
+          expect(tapped, 'person');
+          await tester.tap(find.text('Helper'));
+          expect(tapped, 'agent');
+        },
       );
-      expect(linkStyle(tester, 'Website')?.color, linkColor);
-      await tester.tap(find.text('Alice'));
-      expect(tapped, 'person');
-      await tester.tap(find.text('Helper'));
-      expect(tapped, 'agent');
-    });
+    }
   }
 
   for (final content in [

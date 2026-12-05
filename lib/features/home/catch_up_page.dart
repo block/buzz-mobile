@@ -15,6 +15,7 @@ import '../../shared/mentions/mention_tags.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
 import '../profile/user_profile_sheet.dart';
 import '../channels/reaction_row.dart';
+import '../channels/reply_summary_link.dart';
 import '../channels/message_footer_layout.dart';
 import '../channels/timeline_message.dart';
 import 'dart:math' as math;
