@@ -26,6 +26,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -1181,7 +1182,12 @@ void main() {
           findsNothing,
         );
         final preview = find.text(draft);
-        expect(tester.widget<Text>(preview).overflow, TextOverflow.ellipsis);
+        expect(tester.widget<Text>(preview).overflow, TextOverflow.fade);
+        RenderParagraph paragraph(Finder text) => tester.renderObject(
+          find.descendant(of: text, matching: find.byType(RichText)),
+        );
+        // The draft is cut at a line break, where no ellipsis would show.
+        expect(paragraph(preview).debugHasOverflowShader, isTrue);
         final screenHeight =
             tester.view.physicalSize.height / tester.view.devicePixelRatio;
         expect(
@@ -1192,6 +1198,18 @@ void main() {
         expect(
           tester.getSemantics(preview),
           isSemantics(label: 'Message\n$draft', isButton: true),
+        );
+
+        await tester.tap(preview);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Short draft');
+        await tester.pumpAndSettle();
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        expect(find.byType(TextField), findsNothing);
+        expect(
+          paragraph(find.text('Short draft')).debugHasOverflowShader,
+          isFalse,
         );
         semantics.dispose();
       },

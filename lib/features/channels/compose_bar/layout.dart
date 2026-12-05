@@ -114,7 +114,7 @@ class _ComposeBarLayout extends HookWidget {
   }
 
   /// The collapsed composer's text: the hint, or a preview of the saved
-  /// draft capped at half the screen. A long draft ends in an ellipsis
+  /// draft capped at half the screen. A long draft fades out at the bottom
   /// instead of scrolling, since a nested scroll view here emptied the iOS
   /// accessibility tree. Tapping opens the editor, which scrolls. The box
   /// still caps lines taller than the text, such as wrapped mention chips.
@@ -150,7 +150,7 @@ class _ComposeBarLayout extends HookWidget {
           ? Text(
               controller.text,
               maxLines: maxLines,
-              overflow: TextOverflow.ellipsis,
+              overflow: TextOverflow.fade,
               style: style,
             )
           : Text.rich(
@@ -160,7 +160,7 @@ class _ComposeBarLayout extends HookWidget {
                 withComposing: false,
               ),
               maxLines: maxLines,
-              overflow: TextOverflow.ellipsis,
+              overflow: TextOverflow.fade,
             ),
     );
   }
