@@ -51,6 +51,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:clock/clock.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
@@ -15423,6 +15425,37 @@ void main() {
       }
     });
 
+    testWidgets('an open chat turns Today into Yesterday at midnight', (
+      tester,
+    ) async {
+      final now = clock.now();
+      final sent = now.millisecondsSinceEpoch ~/ 1000 - 60;
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'msg1',
+              pubkey: 'alice',
+              content: 'Evening',
+              createdAt: sent,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      Finder divider(String label) => find.descendant(
+        of: find.byType(DayDivider),
+        matching: find.text(label),
+      );
+      expect(divider('Today'), findsOneWidget);
+
+      final midnight = DateTime(now.year, now.month, now.day + 1);
+      await tester.pump(midnight.difference(clock.now()));
+      await tester.pump();
+      expect(divider('Yesterday'), findsOneWidget);
+      expect(divider('Today'), findsNothing);
+    });
+
     testWidgets('a run across midnight leaves the next day its divider', (
       tester,
     ) async {
@@ -17841,6 +17874,41 @@ void main() {
         debugDefaultTargetPlatformOverride = null;
       });
     }
+
+    testWidgets('an idle chat counts its cleanup down each minute', (
+      tester,
+    ) async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+        ttlDeadline: clock.now().add(const Duration(seconds: 61)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(messages: const [], channel: channel),
+      );
+      await tester.pumpAndSettle();
+      String? tooltip() => tester
+          .widget<Tooltip>(
+            find
+                .ancestor(
+                  of: find.byKey(const Key('chat-ephemeral-badge')),
+                  matching: find.byType(Tooltip),
+                )
+                .first,
+          )
+          .message;
+      expect(tooltip(), contains('in 2 minutes'));
+
+      await tester.pump(const Duration(seconds: 2));
+      expect(tooltip(), contains('in 1 minute.'));
+    });
 
     for (final participants in [
       const ['self', 'alice'],

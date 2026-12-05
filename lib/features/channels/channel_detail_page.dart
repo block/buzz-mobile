@@ -33,6 +33,8 @@ import 'dart:convert';
 import 'dart:math' show cos, max, min, pi;
 import 'dart:ui' show FontFeature, ImageFilter, lerpDouble;
 
+import 'package:clock/clock.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent, ScrollDirection;
@@ -722,7 +724,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       }
     }
 
-    final retention = ephemeralChannelDisplay(resolvedChannel);
+    final retention = useEphemeralChannelDisplay(resolvedChannel);
 
     // The page also rebuilds for read state, presence, roster and layout
     // changes. Reformat only when events, reaction identity, or trusted edit

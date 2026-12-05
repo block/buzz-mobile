@@ -126,14 +126,14 @@ class _ReadOnlyNotice extends HookConsumerWidget {
   }
 }
 
-class _HeaderEphemeralBadge extends StatelessWidget {
+class _HeaderEphemeralBadge extends HookWidget {
   final Channel channel;
 
   const _HeaderEphemeralBadge({required this.channel});
 
   @override
   Widget build(BuildContext context) {
-    final display = ephemeralChannelDisplay(channel);
+    final display = useEphemeralChannelDisplay(channel);
     if (display == null) return const SizedBox.shrink();
 
     return Tooltip(
