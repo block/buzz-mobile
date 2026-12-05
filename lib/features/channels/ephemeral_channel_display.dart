@@ -59,7 +59,11 @@ EphemeralChannelDisplay? ephemeralChannelDisplay(
 /// countdown reaches its next whole minute.
 EphemeralChannelDisplay? useEphemeralChannelDisplay(Channel channel) {
   final now = clock.now();
-  final remaining = channel.ttlDeadline?.difference(now).inMilliseconds;
+  // The same whole milliseconds the label counts down from.
+  final remaining = channel.ttlDeadline == null
+      ? null
+      : channel.ttlDeadline!.millisecondsSinceEpoch -
+            now.millisecondsSinceEpoch;
   final ticks = useState(0);
   useEffect(() {
     if (remaining == null || remaining <= 0) return null;
