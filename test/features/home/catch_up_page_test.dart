@@ -1,4 +1,5 @@
 import 'package:flutter/semantics.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
@@ -28,6 +29,7 @@ import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/flapping_bee.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -230,6 +232,94 @@ Future<void> _openHome(
 }
 
 void main() {
+  testWidgets(
+    'channel Threads lists conversations and offers the channel when cleared',
+    (tester) async {
+      final inbox = buildInboxItems([
+        for (final (id, head, time) in [
+          ('older', root, 90),
+          ('newest', root, 100),
+          ('other', author, 95),
+        ])
+          FeedItem(
+            id: id,
+            kind: 9,
+            pubkey: author,
+            content: id,
+            createdAt: time,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: [
+              ['e', head, '', 'reply'],
+            ],
+            category: 'activity',
+          ),
+      ]);
+      bool? goToChannel;
+      await _openHome(
+        tester,
+        inbox: inbox,
+        timeline: [
+          for (final head in [root, author])
+            NostrEvent(
+              id: head,
+              pubkey: author,
+              createdAt: 40,
+              kind: 9,
+              tags: const [
+                ['h', 'mobile'],
+              ],
+              content: 'Head',
+              sig: '',
+            ),
+        ],
+        page: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                goToChannel = await Navigator.of(context).push<bool>(
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        const ChannelThreadsPage(channelId: 'mobile'),
+                  ),
+                );
+              },
+              child: const Text('Open threads'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open threads'));
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(ChannelThreadsPage));
+      final container = ProviderScope.containerOf(context);
+      final cards = container.read(channelThreadCardsProvider)['mobile']!;
+      expect(cards.map((c) => c.messageId), ['newest', 'other']);
+      expect(find.text(cards.first.message), findsOneWidget);
+      expect(find.text(cards.last.message), findsOneWidget);
+      await tester.tap(find.text(cards.first.message));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelThreadsPage), findsOneWidget);
+      for (final card in cards) {
+        for (final mark in card.marks.entries) {
+          container
+              .read(readStateProvider.notifier)
+              .markContextRead('msg:${mark.key}', mark.value);
+        }
+        await tester.pumpAndSettle();
+      }
+      expect(goToChannel, isNull);
+      expect(find.text('You’re all caught up.'), findsOneWidget);
+      expect(find.text('No unread threads'), findsOneWidget);
+      await tester.tap(find.text('Go to channel'));
+      await tester.pumpAndSettle();
+      expect(goToChannel, isTrue);
+      expect(find.text('Open threads'), findsOneWidget);
+    },
+  );
   _reviewRegressionTests();
   _wesRegressionTests();
   testWidgets(
@@ -966,6 +1056,60 @@ void main() {
       }
     },
   );
+
+  testWidgets('Threads uses native Back to return to its originating page', (
+    tester,
+  ) async {
+    await _openHome(tester);
+    final nav = Navigator.of(tester.element(find.byType(CatchUpPage)));
+    nav.push<bool>(
+      MaterialPageRoute(
+        builder: (_) => const ChannelThreadsPage(channelId: 'mobile'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final header = tester.widget<IosNavigationBar>(
+      find.descendant(
+        of: find.byType(ChannelThreadsPage),
+        matching: find.byType(IosNavigationBar),
+      ),
+    );
+    expect(header.leading, isNull);
+    expect(header.onBack, isNotNull);
+    header.onBack!();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelThreadsPage), findsNothing);
+    expect(find.byType(CatchUpPage), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final dark in [false, true]) {
+    testWidgets(
+      'Threads matches Home surfaces in ${dark ? 'dark' : 'light'} mode',
+      (tester) async {
+        await _openHome(tester, dark: dark);
+        final background = tester
+            .widget<Scaffold>(find.byType(Scaffold).first)
+            .backgroundColor;
+        final cardColor = tester.widget<Card>(find.byType(Card).first).color;
+        Navigator.of(tester.element(find.byType(CatchUpPage))).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => const ChannelThreadsPage(channelId: 'mobile'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final threads = find.byType(ChannelThreadsPage);
+        final scaffold = find.descendant(
+          of: threads,
+          matching: find.byType(Scaffold),
+        );
+        final cards = find.descendant(of: threads, matching: find.byType(Card));
+        expect(tester.widget<Scaffold>(scaffold).backgroundColor, background);
+        expect(cards, findsOneWidget);
+        expect(tester.widget<Card>(cards).color, cardColor);
+        expect(cardColor, isNot(background));
+      },
+    );
+  }
 
   testWidgets(
     'first reaction opens bubble padding and the emoji peaks before the capsule appears',

@@ -1,3 +1,4 @@
+import '../../shared/widgets/thread_count_badge.dart';
 import '../../shared/outbox/text_outbox_store.dart';
 import '../../shared/widgets/section_state_chevron.dart';
 import 'channel_sections/section_show_more.dart';
@@ -112,6 +113,7 @@ import 'channel_sort/channel_sort_provider.dart';
 import 'channel_sort/channel_sort_storage.dart';
 import 'channel_stars/channel_stars_provider.dart';
 import 'channels_provider.dart';
+import '../home/catch_up_page.dart' show ChannelThreadsPage;
 import '../../shared/read_state/deferred_read_state_update.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';

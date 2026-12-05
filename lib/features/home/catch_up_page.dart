@@ -55,12 +55,40 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 
 part 'catch_up_page/cards.dart';
+part 'catch_up_page/channel_threads.dart';
 part 'catch_up_page/feed_card.dart';
 part 'catch_up_page/motion.dart';
 
 final _recapSpacing = TextStyle(
   letterSpacing: messageBodyTextStyle.letterSpacing,
 );
+
+({Color background, Color card}) _catchUpColors(ThemeData theme) {
+  if (theme.brightness == Brightness.dark) {
+    return (
+      background: theme.colorScheme.surface,
+      card: utilitySheetThemeData(theme).scaffoldBackgroundColor,
+    );
+  }
+  final surfaces = utilitySurfaceThemeData(theme);
+  return (
+    background: surfaces.scaffoldBackgroundColor,
+    card: surfaces.colorScheme.surfaceContainerHighest,
+  );
+}
+
+const _caughtUpHeadline = 'You’re all caught up.';
+TextStyle _catchUpHeading(BuildContext context) =>
+    messageBodyTextStyle.copyWith(
+      fontSize: 40,
+      height: 1,
+      fontWeight: FontWeight.w500,
+      color: context.colors.onSurface,
+    );
+
+TextStyle? _catchUpEmptyBody(BuildContext context) => Theme.of(
+  context,
+).textTheme.bodyMedium?.copyWith(color: context.colors.onSurfaceVariant);
 
 class CatchUpPage extends HookConsumerWidget {
   const CatchUpPage({
@@ -145,7 +173,7 @@ class CatchUpPage extends HookConsumerWidget {
     final hasShownCards = useRef(false);
     if (!feedPending && digest.isNotEmpty) hasShownCards.value = true;
     final headline = caughtUp
-        ? 'You’re all caught up.'
+        ? _caughtUpHeadline
         : 'You have $total ${total == 1 ? 'update' : 'updates'}.';
     final rowTitleStyle = messageBodyTextStyle.copyWith(
       fontSize: 16,
@@ -205,18 +233,10 @@ class CatchUpPage extends HookConsumerWidget {
 
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
-    final surfaces = utilitySurfaceThemeData(theme);
-    final cardColor = dark
-        ? utilitySheetThemeData(theme).scaffoldBackgroundColor
-        : surfaces.colorScheme.surfaceContainerHighest;
+    final colors = _catchUpColors(theme);
     final controller = useScrollController(keepScrollOffset: false);
     final navHeight = frostedAppBarHeight(context);
-    final heading = messageBodyTextStyle.copyWith(
-      fontSize: 40,
-      height: 1,
-      fontWeight: FontWeight.w500,
-      color: context.colors.onSurface,
-    );
+    final heading = _catchUpHeading(context);
     final summaryLabel = rowTitleStyle.copyWith(fontWeight: FontWeight.w500);
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(40),
@@ -246,7 +266,7 @@ class CatchUpPage extends HookConsumerWidget {
           item: item,
           anchor: anchor,
           strokeColor: strokeColor,
-          cardColor: cardColor,
+          cardColor: colors.card,
         ),
       );
     });
@@ -263,7 +283,7 @@ class CatchUpPage extends HookConsumerWidget {
                   padding: const EdgeInsets.only(bottom: Grid.half),
                   child: Card(
                     margin: EdgeInsets.zero,
-                    color: cardColor,
+                    color: colors.card,
                     shape: cardShape,
                     child: SizedBox(
                       height: height,
@@ -321,9 +341,7 @@ class CatchUpPage extends HookConsumerWidget {
         : null;
     final scaffold = FrostedScaffold(
       useUtilitySurfaceTheme: !dark,
-      backgroundColor: dark
-          ? theme.colorScheme.surface
-          : surfaces.scaffoldBackgroundColor,
+      backgroundColor: colors.background,
       appBar: FrostedAppBar(
         nativeTitle: '',
         automaticallyImplyLeading: pushed,
@@ -586,9 +604,7 @@ class CatchUpPage extends HookConsumerWidget {
                               const SizedBox(height: Grid.xs),
                               Text(
                                 'If anything needs you, it’ll show up here.',
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: context.colors.onSurfaceVariant,
-                                ),
+                                style: _catchUpEmptyBody(context),
                                 textAlign: TextAlign.center,
                               ),
                             ],

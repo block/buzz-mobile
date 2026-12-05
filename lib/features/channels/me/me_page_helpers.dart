@@ -50,6 +50,7 @@ class SoloChatTile extends ConsumerWidget {
     this.onTap,
     this.hasActivityTarget = false,
     this.unreadThread = false,
+    this.threadCount = 0,
   });
   final VoidCallback? onTap;
   final Channel channel;
@@ -57,6 +58,7 @@ class SoloChatTile extends ConsumerWidget {
   /// The row represents a mention or reply in Messages.
   final bool hasActivityTarget;
   final bool unreadThread;
+  final int threadCount;
 
   static void showActions(
     BuildContext context,
@@ -112,6 +114,7 @@ class SoloChatTile extends ConsumerWidget {
                 channelId: channel.id,
                 name: channel.name,
                 isUnread: isUnread || unreadThread,
+                threadCount: threadCount,
                 onLongPress: () => openConversationListDetails(
                   context,
                   channel,
@@ -148,10 +151,12 @@ class _MeChatRow extends ConsumerWidget {
     required this.onTap,
     required this.onLongPress,
     required this.isUnread,
+    this.threadCount = 0,
   });
   final String channelId;
   final String name;
   final bool isUnread;
+  final int threadCount;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
 
@@ -162,7 +167,8 @@ class _MeChatRow extends ConsumerWidget {
     final working = ref.watch(meWorkingAgentsProvider(channelId));
     final status = working.isEmpty ? '' : ', ${working.join(', ')} working';
     return Semantics(
-      label: '${isUnread ? '$name, unread' : name}$status',
+      label:
+          '${isUnread ? '$name, unread' : name}$status${threadCount > 1 ? ', $threadCount unread threads' : ''}',
       onTap: onTap,
       onLongPress: onLongPress,
       excludeSemantics: true,
@@ -175,7 +181,7 @@ class _MeChatRow extends ConsumerWidget {
           padding: EdgeInsets.fromLTRB(
             MessagesSectionOptions.leadingInset(context),
             Grid.inventoryRowInset,
-            Grid.gutter + Grid.half,
+            0,
             Grid.inventoryRowInset,
           ),
           child: Row(
@@ -207,18 +213,24 @@ class _MeChatRow extends ConsumerWidget {
                   ),
                 ),
               ),
-              SizedBox(
-                width: Grid.inventoryAccessoryWidth,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: SizedBox(
-                    width: 20,
-                    child: Center(
-                      child: working.isEmpty
-                          ? null
-                          : SoloWorkingDots(color: color),
+              ConstrainedBox(
+                constraints: const BoxConstraints(
+                  minWidth: Grid.inventoryAccessoryWidth,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    if (threadCount > 1 && working.isNotEmpty)
+                      SoloWorkingDots(color: color),
+                    InventoryStatusSlot(
+                      child: threadCount > 1
+                          ? ThreadCountBadge(count: threadCount)
+                          : working.isNotEmpty
+                          ? SoloWorkingDots(color: color)
+                          : const SizedBox.shrink(),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ],

@@ -725,14 +725,22 @@ class _ThreadExchange extends ConsumerWidget {
   }
 }
 
-ButtonStyle _secondaryActionStyle(BuildContext context) => TextButton.styleFrom(
+ButtonStyle _secondaryActionStyle(
+  BuildContext context, {
+  Color? backgroundColor,
+}) => TextButton.styleFrom(
   shape: const StadiumBorder(),
-  backgroundColor: context.colors.surface,
+  backgroundColor: backgroundColor ?? context.colors.surface,
   foregroundColor: context.colors.onSurface,
 );
 
 class _SecondaryButton extends StatelessWidget {
-  const _SecondaryButton({required this.label, required this.onPressed});
+  const _SecondaryButton({
+    required this.label,
+    required this.onPressed,
+    this.backgroundColor,
+  });
+  final Color? backgroundColor;
   final String label;
   final VoidCallback onPressed;
 
@@ -740,7 +748,7 @@ class _SecondaryButton extends StatelessWidget {
   Widget build(BuildContext context) => ConstrainedBox(
     constraints: const BoxConstraints(minHeight: 48),
     child: TextButton(
-      style: _secondaryActionStyle(context),
+      style: _secondaryActionStyle(context, backgroundColor: backgroundColor),
       onPressed: onPressed,
       child: Text(label),
     ),

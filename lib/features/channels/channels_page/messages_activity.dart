@@ -5,6 +5,7 @@ import '../../../shared/read_state/read_state_format.dart';
 import '../../../shared/read_state/read_state_provider.dart';
 import '../../../shared/relay/nostr_models.dart';
 import '../../activity/activity_provider.dart';
+import '../../home/catch_up_feed.dart';
 import '../../activity/inbox_item.dart';
 import '../../activity/inbox_local_state_provider.dart';
 import '../../activity/inbox_read_state.dart';
@@ -29,6 +30,7 @@ typedef MessagesActivityTarget = ({
   String messageId,
   String? threadHeadId,
   int at,
+  int threadCount,
 });
 
 final messagesActivityItemsProvider = Provider.autoDispose((ref) {
@@ -57,7 +59,17 @@ class _MessagesActivityTargets
     if (!read.isReady) return const {};
     final local = ref.watch(inboxLocalStateProvider);
     final items = ref.watch(messagesActivityItemsProvider);
-    final targets = <String, MessagesActivityTarget>{};
+    final targets = <String, MessagesActivityTarget>{
+      for (final group in ref.watch(channelThreadCardsProvider).entries)
+        group.key: (
+          section: MessagesActivitySection.threads,
+          messageId: group.value.first.messageId,
+          threadHeadId:
+              group.value.first.threadId ?? group.value.first.replyHeadId,
+          at: group.value.first.at,
+          threadCount: group.value.length,
+        ),
+    };
     for (final row in items) {
       late final rawReadAt = inboxItemReadAt(
         row,
@@ -71,15 +83,8 @@ class _MessagesActivityTargets
                 event.kind != EventKind.streamMessageV2)) {
           continue;
         }
-        final section = switch (event.category) {
-          'mention' => MessagesActivitySection.mentions,
-          'activity'
-              when isThreadReply(event.tags) ||
-                  isChannelSentReply(event.tags) =>
-            MessagesActivitySection.threads,
-          _ => null,
-        };
-        if (section == null) continue;
+        if (event.category != 'mention') continue;
+        const section = MessagesActivitySection.mentions;
         final baseline = local.unreadBaselines[event.id];
         if (!read.isForcedUnread(msgContextKey(event.id)) &&
             isInboxEventRead(event, markerOf: read.effectiveTimestamp) &&
@@ -106,6 +111,7 @@ class _MessagesActivityTargets
               ? threadReferenceOf(event.tags).parentId
               : null,
           at: event.createdAt,
+          threadCount: 0,
         );
       }
     }
