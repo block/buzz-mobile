@@ -54,7 +54,10 @@ final class NativePhotoZoomCoordinator {
           thumbnail = anchor
           controller.preferredTransition = .zoom { [weak anchor] _ in anchor }
         }
-        lifetime.onClose = { [weak self, weak controller, weak thumbnail] in
+        let previousAccessibilityHidden = presenter.view.accessibilityElementsHidden
+        presenter.view.accessibilityElementsHidden = true
+        lifetime.onClose = { [weak self, weak controller, weak thumbnail, weak presenter] in
+          presenter?.view.accessibilityElementsHidden = previousAccessibilityHidden
           thumbnail?.removeFromSuperview()
           controller?.player?.pause()
           controller?.player = nil
