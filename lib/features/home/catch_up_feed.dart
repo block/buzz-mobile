@@ -88,11 +88,14 @@ final homeThreadSummaryProvider = FutureProvider.autoDispose
       final retain = ref.keepAlive();
       final expiry = Timer(_homeThreadSummaryRetention, retain.close);
       ref.onDispose(expiry.cancel);
-      if (!ref.watch(
-        relaySessionProvider.select(
-          (session) => session.status == SessionStatus.connected,
-        ),
-      )) {
+      // Only an unconnected lookup follows the connection; a settled count
+      // survives reconnects.
+      if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
+        ref.watch(
+          relaySessionProvider.select(
+            (session) => session.status == SessionStatus.connected,
+          ),
+        );
         return null;
       }
       // Summary events are generated with a window page and are not stored as
@@ -130,7 +133,9 @@ final homeThreadSummaryProvider = FutureProvider.autoDispose
           .where((row) => row.event.id == target.messageId)
           .firstOrNull;
       return threadSummaryFromRelay(target.messageId, opener?.thread);
-    });
+      // The count is optional, so a failed lookup settles on View thread
+      // instead of retrying against the relay budget that sends share.
+    }, retry: (_, _) => null);
 
 const _homeThreadSummaryRetention = Duration(minutes: 5);
 
