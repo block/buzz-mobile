@@ -338,11 +338,13 @@ class _ReadSeedSession extends RelaySessionNotifier {
   }
 
   @override
-  Future<List<NostrEvent>> fetchReadStateSnapshot({
+  Future<ReadStateRead> fetchReadStateSnapshot({
     Duration timeout = const Duration(seconds: 8),
+    ReadStateCursor? after,
+    void Function()? onCompleteQuery,
   }) async {
     if (snapshotError case final error?) throw error;
-    return snapshot;
+    return (events: snapshot, cursor: null, delta: false);
   }
 
   @override

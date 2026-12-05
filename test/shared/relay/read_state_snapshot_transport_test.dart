@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:buzz/shared/auth/auth_provider.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
@@ -75,8 +76,9 @@ void main() {
           );
         }),
       );
-      final events = await h.session.fetchReadStateSnapshot();
-      expect(events.single.id, event()['id']);
+      final read = await h.session.fetchReadStateSnapshot();
+      expect(read.events.single.id, event()['id']);
+      expect(read.delta, isFalse);
       expect(requests, hasLength(2));
       expect(requests.first.url.toString(), 'https://relay.example/');
       expect(requests.first.headers['Accept'], 'application/nostr+json');
@@ -131,8 +133,8 @@ void main() {
         ),
       ),
     );
-    final events = await h.session.fetchReadStateSnapshot();
-    expect(events.single.id, event()['id']);
+    final read = await h.session.fetchReadStateSnapshot();
+    expect(read.events.single.id, event()['id']);
   });
 
   test('rejects a gzip body that inflates past the snapshot cap', () async {
@@ -170,20 +172,150 @@ void main() {
     'accepts complete empty state and unrelated own kind-30078 coordinates',
     () async {
       expect(
-        await harness(
+        (await harness(
           responseClient(envelope(events: [])),
-        ).session.fetchReadStateSnapshot(),
+        ).session.fetchReadStateSnapshot()).events,
         isEmpty,
       );
       final events = [event(), event(coordinate: 'other-application')];
       expect(
-        await harness(
+        (await harness(
           responseClient(envelope(events: events)),
-        ).session.fetchReadStateSnapshot(),
+        ).session.fetchReadStateSnapshot()).events,
         hasLength(2),
       );
     },
   );
+
+  test('reads only changes after a cursor from the same scope', () async {
+    final posts = <Object?>[];
+    var offersDelta = true;
+    Object? next = envelope()..['cursor'] = 1000;
+    // Answers given before [next], in order, as (status, body).
+    final queued = <(int, String)>[];
+    final h = harness(
+      MockClient((request) async {
+        if (request.method == 'GET') {
+          final info = jsonDecode(discovery) as Map<String, dynamic>;
+          if (offersDelta) {
+            (info['read_state_snapshot'] as Map<String, dynamic>)['delta'] = 1;
+          }
+          return http.Response(jsonEncode(info), 200);
+        }
+        posts.add((jsonDecode(request.body) as List).single);
+        if (queued.isNotEmpty) {
+          final (status, body) = queued.removeAt(0);
+          return http.Response(body, status);
+        }
+        return http.Response(jsonEncode(next), 200);
+      }),
+    );
+    Map<String, dynamic> deltaEnvelope({int? cursor = 2000}) => {
+      'read_state_snapshot': 1,
+      'delta': true,
+      'community_id': _community,
+      'pubkey': keys.public,
+      'cursor': ?cursor,
+      'events': [event(coordinate: 'read-state:peer')],
+    };
+
+    final full = await h.session.fetchReadStateSnapshot();
+    expect(full.delta, isFalse);
+    expect(full.cursor?.value, 1000);
+    expect(posts.last, isNot(contains('received_after')));
+
+    next = deltaEnvelope();
+    final delta = await h.session.fetchReadStateSnapshot(after: full.cursor);
+    expect(delta.delta, isTrue);
+    expect(delta.cursor?.value, 2000);
+    expect(delta.events.single.id, event(coordinate: 'read-state:peer')['id']);
+    expect((posts.last as Map)['received_after'], 1000);
+
+    // A delta envelope that claims completeness or lacks a cursor is refused.
+    for (final bad in [
+      deltaEnvelope()..['complete'] = true,
+      deltaEnvelope(cursor: null),
+      deltaEnvelope()..remove('delta'),
+      envelope(),
+    ]) {
+      next = bad;
+      await expectLater(
+        h.session.fetchReadStateSnapshot(after: delta.cursor),
+        throwsFormatException,
+      );
+    }
+
+    // Mid-deploy, a relay that predates deltas refuses the cursor; the read
+    // is retried once as a newly signed full query.
+    const oldRelay =
+        'read_state_snapshot requires one exact version-1 own-author '
+        'kind-30078 filter';
+    final before = posts.length;
+    queued.add((400, oldRelay));
+    next = envelope()..['cursor'] = 2500;
+    var completeQueries = 0;
+    final retried = await h.session.fetchReadStateSnapshot(
+      after: delta.cursor,
+      onCompleteQuery: () => completeQueries++,
+    );
+    expect(retried.delta, isFalse);
+    // The fallback is reported as a complete query, so a caller whose read
+    // fails knows to drop its cursor.
+    expect(completeQueries, 1);
+    expect(retried.cursor?.value, 2500);
+    expect(
+      [
+        for (final post in posts.skip(before))
+          (post as Map).containsKey('received_after'),
+      ],
+      [true, false],
+    );
+    // A second 400, any other status, or a 400 to a full read still fails.
+    for (final (after, refusals) in [
+      (delta.cursor, [(400, oldRelay), (400, oldRelay)]),
+      (delta.cursor, [(503, 'unavailable')]),
+      (null, [(400, oldRelay)]),
+    ]) {
+      queued.addAll(refusals);
+      await expectLater(
+        h.session.fetchReadStateSnapshot(after: after),
+        throwsA(isA<RelayQueryException>()),
+      );
+      expect(queued, isEmpty);
+    }
+
+    // A cursor from another scope, or a relay without deltas, reads it all.
+    next = envelope()..['cursor'] = 3000;
+    final cursor = delta.cursor!;
+    for (final other in [
+      (
+        origin: 'https://other.example',
+        viewer: cursor.viewer,
+        community: cursor.community,
+        value: cursor.value,
+      ),
+      (
+        origin: cursor.origin,
+        viewer: 'b' * 64,
+        community: cursor.community,
+        value: cursor.value,
+      ),
+      (
+        origin: cursor.origin,
+        viewer: cursor.viewer,
+        community: 'fedcfedc-eeee-abcd-abcd-abcdefabcdef',
+        value: cursor.value,
+      ),
+    ]) {
+      final read = await h.session.fetchReadStateSnapshot(after: other);
+      expect(read.delta, isFalse);
+      expect(posts.last, isNot(contains('received_after')));
+    }
+    offersDelta = false;
+    final read = await h.session.fetchReadStateSnapshot(after: cursor);
+    expect(read.delta, isFalse);
+    expect(posts.last, isNot(contains('received_after')));
+  });
 
   for (final entry in <String, Object?>{
     'absent': {},
@@ -213,7 +345,10 @@ void main() {
 
   test('permits valid epoch-zero timestamps', () async {
     final h = harness(responseClient(envelope(events: [event(createdAt: 0)])));
-    expect((await h.session.fetchReadStateSnapshot()).single.createdAt, 0);
+    expect(
+      (await h.session.fetchReadStateSnapshot()).events.single.createdAt,
+      0,
+    );
   });
 
   final invalidEnvelopes = <String, Object? Function()>{
@@ -225,6 +360,9 @@ void main() {
     'other community': () =>
         envelope()..['community_id'] = 'fedcfedc-eeee-abcd-abcd-abcdefabcdef',
     'invalid snapshot id': () => envelope()..['snapshot_id'] = 'A' * 64,
+    'delta flag on a complete read': () => envelope()..['delta'] = true,
+    'non-integer cursor': () => envelope()..['cursor'] = '1',
+    'negative cursor': () => envelope()..['cursor'] = -1,
     'invalid event': () => envelope(events: [{}]),
     'non object event': () => envelope(events: [null]),
     'wrong kind': () => envelope(events: [event(kind: 1)]),
@@ -298,7 +436,7 @@ void main() {
         }),
       );
       _container(session, _Config(keys.nsec), auth: auth);
-      expect(await session.fetchReadStateSnapshot(), hasLength(1));
+      expect((await session.fetchReadStateSnapshot()).events, hasLength(1));
     });
 
     for (final retirement in ['dispose', 'context change', 'timeout']) {
@@ -504,9 +642,99 @@ void main() {
       );
       expect(canceled, isTrue);
       expect(clients.first.closed, isTrue);
-      expect(await session.fetchReadStateSnapshot(), isEmpty);
+      expect((await session.fetchReadStateSnapshot()).events, isEmpty);
       expect(created, 2);
       await stalled.close();
+    },
+  );
+
+  test(
+    'a rate-limited snapshot holds the next request until the gate opens',
+    () {
+      fakeAsync((async) {
+        var posts = 0;
+        var limited = true;
+        final session = RelaySessionNotifier(
+          httpClient: MockClient((request) async {
+            if (request.method == 'GET') return http.Response(discovery, 200);
+            posts++;
+            if (limited) {
+              limited = false;
+              return http.Response(
+                jsonEncode({'error': 'rate-limited: slow down, retry in 60s'}),
+                429,
+              );
+            }
+            return http.Response(jsonEncode(envelope()), 200);
+          }),
+        );
+        _container(session, _Config(keys.nsec));
+        async.flushMicrotasks();
+
+        Object? firstError;
+        session.fetchReadStateSnapshot().then<void>(
+          (_) {},
+          onError: (Object error) => firstError = error,
+        );
+        async.flushMicrotasks();
+        expect(firstError, isA<RelayException>());
+        expect(posts, 1);
+
+        // Decoding runs on another isolate, so only the send time is checked.
+        session.fetchReadStateSnapshot().ignore();
+        async.elapse(const Duration(seconds: 59));
+        expect(posts, 1);
+        async.elapse(const Duration(seconds: 2));
+        expect(posts, 2);
+      });
+    },
+  );
+
+  test(
+    'a snapshot paused by the rate-limit gate signs after the wait',
+    () async {
+      late RelaySessionNotifier session;
+      var gets = 0;
+      var limited = true;
+      int? limitedAt;
+      final postSignedAt = <int>[];
+      session = RelaySessionNotifier(
+        httpClient: MockClient((request) async {
+          if (request.method == 'GET') {
+            // While this snapshot's discovery is in flight, another snapshot's
+            // POST trips the rate-limit gate.
+            if (++gets == 1) {
+              await expectLater(
+                session.fetchReadStateSnapshot(),
+                throwsA(isA<RelayException>()),
+              );
+            }
+            return http.Response(discovery, 200);
+          }
+          if (limited) {
+            limited = false;
+            limitedAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+            return http.Response(
+              jsonEncode({'error': 'rate-limited: slow down, retry in 2s'}),
+              429,
+            );
+          }
+          final auth = request.headers['Authorization']!;
+          final event =
+              jsonDecode(utf8.decode(base64.decode(auth.substring(6))))
+                  as Map<String, dynamic>;
+          postSignedAt.add(event['created_at'] as int);
+          return http.Response(jsonEncode(envelope()), 200);
+        }),
+      );
+      _container(session, _Config(keys.nsec));
+      await pumpEventQueue();
+
+      await session.fetchReadStateSnapshot();
+
+      // Signed after the two-second pause, not before it.
+      expect(postSignedAt, hasLength(1));
+      expect(postSignedAt.single, greaterThanOrEqualTo(limitedAt! + 2));
     },
   );
 }
