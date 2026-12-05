@@ -52,6 +52,30 @@ extension ReadStateFollows on ReadStateManager {
     String rootId,
     bool follow,
   ) async {
+    // Each tap takes the key's latest-tap token before any wait, so one left
+    // waiting on a capacity refresh can tell a newer tap superseded it.
+    final key = threadFollowKey(channelId, rootId);
+    final tap = _followTaps[key] = ++_followTapCount;
+    try {
+      return await _setThreadFollow(
+        channelId,
+        rootId,
+        follow,
+        tap: tap,
+        refreshed: false,
+      );
+    } finally {
+      if (_followTaps[key] == tap) _followTaps.remove(key);
+    }
+  }
+
+  Future<bool> _setThreadFollow(
+    String channelId,
+    String rootId,
+    bool follow, {
+    required int tap,
+    required bool refreshed,
+  }) async {
     final key = threadFollowKey(channelId, rootId);
     if (_disposed || !isValidThreadFollowKey(key)) return false;
     if (!threadFollowsReady) {
@@ -100,6 +124,26 @@ extension ReadStateFollows on ReadStateManager {
         ..clear()
         ..addAll(previousSlots);
       _followPlacement = previousPlacement;
+      // A basis with deltas folded in may still count a deleted coordinate,
+      // so refuse only after one complete read agrees. The read joins the
+      // sync loop, so a delta that lands meanwhile cannot outrank it, and
+      // the recheck runs only once a complete basis is installed.
+      if (_capacityIncludesDelta && !refreshed) {
+        final bases = _completeBases;
+        await _requestSync(complete: true);
+        if (_disposed) return false;
+        // A newer tap on this key during the read owns the choice now; this
+        // one is done, with nothing to write or report.
+        if (_followTaps[key] != tap) return true;
+        if (_completeBases == bases) return false;
+        return _setThreadFollow(
+          channelId,
+          rootId,
+          follow,
+          tap: tap,
+          refreshed: true,
+        );
+      }
       syncError = StateError(threadFollowsFullMessage);
       _onChanged();
       return false;
