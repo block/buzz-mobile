@@ -4,6 +4,8 @@ import '../channels/dm_channel_labels.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../channels/channel_messages_provider.dart';
 import '../channels/timeline_message.dart';
+import '../channels/channel_timeline_projection.dart';
+import '../channels/channel_window.dart';
 import '../channels/thread_replies_provider.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -76,6 +78,55 @@ class _HomeHistoryBatch {
     }
   }
 }
+
+final homeThreadSummaryProvider = FutureProvider.autoDispose
+    .family<
+      ThreadSummary?,
+      ({String channelId, String messageId, int createdAt})
+    >((ref, target) async {
+      final cached = ref.watch(
+        channelThreadSummariesProvider((
+          channelId: target.channelId,
+          personal: false,
+        )).select((values) => values[target.messageId]),
+      );
+      if (cached != null) {
+        return threadSummaryFromRelay(target.messageId, cached);
+      }
+      if (!ref.watch(
+        relaySessionProvider.select(
+          (session) => session.status == SessionStatus.connected,
+        ),
+      )) {
+        return null;
+      }
+      // Older openers can sit outside the newest channel window. Summary events
+      // are generated with a window page and are not stored as ordinary events.
+      final cursor = ChannelPageCursor(
+        createdAt: target.createdAt + 1,
+        eventId: '0' * 64,
+      );
+      final events = await ref.read(relaySessionProvider.notifier).queryRelay([
+        NostrFilter(
+          kinds: EventKind.channelWindowPageKinds,
+          tags: {
+            '#h': [target.channelId],
+          },
+          limit: 32,
+          until: cursor.createdAt,
+          extensions: {
+            'top_level': true,
+            'include_summaries': true,
+            'before_id': cursor.eventId,
+          },
+        ),
+      ]);
+      final page = parseChannelWindowResponse(events, target.channelId, cursor);
+      final opener = page.rows
+          .where((row) => row.event.id == target.messageId)
+          .firstOrNull;
+      return threadSummaryFromRelay(target.messageId, opener?.thread);
+    });
 
 final _auxBatchProvider = Provider.autoDispose
     .family<_HomeHistoryBatch, String>((ref, channelId) {

@@ -1,15 +1,26 @@
 part of '../catch_up_page.dart';
 
 class _ExpandableHomeCard extends HookWidget {
-  const _ExpandableHomeCard({required this.child, required this.color});
+  const _ExpandableHomeCard({
+    required this.child,
+    required this.color,
+    this.previewHeight,
+    this.controlColor,
+  });
   final Color color;
+  final double? previewHeight;
+  final Color? controlColor;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final expanded = useState(false);
     final overflows = useState(false);
-    final limit = MediaQuery.sizeOf(context).height / 3;
+    final limit = previewHeight ?? MediaQuery.sizeOf(context).height / 3;
+    final buttonSpace =
+        expanded.value || (previewHeight != null && overflows.value)
+        ? 48.0
+        : 0.0;
     return AnimatedSize(
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
@@ -28,7 +39,7 @@ class _ExpandableHomeCard extends HookWidget {
               return false;
             },
             child: Padding(
-              padding: EdgeInsets.only(bottom: expanded.value ? 48 : 0),
+              padding: EdgeInsets.only(bottom: buttonSpace),
               child: ConstrainedBox(
                 constraints: BoxConstraints(
                   maxHeight: expanded.value ? double.infinity : limit,
@@ -46,7 +57,7 @@ class _ExpandableHomeCard extends HookWidget {
               left: 0,
               right: 0,
               bottom: -8,
-              height: expanded.value ? 56 : math.min(96.0, limit),
+              height: expanded.value ? 56 : math.min(96.0, limit + buttonSpace),
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: expanded.value
@@ -75,6 +86,7 @@ class _ExpandableHomeCard extends HookWidget {
                   },
                   style: TextButton.styleFrom(
                     alignment: Alignment.bottomCenter,
+                    foregroundColor: controlColor,
                     padding: const EdgeInsets.only(bottom: 16),
                   ),
                   child: Text(expanded.value ? 'Show less' : 'See more'),
@@ -129,13 +141,14 @@ class _CardMessage extends ConsumerWidget {
           ? null
           : {const CustomSemanticsAction(label: 'Message actions'): actions},
       child: IdentityLinkChannel(
-        neutralMentionChips: true,
+        neutralMentionChips: !own,
         channelId: channelId,
         child: MessageContent(
           content: text,
           tags: tags,
           baseStyle: style,
           ownMessage: own,
+          externalBubble: own,
           mentionNames: keys.isEmpty
               ? const {}
               : mentionNamesWithDirectoryLabels(
@@ -538,13 +551,6 @@ class _ChannelRecap extends StatelessWidget {
       children: [
         Text(source, style: typography.copyWith(fontWeight: FontWeight.w600)),
         const SizedBox(height: Grid.xs),
-        if (defaultTargetPlatform != TargetPlatform.android &&
-            item.channelMessages.isNotEmpty &&
-            item.marks.length > item.channelMessages.length)
-          Text(
-            'Latest ${item.channelMessages.length} of ${item.marks.length} unread messages',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
         if (sender != null) ...[sender!, const SizedBox(height: Grid.twelve)],
         if (senderTitle case final title?) ...[
           Semantics(
@@ -621,20 +627,29 @@ class _ThreadExchange extends ConsumerWidget {
   const _ThreadExchange({
     required this.item,
     required this.avatar,
+    required this.openThread,
     required this.reactionBubble,
   });
   final CatchUpEntry item;
-  final Widget Function(String author) avatar;
+  final ValueChanged<String> openThread;
+  final Widget Function(String author, {required double size}) avatar;
   final _BubbleBuilder reactionBubble;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final me = ref.watch(myPubkeyProvider);
-    Widget message(NostrEvent event) {
+    Widget message(NostrEvent event, double avatarSize, {bool opener = false}) {
       final author = event.pubkey;
       final at = event.createdAt;
       final own = author == me;
       final palette = ChatColors.of(context);
+      final strong = own && !opener;
+      final fill = strong
+          ? palette.outgoing
+          : own
+          ? palette.subtle ?? context.colors.surface
+          : context.colors.surface;
+      final ink = strong ? palette.foreground : context.colors.onSurface;
       return reactionBubble(
         item.channel.id,
         event,
@@ -646,31 +661,37 @@ class _ThreadExchange extends ConsumerWidget {
             Grid.twelve + bottomInset,
           ),
           decoration: BoxDecoration(
-            color: own ? palette.outgoing : context.colors.surface,
+            color: fill,
             borderRadius: _messageBubbleCorners,
           ),
           child: _ExpandableHomeCard(
-            color: own ? palette.outgoing : context.colors.surface,
+            color: fill,
+            previewHeight: opener
+                ? 2 *
+                      MediaQuery.textScalerOf(
+                        context,
+                      ).scale(messageBodyTextStyle.fontSize!) *
+                      messageBodyTextStyle.height!
+                : null,
+            controlColor: own ? ink : null,
             child: _CardMessage(
               effective.content,
               channelId: item.channel.id,
               tags: effective.tags,
-              own: own,
-              style: messageBodyTextStyle.copyWith(
-                color: own ? palette.foreground : context.colors.onSurface,
-              ),
+              own: strong,
+              style: messageBodyTextStyle.copyWith(color: ink),
             ),
           ),
         ),
-        avatarGutter:
-            (item.channelMessages.isNotEmpty ? messageAvatarSize : 64) +
-            Grid.xxs,
+        avatarGutter: opener ? 0 : avatarSize + Grid.xxs,
         wrapMessage: (bubble) => Row(
           textDirection: own ? TextDirection.rtl : TextDirection.ltr,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            avatar(author),
-            const SizedBox(width: Grid.xxs),
+            if (!opener) ...[
+              avatar(author, size: avatarSize),
+              const SizedBox(width: Grid.xxs),
+            ],
             Flexible(
               child: Column(
                 crossAxisAlignment: own
@@ -679,6 +700,64 @@ class _ThreadExchange extends ConsumerWidget {
                 children: [
                   _CardByline(author: author, at: at),
                   bubble,
+                  if (opener)
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: Grid.twelve),
+                      child: _VisibleHomeValue<ThreadSummary?>(
+                        initial: null,
+                        requireCurrentRoute: true,
+                        read: (ref) => ref
+                            .watch(
+                              homeThreadSummaryProvider((
+                                channelId: item.channel.id,
+                                messageId: event.id,
+                                createdAt: event.createdAt,
+                              )),
+                            )
+                            .value,
+                        builder: (summary) {
+                          final visibleReplies = {
+                            item.replyHeadId,
+                            item.messageId,
+                          }..remove(event.id);
+                          final older =
+                              (summary?.replyCount ?? 0) -
+                              visibleReplies.length;
+                          final label =
+                              summary == null ||
+                                  summary.isCountPending ||
+                                  older <= 0
+                              ? 'View thread'
+                              : '$older${summary.isLowerBound ? '+' : ''} older ${older == 1 && !summary.isLowerBound ? 'reply' : 'replies'}';
+                          return TextButton(
+                            onPressed: () => openThread(event.id),
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              minimumSize: const Size(44, Grid.lg),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              textDirection: own
+                                  ? TextDirection.rtl
+                                  : TextDirection.ltr,
+                              children: [
+                                CustomPaint(
+                                  size: const Size(Grid.twelve, Grid.lg),
+                                  painter: ReplyConnectorPainter(
+                                    context.colors.outlineVariant,
+                                    own ? TextDirection.rtl : TextDirection.ltr,
+                                    0,
+                                  ),
+                                ),
+                                const SizedBox(width: Grid.xxs),
+                                Text(label),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -687,40 +766,86 @@ class _ThreadExchange extends ConsumerWidget {
       );
     }
 
-    return Column(
-      children: [
-        if (item.channelMessages.isEmpty)
-          _VisibleHomeValue<NostrEvent?>(
-            key: ValueKey((item.channel.id, item.replyHeadId)),
-            initial: null,
-            requireCurrentRoute: true,
-            read: (ref) => ref
-                .watch(
-                  catchUpParentProvider((
-                    channelId: item.channel.id,
-                    messageId: item.replyHeadId,
-                  )),
-                )
-                .value,
-            builder: (parent) {
-              if (parent == null) return const SizedBox.shrink();
-              ref.read(userCacheProvider.notifier).requestLinked([
-                parent.pubkey,
-              ]);
-              return Padding(
-                padding: const EdgeInsets.only(bottom: Grid.twelve),
-                child: message(parent),
-              );
-            },
-          ),
-        if (item.channelMessages.isEmpty)
-          message(_recapEvent(item))
-        else
+    if (item.channelMessages.isNotEmpty) {
+      return Column(
+        children: [
           for (final (index, event) in item.channelMessages.indexed) ...[
             if (index > 0) const SizedBox(height: Grid.twelve),
-            message(event),
+            message(event, messageAvatarSize),
           ],
-      ],
+        ],
+      );
+    }
+
+    final reply = _recapEvent(item);
+    late final smallReply = message(reply, messageAvatarSize);
+    late final largeReply = message(reply, 64);
+    return _VisibleHomeValue<NostrEvent?>(
+      key: ValueKey((item.channel.id, item.replyHeadId)),
+      initial: null,
+      requireCurrentRoute: true,
+      read: (ref) => ref
+          .watch(
+            catchUpParentProvider((
+              channelId: item.channel.id,
+              messageId: item.replyHeadId,
+            )),
+          )
+          .value,
+      builder: (parent) {
+        if (parent != null) {
+          ref.read(userCacheProvider.notifier).requestLinked([parent.pubkey]);
+        }
+        final compact =
+            item.section == 'Thread replies' &&
+            (parent != null && parent.pubkey != me && item.author != me);
+        final size = compact ? messageAvatarSize : 64.0;
+        return Column(
+          children: [
+            if (compact &&
+                item.replyRootId != parent.id &&
+                item.replyRootId != reply.id)
+              _VisibleHomeValue<NostrEvent?>(
+                key: ValueKey((item.channel.id, item.replyRootId)),
+                initial: null,
+                requireCurrentRoute: true,
+                read: (ref) => ref
+                    .watch(
+                      catchUpParentProvider((
+                        channelId: item.channel.id,
+                        messageId: item.replyRootId,
+                      )),
+                    )
+                    .value,
+                builder: (root) {
+                  if (root == null) return const SizedBox.shrink();
+                  ref.read(userCacheProvider.notifier).requestLinked([
+                    root.pubkey,
+                  ]);
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: Grid.twelve),
+                    child: message(root, size, opener: true),
+                  );
+                },
+              ),
+            if (parent == null)
+              const SizedBox.shrink()
+            else
+              Padding(
+                padding: const EdgeInsets.only(bottom: Grid.twelve),
+                child: message(
+                  parent,
+                  size,
+                  opener:
+                      compact &&
+                      (item.replyRootId == parent.id ||
+                          item.replyRootId == reply.id),
+                ),
+              ),
+            compact ? smallReply : largeReply,
+          ],
+        );
+      },
     );
   }
 }

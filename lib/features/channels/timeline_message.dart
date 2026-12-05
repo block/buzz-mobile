@@ -551,7 +551,7 @@ ThreadSummary? _buildSummary(
   ChannelWindowThreadSummary? relaySummary,
 ) {
   final local = _buildLocalSummary(messageId, descendantStats);
-  final relay = _buildRelaySummary(messageId, relaySummary);
+  final relay = threadSummaryFromRelay(messageId, relaySummary);
   if (relay == null) return local;
   if (local == null) return relay;
 
@@ -663,7 +663,7 @@ class _DescendantStats {
 }
 
 /// Summary from the relay's recount, or null when it reports no replies.
-ThreadSummary? _buildRelaySummary(
+ThreadSummary? threadSummaryFromRelay(
   String messageId,
   ChannelWindowThreadSummary? relaySummary,
 ) {
