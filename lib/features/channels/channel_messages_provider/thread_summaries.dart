@@ -7,7 +7,11 @@ mixin _SummaryEditAuthority on Notifier<AsyncValue<List<NostrEvent>>> {
 }
 
 extension _ThreadSummaryState on ChannelMessagesNotifier {
-  void _reconcilePageSummaries(ChannelWindowPage page, int pageVersion) {
+  void _reconcilePageSummaries(
+    ChannelWindowPage page,
+    int pageVersion, {
+    Set<String> liveReplyIds = const {},
+  }) {
     // Nothing below changes the cached replies, so index them once per page.
     final cachedReplies = _cachedThreadReplyIdsByRoot();
     for (final row in page.rows) {
@@ -18,8 +22,14 @@ extension _ThreadSummaryState on ChannelMessagesNotifier {
       _summaryRefreshes.cancel(root);
       _setThreadQueryVersion(root, pageVersion);
       _clearDeletionUncertainty(root, pageVersion);
-      if ((cachedReplies[root]?.length ?? 0) >
-          (row.thread?.descendantCount ?? 0)) {
+      final ids = cachedReplies[root] ?? const <String>{};
+      final cached = ids.where((id) => !liveReplyIds.contains(id)).length;
+      // A live reply at the cache cap may have no room to show how many
+      // more there are, as on the live path.
+      final liveAtCap =
+          ids.length >= _maxCachedRepliesPerRoot &&
+          ids.any(liveReplyIds.contains);
+      if (cached > (row.thread?.descendantCount ?? 0) || liveAtCap) {
         _queueOverflowSummary(root);
       }
     }

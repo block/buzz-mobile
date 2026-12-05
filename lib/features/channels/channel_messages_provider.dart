@@ -544,14 +544,38 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       );
       _reconnectSummaries = const {};
       _liveSummaryRootsDuringInitialWindowQuery.clear();
-      for (final event in _liveEventsDuringInitialWindowQuery) {
-        _mergeWindowEventIntoStore(event, deferTrimAndReconcile: true);
-      }
+      bool isTimelineRow(NostrEvent event) =>
+          EventKind.channelTimelineContentKinds.contains(event.kind);
+      final buffered = [
+        for (final event in _liveEventsDuringInitialWindowQuery)
+          if (isTimelineRow(event) ||
+              EventKind.channelAuxEventKinds.contains(event.kind))
+            event,
+      ];
       _liveEventsDuringInitialWindowQuery.clear();
-      _trimReplyOverlay();
+      final knownIds = {for (final event in _windowStore.liveOverlay) event.id};
+      // The page's snapshot predates these replies, so they are no evidence
+      // against its counts. Their live summaries reconcile them instead.
+      final liveReplyIds = {
+        for (final event in buffered)
+          if (!knownIds.contains(event.id)) event.id,
+      };
+      // One merge: a burst during a slow query must not sort once per event.
+      _updateWindowStore(
+        (store) => mergeLiveChannelWindowEvents(
+          store,
+          buffered,
+          isTimelineRow: isTimelineRow,
+          retainOutsideWindow: (event) =>
+              event.threadReference.parentId != null &&
+              _retainedDeepLinkEventIds.contains(event.threadReference.rootId),
+        ),
+      );
       _pruneOffWindowReplies();
       _usingChannelWindow = true;
-      _reconcilePageSummaries(page, pageVersion);
+      _reconcilePageSummaries(page, pageVersion, liveReplyIds: liveReplyIds);
+      // After the page's counts, so the floors of evicted threads survive.
+      _trimReplyOverlay();
       _reachedOldest = !channelWindowHasMore(_windowStore);
       return (_windowEvents(), wireEvents);
     } catch (error) {
@@ -919,6 +943,10 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
         liveAux: store.liveAux,
         liveThreadSummaries: store.liveThreadSummaries,
       ),
+    );
+    // The initial window install must not bring back what this scan removed.
+    _liveEventsDuringInitialWindowQuery.removeWhere(
+      (event) => missing.contains(event.id),
     );
     final retainedIds = cachedThreadReplyIds(rootId);
     final later = _cachedThreadEvents
