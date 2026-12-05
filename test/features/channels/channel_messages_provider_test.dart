@@ -996,6 +996,63 @@ void main() {
   );
 
   test(
+    'keeps live events the initial window snapshot missed after it installs',
+    () async {
+      final window = Completer<List<NostrEvent>>();
+      final relaySession = _RecordingRelaySessionNotifier(
+        queryResults: [window.future],
+      );
+      final container = _buildContainer(relaySession);
+      addTearDown(container.dispose);
+
+      container.read(channelMessagesProvider(_channelId));
+      await relaySession.subscribed;
+      await _pumpEventQueue();
+      expect(relaySession.queryFilters, hasLength(1));
+
+      // The relay has already taken the query's snapshot.
+      relaySession.emit(_event(id: 'during-query', createdAt: 20));
+      relaySession.emit(
+        NostrEvent(
+          id: 'reaction-during-query',
+          pubkey: 'bob',
+          createdAt: 20,
+          kind: EventKind.reaction,
+          tags: const [
+            ['h', _channelId],
+            ['e', 'history'],
+          ],
+          content: '🔥',
+          sig: 'sig',
+        ),
+      );
+      await _pumpEventQueue();
+      window.complete([_event(id: 'history', createdAt: 10), _bounds()]);
+      await _pumpEventQueue();
+
+      relaySession.emit(_event(id: 'after-query', createdAt: 30));
+      await _pumpEventQueue();
+
+      final messages = container
+          .read(channelMessagesProvider(_channelId))
+          .requireValue;
+      expect(messages.map((event) => event.id), [
+        'history',
+        'reaction-during-query',
+        'during-query',
+        'after-query',
+      ]);
+      expect(
+        formatTimeline(messages)
+            .singleWhere((message) => message.id == 'history')
+            .reactions
+            .map((reaction) => reaction.emoji),
+        ['🔥'],
+      );
+    },
+  );
+
+  test(
     'websocket fallback uses desktop channel order for equal-second history',
     () async {
       final relaySession = _RecordingRelaySessionNotifier();

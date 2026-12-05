@@ -185,6 +185,16 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
             }
           }
         } else {
+          // The initial window query's snapshot can miss this event. Keep it
+          // in the store too, as a local send is, so installing that page
+          // and the window's later publishes retain it.
+          if (_initialWindowQueryInFlight) {
+            _mergeWindowEventIntoStore(
+              event,
+              summaryVersion: summaryVersion,
+              deferTrimAndReconcile: true,
+            );
+          }
           if (legacyEvents == null) {
             legacyEvents = List<NostrEvent>.of(
               _historyState.value ?? _lastKnownMessages ?? const <NostrEvent>[],
