@@ -28,7 +28,7 @@ packages/<name>/
 3. Bind only the symbols the app needs. Mark calls `isLeaf: true` unless they
    call back into Dart, and keep callbacks in C shims so the bindings work in
    any isolate.
-4. Add the package to `mobile/pubspec.yaml` as a `path:` dependency.
+4. Add the package to `pubspec.yaml` as a `path:` dependency.
 
 ## Packages
 

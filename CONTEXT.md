@@ -16,7 +16,7 @@ _Avoid_: Silent push, content push
 
 ### Push gateway
 
-The service that holds one mobile app's platform push credentials (an [internal build](#internal-build), the [public build](#public-build) or a fork's app) and sends [wake signals](#wake-signal) to that app's installations on every platform. See [ADR 0004](docs/adr/0004-push-gateway-hides-device-platform.md).
+The service that holds one mobile app's platform push credentials (an [internal build](#internal-build), the [public build](#public-build) or a fork's app) and sends [wake signals](#wake-signal) to that app's installations on every platform. See [ADR 0004](https://github.com/block/buzz/blob/main/docs/adr/0004-push-gateway-hides-device-platform.md).
 
 _Avoid_: Push server, APNs gateway
 
