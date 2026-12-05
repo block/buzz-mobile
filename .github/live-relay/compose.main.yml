@@ -1,0 +1,4 @@
+# The nightly and manual runs test the relay's current main branch.
+services:
+  relay:
+    image: ghcr.io/block/buzz:main

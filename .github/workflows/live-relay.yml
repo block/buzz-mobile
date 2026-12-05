@@ -1,0 +1,77 @@
+name: Live relay
+
+# The relay client against a real Buzz relay. On pull requests it runs only
+# when relay client code changes, against the relay digest Renovate pins; the
+# nightly and manual runs test the relay's current :main. It is not a required
+# check.
+on:
+  pull_request:
+    paths:
+      - lib/shared/relay/**
+      - lib/shared/auth/**
+      - lib/shared/crypto/**
+      - lib/shared/http/**
+      - lib/shared/hosted/**
+      - packages/buzz_secp256k1/**
+      - test_live_relay/**
+      - .github/live-relay/**
+      - .github/workflows/live-relay.yml
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-relay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live-relay:
+    name: Live relay
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      LIVE_RELAY_URL: https://localhost:3443
+      LIVE_RELAY_CA_CERT: ${{ github.workspace }}/live-relay-ca.crt
+      # Scheduled and manual runs follow the relay's main branch.
+      COMPOSE_FILE: .github/live-relay/compose.yml${{ github.event_name != 'pull_request' && ':.github/live-relay/compose.main.yml' || '' }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Start the relay
+        run: |
+          docker compose up -d --wait --quiet-pull
+          docker compose cp \
+            caddy:/data/caddy/pki/authorities/local/root.crt "$LIVE_RELAY_CA_CERT"
+      - uses: cashapp/activate-hermit@cea9af7913204a965fd488637a8d1811bba2e616 # v1
+      # Restores the Mobile lane's Hermit and pub caches read-only; that lane
+      # saves them.
+      - name: Compute Hermit cache key
+        id: hermit-bin-hash
+        run: |
+          hash="$(find ./bin ! -type d | sort | xargs openssl sha256 | openssl sha256 -r | cut -d' ' -f1)"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - name: Restore Hermit package cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/hermit/pkg
+          key: ${{ runner.os }}-hermit-cache-${{ steps.hermit-bin-hash.outputs.hash }}
+          restore-keys: ${{ runner.os }}-hermit-cache-
+      - name: Prime Flutter SDK
+        run: flutter --version
+      - name: Restore pub cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: pub-${{ runner.os }}-
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Relay client tests
+        run: flutter test test_live_relay/
+      - name: Relay logs
+        if: failure()
+        run: docker compose logs relay caddy --tail 200

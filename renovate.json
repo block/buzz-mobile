@@ -1,7 +1,23 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", ":gitSignOff"],
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":gitSignOff"
+  ],
   "minimumReleaseAge": "3 days",
   "minimumReleaseAgeBehaviour": "timestamp-optional",
-  "gitAuthor": "renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>"
+  "gitAuthor": "renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+  "packageRules": [
+    {
+      "description": "The live-relay test image tracks the relay's main build, so take each digest without the cooldown, once a week.",
+      "matchPackageNames": [
+        "ghcr.io/block/buzz"
+      ],
+      "minimumReleaseAge": "0 days",
+      "schedule": [
+        "* 0-5 * * 1"
+      ]
+    }
+  ]
 }

@@ -1,0 +1,8 @@
+{
+	skip_install_trust
+}
+
+localhost:3443 {
+	tls internal
+	reverse_proxy relay:3000
+}

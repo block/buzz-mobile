@@ -1,0 +1,51 @@
+# A real Buzz relay behind TLS for test_live_relay. Every image is public.
+# Renovate keeps the pinned relay digest on :main; compose.main.yml swaps in :main.
+name: buzz-live-relay
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: buzz
+      POSTGRES_PASSWORD: buzz
+      POSTGRES_DB: buzz
+    healthcheck:
+      test: pg_isready -U buzz
+      interval: 1s
+      retries: 30
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    healthcheck:
+      test: redis-cli ping
+      interval: 1s
+      retries: 30
+  relay:
+    image: ghcr.io/block/buzz:main@sha256:49e9590115a59b3e183ce366115b2faec0abd0362b6874608704ddb641d6f659
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://buzz:buzz@postgres:5432/buzz
+      REDIS_URL: redis://redis:6379
+      RELAY_URL: wss://localhost:3443
+      BUZZ_AUTO_MIGRATE: "true"
+      BUZZ_REQUIRE_AUTH_TOKEN: "true"
+      BUZZ_GIT_CONFORMANCE_PROBE: "false"
+      # A throwaway key for this test relay only.
+      BUZZ_RELAY_PRIVATE_KEY: e79e55ec37ddd6ca073c5000088e48f9552a205c60594fe9d63a26e2febade36
+    healthcheck:
+      test: bash -c 'exec 3<>/dev/tcp/127.0.0.1/3000 && printf "GET /_readiness HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3'
+      interval: 1s
+      retries: 60
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    depends_on:
+      relay: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:3443:3443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    # Caddy writes its local root CA after it starts; the workflow copies it.
+    healthcheck:
+      test: test -f /data/caddy/pki/authorities/local/root.crt
+      interval: 1s
+      retries: 30
