@@ -11,6 +11,12 @@
   "packageRules": [
     {
       "description": "The live-relay test image tracks the relay's main build, so take each digest without the cooldown, once a week.",
+      "matchManagers": [
+        "docker-compose"
+      ],
+      "matchFileNames": [
+        ".github/live-relay/compose.yml"
+      ],
       "matchPackageNames": [
         "ghcr.io/block/buzz"
       ],

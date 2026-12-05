@@ -127,10 +127,21 @@ void main() {
         (_, next) => statuses.add(next.status),
       );
       addTearDown(watch.close);
-      await _compose(['restart', 'relay', 'caddy']);
-      await _until(() => statuses.any((s) => s != SessionStatus.connected));
-      // Bob publishes while Alice is still away, so only a resumed subscription
-      // can deliver it.
+      await _compose(['stop', 'relay', 'caddy']);
+      try {
+        await _until(() => statuses.any((s) => s != SessionStatus.connected));
+      } finally {
+        await _compose([
+          'up',
+          '-d',
+          '--wait',
+          '--no-recreate',
+          'relay',
+          'caddy',
+        ]);
+      }
+      // Alice reconnects on her own, and her resumed subscription delivers
+      // what Bob posts after the restart.
       final bob = await _Client.connect();
       await bob.publish(
         9021,
@@ -146,13 +157,13 @@ void main() {
         ],
       );
 
-      // The first reconnect after a restart is spread over up to ten seconds.
+      // Reconnect backoff caps at 30 seconds.
       await _until(
         () => received.contains(missed.id),
-        timeout: const Duration(seconds: 30),
+        timeout: const Duration(seconds: 45),
       );
     },
-    timeout: const Timeout(Duration(seconds: 60)),
+    timeout: const Timeout(Duration(seconds: 90)),
   );
 }
 
@@ -224,7 +235,10 @@ Future<void> _until(
 }
 
 Future<void> _compose(List<String> args) async {
-  final result = await Process.run('docker', ['compose', ...args]);
+  final file = Platform.environment.containsKey('COMPOSE_FILE')
+      ? <String>[]
+      : ['-f', '.github/live-relay/compose.yml'];
+  final result = await Process.run('docker', ['compose', ...file, ...args]);
   if (result.exitCode != 0) {
     fail('docker compose ${args.join(' ')}: ${result.stderr}');
   }
