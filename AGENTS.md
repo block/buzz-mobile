@@ -1,6 +1,6 @@
 # Mobile changes: read first
 
-Follow the repository-wide [Mobile App (Flutter)](../AGENTS.md#mobile-app-flutter)
+Follow the repository-wide [Mobile App (Flutter)](https://github.com/block/buzz/blob/main/AGENTS.md#mobile-app-flutter)
 conventions and [REVIEWING.md](REVIEWING.md).
 
 ## Live-path performance rules
