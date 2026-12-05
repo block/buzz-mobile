@@ -312,8 +312,8 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(goToChannel, isNull);
-      expect(find.text('You’re all caught up'), findsOneWidget);
-      expect(find.text('No unread threads in this channel.'), findsOneWidget);
+      expect(find.text('You’re all caught up.'), findsOneWidget);
+      expect(find.text('No unread threads'), findsOneWidget);
       await tester.tap(find.text('Go to channel'));
       await tester.pumpAndSettle();
       expect(goToChannel, isTrue);

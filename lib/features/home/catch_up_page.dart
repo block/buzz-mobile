@@ -77,6 +77,19 @@ final _recapSpacing = TextStyle(
   );
 }
 
+const _caughtUpHeadline = 'You’re all caught up.';
+TextStyle _catchUpHeading(BuildContext context) =>
+    messageBodyTextStyle.copyWith(
+      fontSize: 40,
+      height: 1,
+      fontWeight: FontWeight.w500,
+      color: context.colors.onSurface,
+    );
+
+TextStyle? _catchUpEmptyBody(BuildContext context) => Theme.of(
+  context,
+).textTheme.bodyMedium?.copyWith(color: context.colors.onSurfaceVariant);
+
 class CatchUpPage extends HookConsumerWidget {
   const CatchUpPage({
     super.key,
@@ -160,7 +173,7 @@ class CatchUpPage extends HookConsumerWidget {
     final hasShownCards = useRef(false);
     if (!feedPending && digest.isNotEmpty) hasShownCards.value = true;
     final headline = caughtUp
-        ? 'You’re all caught up.'
+        ? _caughtUpHeadline
         : 'You have $total ${total == 1 ? 'update' : 'updates'}.';
     final rowTitleStyle = messageBodyTextStyle.copyWith(
       fontSize: 16,
@@ -223,12 +236,7 @@ class CatchUpPage extends HookConsumerWidget {
     final colors = _catchUpColors(theme);
     final controller = useScrollController(keepScrollOffset: false);
     final navHeight = frostedAppBarHeight(context);
-    final heading = messageBodyTextStyle.copyWith(
-      fontSize: 40,
-      height: 1,
-      fontWeight: FontWeight.w500,
-      color: context.colors.onSurface,
-    );
+    final heading = _catchUpHeading(context);
     final summaryLabel = rowTitleStyle.copyWith(fontWeight: FontWeight.w500);
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(40),
@@ -596,9 +604,7 @@ class CatchUpPage extends HookConsumerWidget {
                               const SizedBox(height: Grid.xs),
                               Text(
                                 'If anything needs you, it’ll show up here.',
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: context.colors.onSurfaceVariant,
-                                ),
+                                style: _catchUpEmptyBody(context),
                                 textAlign: TextAlign.center,
                               ),
                             ],

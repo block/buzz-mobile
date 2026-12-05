@@ -34,20 +34,23 @@ class ChannelThreadsPage extends ConsumerWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          'You’re all caught up',
-                          style: theme.textTheme.titleLarge,
+                          _caughtUpHeadline,
+                          style: _catchUpHeading(context),
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: Grid.half),
                         Text(
-                          'No unread threads in this channel.',
-                          style: theme.textTheme.bodyMedium,
+                          'No unread threads',
+                          style: _catchUpEmptyBody(context),
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: Grid.md),
-                        FilledButton(
+                        _SecondaryButton(
+                          label: 'Go to channel',
+                          backgroundColor: theme.brightness == Brightness.light
+                              ? Colors.white
+                              : null,
                           onPressed: () => Navigator.pop(context, true),
-                          child: const Text('Go to channel'),
                         ),
                       ],
                     ),
