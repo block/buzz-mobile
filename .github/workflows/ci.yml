@@ -13,8 +13,44 @@ permissions:
   contents: read
 
 jobs:
+  # Pull requests run only the lanes their files can affect: docs-only changes
+  # skip both, and Android-only changes skip the macOS Swift lane. Pushes, the
+  # merge queue and any pull request whose diff can't be read run everything.
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      app: ${{ steps.select.outputs.app }}
+      swift: ${{ steps.select.outputs.swift }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        if: github.event_name == 'pull_request'
+        with:
+          # The merge commit's first parent is the base branch tip, so this
+          # diff is exactly the pull request's change without a full clone.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select lanes
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          app=true swift=true
+          if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD); then
+            code=$(printf '%s\n' "$files" | grep -v -E '(\.md$|^docs/)' || true)
+            app=$([ -n "$code" ] && echo true || echo false)
+            swift=$([ -n "$code" ] && printf '%s\n' "$code" | grep -q -v '^android/' && echo true || echo false)
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "swift=$swift" >> "$GITHUB_OUTPUT"
+
   mobile:
     name: Mobile (${{ matrix.name }})
+    needs: [changes]
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
@@ -97,7 +133,7 @@ jobs:
           --dart-define=BUZZ_DISTRIBUTION=internal
           --dart-define=BUZZ_BUILDERLAB_URL=https://id.example.org
           --dart-define=BUZZ_BUILDERLAB_RELAYS=buzz.example.org
-          test/features/onboarding/internal_build_entry_test.dart
+          $(cat scripts/internal-build-tests.txt)
       - name: Test public build
         if: matrix.lane == 'checks'
         run: >-
@@ -105,33 +141,13 @@ jobs:
           --dart-define=BUZZ_DISTRIBUTION=public
           --dart-define=BUZZ_BUILDERLAB_URL=https://app.builderlab.xyz
           --dart-define=BUZZ_BUILDERLAB_RELAYS=communities.buzz.xyz
-          test/shared/auth/community_entry_requirements_test.dart
-          test/features/agents/agent_creation_link_journey_test.dart
-          test/features/invites/invite_join_provider_test.dart
-          test/features/onboarding/onboarding_entry_routes_test.dart
-          test/shared/hosted/self_hosted_entry_test.dart
-          test/features/agents/agents_signed_out_prompt_test.dart
-          test/features/agents/agents_restore_prompt_test.dart
-          test/shared/hosted/relay_auth_isolation_test.dart
-          test/features/onboarding/hosted_app_gate_environment_test.dart
-          test/features/settings/builderlab_account_row_test.dart
-          test/features/settings/settings_sign_out_test.dart
-          test/features/onboarding/hosted_journeys_test.dart
-          test/features/onboarding/hosted_backup_consent_test.dart
-          test/features/onboarding/onboarding_sign_out_test.dart
-          test/features/onboarding/hosted_communities_test.dart
-          test/features/onboarding/account_community_entry_test.dart
-          test/features/onboarding/account_sync_recovery_test.dart
-          test/features/onboarding/known_communities_provider_test.dart
-          test/features/onboarding/known_community_sync_integration_test.dart
-          test/features/onboarding/known_community_sync_test.dart
-          test/shared/hosted/builderlab_account_test.dart
-          test/features/pairing/pairing_hosted_handoff_test.dart
-          test/shared/agents/remote_agents_test.dart
-          test/features/agents
+          $(cat scripts/public-build-tests.txt)
       - name: Test mobile recipe argument forwarding
         if: matrix.lane == 'checks'
         run: /bin/bash scripts/test-mobile-gateway-recipes.sh
+      - name: Test Mobile gate
+        if: matrix.lane == 'checks'
+        run: /bin/bash scripts/test-mobile-ci-gate.sh
       - name: Mobile release contract
         if: matrix.lane == 'checks'
         run: /bin/bash scripts/test-mobile-release-contract.sh
@@ -187,6 +203,8 @@ jobs:
   # beside it instead of after the simulator tests.
   mobile-swift:
     name: Mobile Swift (${{ matrix.name }})
+    needs: [changes]
+    if: needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     strategy:
@@ -245,6 +263,110 @@ jobs:
           flutter build ios --release --no-codesign --no-pub
 
 
+  # Advisory flake check: repeat the Flutter test files a pull request adds or
+  # changes ten times each, so a race inside a test surfaces before it lands
+  # on main. It skips when no test file changed and stays out of the required
+  # Mobile check; its own status and step summary carry the result.
+  flake-select:
+    name: Flake check selection
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      dart: ${{ steps.select.outputs.dart }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          # The merge commit's first parent is the base branch tip, so this
+          # diff is exactly the pull request's change without a full clone.
+          fetch-depth: 2
+      # Admits only plain path characters, and at most 20 files so ten
+      # repetitions fit the lane's timeout.
+      - name: Select changed Flutter tests
+        id: select
+        run: |
+          # A file under `<name>_test/` is a part of `<name>_test.dart`.
+          files=$(git diff --name-only --diff-filter=AMR HEAD^1 HEAD -- ':(glob)test/**/*.dart' \
+            | sed -E 's#^(.*_test)/.*\.dart$#\1.dart#' | grep -E '^[A-Za-z0-9_./-]+_test\.dart$' \
+            | sort -u | while read -r f; do [ -f "$f" ] && echo "$f"; done || true)
+          count=$(printf '%s' "$files" | grep -c . || true)
+          if [ "$count" -gt 20 ]; then
+            echo "Skipped: $count changed test files is more than the 20 this check repeats." >> "$GITHUB_STEP_SUMMARY"
+            files=
+          fi
+          echo "dart=$(printf '%s' "$files" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+
+  flake-dart:
+    name: Flake check (Flutter)
+    needs: [flake-select]
+    if: needs.flake-select.outputs.dart != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: cashapp/activate-hermit@cea9af7913204a965fd488637a8d1811bba2e616 # v1
+      # Restores the Mobile lane's Hermit and pub caches read-only; that lane
+      # saves them.
+      - name: Compute Hermit cache key
+        id: hermit-bin-hash
+        run: |
+          hash="$(find ./bin ! -type d | sort | xargs openssl sha256 | openssl sha256 -r | cut -d' ' -f1)"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - name: Restore Hermit package cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/hermit/pkg
+          key: ${{ runner.os }}-hermit-cache-${{ steps.hermit-bin-hash.outputs.hash }}
+          restore-keys: ${{ runner.os }}-hermit-cache-
+      - name: Prime Flutter SDK
+        run: flutter --version
+      - name: Restore pub cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: pub-${{ runner.os }}-
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Repeat changed Flutter tests
+        env:
+          SELECTED: ${{ needs.flake-select.outputs.dart }}
+        run: |
+          read -r -a files <<< "$SELECTED"
+          internal=(--dart-define=BUZZ_DISTRIBUTION=internal
+            --dart-define=BUZZ_BUILDERLAB_URL=https://id.example.org
+            --dart-define=BUZZ_BUILDERLAB_RELAYS=buzz.example.org)
+          public=(--dart-define=BUZZ_DISTRIBUTION=public
+            --dart-define=BUZZ_BUILDERLAB_URL=https://app.builderlab.xyz
+            --dart-define=BUZZ_BUILDERLAB_RELAYS=communities.buzz.xyz)
+          # Like the Checks lane, a test also runs with a build's defines only
+          # when it is on that build's list, matched by path prefix.
+          pick() { for f in "${files[@]}"; do while read -r p; do
+            case "$f" in "$p" | "$p"/*) echo "$f"; break ;; esac; done < "$1"; done; }
+          mapfile -t int_files < <(pick scripts/internal-build-tests.txt)
+          mapfile -t pub_files < <(pick scripts/public-build-tests.txt)
+          failed=0
+          for i in $(seq 1 10); do
+            if flutter test "${files[@]}" \
+              && { [ ${#int_files[@]} -eq 0 ] || flutter test "${internal[@]}" "${int_files[@]}"; } \
+              && { [ ${#pub_files[@]} -eq 0 ] || flutter test "${public[@]}" "${pub_files[@]}"; }; then
+              result=passed
+            else
+              result=failed
+              failed=$((failed + 1))
+            fi
+            echo "Iteration $i: $result"
+          done
+          {
+            echo "### Flake check (Flutter)"
+            echo "$failed of 10 iterations failed for: ${files[*]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          test "$failed" -eq 0
+
   # Required alongside Mobile. It replaces the DCO app's check of the same name,
   # which only reports on pull requests and so never passes in the merge queue.
   dco:
@@ -283,17 +405,38 @@ jobs:
             exit 1
           fi
 
-  # The single required check for main and the stable branches.
+  # The single required check for main and the stable branches. Selection must
+  # succeed; then each lane must succeed if it was selected and be skipped if
+  # it wasn't, so a broken selection can never turn this check green.
   mobile-result:
     name: Mobile
     if: always()
-    needs: [mobile, mobile-swift]
+    needs: [changes, mobile, mobile-swift]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Check Mobile result
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          APP: ${{ needs.changes.outputs.app }}
+          SWIFT: ${{ needs.changes.outputs.swift }}
           MOBILE_RESULT: ${{ needs.mobile.result }}
           SWIFT_RESULT: ${{ needs.mobile-swift.result }}
-        run: test "$MOBILE_RESULT" = success && test "$SWIFT_RESULT" = success
+        run: |
+          expect() {
+            if [ "$1" = true ]; then want=success; else want=skipped; fi
+            if [ "$2" != "$want" ]; then
+              echo "::error::$3 was $2, expected $want."
+              return 1
+            fi
+          }
+          test "$CHANGES_RESULT" = success || { echo "::error::Lane selection was $CHANGES_RESULT."; exit 1; }
+          case "$APP:$SWIFT" in
+            true:true | true:false | false:false) ;;
+            *) echo "::error::Unexpected lane selection app=$APP swift=$SWIFT."; exit 1 ;;
+          esac
+          status=0
+          expect "$APP" "$MOBILE_RESULT" "Mobile" || status=1
+          expect "$SWIFT" "$SWIFT_RESULT" "Mobile Swift" || status=1
+          exit "$status"

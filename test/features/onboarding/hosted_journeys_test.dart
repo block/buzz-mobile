@@ -2077,6 +2077,95 @@ void main() {
     requiresAuthDomain: true,
   );
 
+  journey('a taken address keeps the create form open to choose another', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    f.takenNames.add('taken-home');
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    await f.tap(tester, 'Create a community');
+    final input = find.byKey(const Key('community-create-input'));
+    await tester.enterText(input.hitTestable(), 'taken-home');
+    await f.tap(tester, 'Continue');
+    expect(
+      find.text('This community address is already taken.').hitTestable(),
+      findsOneWidget,
+    );
+    expect(f.flow.stage, HostedFlowStage.idle);
+    expect(f.owned, isEmpty);
+    expect(await f.storage.loadAll(), isEmpty);
+    // The same address cannot be resubmitted until it is edited.
+    final continueButton = find.widgetWithText(FilledButton, 'Continue');
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+    await tester.enterText(input.hitTestable(), 'new-home');
+    await f.settle(tester);
+    expect(find.text('This community address is already taken.'), findsNothing);
+    await f.tap(tester, 'Continue');
+    expect(find.byType(ProfileSetupPage, skipOffstage: false), findsOneWidget);
+    await tester.enterText(find.byType(TextField).hitTestable(), 'Creator');
+    await f.tap(tester, 'Continue');
+    await f.tap(tester, 'Skip');
+    final saved = (await f.storage.loadAll()).single;
+    expect(saved.relayUrl, 'wss://new-home.communities.buzz.xyz');
+    expect(f.sent('/v1/buzz/communities'), hasLength(2));
+    expect(f.owned, hasLength(1));
+  });
+
+  journey('a taken address from a resumed create opens the create form', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    f.takenNames.add('taken-home');
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    // As a create resumed after restart does, start without the form open.
+    await f.flow.start(HostedCreateCommunity('taken-home'));
+    await f.settle(tester);
+    expect(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.text('This community address is already taken.').hitTestable(),
+      findsOneWidget,
+    );
+    // Leaving the form drops the error rather than carrying it elsewhere.
+    await tester.tap(find.byTooltip('Back').hitTestable());
+    await f.settle(tester);
+    await f.tap(tester, 'Enter community link');
+    expect(find.text('This community address is already taken.'), findsNothing);
+    expect(f.flow.problem, isNull);
+  });
+
+  journey('signing out after create shows the signed-out landing', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    await f.tap(tester, 'Create a community');
+    await tester.enterText(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      'new-home',
+    );
+    await f.tap(tester, 'Continue');
+    expect(find.byType(ProfileSetupPage, skipOffstage: false), findsOneWidget);
+    await f.flow.signOutAccount();
+    await f.settle(tester);
+    expect(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      findsNothing,
+    );
+    expect(find.text('or sign in with email').hitTestable(), findsOneWidget);
+  });
+
   journey(
     'create survives a lost response and restart, then joins the same owned community',
     (tester, f) async {
