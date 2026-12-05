@@ -363,19 +363,25 @@ typedef _BubbleBuilder =
       NostrEvent event,
       Widget Function(double, TimelineMessage) child, {
       Widget Function(Widget)? wrapMessage,
+      Widget? trailing,
       double avatarGutter,
+      bool hasReplyLink,
     });
 
 class _ReactionBubble extends HookConsumerWidget {
   final Color strokeColor;
   final Widget Function(Widget)? wrapMessage;
+  final Widget? trailing;
   final double avatarGutter;
+  final bool hasReplyLink;
 
   const _ReactionBubble({
     required this.strokeColor,
     required this.live,
     required this.wrapMessage,
     required this.avatarGutter,
+    required this.hasReplyLink,
+    this.trailing,
     required this.channelId,
     required this.message,
     required this.onReact,
@@ -450,6 +456,8 @@ class _ReactionBubble extends HookConsumerWidget {
       ),
     );
     return MessageFooterLayout(
+      trailing: trailing,
+      footerEndPadding: own ? avatarGutter + Grid.xxs : 0,
       animateSize: entrance == null,
       overlap: Grid.xs * space,
       footer: reactions.isEmpty
@@ -465,6 +473,7 @@ class _ReactionBubble extends HookConsumerWidget {
                 ),
                 child: ReactionRow(
                   combined: true,
+                  combinedBottomSpacing: hasReplyLink ? 0 : Grid.xxs,
                   enteringEmoji: entrance?.emoji,
                   strokeColor: strokeColor,
                   enteringCapsule: entrance?.previous.isEmpty ?? false,
@@ -665,7 +674,22 @@ class _ThreadExchange extends HookConsumerWidget {
       final own = author == me;
       final fill = bubbleFill(author);
       final ink = own ? palette.foreground : context.colors.onSurface;
-      final linkAnchor = opener || connect ? LayerLink() : null;
+      final link = !opener && !connect
+          ? null
+          : Padding(
+              padding: EdgeInsets.only(
+                top: Grid.xxs,
+                left: own ? Grid.xxs : avatarSize + Grid.xxs + Grid.xs,
+                right: own ? avatarSize + Grid.xxs + Grid.xs : 0,
+                bottom: Grid.twelve - Grid.xxs,
+              ),
+              child: _OpenerThreadLink(
+                item: item,
+                opener: event,
+                cachedPreview: cachedPreview,
+                onPressed: () => openThread(event.id),
+              ),
+            );
       final card = reactionBubble(
         item.channel.id,
         event,
@@ -700,6 +724,8 @@ class _ThreadExchange extends HookConsumerWidget {
             ),
           ),
         ),
+        trailing: own ? link : null,
+        hasReplyLink: link != null,
         avatarGutter: avatarSize + Grid.xxs,
         wrapMessage: (bubble) => Row(
           mainAxisSize: opener || connect ? MainAxisSize.min : MainAxisSize.max,
@@ -718,10 +744,7 @@ class _ThreadExchange extends HookConsumerWidget {
                     : CrossAxisAlignment.start,
                 children: [
                   _CardByline(author: author, at: at),
-                  if (linkAnchor == null)
-                    bubble
-                  else
-                    CompositedTransformTarget(link: linkAnchor, child: bubble),
+                  bubble,
                 ],
               ),
             ),
@@ -739,35 +762,7 @@ class _ThreadExchange extends HookConsumerWidget {
               crossAxisAlignment: own
                   ? CrossAxisAlignment.end
                   : CrossAxisAlignment.start,
-              children: [
-                card,
-                SizedBox(
-                  height:
-                      Grid.twelve +
-                      MediaQuery.textScalerOf(
-                        context,
-                      ).scale(16).clamp(44, double.infinity),
-                ),
-              ],
-            ),
-            Positioned.fill(
-              child: Align(
-                alignment: own ? Alignment.topRight : Alignment.topLeft,
-                child: CompositedTransformFollower(
-                  link: linkAnchor!,
-                  showWhenUnlinked: false,
-                  targetAnchor: own
-                      ? Alignment.bottomRight
-                      : Alignment.bottomLeft,
-                  followerAnchor: own ? Alignment.topRight : Alignment.topLeft,
-                  offset: Offset(own ? -Grid.xs : Grid.xs, 8),
-                  child: _OpenerThreadLink(
-                    item: item,
-                    opener: event,
-                    onPressed: () => openThread(event.id),
-                  ),
-                ),
-              ),
+              children: [card, if (!own) link!],
             ),
             Positioned(
               bottom: 0,
@@ -944,15 +939,27 @@ class _ThreadLoopPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final ancestor = exchange.currentContext!.findRenderObject() as RenderBox;
-    Rect bounds(GlobalKey key) {
-      final box = key.currentContext!.findRenderObject() as RenderBox;
-      return box.localToGlobal(Offset.zero, ancestor: ancestor) & box.size;
+    RenderBox? mountedBox(GlobalKey key) {
+      final element = key.currentContext as Element?;
+      final box = element?.renderObject;
+      return box is RenderBox && box.attached && box.hasSize ? box : null;
     }
 
-    final column = bounds(stem);
-    final top = bounds(original).bottom;
-    final target = bounds(nextAvatar ?? next);
+    final ancestor = mountedBox(exchange);
+    final stemBox = mountedBox(stem);
+    final originalBox = mountedBox(original);
+    final targetBox = mountedBox(nextAvatar ?? next);
+    if (ancestor == null ||
+        stemBox == null ||
+        originalBox == null ||
+        targetBox == null) {
+      return;
+    }
+    Rect bounds(RenderBox box) =>
+        box.localToGlobal(Offset.zero, ancestor: ancestor) & box.size;
+    final column = bounds(stemBox);
+    final top = bounds(originalBox).bottom;
+    final target = bounds(targetBox);
     final height = target.top - top;
     canvas.save();
     canvas.translate(
@@ -995,10 +1002,12 @@ class _OpenerThreadLink extends StatelessWidget {
   const _OpenerThreadLink({
     required this.item,
     required this.opener,
+    required this.cachedPreview,
     required this.onPressed,
   });
   final CatchUpEntry item;
   final NostrEvent opener;
+  final bool cachedPreview;
   final VoidCallback onPressed;
 
   @override
@@ -1008,7 +1017,10 @@ class _OpenerThreadLink extends StatelessWidget {
       requireCurrentRoute: true,
       // Channel windows serve stream messages only, so forum openers skip the
       // lookup and show View thread.
-      read: (ref) => EventKind.channelWindowPageKinds.contains(opener.kind)
+      read: (ref) =>
+          !cachedPreview &&
+              opener.id == item.replyRootId &&
+              EventKind.channelWindowPageKinds.contains(opener.kind)
           ? ref
                 .watch(
                   homeThreadSummaryProvider((

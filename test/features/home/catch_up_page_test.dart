@@ -280,11 +280,16 @@ void main() {
     (tester) async {
       const replyId =
           'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+      const retainedId =
+          'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+      await tester.binding.setSurfaceSize(const Size(440, 1500));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final inbox = buildInboxItems([
         for (final (id, head, time) in [
           ('older', root, 90),
           (replyId, root, 100),
           ('other', author, 95),
+          ('removed-reply', retainedId, 90),
         ])
           FeedItem(
             id: id,
@@ -307,7 +312,7 @@ void main() {
         inbox: inbox,
         relay: relay,
         timeline: [
-          for (final head in [root, author])
+          for (final head in [root, author, retainedId])
             NostrEvent(
               id: head,
               pubkey: author,
@@ -321,6 +326,7 @@ void main() {
             ),
           for (final (target, kind, content) in [
             (root, EventKind.deletion, ''),
+            ('removed-reply', EventKind.deletion, ''),
             (author, EventKind.streamMessageEdit, 'Corrected parent'),
             (replyId, EventKind.streamMessageEdit, 'Corrected reply'),
           ])
@@ -398,17 +404,29 @@ void main() {
           isFalse,
         );
       }
-      expect(cards.map((c) => c.messageId), [replyId, 'other']);
+      expect(cards.map((c) => c.messageId), [
+        replyId,
+        'other',
+        'removed-reply',
+      ]);
+      expect(tester.takeException(), isNull);
+      expect(find.text('removed-reply'), findsNothing);
+      expect(
+        relay.queries
+            .expand((q) => q)
+            .where((f) => f.extensions['include_summaries'] == true),
+        isEmpty,
+      );
       relay.setStatus(SessionStatus.reconnecting);
       await tester.pumpAndSettle();
       relay.setStatus(SessionStatus.connected);
       await tester.pumpAndSettle();
       expect(notifier.resumes, resumes);
       expect(find.text('Deleted parent'), findsNothing);
-      expect(find.text('Original parent'), findsNothing);
+      expect(find.text('Original parent'), findsOneWidget);
       expect(find.text('Corrected parent'), findsOneWidget);
       expect(find.text('Corrected reply'), findsOneWidget);
-      expect(find.text(cards.last.message), findsOneWidget);
+      expect(find.text('other'), findsOneWidget);
       await tester.tap(find.text('other'));
       await tester.pumpAndSettle();
       expect(find.byType(ThreadDetailPage), findsOneWidget);
@@ -1849,8 +1867,19 @@ void main() {
     });
   }
 
-  for (final viewer in ['reader', 'observer']) {
-    testWidgets('compact nested thread starts with its opener for $viewer', (
+  for (final scenario in [
+    'reader',
+    'crowded',
+    'observer',
+    'reacted observer',
+  ]) {
+    final crowded = scenario == 'crowded';
+    final viewer = crowded
+        ? 'reader'
+        : scenario == 'reacted observer'
+        ? 'observer'
+        : scenario;
+    testWidgets('compact nested thread starts with its opener for $scenario', (
       tester,
     ) async {
       final long = viewer == 'observer';
@@ -1862,18 +1891,32 @@ void main() {
         tester,
         viewer: viewer,
         history: [
-          if (viewer == 'reader')
-            NostrEvent(
-              id: 'root-reaction',
-              pubkey: author,
-              createdAt: 101,
-              kind: EventKind.reaction,
-              tags: const [
-                ['e', root],
+          if (viewer == 'reader' || scenario == 'reacted observer')
+            for (final emoji in [
+              '🌱',
+              if (crowded) ...[
+                '🥳',
+                '🎉',
+                '✅',
+                '👏',
+                '✨',
+                '👍',
+                '🔥',
+                '👋',
+                '🎶',
               ],
-              content: '🌱',
-              sig: '',
-            ),
+            ])
+              NostrEvent(
+                id: 'root-reaction-$emoji',
+                pubkey: author,
+                createdAt: 101,
+                kind: EventKind.reaction,
+                tags: const [
+                  ['e', root],
+                ],
+                content: emoji,
+                sig: '',
+              ),
         ],
         pane: pane,
         openerBody: body,
@@ -1962,13 +2005,42 @@ void main() {
       }
       final bubbleBounds = tester.getRect(bubble);
       final linkBounds = tester.getRect(countLink);
-      expect(linkBounds.top - bubbleBounds.bottom, closeTo(8, 0.001));
+      final footer = find.descendant(
+        of: card,
+        matching: find.byType(ReactionRow),
+      );
+      final messageBottom = crowded || scenario == 'reacted observer'
+          ? tester
+                .getBottomLeft(
+                  find.descendant(
+                    of: footer.first,
+                    matching: find.byKey(
+                      const ValueKey('combined-reaction-tray'),
+                    ),
+                  ),
+                )
+                .dy
+          : bubbleBounds.bottom;
+      expect(linkBounds.top - messageBottom, closeTo(8, 0.001));
       expect(
         viewer == 'reader'
             ? tester.getRect(opener).right - linkBounds.right
             : linkBounds.left - tester.getRect(opener).left,
         closeTo(0, 0.01),
       );
+      if (viewer == 'reader') {
+        final capsule = find.descendant(
+          of: footer.first,
+          matching: find.byKey(const ValueKey('combined-reaction-tray')),
+        );
+        await tester.ensureVisible(capsule);
+        final rect = tester.getRect(capsule);
+        await tester.tapAt(rect.bottomCenter - const Offset(0, 2));
+        await tester.pumpAndSettle();
+        expect(find.text('Reactions'), findsWidgets);
+        Navigator.of(tester.element(find.text('Reactions').last)).pop();
+        await tester.pumpAndSettle();
+      }
       await tester.ensureVisible(countLink);
       await tester.tap(countLink);
       await tester.pumpAndSettle();
@@ -1997,6 +2069,54 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Keep the wide shot.').hitTestable(), findsOneWidget);
     expect(find.byType(AndroidExpandingMenuButton), findsNothing);
+  });
+
+  testWidgets('a nested parent cannot request a root summary', (tester) async {
+    final relay = _ReactionRelay();
+    relay.parentEvents.add(
+      NostrEvent(
+        id: nestedParentId,
+        pubkey: author,
+        createdAt: 50,
+        kind: 9,
+        tags: [
+          ['h', 'mobile'],
+        ],
+        content: 'Parent only',
+        sig: '',
+      ),
+    );
+    await _openHome(
+      tester,
+      relay: relay,
+      relayParents: true,
+      inbox: buildInboxItems([
+        const FeedItem(
+          id: 'reply',
+          kind: 9,
+          pubkey: 'reply-author',
+          content: 'Nested reply',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: [
+            ['e', root, '', 'root'],
+            ['e', nestedParentId, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    await tester.tap(find.text('1 thread reply'));
+    await tester.pumpAndSettle();
+    expect(find.text('Parent only'), findsOneWidget);
+    expect(find.text('View thread'), findsOneWidget);
+    expect(
+      relay.queries
+          .expand((q) => q)
+          .where((f) => f.extensions['include_summaries'] == true),
+      isEmpty,
+    );
   });
 
   testWidgets('a forum opener shows View thread without a count lookup', (
