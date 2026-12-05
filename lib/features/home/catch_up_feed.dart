@@ -231,32 +231,64 @@ final catchUpMessageAuxProvider = Provider.autoDispose
 
 // The Messages drill-down previews the activity already on this device. Only
 // Home initiates the additional history requests used by its richer recaps.
+final _threadPreviewSnapshotProvider = Provider.autoDispose.family((
+  ref,
+  String channelId,
+) {
+  final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
+  snapshot.addListener(ref.invalidateSelf);
+  ref.onDispose(() => snapshot.removeListener(ref.invalidateSelf));
+  final events = snapshot.value;
+  final byId = {for (final event in events) event.id: event};
+  final aux = <String, List<NostrEvent>>{};
+  final deletions = <NostrEvent>[];
+  final deleted = <String>{};
+  for (final event in events) {
+    if (event.kind == EventKind.deletion ||
+        event.kind == EventKind.nip29DeleteEvent) {
+      deletions.add(event);
+      deleted.addAll(
+        event.tags
+            .where((tag) => tag.length > 1 && tag.first == 'e')
+            .map((tag) => tag[1]),
+      );
+    } else if (event.kind == EventKind.reaction ||
+        event.kind == EventKind.streamMessageEdit) {
+      for (final tag in event.tags) {
+        if (tag.length > 1 && tag.first == 'e') {
+          (aux[tag[1].toLowerCase()] ??= []).add(event);
+        }
+      }
+    }
+  }
+  return (events: byId, aux: aux, deletions: deletions, deleted: deleted);
+});
+
 final channelThreadPreviewAuxProvider = Provider.autoDispose
     .family<List<NostrEvent>, CatchUpReactionTarget>((ref, target) {
+      final snapshot = ref.watch(
+        _threadPreviewSnapshotProvider(target.channelId),
+      );
       final history = catchUpReactionHistoryProvider(target);
       final cached = ref.exists(history) ? ref.watch(history).value : null;
-      return mergeThreadEvents(
-        cached ?? const [],
-        ref.watch(_messageLiveAuxProvider(target)).values,
-      );
+      return mergeThreadEvents([
+        ?snapshot.events[target.messageId],
+        ...?snapshot.aux[target.messageId],
+        ...snapshot.deletions,
+        ...?cached,
+      ], ref.watch(_messageLiveAuxProvider(target)).values);
     });
 
 final channelThreadPreviewParentProvider = Provider.autoDispose
     .family<NostrEvent?, CatchUpReactionTarget>((ref, target) {
-      final parent = catchUpParentProvider(target);
-      if (ref.exists(parent)) {
-        final cached = ref.watch(parent).value;
-        if (cached != null) return cached;
-      }
-      final messages = channelMessagesProvider(target.channelId);
-      if (!ref.exists(messages)) return null;
-      return ref.watch(
-        messages.select(
-          (state) => state.value
-              ?.where((event) => event.id == target.messageId)
-              .firstOrNull,
-        ),
+      final snapshot = ref.watch(
+        _threadPreviewSnapshotProvider(target.channelId),
       );
+      if (snapshot.deleted.contains(target.messageId)) return null;
+      final retained = snapshot.events[target.messageId];
+      if (retained != null) return retained;
+      final parent = catchUpParentProvider(target);
+      return ref.exists(parent) ? ref.read(parent).value : null;
     });
 
 final catchUpReactionsProvider = Provider.autoDispose

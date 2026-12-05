@@ -30,6 +30,15 @@ const _channelLiveEventKinds = [
   EventKind.channelThreadSummary,
 ];
 
+/// A passive copy of the last published reference. Reading it never starts or
+/// resumes the channel's history subscription.
+final channelTimelineSnapshotProvider = Provider.autoDispose
+    .family<ValueNotifier<List<NostrEvent>>, String>((ref, _) {
+      final snapshot = ValueNotifier<List<NostrEvent>>(const []);
+      ref.onDispose(snapshot.dispose);
+      return snapshot;
+    });
+
 /// Provides the message list for a specific channel. Registers a live
 /// subscription first, then syncs history via the server-assembled channel
 /// window fast path, falling back to the legacy websocket history path when the
@@ -231,6 +240,16 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     ..._queryThreadSummaries,
     ..._overflowFloors,
   };
+
+  @override
+  void runBuild() {
+    if (!flatTimeline) {
+      final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
+      listenSelf((_, next) => snapshot.value = next.value ?? const []);
+      ref.onDispose(() => snapshot.value = const []);
+    }
+    super.runBuild();
+  }
 
   @override
   AsyncValue<List<NostrEvent>> build() {

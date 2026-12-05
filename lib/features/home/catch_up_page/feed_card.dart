@@ -18,6 +18,18 @@ class _FeedCard extends HookConsumerWidget {
   final bool openOnStack;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final duoRoute =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        (FoldGeometry.of(context).strip != null ||
+            context
+                    .findAncestorWidgetOfExactType<
+                      CenteredConversationColumn
+                    >() !=
+                null);
+    void openDuoRoute(WidgetBuilder builder) {
+      Navigator.of(context).push(CenteredConversationRoute(builder: builder));
+    }
+
     final item = this.item;
     if (item == null) return const SizedBox.shrink();
     final community = ref.watch(relayConfigProvider);
@@ -96,11 +108,14 @@ class _FeedCard extends HookConsumerWidget {
         focusComposer: focusComposer,
         initialThreadRootId:
             item.threadId ?? (openOnStack ? item.replyHeadId : null),
-        initialThreadRouteBehavior: openOnStack || compactThread || pane == null
+        initialThreadRouteBehavior:
+            openOnStack || compactThread || duoRoute || pane == null
             ? InitialThreadRouteBehavior.replaceCurrentRoute
             : InitialThreadRouteBehavior.push,
       );
-      if (openOnStack || compactThread) {
+      if (duoRoute && !openOnStack) {
+        openDuoRoute(destination);
+      } else if (openOnStack || compactThread) {
         Navigator.of(
           context,
         ).push(MaterialPageRoute<void>(builder: destination));
@@ -130,17 +145,21 @@ class _FeedCard extends HookConsumerWidget {
       builder: (aux) => HookConsumer(
         builder: (context, ref, _) {
           final hasEdit = aux.any((e) => e.kind == EventKind.streamMessageEdit);
-          final events = hasEdit ? [event, ...aux] : const <NostrEvent>[];
+          final formatPreview = openOnStack || hasEdit;
+          final events = formatPreview
+              ? mergeThreadEvents([event], aux)
+              : const <NostrEvent>[];
           final authority = useEditAuthority(ref, events);
-          final message =
-              (hasEdit
-                  ? formatTimeline(
-                      events,
-                      agentOwners: authority.owners,
-                      relayPubkey: authority.relayKey,
-                    ).where((m) => m.id == event.id).firstOrNull
-                  : null) ??
-              _originalMessage(event);
+          final formatted = formatPreview
+              ? formatTimeline(
+                  events,
+                  currentPubkey: viewer,
+                  agentOwners: authority.owners,
+                  relayPubkey: authority.relayKey,
+                ).where((m) => m.id == event.id).firstOrNull
+              : null;
+          if (openOnStack && formatted == null) return const SizedBox.shrink();
+          final message = formatted ?? _originalMessage(event);
           return _ReactionBubble(
             live: catchUpMessageReactions(aux, event.id, viewer),
             wrapMessage: wrapMessage,
