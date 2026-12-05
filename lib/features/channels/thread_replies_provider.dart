@@ -496,14 +496,13 @@ class ThreadLiveRepliesNotifier extends Notifier<List<NostrEvent>> {
     if (incoming.isEmpty) return;
     final stamp = _epoch + 1;
     var stateChanged = false;
+    // Keep each reply's first-seen epoch. A reply folded before a refresh was
+    // stored before its scan began, so a replay during the scan must not
+    // shield it from that scan's reconciliation.
     for (final event in incoming) {
-      final previous = _entries[event.id];
-      if (previous == null) {
-        _entries[event.id] = (event: event, epoch: stamp);
-        stateChanged = true;
-      } else if (previous.epoch < stamp) {
-        _entries[event.id] = (event: previous.event, epoch: stamp);
-      }
+      if (_entries.containsKey(event.id)) continue;
+      _entries[event.id] = (event: event, epoch: stamp);
+      stateChanged = true;
     }
     if (!stateChanged) return;
     state = [for (final entry in _entries.values) entry.event];

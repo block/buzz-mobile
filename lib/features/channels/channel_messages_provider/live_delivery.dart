@@ -275,8 +275,9 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
     }
 
     // Fold live replies into any open thread once per flush without
-    // re-querying the relay. Reconnects and manual refreshes still refetch via
-    // threadRepliesProvider.
+    // re-querying the relay. threadRepliesProvider still refetches on
+    // reconnect, the error Retry, reopening the thread, a settled error on the
+    // next live reply, and a recount that proves a removal.
     for (final entry in liveRepliesByThreadRoot.entries) {
       _foldLiveThreadReplies(entry.key, entry.value);
     }

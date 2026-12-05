@@ -576,7 +576,9 @@ void main() {
 
       // Reconnect triggers a refresh: a pre-refresh live reply absent from
       // relay truth (deleted offline) is dropped, while a reply folded during
-      // the in-flight refresh survives reconciliation.
+      // the in-flight refresh survives reconciliation. A resubscribe can
+      // replay the pre-refresh reply during the scan; the scan already covers
+      // it, so the replay must not keep it alive.
       final reconnectGate = Completer<List<NostrEvent>>();
       session.nextQueryGate = reconnectGate;
       session.setStatus(SessionStatus.reconnecting);
@@ -584,6 +586,7 @@ void main() {
       session.setStatus(SessionStatus.connected);
       await container.pump();
       container.read(threadLiveRepliesProvider(args).notifier).fold([
+        rLiveDeletedOffline,
         rLiveDuringRefresh,
       ]);
       reconnectGate.complete([r1]);
