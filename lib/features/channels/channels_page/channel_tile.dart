@@ -44,7 +44,7 @@ class _ChannelTile extends ConsumerWidget {
                 (state) => state.confirmedMutedChannelIds.contains(channel.id),
               ),
             ));
-    final hasStatus = threadCount > 0 || showAttention;
+    final hasStatus = threadCount > 1 || showAttention;
     final contentColor = isMuted
         ? navigationMetadataForeground(context)
         : channelNavigationForeground(context, unread: boldUnread);
@@ -183,7 +183,7 @@ class _ChannelTile extends ConsumerWidget {
                                 ),
                               ),
                             ],
-                            if (threadCount > 0)
+                            if (threadCount > 1)
                               InventoryStatusSlot(
                                 child: ThreadCountBadge(count: threadCount),
                               )

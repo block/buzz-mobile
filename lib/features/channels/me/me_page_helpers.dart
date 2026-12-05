@@ -168,7 +168,7 @@ class _MeChatRow extends ConsumerWidget {
     final status = working.isEmpty ? '' : ', ${working.join(', ')} working';
     return Semantics(
       label:
-          '${isUnread ? '$name, unread' : name}$status${threadCount > 0 ? ', $threadCount unread threads' : ''}',
+          '${isUnread ? '$name, unread' : name}$status${threadCount > 1 ? ', $threadCount unread threads' : ''}',
       onTap: onTap,
       onLongPress: onLongPress,
       excludeSemantics: true,
@@ -221,10 +221,10 @@ class _MeChatRow extends ConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    if (threadCount > 0 && working.isNotEmpty)
+                    if (threadCount > 1 && working.isNotEmpty)
                       SoloWorkingDots(color: color),
                     InventoryStatusSlot(
-                      child: threadCount > 0
+                      child: threadCount > 1
                           ? ThreadCountBadge(count: threadCount)
                           : working.isNotEmpty
                           ? SoloWorkingDots(color: color)

@@ -168,6 +168,13 @@ void _messagesActivityJourney(
       tester.widget<Text>(find.text(threadOnly.name)).style?.fontWeight,
       FontWeight.w600,
     );
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey(threadOnly.id)),
+        matching: find.text('2'),
+      ),
+      findsOneWidget,
+    );
     final title = tester.widget<Text>(find.text('general'));
     expect(title.style?.fontWeight, FontWeight.w400);
     expect(
@@ -232,6 +239,13 @@ void _messagesActivityJourney(
     read.markContextRead(msgContextKey(olderMention.id), now);
     await tester.pumpAndSettle();
     expect(find.text('Mentions'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey(general.id)),
+        matching: find.text('1'),
+      ),
+      findsNothing,
+    );
     await tester.tap(find.text('general'));
     await tester.pumpAndSettle();
     expectDestination(general, generalReply.id, threadIdParent);
