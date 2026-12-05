@@ -90,34 +90,9 @@ Channel? _watchListedChannel(
     return ref.watch(channelsProvider.select(findChannel));
   }
   ref.watch(
-    channelsProvider.select((channels) {
-      final channel = findChannel(channels);
-      return channel == null ? null : _channelPageMetadata(channel);
-    }),
+    channelsProvider.select(
+      (channels) => findChannel(channels)?.detailPageMetadata,
+    ),
   );
   return findChannel(ref.read(channelsProvider));
 }
-
-// The sidebar's activity timestamp is not a stream page input.
-Object _channelPageMetadata(Channel c) => (
-  c.id,
-  c.name,
-  c.labels,
-  c.channelType,
-  c.visibility,
-  c.description,
-  c.topic,
-  c.purpose,
-  c.createdBy,
-  c.createdAt,
-  c.memberCount,
-  c.isStream ? null : c.lastMessageAt,
-  c.archivedAt,
-  c.participants,
-  c.participantPubkeys,
-  c.isMember,
-  c.ttlSeconds,
-  c.ttlDeadline,
-  c.isUnlisted,
-  c.joinsAsGuest,
-);

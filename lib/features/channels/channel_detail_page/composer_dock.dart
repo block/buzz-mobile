@@ -202,6 +202,7 @@ extension on _ResolvedChannelDetailPage {
         showsComposer,
         channel.id,
         resolvedChannel.name,
+        currentPubkey,
         focusComposer,
         initialThreadRootId,
         composerFocusNode,
