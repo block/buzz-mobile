@@ -112,6 +112,14 @@ void _messagesActivityJourney(
         ['broadcast', '1'],
       ],
     );
+    final secondThread = event(
+      id: 'second-reply',
+      channel: threadOnly,
+      secondsAgo: 15,
+      tags: const [
+        ['e', threadIdOldDashRoot, '', 'reply'],
+      ],
+    );
     await prefs().setString('messages-display.v1:test', '{"mode":"all"}');
     await tester.pumpWidget(
       buildTestable(
@@ -137,7 +145,7 @@ void _messagesActivityJourney(
               HomeFeedResponse(
                 mentions: [olderMention, latestMention],
                 needsAction: const [],
-                activity: [generalReply, otherReply],
+                activity: [generalReply, otherReply, secondThread],
                 agentActivity: const [],
               ),
             ),
@@ -205,6 +213,7 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     expect(find.text('Threads'), findsWidgets);
     expect(find.byType(Dismissible), findsWidgets);
+    read.markContextRead(msgContextKey(secondThread.id), now);
     read.markContextRead(msgContextKey(otherReply.id), now);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Go to channel'));
@@ -225,8 +234,7 @@ void _messagesActivityJourney(
     expect(find.text('Mentions'), findsNothing);
     await tester.tap(find.text('general'));
     await tester.pumpAndSettle();
-    expect(find.byType(Dismissible), findsWidgets);
-    await tester.pageBack();
+    expectDestination(general, generalReply.id, threadIdParent);
     await tester.pumpAndSettle();
 
     await tester.longPress(find.text('general'));

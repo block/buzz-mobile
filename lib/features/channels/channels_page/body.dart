@@ -586,7 +586,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         openChat(channel);
         return;
       }
-      if (target.section == MessagesActivitySection.threads) {
+      if (target.threadCount > 1) {
         final goToChannel = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
             builder: (_) => ChannelThreadsPage(channelId: channel.id),

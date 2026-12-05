@@ -64,7 +64,8 @@ class _MessagesActivityTargets
         group.key: (
           section: MessagesActivitySection.threads,
           messageId: group.value.first.messageId,
-          threadHeadId: group.value.first.threadId,
+          threadHeadId:
+              group.value.first.threadId ?? group.value.first.replyHeadId,
           at: group.value.first.at,
           threadCount: group.value.length,
         ),
