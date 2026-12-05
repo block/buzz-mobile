@@ -17,6 +17,15 @@ class ClientStamp {
     ]);
   }
 
+  /// [tags] with each stamp tag they don't already carry appended, so a
+  /// caller's own `client-id` (such as an outbox row id) is kept.
+  List<List<String>> fill(List<List<String>> tags) => [
+    ...tags,
+    for (final tag in this.tags)
+      if (!tags.any((existing) => existing.isNotEmpty && existing[0] == tag[0]))
+        tag,
+  ];
+
   /// Whether [tag] is one of the tags a stamp adds.
   static bool isStampTag(List<String> tag) =>
       tag.isNotEmpty && (tag[0] == 'client-id' || tag[0] == 'ms');
