@@ -116,7 +116,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   );
   bool _hasListeners = true;
   ChannelOpenTimer? _openTimer;
-  // The first load's untimed refusal, for a refusal that comes via a thread.
+  // The first load's open, for a refusal that comes via a thread.
   ChannelOpenTimer? _openRefusal;
   Timer? _liveDetachTimer;
   bool _liveDetached = false;
@@ -324,9 +324,13 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     final ticket = cacheScope == null
         ? null
         : cache.capture(cacheScope, (channelId: channelId, rootId: ''));
-    ChannelOpenTimer? openTimer;
-    final refusal = ChannelOpenTimer.refusal(ref, loaded: _hasLoadedHistory);
-    _openRefusal = refusal;
+    // Started before the live subscription, whose wait is part of the open.
+    final openTimer = _hasLoadedHistory
+        ? null
+        : ChannelOpenTimer.resume(_openTimer, ref);
+    // Shared only while the chat is open: a return later is a new open.
+    if (_hasListeners) _openTimer = openTimer;
+    _openRefusal = openTimer;
     try {
       final session = ref.read(relaySessionProvider.notifier);
 
@@ -361,7 +365,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
               StackTrace.current,
               cache,
               cacheScope,
-              openTimer ?? _openTimer?.running ?? refusal,
+              openTimer,
             );
           },
         );
@@ -377,11 +381,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
         );
       }
 
-      openTimer = _hasLoadedHistory
-          ? null
-          : ChannelOpenTimer.resume(_openTimer, ref);
-      // Shared only while the chat is open: a return later is a new open.
-      if (_hasListeners) _openTimer = openTimer;
       final historyVersion = ++_threadQuerySerial;
       final (history, wireEvents) = await _fetchNewestHistory(
         session,
@@ -436,7 +435,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     } catch (e, st) {
       if (!_isCurrentInit(initVersion)) return;
       if (isRelayChannelAccessDenied(e)) {
-        _denyAccess(e, st, cache, cacheScope, openTimer ?? refusal);
+        _denyAccess(e, st, cache, cacheScope, openTimer);
         return;
       }
       openTimer?.finish(error: e);
