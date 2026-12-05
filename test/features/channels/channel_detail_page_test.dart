@@ -8265,6 +8265,132 @@ void main() {
       );
     });
 
+    testWidgets(
+      'a live arrival keeps the focused channel draft and tail',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final messages = [
+          for (var i = 0; i < 25; i++)
+            _textMsg(
+              id: 'draft-history-$i',
+              pubkey: i.isEven ? 'alice' : 'bob',
+              content: 'History $i',
+              createdAt: 1000 + i,
+            ),
+        ];
+        final notifier = _FakeMessagesNotifier(messages);
+        await tester.pumpWidget(
+          _buildTestable(messages: messages, messagesNotifier: notifier),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('collapsed-composer-input')),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byType(TextField).first,
+          'unfinished draft',
+        );
+        await tester.pumpAndSettle();
+
+        final editor = find.byType(EditableText).first;
+        final before = tester.widget<EditableText>(editor);
+        expect(before.focusNode.hasFocus, isTrue);
+        final incoming = _textMsg(
+          id: 'during-draft',
+          pubkey: 'alice',
+          content: 'Incoming during composition',
+          createdAt: 1100,
+        );
+        notifier.setMessages([...messages, incoming]);
+        await tester.pumpAndSettle();
+
+        final after = tester.widget<EditableText>(editor);
+        expect(after.controller, same(before.controller));
+        expect(after.controller.text, 'unfinished draft');
+        expect(after.focusNode, same(before.focusNode));
+        expect(after.focusNode.hasFocus, isTrue);
+        final latest = find.byKey(
+          const ValueKey('channel-message-group-during-draft'),
+        );
+        final dock = find.byKey(const ValueKey('channel-composer-dock'));
+        expect(find.text('Incoming during composition'), findsOneWidget);
+        expect(
+          tester.getBottomLeft(latest).dy,
+          closeTo(tester.getTopLeft(dock).dy, 1),
+        );
+        expect(
+          find.byKey(const ValueKey('channel-jump-to-latest')),
+          findsNothing,
+        );
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
+    testWidgets('agent prefill follows the latest own channel message', (
+      tester,
+    ) async {
+      final viewer = 'f' * 64;
+      final agent = 'a' * 64;
+      final own = _textMsg(
+        id: 'own-with-agent',
+        pubkey: viewer,
+        content: 'Earlier question',
+        extraTags: [
+          ['p', agent],
+        ],
+      );
+      final notifier = _FakeMessagesNotifier([own]);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [own],
+          messagesNotifier: notifier,
+          signingPubkey: viewer,
+          members: [
+            ChannelMember(
+              pubkey: agent,
+              displayName: 'Scout',
+              role: 'bot',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+      await tester.pumpAndSettle();
+      String draft() => tester
+          .widget<EditableText>(find.byType(EditableText).first)
+          .controller
+          .text;
+      expect(draft(), '@Scout ');
+
+      final remote = _textMsg(
+        id: 'remote-untagged',
+        pubkey: 'bob',
+        content: 'A remote message',
+        createdAt: 1100,
+      );
+      notifier.setMessages([own, remote]);
+      await tester.pumpAndSettle();
+      expect(draft(), '@Scout ');
+
+      final newerOwn = _textMsg(
+        id: 'own-untagged',
+        pubkey: viewer,
+        content: 'A follow-up without any mentions',
+        createdAt: 1200,
+      );
+      notifier.setMessages([own, remote, newerOwn]);
+      await tester.pumpAndSettle();
+      expect(draft(), isEmpty);
+    });
+
     testWidgets('existing Solo with no agent keeps its landscape picker', (
       tester,
     ) async {

@@ -318,12 +318,17 @@ class MessageContent extends HookConsumerWidget {
               moreHandler.value?.call(context, url),
       const [],
     );
-    final channelPresentationKey = [
-      for (final entry
-          in (resolvedChannelNames.entries.toList()
-            ..sort((a, b) => a.key.compareTo(b.key))))
-        '${entry.key}\u0000${entry.value}',
-    ].join('\u0001');
+    final channelSnapshot = resolvedChannelNames is ChannelNameSnapshot
+        ? resolvedChannelNames
+        : null;
+    final channelPresentationKey = channelSnapshot == null
+        ? [
+            for (final entry
+                in (resolvedChannelNames.entries.toList()
+                  ..sort((a, b) => a.key.compareTo(b.key))))
+              '${entry.key}\u0000${entry.value}',
+          ].join('\u0001')
+        : null;
     final imetaByUrl = {
       for (final entry in parseImetaTags(tags).entries)
         normalizeMarkdownDestination(entry.key): entry.value,
@@ -439,9 +444,11 @@ class MessageContent extends HookConsumerWidget {
     );
 
     Widget renderMarkdown(String text) => KeyedSubtree(
-      key: ValueKey(
-        '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey',
-      ),
+      key: channelSnapshot != null
+          ? ValueKey((text, mentionPresentationKey, channelSnapshot))
+          : ValueKey(
+              '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey',
+            ),
       child: _LinkPressHighlight(
         pressed: pressedLink,
         child: GptMarkdown(

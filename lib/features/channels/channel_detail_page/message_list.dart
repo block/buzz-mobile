@@ -108,8 +108,6 @@ class _MessageList extends HookConsumerWidget {
       initialMessageId == null && initialThreadRootId == null,
     );
     final isAutoScrolling = useRef(false);
-    final latestNavigationRequest = useState(0);
-    final latestNavigationTargetId = useRef<String?>(null);
     final latestRealignmentQueued = useRef(false);
     final latestEntryId = entries.isEmpty ? null : entries.last.message.id;
     final previousLatestEntryId = useRef<String?>(null);
@@ -394,62 +392,29 @@ class _MessageList extends HookConsumerWidget {
       );
     }
 
-    Future<void> performLatestNavigation() async {
-      if (!context.mounted || !itemScrollController.isAttached) {
-        isAutoScrolling.value = false;
-        return;
-      }
-      try {
-        final targetIndex =
-            reversedIndexOf(latestNavigationTargetId.value) ?? 0;
-        if (latestNavigationTargetId.value != null) {
-          itemScrollController.jumpTo(
-            index: targetIndex,
-            // Index zero already includes the composer padding.
-            alignment: targetIndex == 0 ? 0 : latestAlignment(),
-          );
-          return;
-        }
-        await itemScrollController.scrollTo(
-          index: targetIndex,
-          alignment: latestAlignment(),
-          duration: jumpToLatestScrollDuration,
-          curve: jumpToLatestScrollCurve,
-        );
-        if (context.mounted && !hasUserScrolled.value) {
-          isAtLatest.value = targetIndex == 0;
-          isJumpToLatestVisible.value = false;
-        }
-      } finally {
-        isAutoScrolling.value = false;
-      }
-    }
-
     void releaseInitialMessage() {
       didJumpToInitialMessage.value = true;
       initialMessageAnchor.value = null;
     }
 
-    void scrollToLatest({String? targetMessageId}) {
-      if (!itemScrollController.isAttached || isAutoScrolling.value) return;
-      releaseInitialMessage();
-      isAutoScrolling.value = true;
-      followsLatest.value = true;
-      hasUserScrolled.value = false;
-      hasUnseenLatestEntry.value = false;
-      latestNavigationTargetId.value = targetMessageId;
-      latestNavigationRequest.value += 1;
-    }
-
-    useEffect(() {
-      if (latestNavigationRequest.value == 0) return null;
-      var cancelled = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (cancelled) return;
-        unawaited(performLatestNavigation());
-      });
-      return () => cancelled = true;
-    }, [latestNavigationRequest.value]);
+    final scrollToLatest = _useScrollToLatest(
+      context,
+      itemScrollController: itemScrollController,
+      isAutoScrolling: isAutoScrolling,
+      reversedIndexOf: reversedIndexOf,
+      latestAlignment: latestAlignment,
+      onStart: () {
+        releaseInitialMessage();
+        followsLatest.value = true;
+        hasUserScrolled.value = false;
+        hasUnseenLatestEntry.value = false;
+      },
+      onArrived: (index) {
+        if (hasUserScrolled.value) return;
+        isAtLatest.value = index == 0;
+        isJumpToLatestVisible.value = false;
+      },
+    );
 
     Future<void> scrollToOldestUnread() async {
       final targetIndex = reversedIndexOf(oldestUnreadMessageId.value);
@@ -820,7 +785,7 @@ class _MessageList extends HookConsumerWidget {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
         if (followsLatest.value && !hasUserScrolled.value) {
-          scrollToLatest(targetMessageId: localSendId);
+          scrollToLatest(targetMessageId: localSendId, afterArrival: true);
           return;
         }
         final positions = itemPositionsListener.itemPositions.value;
