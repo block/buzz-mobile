@@ -176,7 +176,7 @@ These choices have separate dimensions: local activity detection, the service th
 Repository observations during discovery (not desired-behavior requirements):
 
 - Desktop presence (now in [block/buzz-app](https://github.com/block/buzz-app/tree/main/src/features/presence)) derives automatic activity separately from manual away/offline preferences. It uses OS idle information when available and in-app activity otherwise.
-- [Presence timing](https://github.com/block/buzz-app/blob/main/src/features/presence/presence.ts) already uses a ten-minute idle threshold, but a 60-second public-presence heartbeat.
+- Presence timing already uses a [ten-minute idle threshold](https://github.com/block/buzz-app/blob/main/src/features/presence/activity.ts), but a [60-second public-presence heartbeat](https://github.com/block/buzz-app/blob/main/src/features/presence/presence.ts).
 - [Relay presence storage](https://github.com/block/buzz/blob/main/crates/buzz-pubsub/src/presence.rs) is scoped by community and user, with a 180-second expiry. That existing state alone does not satisfy the 30-second, per-desktop-session suppression requirement.
 - [Push matching](https://github.com/block/buzz/blob/main/crates/buzz-relay/src/push_runtime.rs) currently happens at the relay, where event, user, community, and installation information meet.
 - [Gateway delivery requests](https://github.com/block/buzz/blob/main/crates/buzz-push-gateway/src/model.rs) carry an opaque grant, request identifier, and expiry, with no event payload. Gateway [authority](https://github.com/block/buzz/blob/main/crates/buzz-push-gateway/src/authority.rs) binds installations to relay delegations rather than maintaining desktop activity state.

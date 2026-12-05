@@ -5,13 +5,9 @@
 **Do not report security vulnerabilities through a public GitHub issue, pull
 request, discussion, or other public channel.**
 
-Use GitHub's private vulnerability reporting form instead:
-
-**[Report a vulnerability privately](https://github.com/block/buzz-mobile/security/advisories/new)**
-
-Submitting the form starts a private security advisory with the Buzz
-maintainers. Use that advisory for vulnerability details, follow-up questions,
-and coordinated remediation. Include as much detail as possible:
+Report vulnerabilities in the mobile app the way the
+[Buzz security policy](https://github.com/block/buzz/blob/main/SECURITY.md)
+describes. Include as much detail as possible:
 
 - A description of the vulnerability and its potential impact
 - Steps to reproduce or a proof-of-concept (if available)

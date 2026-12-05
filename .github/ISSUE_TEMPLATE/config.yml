@@ -1,5 +1,0 @@
-blank_issues_enabled: true
-contact_links:
-  - name: Report a security vulnerability
-    url: https://github.com/block/buzz-mobile/security/advisories/new
-    about: Report security vulnerabilities privately to the Buzz maintainers.

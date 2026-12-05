@@ -27,7 +27,7 @@ This repository (`block/buzz-mobile`) holds the Buzz iOS and Android app. Buzz's
 | [block/buzz-mobile](https://github.com/block/buzz-mobile) | iOS and Android app |
 | [block/buzz-plugins](https://github.com/block/buzz-plugins) | Directory of publicly installable Buzz plugins |
 
-Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its specs. File issues in the repo that holds the code.
+Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its specs. File issues in the repo that holds the code; mobile issues go to [block/buzz issues](https://github.com/block/buzz/issues), since this repo doesn't take issues yet.
 
 ## Mobile app
 
@@ -42,7 +42,7 @@ which buzz-app also uses), even where a payload is documented only in code.
 ### Architecture
 
 - **State management:** Riverpod + `flutter_hooks` (`HookConsumerWidget`)
-- **Theme:** Catppuccin Latte (light) / Macchiato (dark)
+- **Theme:** selectable catalog (`lib/shared/theme/theme_catalog.dart`); the default is the first-party `buzz` / `buzz-dark` pair, and light/dark pairs (for example Catppuccin Latte / Mocha) live in `theme_pairs.dart`
 - **Features:** Isolated under `lib/features/`, shared code in `lib/shared/`
 - **Nostr models:** `lib/shared/relay/nostr_models.dart` — event kinds must
   stay in sync with block/buzz's [`crates/buzz-core/src/kind.rs`](https://github.com/block/buzz/blob/main/crates/buzz-core/src/kind.rs)
