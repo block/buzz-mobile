@@ -4,6 +4,7 @@ import '../channels/dm_channel_labels.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../channels/channel_messages_provider.dart';
 import '../channels/timeline_message.dart';
+import '../../shared/relay/channel_window.dart';
 import '../channels/thread_replies_provider.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -75,6 +76,74 @@ class _HomeHistoryBatch {
       }
     }
   }
+}
+
+final homeThreadSummaryProvider = FutureProvider.autoDispose
+    .family<
+      ThreadSummary?,
+      ({String channelId, String messageId, int createdAt, String newestReply})
+    >((ref, target) async {
+      // Keep the lookup, in flight or settled, while Home is covered. A newer
+      // reply is a new key, so the count refreshes when the card changes.
+      final retain = ref.keepAlive();
+      final expiry = Timer(_homeThreadSummaryRetention, retain.close);
+      ref.onDispose(expiry.cancel);
+      // Only an unconnected lookup follows the connection; a settled count
+      // survives reconnects.
+      if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
+        ref.watch(
+          relaySessionProvider.select(
+            (session) => session.status == SessionStatus.connected,
+          ),
+        );
+        return null;
+      }
+      // Summary events are generated with a window page and are not stored as
+      // ordinary events. Rows run newest first, then by ascending id, so a
+      // cursor just before the opener makes it the only row of the page.
+      final before = _precedingEventId(target.messageId);
+      if (before == null) return null;
+      final cursor = ChannelPageCursor(
+        createdAt: target.createdAt,
+        eventId: before,
+      );
+      final events = await ref.read(relaySessionProvider.notifier).queryRelay([
+        NostrFilter(
+          kinds: EventKind.channelWindowPageKinds,
+          tags: {
+            '#h': [target.channelId],
+          },
+          limit: 1,
+          until: cursor.createdAt,
+          extensions: {
+            'top_level': true,
+            'include_summaries': true,
+            'before_id': cursor.eventId,
+          },
+        ),
+      ]);
+      final ChannelWindowPage page;
+      try {
+        page = parseChannelWindowResponse(events, target.channelId, cursor);
+      } catch (_) {
+        // An unserved or malformed window settles on View thread, unretried.
+        return null;
+      }
+      final opener = page.rows
+          .where((row) => row.event.id == target.messageId)
+          .firstOrNull;
+      return threadSummaryFromRelay(target.messageId, opener?.thread);
+      // The count is optional, so a failed lookup settles on View thread
+      // instead of retrying against the relay budget that sends share.
+    }, retry: (_, _) => null);
+
+const _homeThreadSummaryRetention = Duration(minutes: 5);
+
+/// The event id one below [id], or null for the lowest id.
+String? _precedingEventId(String id) {
+  final value = BigInt.tryParse(id, radix: 16);
+  if (id.length != 64 || value == null || value == BigInt.zero) return null;
+  return (value - BigInt.one).toRadixString(16).padLeft(64, '0');
 }
 
 final _auxBatchProvider = Provider.autoDispose

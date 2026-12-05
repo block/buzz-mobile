@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/services.dart';
@@ -8,9 +9,12 @@ import '../hosted/builderlab_account.dart';
 import '../http/app_http_client.dart';
 import '../hosted/hosted_relay_auth.dart';
 import '../hosted/organization_environment.dart';
+import '../relay/media_disk_cache.dart' show resolveMediaCacheRoot;
 import '../relay/relay_provider.dart';
 import 'android_push_authority.dart';
 import 'push_lease_revocation_outbox.dart' show canonicalBuzzPushRelayOrigin;
+import 'push_avatar_cache.dart';
+import 'push_wake_avatars.dart';
 import 'push_wake_resolver.dart';
 import 'push_wake_runner.dart';
 import 'shown_message_store.dart';
@@ -29,6 +33,13 @@ Duration? wakeRemaining(Object? arguments) {
   return millis is int ? Duration(milliseconds: millis < 0 ? 0 : millis) : null;
 }
 
+/// How long until the native handler shows its generic notification, as it
+/// sends it in `genericMillis`, or null when it will show none.
+Duration? wakeUntilGeneric(Object? arguments) {
+  final millis = arguments is Map ? arguments['genericMillis'] : null;
+  return millis is int ? Duration(milliseconds: millis < 0 ? 0 : millis) : null;
+}
+
 /// What a wake sends the native handler.
 ///
 /// The handler may ask for another wake while one runs. [PushWakeRunner] folds
@@ -37,8 +48,22 @@ Duration? wakeRemaining(Object? arguments) {
 /// tells the handler to post nothing for it.
 const joinedWake = <String, Object?>{'joined': true};
 
-Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) => {
-  'notifications': [
+/// Each notification with a sender names them by `senderKey`, scoped to the
+/// community, and each sender's avatar is sent once, in `avatars` under that
+/// key, so the handler keeps same-named senders apart and decodes an avatar
+/// once.
+Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
+  final avatars = <String, Uint8List>{};
+  String? senderKey(PushWakeNotification notification) {
+    final sender = notification.sender;
+    if (sender == null) return null;
+    final key = '${notification.target.communityId}:$sender';
+    final avatar = notification.avatar;
+    if (avatar != null) avatars[key] = avatar;
+    return key;
+  }
+
+  final notifications = [
     for (final notification in result.notifications)
       {
         'eventId': notification.eventId,
@@ -49,11 +74,16 @@ Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) => {
         'conversationTitle': ?notification.conversationTitle,
         'category': notification.category.name,
         'target': notification.target.toMap(),
+        'senderKey': ?senderKey(notification),
       },
-  ],
-  'incomplete': result.incomplete,
-  'unreported': result.unreported,
-};
+  ];
+  return {
+    'notifications': notifications,
+    if (avatars.isNotEmpty) 'avatars': avatars,
+    'incomplete': result.incomplete,
+    'unreported': result.unreported,
+  };
+}
 
 /// Answers the native handler's wake requests from a [PushWakeRunner].
 class PushWakeChannelHandler {
@@ -64,8 +94,11 @@ class PushWakeChannelHandler {
 
   /// Runs a wake, or joins the one in progress, within [remaining] when the
   /// handler sends it.
-  Future<Map<String, Object?>> wake({Duration? remaining}) {
-    final run = _runner.wake(remaining: remaining);
+  Future<Map<String, Object?>> wake({
+    Duration? remaining,
+    Duration? untilGeneric,
+  }) {
+    final run = _runner.wake(remaining: remaining, untilGeneric: untilGeneric);
     // The runner hands every caller of one run the same future.
     if (identical(run, _latest)) return run.then((_) => joinedWake);
     _latest = run;
@@ -88,17 +121,21 @@ Future<void> runAndroidPushWake() async {
   final relayHeaders = _headlessRelayHeaders();
   final handler = PushWakeChannelHandler(
     PushWakeRunner(
-      (budget) => resolvePushWake(
+      (timeouts) => resolvePushWake(
         store: store,
         relayHeaders: relayHeaders,
         relayMetadataKey: _enrolledRelayMetadataKey(),
-        timeouts: PushWakeTimeouts(total: budget),
+        avatars: _savedAvatars(),
+        timeouts: timeouts,
       ),
     ),
   );
   androidPushWakeChannel.setMethodCallHandler(
     (call) => switch (call.method) {
-      wakeMethod => handler.wake(remaining: wakeRemaining(call.arguments)),
+      wakeMethod => handler.wake(
+        remaining: wakeRemaining(call.arguments),
+        untilGeneric: wakeUntilGeneric(call.arguments),
+      ),
       _ => throw MissingPluginException('Unknown ${call.method}'),
     },
   );
@@ -152,4 +189,22 @@ Future<String?> Function(Community) _enrolledRelayMetadataKey() {
     keys ??= readAndroidPushRelayMetadataKeys(store, gatewayUrl: gatewayUrl);
     return (await keys!)[origin];
   };
+}
+
+/// The avatars the open app saved, under the community's directory in the
+/// app's caches, which removing the community deletes (see
+/// `MediaDiskCache.removeOrphans`).
+PushWakeAvatars _savedAvatars() {
+  Future<Directory?>? root;
+  return PushWakeAvatars(
+    cacheDirectory: (community) async {
+      final signer =
+          (pubkeyFromNsec(community.nsec?.trim()) ?? community.pubkey)
+              ?.toLowerCase();
+      if (signer == null) return null;
+      final caches = await (root ??= resolveMediaCacheRoot());
+      if (caches == null) return null;
+      return PushAvatarCache.directoryFor(caches, community.id, signer);
+    },
+  );
 }

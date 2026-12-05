@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/push/push_avatar_cache.dart';
 import 'package:buzz/shared/push/push_subscription.dart';
+import 'package:buzz/shared/push/push_wake_avatars.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
@@ -29,6 +31,28 @@ class PushWakeFixture {
     (request) => relays
         .firstWhere((relay) => relay.host == request.url.host)
         .handle(request),
+  );
+
+  /// Withholds the avatar cache directory until completed, as slow storage
+  /// would.
+  Completer<void>? cacheHold;
+
+  /// The caches directory the app keeps media and saved avatars in.
+  Directory get caches => Directory('${directory.path}/caches');
+
+  /// The community's avatar cache, which sits under [caches].
+  Directory avatarDirectory(Community community) =>
+      PushAvatarCache.directoryFor(caches, community.id, community.pubkey!);
+
+  /// How many times a wake has opened an avatar cache.
+  int cacheReads = 0;
+
+  late final avatars = PushWakeAvatars(
+    cacheDirectory: (community) async {
+      cacheReads++;
+      await cacheHold?.future;
+      return avatarDirectory(community);
+    },
   );
 
   FakePushRelay addCommunity() {
@@ -60,6 +84,7 @@ class PushWakeFixture {
             .firstWhere((relay) => relay.communityId == community.id)
             .relayKey
             .public,
+    avatars: avatars,
     httpClient: client,
     timeouts: timeouts,
     now: () => at ?? pushWakeClock,
@@ -169,12 +194,12 @@ class FakePushRelay {
 
   /// A person with a profile. A [forged] profile carries a signature that
   /// isn't its author's, as an untrusted relay could serve.
-  FakePerson person(String name, {bool forged = false}) {
+  FakePerson person(String name, {bool forged = false, String? picture}) {
     final person = FakePerson(name);
     final profile = _sign(
       kind: 0,
       tags: const [],
-      content: jsonEncode({'display_name': name}),
+      content: jsonEncode({'display_name': name, 'picture': ?picture}),
       author: person.keys,
     );
     events.add(forged ? _forge(profile) : profile);

@@ -5,12 +5,12 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/relay/relay.dart';
-import 'channel_event_order.dart';
+import '../../shared/relay/channel_event_order.dart';
 import 'channel_open_timing.dart';
 import 'edit_authority.dart';
 import 'pending_local_messages_provider.dart';
 import 'saved_channel_page.dart';
-import 'channel_window.dart';
+import '../../shared/relay/channel_window.dart';
 import 'thread_replies_provider.dart';
 import 'thread_summary_refresh_queue.dart';
 import 'thread_reply_ownership.dart';

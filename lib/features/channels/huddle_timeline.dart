@@ -1,4 +1,4 @@
-import 'channel_window.dart';
+import '../../shared/relay/channel_window.dart';
 import 'timeline_message.dart';
 
 /// Endings collapse only when a visible start card represents them and no
