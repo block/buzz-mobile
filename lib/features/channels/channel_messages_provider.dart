@@ -377,6 +377,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
         );
       }
 
+      // Shared again for a member who left and came back during the
+      // subscription wait, since leaving cleared it.
+      if (_hasListeners) _openTimer = openTimer;
       final historyVersion = ++_threadQuerySerial;
       final (history, wireEvents) = await _fetchNewestHistory(
         session,
