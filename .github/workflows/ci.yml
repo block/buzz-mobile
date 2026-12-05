@@ -346,7 +346,7 @@ jobs:
           # Like the Checks lane, a test also runs with a build's defines only
           # when it is on that build's list, matched by path prefix.
           pick() { for f in "${files[@]}"; do while read -r p; do
-            case "$f" in "$p"*) echo "$f"; break ;; esac; done < "$1"; done; }
+            case "$f" in "$p" | "$p"/*) echo "$f"; break ;; esac; done < "$1"; done; }
           mapfile -t int_files < <(pick scripts/internal-build-tests.txt)
           mapfile -t pub_files < <(pick scripts/public-build-tests.txt)
           failed=0
