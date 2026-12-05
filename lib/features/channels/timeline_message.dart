@@ -5,10 +5,13 @@ import 'package:flutter/foundation.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/mentions/mention_tags.dart';
-import 'channel_event_order.dart';
-import 'channel_window.dart';
+import '../../shared/relay/channel_event_order.dart';
+import '../../shared/relay/channel_window.dart';
+import '../../shared/relay/thread_summary.dart';
 import 'message_media.dart';
 import 'message_content/bubble_segments.dart';
+
+export '../../shared/relay/thread_summary.dart';
 
 enum SystemEventType {
   memberJoined,
@@ -229,31 +232,6 @@ class TimelineMessage {
         content,
         parseImetaTags(tags),
       ).any((segment) => segment.attachment);
-}
-
-@immutable
-class ThreadSummary {
-  final String threadHeadId;
-  final int replyCount;
-
-  /// Whether this count is a minimum pending a complete recount.
-  final bool isLowerBound;
-
-  /// The last known total is awaiting reconciliation and should not be displayed.
-  final bool isCountPending;
-
-  /// Up to 3 most recent unique participant pubkeys.
-  final List<String> participantPubkeys;
-  final int? lastReplyAt;
-
-  const ThreadSummary({
-    required this.threadHeadId,
-    required this.replyCount,
-    this.isLowerBound = false,
-    this.isCountPending = false,
-    required this.participantPubkeys,
-    this.lastReplyAt,
-  });
 }
 
 /// A main-timeline entry: a root message with an optional thread summary.
@@ -551,7 +529,7 @@ ThreadSummary? _buildSummary(
   ChannelWindowThreadSummary? relaySummary,
 ) {
   final local = _buildLocalSummary(messageId, descendantStats);
-  final relay = _buildRelaySummary(messageId, relaySummary);
+  final relay = threadSummaryFromRelay(messageId, relaySummary);
   if (relay == null) return local;
   if (local == null) return relay;
 
@@ -660,29 +638,6 @@ class _DescendantStats {
   int descendantCount = 0;
   int? lastReplyAt;
   final List<String> recentParticipantsNewestFirst = [];
-}
-
-/// Summary from the relay's recount, or null when it reports no replies.
-ThreadSummary? _buildRelaySummary(
-  String messageId,
-  ChannelWindowThreadSummary? relaySummary,
-) {
-  if (relaySummary == null) return null;
-  // The relay counts direct children on every parent, but descendants only on
-  // the outer root. Broadcast replies can therefore have valid 1/0 counters.
-  final useDirectCount = relaySummary.replyCount > relaySummary.descendantCount;
-  final count = useDirectCount
-      ? relaySummary.replyCount
-      : relaySummary.descendantCount;
-  if (count <= 0) return null;
-  return ThreadSummary(
-    threadHeadId: messageId,
-    replyCount: count,
-    isLowerBound: relaySummary.isLowerBound || useDirectCount,
-    isCountPending: relaySummary.isCountPending,
-    participantPubkeys: relaySummary.participantPubkeys.take(3).toList(),
-    lastReplyAt: relaySummary.lastReplyAt,
-  );
 }
 
 int? _laterOf(int? left, int? right) {

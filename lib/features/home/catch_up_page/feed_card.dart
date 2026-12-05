@@ -16,6 +16,18 @@ class _FeedCard extends HookConsumerWidget {
   final GlobalKey anchor;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final duoRoute =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        (FoldGeometry.of(context).strip != null ||
+            context
+                    .findAncestorWidgetOfExactType<
+                      CenteredConversationColumn
+                    >() !=
+                null);
+    void openDuoRoute(WidgetBuilder builder) {
+      Navigator.of(context).push(CenteredConversationRoute(builder: builder));
+    }
+
     final item = this.item;
     if (item == null) return const SizedBox.shrink();
     final community = ref.watch(relayConfigProvider);
@@ -79,11 +91,13 @@ class _FeedCard extends HookConsumerWidget {
       CatchUpEntry item, {
       bool focusComposer = false,
       String? selectedId,
+      String? threadRootId,
     }) {
+      final thread = threadRootId ?? item.threadId;
       final messageId = selectedId ?? item.messageId;
       final pane = ConversationPaneScope.maybeOf(context);
       final compactThread =
-          item.threadId != null &&
+          thread != null &&
           !usesConversationPanes(
             context,
             windowSize: MediaQuery.sizeOf(context),
@@ -92,12 +106,14 @@ class _FeedCard extends HookConsumerWidget {
         channel: item.channel,
         initialMessageId: messageId,
         focusComposer: focusComposer,
-        initialThreadRootId: item.threadId,
-        initialThreadRouteBehavior: compactThread || pane == null
+        initialThreadRootId: thread,
+        initialThreadRouteBehavior: compactThread || duoRoute || pane == null
             ? InitialThreadRouteBehavior.replaceCurrentRoute
             : InitialThreadRouteBehavior.push,
       );
-      if (compactThread) {
+      if (duoRoute) {
+        openDuoRoute(destination);
+      } else if (compactThread) {
         Navigator.of(
           context,
         ).push(MaterialPageRoute<void>(builder: destination));
@@ -401,11 +417,11 @@ class _FeedCard extends HookConsumerWidget {
                           (item.section == 'DMs' && item.threadId != null))
                       ? _ThreadExchange(
                           item: item,
-                          avatar: (author) => senderAvatar(
-                            author,
-                            size: item.channelMessages.isNotEmpty
-                                ? messageAvatarSize
-                                : 64,
+                          avatar: senderAvatar,
+                          openThread: (id) => openMessage(
+                            item,
+                            selectedId: id,
+                            threadRootId: id,
                           ),
                           reactionBubble: reactionBubble,
                         )
