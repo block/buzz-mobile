@@ -38,10 +38,28 @@ final channelTimelineSnapshotProvider =
       ref.watch(activeCommunityProvider.select((state) => state.value?.id));
       ref.watch(relayConfigProvider.select((config) => config.baseUrl));
       ref.watch(myPubkeyProvider);
-      final snapshot = ValueNotifier<List<NostrEvent>?>(const []);
+      final snapshot = _ChannelTimelineSnapshot();
       ref.onDispose(snapshot.dispose);
       return snapshot;
     });
+
+class _ChannelTimelineSnapshot extends ValueNotifier<List<NostrEvent>?> {
+  _ChannelTimelineSnapshot() : super(const []);
+
+  bool _retired = false;
+
+  @override
+  set value(List<NostrEvent>? events) {
+    // The previous timeline can finish publishing after its scope changes.
+    if (!_retired) super.value = events;
+  }
+
+  @override
+  void dispose() {
+    _retired = true;
+    super.dispose();
+  }
+}
 
 /// Provides the message list for a specific channel. Registers a live
 /// subscription first, then syncs history via the server-assembled channel
