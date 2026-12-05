@@ -127,6 +127,52 @@ void mentionChipTests() {
     },
   );
 
+  testWidgets(
+    'a collapsed draft with a chip previews without a nested scroll view',
+    (tester) async {
+      final controller = await mount(
+        tester,
+        onSend: (_, _, {mediaTags = const []}) async {},
+      );
+      final field = find.byType(TextField);
+      await tester.enterText(field, '@bo');
+      await tester.pumpAndSettle();
+      await tester.tap(row('Bob'));
+      await tester.pumpAndSettle();
+      final lines = List.generate(60, (i) => 'Draft line $i').join('\n');
+      await tester.enterText(field, '${controller.text}$lines');
+      await tester.pumpAndSettle();
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+
+      expect(field, findsNothing);
+      expect(personChip, findsOneWidget);
+      final composer = find.byType(ComposeBar);
+      expect(
+        find.descendant(of: composer, matching: find.byType(Scrollable)),
+        findsNothing,
+      );
+      final preview = find.descendant(
+        of: find.byKey(const ValueKey('collapsed-composer-input')),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Text && widget.textSpan != null,
+        ),
+      );
+      expect(tester.widget<Text>(preview).overflow, TextOverflow.ellipsis);
+      final screenHeight =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio;
+      expect(
+        tester.getSize(preview).height,
+        lessThanOrEqualTo(screenHeight / 2),
+      );
+      expect(tester.getSize(preview).height, greaterThan(screenHeight / 3));
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
   testWidgets('chips keep the field at the plain line height', (tester) async {
     final controller = await mount(
       tester,

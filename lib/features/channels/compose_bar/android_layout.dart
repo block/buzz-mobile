@@ -6,16 +6,6 @@ extension _AndroidComposerLayout on _ComposeBarLayout {
     Animation<double> recordingTransition,
   ) {
     final hasDraft = controller.text.isNotEmpty;
-    final inactiveText = Text(
-      hasDraft ? controller.text : resolvedHint,
-      maxLines: hasDraft ? null : 1,
-      overflow: hasDraft ? TextOverflow.clip : TextOverflow.ellipsis,
-      style: textStyle.copyWith(
-        color: hasDraft
-            ? context.colors.onSurface
-            : context.colors.onSurfaceVariant,
-      ),
-    );
     final hasVoiceNoteAttachment = attachments.any(
       (attachment) => attachment.kind == _PendingAttachmentKind.voiceNote,
     );
@@ -102,26 +92,7 @@ extension _AndroidComposerLayout on _ComposeBarLayout {
                         ),
                         child: Align(
                           alignment: Alignment.centerLeft,
-                          child: hasDraft
-                              ? ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxHeight:
-                                        MediaQuery.sizeOf(context).height / 2,
-                                  ),
-                                  child: SingleChildScrollView(
-                                    primary: false,
-                                    child: controller.bindings.isEmpty
-                                        ? inactiveText
-                                        : Text.rich(
-                                            controller.buildTextSpan(
-                                              context: context,
-                                              style: inactiveText.style,
-                                              withComposing: false,
-                                            ),
-                                          ),
-                                  ),
-                                )
-                              : inactiveText,
+                          child: _buildInactiveText(context),
                         ),
                       ),
                     ),
