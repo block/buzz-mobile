@@ -236,9 +236,20 @@ final _threadPreviewSnapshotProvider = Provider.autoDispose.family((
   String channelId,
 ) {
   final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
-  snapshot.addListener(ref.invalidateSelf);
-  ref.onDispose(() => snapshot.removeListener(ref.invalidateSelf));
-  final events = snapshot.value;
+  // Timeline publication can run inside a Riverpod lifecycle callback.
+  // Coalesce publications and invalidate after that callback has returned.
+  var pending = false;
+  void changed() {
+    if (pending) return;
+    pending = true;
+    scheduleMicrotask(() {
+      if (ref.mounted) ref.invalidateSelf();
+    });
+  }
+
+  snapshot.addListener(changed);
+  ref.onDispose(() => snapshot.removeListener(changed));
+  final events = snapshot.value ?? const <NostrEvent>[];
   final byId = {for (final event in events) event.id: event};
   final aux = <String, List<NostrEvent>>{};
   final deletions = <NostrEvent>[];
@@ -261,7 +272,13 @@ final _threadPreviewSnapshotProvider = Provider.autoDispose.family((
       }
     }
   }
-  return (events: byId, aux: aux, deletions: deletions, deleted: deleted);
+  return (
+    events: byId,
+    aux: aux,
+    deletions: deletions,
+    deleted: deleted,
+    denied: snapshot.value == null,
+  );
 });
 
 final channelThreadPreviewAuxProvider = Provider.autoDispose
@@ -284,7 +301,20 @@ final channelThreadPreviewParentProvider = Provider.autoDispose
       final snapshot = ref.watch(
         _threadPreviewSnapshotProvider(target.channelId),
       );
-      if (snapshot.deleted.contains(target.messageId)) return null;
+      final channels = ref.watch(channelsProvider.notifier);
+      final deleted = ref.watch(
+        channelsProvider.select(
+          (_) => channels.isUnreadDeleted(
+            target.messageId,
+            channelId: target.channelId,
+          ),
+        ),
+      );
+      if (deleted ||
+          snapshot.denied ||
+          snapshot.deleted.contains(target.messageId)) {
+        return null;
+      }
       final retained = snapshot.events[target.messageId];
       if (retained != null) return retained;
       final parent = catchUpParentProvider(target);

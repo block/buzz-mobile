@@ -16,6 +16,7 @@ class _ChannelsBody extends StatelessWidget {
   final ScrollController scrollController;
   final Future<void> Function() onRefresh;
   final Future<void> Function(Channel channel) onSelectChannel;
+  final ChannelThreadsPageBuilder threadsPageBuilder;
   final ConversationStepperSlot? stepper;
 
   const _ChannelsBody({
@@ -34,6 +35,7 @@ class _ChannelsBody extends StatelessWidget {
     required this.scrollController,
     required this.onRefresh,
     required this.onSelectChannel,
+    required this.threadsPageBuilder,
     this.stepper,
   });
 
@@ -112,6 +114,7 @@ class _ChannelsBody extends StatelessWidget {
                   channels: loadedChannels,
                   currentPubkey: currentPubkey,
                   onSelectChannel: onSelectChannel,
+                  threadsPageBuilder: threadsPageBuilder,
                   soloSliver: soloSliver,
                   stepper: stepper,
                 ),
@@ -154,6 +157,7 @@ class _SliverChannelsList extends HookConsumerWidget {
   final List<Channel> channels;
   final String? currentPubkey;
   final Future<void> Function(Channel channel) onSelectChannel;
+  final ChannelThreadsPageBuilder threadsPageBuilder;
 
   /// Home's Solo chats, rendered at the Solo section's place in the order.
   /// Without it, Solo chats stay out of this list.
@@ -174,6 +178,7 @@ class _SliverChannelsList extends HookConsumerWidget {
     required this.channels,
     required this.currentPubkey,
     required this.onSelectChannel,
+    required this.threadsPageBuilder,
     this.soloSliver,
     this.optionsKey,
     this.stepper,
@@ -592,7 +597,7 @@ class _SliverChannelsList extends HookConsumerWidget {
           pane.open(
             channel.id,
             (_) => CoveredRouteKeyboardInsets(
-              child: ChannelThreadsPage(
+              child: threadsPageBuilder(
                 channelId: channel.id,
                 onGoToChannel: () => pane.open(
                   channel.id,
@@ -608,7 +613,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         final goToChannel = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
             builder: (_) => CoveredRouteKeyboardInsets(
-              child: ChannelThreadsPage(channelId: channel.id),
+              child: threadsPageBuilder(channelId: channel.id),
             ),
           ),
         );

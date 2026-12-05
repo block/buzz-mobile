@@ -197,6 +197,7 @@ class _LoadedTimeline extends ChannelMessagesNotifier {
   final List<NostrEvent> events;
   @override
   AsyncValue<List<NostrEvent>> build() {
+    ref.watch(relaySessionProvider.select((session) => session.status));
     ref.onResume(() => resumes++);
     return AsyncData(events);
   }

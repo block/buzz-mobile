@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/saved_message_store.dart';
+import '../../shared/community/community_provider.dart';
 import '../../shared/relay/relay.dart';
 import 'channel_event_order.dart';
 import 'channel_open_timing.dart';
@@ -31,10 +32,13 @@ const _channelLiveEventKinds = [
 ];
 
 /// A passive copy of the last published reference. Reading it never starts or
-/// resumes the channel's history subscription.
-final channelTimelineSnapshotProvider = Provider.autoDispose
-    .family<ValueNotifier<List<NostrEvent>>, String>((ref, _) {
-      final snapshot = ValueNotifier<List<NostrEvent>>(const []);
+/// resumes the channel's history subscription. Null records an access denial.
+final channelTimelineSnapshotProvider =
+    Provider.family<ValueNotifier<List<NostrEvent>?>, String>((ref, _) {
+      ref.watch(activeCommunityProvider.select((state) => state.value?.id));
+      ref.watch(relayConfigProvider.select((config) => config.baseUrl));
+      ref.watch(myPubkeyProvider);
+      final snapshot = ValueNotifier<List<NostrEvent>?>(const []);
       ref.onDispose(snapshot.dispose);
       return snapshot;
     });
@@ -241,12 +245,24 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     ..._overflowFloors,
   };
 
+  ValueNotifier<List<NostrEvent>?>? _previewSnapshot;
+
   @override
   void runBuild() {
     if (!flatTimeline) {
       final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
-      listenSelf((_, next) => snapshot.value = next.value ?? const []);
-      ref.onDispose(() => snapshot.value = const []);
+      if (_previewSnapshot != null && _previewSnapshot != snapshot) {
+        _clearRetainedHistory();
+        _accessDenial = null;
+      }
+      _previewSnapshot = snapshot;
+      listenSelf((_, next) {
+        if (isAccessDenied) {
+          snapshot.value = null;
+        } else if (next.asData case final data?) {
+          snapshot.value = data.value;
+        }
+      });
     }
     super.runBuild();
   }
@@ -495,17 +511,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _openTimer?.running ?? _openRefusal,
   );
 
-  void _denyAccess(
-    Object error,
-    StackTrace stackTrace,
-    SavedMessageStore cache,
-    SavedMessageScope? scope, [
-    ChannelOpenTimer? openTimer,
-  ]) {
-    _detachLive();
-    _openTimer = null;
-    _openRefusal = null;
-    openTimer?.finish(error: error);
+  void _clearRetainedHistory() {
     _lastKnownMessages = null;
     _hasLoadedHistory = false;
     _resetWindowStore();
@@ -517,6 +523,20 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _deepLinkEvents.clear();
     _notices.clear();
     _noticeAux.clear();
+  }
+
+  void _denyAccess(
+    Object error,
+    StackTrace stackTrace,
+    SavedMessageStore cache,
+    SavedMessageScope? scope, [
+    ChannelOpenTimer? openTimer,
+  ]) {
+    _detachLive();
+    _openTimer = null;
+    _openRefusal = null;
+    openTimer?.finish(error: error);
+    _clearRetainedHistory();
     if (scope != null) {
       unawaited(cache.removeChannel(scope, channelId));
       invalidateSavedMessagePreviews(ref, channelId);

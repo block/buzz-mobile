@@ -238,9 +238,11 @@ void main() {
           ),
       ]);
       bool? goToChannel;
+      final relay = _ReactionRelay();
       await _openHome(
         tester,
         inbox: inbox,
+        relay: relay,
         timeline: [
           for (final head in [root, author])
             NostrEvent(
@@ -334,6 +336,10 @@ void main() {
         );
       }
       expect(cards.map((c) => c.messageId), [replyId, 'other']);
+      relay.setStatus(SessionStatus.reconnecting);
+      await tester.pumpAndSettle();
+      relay.setStatus(SessionStatus.connected);
+      await tester.pumpAndSettle();
       expect(notifier.resumes, resumes);
       expect(find.text('Deleted parent'), findsNothing);
       expect(find.text('Original parent'), findsNothing);

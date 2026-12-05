@@ -734,14 +734,30 @@ void main() {
         container.read(provider).requireValue.single.id,
         'private-transcript',
       );
+      final snapshot = container.read(
+        channelTimelineSnapshotProvider(_channelId),
+      );
+      expect(snapshot.value!.single.id, 'private-transcript');
       relay.historyError = Exception('connection reset');
       relay.setConnected(false);
       await _pumpEventQueue();
       relay.setConnected(true);
       await _pumpEventQueue();
+      expect(snapshot.value, isNull);
       expect(container.read(provider).error, same(denial));
       expect(container.read(provider).value, isNull);
       expect(relay.historyFilters, isEmpty);
+      relay.setConnected(false);
+      await _pumpEventQueue();
+      container
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'https://other.example.org');
+      await _pumpEventQueue();
+      final switched = container.read(
+        channelTimelineSnapshotProvider(_channelId),
+      );
+      expect(switched, isNot(same(snapshot)));
+      expect(switched.value, isEmpty);
     },
   );
 

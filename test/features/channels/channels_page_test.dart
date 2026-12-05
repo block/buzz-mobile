@@ -162,6 +162,7 @@ void main() {
     SharedPreferences? prefs,
   }) {
     final channelsPage = ChannelsPage(
+      threadsPageBuilder: ChannelThreadsPage.new,
       settingsPageBuilder: _buildSettingsPage,
       communityInvitePageBuilder: (_) =>
           const Scaffold(body: Text('Invite destination')),
