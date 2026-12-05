@@ -15,51 +15,37 @@ permissions:
 jobs:
   # Pull requests run only the lanes their files can affect: docs-only changes
   # skip both, and Android-only changes skip the macOS Swift lane. Pushes, the
-  # merge queue and pull requests at the 3,000-file API limit run everything.
-  # The filters produce booleans, so no file list passes through the
-  # environment.
+  # merge queue and any pull request whose diff can't be read run everything.
   changes:
     name: Detect changed paths
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read
     outputs:
       app: ${{ steps.select.outputs.app }}
       swift: ${{ steps.select.outputs.swift }}
     steps:
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        id: filter
-        if: github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        if: github.event_name == 'pull_request'
         with:
-          token: ${{ github.token }}
-          # A filter matches when one changed file matches every pattern.
-          predicate-quantifier: every
-          filters: |
-            app:
-              - '**'
-              - '!**/*.md'
-              - '!docs/**'
-            swift:
-              - '**'
-              - '!**/*.md'
-              - '!docs/**'
-              - '!android/**'
+          # The merge commit's first parent is the base branch tip, so this
+          # diff is exactly the pull request's change without a full clone.
+          fetch-depth: 2
+          persist-credentials: false
       - name: Select lanes
         id: select
         env:
-          FILTERED: ${{ steps.filter.outcome == 'success' }}
-          APP: ${{ steps.filter.outputs.app }}
-          SWIFT: ${{ steps.filter.outputs.swift }}
+          EVENT: ${{ github.event_name }}
         run: |
-          if [ "$FILTERED" = true ]; then
-            echo "app=$APP" >> "$GITHUB_OUTPUT"
-            echo "swift=$SWIFT" >> "$GITHUB_OUTPUT"
-          else
-            echo "app=true" >> "$GITHUB_OUTPUT"
-            echo "swift=true" >> "$GITHUB_OUTPUT"
+          app=true swift=true
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD); then
+            code=$(printf '%s\n' "$files" | grep -v -E '(\.md$|^docs/)' || true)
+            app=$([ -n "$code" ] && echo true || echo false)
+            swift=$([ -n "$code" ] && printf '%s\n' "$code" | grep -q -v '^android/' && echo true || echo false)
           fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "swift=$swift" >> "$GITHUB_OUTPUT"
 
   mobile:
     name: Mobile (${{ matrix.name }})
@@ -324,8 +310,10 @@ jobs:
       - name: Select changed Flutter tests
         id: select
         run: |
-          files=$(git diff --name-only --diff-filter=AMR HEAD^1 HEAD -- ':(glob)test/**/*_test.dart' \
-            | grep -E '^[A-Za-z0-9_./-]+$' || true)
+          # A file under `<name>_test/` is a part of `<name>_test.dart`.
+          files=$(git diff --name-only --diff-filter=AMR HEAD^1 HEAD -- ':(glob)test/**/*.dart' \
+            | sed -E 's#^(.*_test)/.*\.dart$#\1.dart#' | grep -E '^[A-Za-z0-9_./-]+_test\.dart$' \
+            | sort -u | while read -r f; do [ -f "$f" ] && echo "$f"; done || true)
           count=$(printf '%s' "$files" | grep -c . || true)
           if [ "$count" -gt 20 ]; then
             echo "Skipped: $count changed test files is more than the 20 this check repeats." >> "$GITHUB_STEP_SUMMARY"
@@ -372,9 +360,18 @@ jobs:
           SELECTED: ${{ needs.flake-select.outputs.dart }}
         run: |
           read -r -a files <<< "$SELECTED"
+          internal=(--dart-define=BUZZ_DISTRIBUTION=internal
+            --dart-define=BUZZ_BUILDERLAB_URL=https://id.example.org
+            --dart-define=BUZZ_BUILDERLAB_RELAYS=buzz.example.org)
+          public=(--dart-define=BUZZ_DISTRIBUTION=public
+            --dart-define=BUZZ_BUILDERLAB_URL=https://app.builderlab.xyz
+            --dart-define=BUZZ_BUILDERLAB_RELAYS=communities.buzz.xyz)
           failed=0
           for i in $(seq 1 10); do
-            if flutter test "${files[@]}"; then
+            # The default, internal and public builds, as the Mobile lanes run them.
+            if flutter test "${files[@]}" \
+              && flutter test "${internal[@]}" "${files[@]}" \
+              && flutter test "${public[@]}" "${files[@]}"; then
               result=passed
             else
               result=failed
