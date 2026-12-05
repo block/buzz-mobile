@@ -39,7 +39,7 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           app=true swift=true
-          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD); then
+          if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD); then
             code=$(printf '%s\n' "$files" | grep -v -E '(\.md$|^docs/)' || true)
             app=$([ -n "$code" ] && echo true || echo false)
             swift=$([ -n "$code" ] && printf '%s\n' "$code" | grep -q -v '^android/' && echo true || echo false)
