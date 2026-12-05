@@ -1,3 +1,4 @@
+import 'package:buzz/features/channels/reply_summary_link.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/buzz_toast_host.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
@@ -17073,8 +17074,7 @@ void main() {
         of: row,
         matching: find.byWidgetPredicate(
           (widget) =>
-              widget is CustomPaint &&
-              widget.painter.runtimeType.toString() == '_ReplyConnector',
+              widget is CustomPaint && widget.painter is ReplyConnectorPainter,
         ),
       );
       // The channel's typing row, by its line of the spoken status. The
