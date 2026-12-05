@@ -111,6 +111,24 @@ class OnboardingAppEntry extends HookConsumerWidget {
     final account = flow?.account.account;
     final connected = account != null;
     final signedInLanding = connected && !addingCommunity && !signingIn;
+    // Submitting leaves the create form open, so close it once the account
+    // that would own the community is gone.
+    useEffect(() {
+      if (!connected) creating.value = false;
+      return null;
+    }, [connected]);
+    // A taken address belongs on the create form, including for a create
+    // resumed after restart; anywhere else it is dropped.
+    final nameTaken = flow?.problem == HostedFlowProblem.communityNameTaken;
+    useEffect(() {
+      if (!nameTaken || creating.value) return null;
+      if (connected && !enteringCommunityLink.value && !existingUser.value) {
+        creating.value = true;
+      } else {
+        unawaited(flow!.leave());
+      }
+      return null;
+    }, [nameTaken, connected]);
     final email = account?.email?.trim();
     final hasKnownCommunities = useKnownCommunities(
       accountKey: flow?.account.account?.subject,

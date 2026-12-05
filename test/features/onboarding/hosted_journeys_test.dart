@@ -2114,6 +2114,58 @@ void main() {
     expect(f.owned, hasLength(1));
   });
 
+  journey('a taken address from a resumed create opens the create form', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    f.takenNames.add('taken-home');
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    // As a create resumed after restart does, start without the form open.
+    await f.flow.start(HostedCreateCommunity('taken-home'));
+    await f.settle(tester);
+    expect(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.text('This community address is already taken.').hitTestable(),
+      findsOneWidget,
+    );
+    // Leaving the form drops the error rather than carrying it elsewhere.
+    await tester.tap(find.byTooltip('Back').hitTestable());
+    await f.settle(tester);
+    await f.tap(tester, 'Enter community link');
+    expect(find.text('This community address is already taken.'), findsNothing);
+    expect(f.flow.problem, isNull);
+  });
+
+  journey('signing out after create shows the signed-out landing', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    await f.tap(tester, 'Create a community');
+    await tester.enterText(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      'new-home',
+    );
+    await f.tap(tester, 'Continue');
+    expect(find.byType(ProfileSetupPage, skipOffstage: false), findsOneWidget);
+    await f.flow.signOutAccount();
+    await f.settle(tester);
+    expect(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      findsNothing,
+    );
+    expect(find.text('or sign in with email').hitTestable(), findsOneWidget);
+  });
+
   journey(
     'create survives a lost response and restart, then joins the same owned community',
     (tester, f) async {
