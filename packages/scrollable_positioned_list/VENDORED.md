@@ -20,3 +20,8 @@ BSD-3-Clause license in `LICENSE`).
      `min(2, cacheExtentViewports ?? 2)` viewports and clamps targets only
      against known built scroll extents (`_clampToKnownExtents`) so smaller
      caches do not overscroll past list edges on bouncing physics.
+   - `secondaryStart` uses `-direction * fadeScreens * viewport` and omits
+     upstream 0.3.8's `- alignment * viewport` subtraction: when `fadeScreens`
+     is smaller than `alignment` (for example `0.5` with `alignment > 0.5`),
+     subtracting `alignment * viewport` would collapse or reverse the fade
+     travel direction, while `secondaryEnd = 0.0` still lands on `alignment`.
