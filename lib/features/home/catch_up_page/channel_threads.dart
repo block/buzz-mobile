@@ -35,7 +35,9 @@ class ChannelThreadsPage extends ConsumerWidget {
                       children: [
                         Text(
                           _caughtUpHeadline,
-                          style: _catchUpHeading(context),
+                          style: _catchUpHeading(
+                            context,
+                          ).copyWith(fontSize: 22),
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: Grid.half),
