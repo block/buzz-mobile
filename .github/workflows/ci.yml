@@ -28,6 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         if: github.event_name == 'pull_request'
+        # A failed checkout leaves no diff to read, so selection runs everything.
+        continue-on-error: true
         with:
           # The merge commit's first parent is the base branch tip, so this
           # diff is exactly the pull request's change without a full clone.
@@ -287,9 +289,15 @@ jobs:
       - name: Select changed Flutter tests
         id: select
         run: |
-          # A file under `<name>_test/` is a part of `<name>_test.dart`.
+          # A changed part file selects the test named by its `part of` directive.
           files=$(git diff --name-only --diff-filter=AMR HEAD^1 HEAD -- ':(glob)test/**/*.dart' \
-            | sed -E 's#^(.*_test)/.*\.dart$#\1.dart#' | grep -E '^[A-Za-z0-9_./-]+_test\.dart$' \
+            | while read -r f; do
+                case "$f" in
+                  *_test.dart) echo "$f" ;;
+                  *) owner=$(sed -n -E "s/^part of '([^']+)';.*/\1/p" "$f" | head -n 1)
+                     [ -n "$owner" ] && realpath -m --relative-to=. "$(dirname "$f")/$owner" ;;
+                esac
+              done | grep -E '^[A-Za-z0-9_./-]+_test\.dart$' \
             | sort -u | while read -r f; do [ -f "$f" ] && echo "$f"; done || true)
           count=$(printf '%s' "$files" | grep -c . || true)
           if [ "$count" -gt 20 ]; then
