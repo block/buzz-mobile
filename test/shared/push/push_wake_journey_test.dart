@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/push/foreground_shown_recorder.dart';
+import 'package:buzz/shared/push/push_avatar_cache.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 
@@ -473,6 +475,143 @@ void main() {
     expect(notification.eventId, message.id);
     expect(notification.title, 'Friend');
     expect(result.incomplete, isFalse);
+  });
+
+  group('sender avatars', () {
+    Uint8List bytes(String text) => Uint8List.fromList(utf8.encode(text));
+    String? avatarOf(PushWakeResult result, String title) {
+      final avatar = result.notifications
+          .singleWhere((n) => n.title == title)
+          .avatar;
+      return avatar == null ? null : utf8.decode(avatar);
+    }
+
+    test('a notification shows the avatar the app saved, and a sender the '
+        'app never showed gets their letter', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      // The app saved this picture, animated fragment and all; a wake finds it
+      // under the same key.
+      final picture = 'https://${relay.host}/media/${'ab' * 32}.png#still';
+      await PushAvatarCache(
+        fixture.avatarDirectory(relay.community),
+      ).write(pushAvatarCacheKey(picture)!, bytes('saved'));
+      relay.message(dm, relay.person('Friend', picture: picture), 'hi');
+      relay.message(
+        relay.dmChannel(),
+        relay.person('Stranger', picture: 'https://cdn.example.org/a.png'),
+        'hello',
+      );
+
+      final result = await fixture.wake();
+
+      expect(avatarOf(result, 'Friend'), 'saved');
+      expect(avatarOf(result, 'Stranger'), isNull);
+    });
+
+    test(
+      'slow storage costs the avatars, never the names or the time',
+      () async {
+        final relay = fixture.addCommunity();
+        final dm = relay.dmChannel();
+        final picture = 'data:image/png;base64,${base64.encode(bytes('png'))}';
+        final friend = relay.person('Friend', picture: picture);
+        await PushAvatarCache(
+          fixture.avatarDirectory(relay.community),
+        ).write(picture, bytes('thumb:png'));
+        relay.message(dm, friend, 'one');
+
+        // The cache never answers, so the notification goes out named, with
+        // the letter, once the short avatar read gives up, long before the
+        // wake's budget, and the community counts as read.
+        final held = fixture.cacheHold = Completer<void>();
+        final result = await fixture.wake(
+          timeouts: const PushWakeTimeouts(avatars: Duration(milliseconds: 20)),
+        );
+        expect(held.isCompleted, isFalse);
+        expect(result.notifications.single.title, 'Friend');
+        expect(avatarOf(result, 'Friend'), isNull);
+        expect(result.failedCommunityIds, isEmpty);
+
+        // Names ready inside the last moments before the generic notification
+        // go out at once, with the letter: the read would end too late for
+        // its answer to arrive first, so it never starts.
+        relay.message(dm, friend, 'two');
+        final reads = fixture.cacheReads;
+        final early = await fixture.wake(
+          timeouts: const PushWakeTimeouts(untilGeneric: pushWakeAnswerMargin),
+        );
+        expect(fixture.cacheReads, reads);
+        expect(early.notifications.single.body, 'two');
+        expect(avatarOf(early, 'Friend'), isNull);
+        expect(early.incomplete, isFalse);
+
+        // A pass with less than a rerun's time plus the read's cap left keeps
+        // the rerun's time, so a wake that joins it still gets its pass.
+        const minimumPass = Duration(seconds: 1);
+        final started = Completer<void>();
+        final runner = PushWakeRunner((timeouts) {
+          if (!started.isCompleted) started.complete();
+          return fixture.wake(timeouts: timeouts);
+        }, minimumPass: minimumPass);
+        relay.message(dm, friend, 'three');
+        final fetch = relay.hold = Completer<void>();
+        // No generic notification is coming, so only the reserve keeps the
+        // held read from taking the rerun's time.
+        final first = runner.wake(
+          remaining: minimumPass + pushWakeAnswerMargin,
+        );
+        await started.future.timeout(const Duration(seconds: 1));
+        final four = relay.message(dm, friend, 'four');
+        final joined = runner.wake();
+        relay.hold = null;
+        fetch.complete();
+        final run = await first;
+        expect(await joined, same(run));
+        expect(run.notifications.map((n) => n.body), ['four', 'three']);
+        expect(run.notifications.first.eventId, four.id);
+        expect(run.incomplete, isFalse);
+        held.complete();
+        fixture.cacheHold = null;
+
+        // Read in time, the same cache gives the next notification its avatar.
+        relay.message(dm, friend, 'five');
+        expect(avatarOf(await fixture.wake(), 'Friend'), 'thumb:png');
+      },
+    );
+
+    test('from the generic notification on, a wake reads no avatars', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final picture = 'data:image/png;base64,${base64.encode(bytes('png'))}';
+      final friend = relay.person('Friend', picture: picture);
+      await PushAvatarCache(
+        fixture.avatarDirectory(relay.community),
+      ).write(picture, bytes('thumb:png'));
+
+      // Due now, or already past: the real timer may fire a little after the
+      // time native code gave, so the read never starts.
+      for (final untilGeneric in [
+        Duration.zero,
+        const Duration(milliseconds: -500),
+      ]) {
+        final message = relay.message(dm, friend, '$untilGeneric');
+        final reads = fixture.cacheReads;
+        final result = await fixture.wake(
+          timeouts: PushWakeTimeouts(untilGeneric: untilGeneric),
+        );
+        expect(fixture.cacheReads, reads);
+        expect(result.notifications.single.eventId, message.id);
+        expect(avatarOf(result, 'Friend'), isNull);
+      }
+
+      // With no generic notification coming, the read runs.
+      relay.message(dm, friend, 'later');
+      final reads = fixture.cacheReads;
+      final result = await fixture.wake();
+      expect(fixture.cacheReads, reads + 1);
+      expect(avatarOf(result, 'Friend'), 'thumb:png');
+    });
   });
 
   test('a direct message does not wait for the relay key', () async {
@@ -1030,8 +1169,8 @@ void main() {
 
       // The runner passes that on, so the caller still falls back.
       final run = await PushWakeRunner(
-        (budget) => fixture.wake(
-          timeouts: PushWakeTimeouts(total: budget),
+        (timeouts) => fixture.wake(
+          timeouts: timeouts,
           loadCommunities: () => Completer<List<Community>>().future,
         ),
       ).wake(remaining: Duration.zero).timeout(const Duration(seconds: 2));
@@ -1244,9 +1383,9 @@ void main() {
       final before = relay.message(dm, friend, 'before the fetch');
       final release = relay.hold = Completer<void>();
       var passes = 0;
-      final runner = PushWakeRunner((budget) {
+      final runner = PushWakeRunner((timeouts) {
         passes++;
-        return fixture.wake(timeouts: PushWakeTimeouts(total: budget));
+        return fixture.wake(timeouts: timeouts);
       });
 
       final first = runner.wake();
@@ -1274,9 +1413,9 @@ void main() {
       // what it found, and is incomplete, since the later wake's message was
       // never looked for and the caller must fall back for it.
       final short = PushWakeRunner(
-        (budget) {
+        (timeouts) {
           passes++;
-          return fixture.wake(timeouts: PushWakeTimeouts(total: budget));
+          return fixture.wake(timeouts: timeouts);
         },
         budget: const Duration(seconds: 5),
         minimumPass: const Duration(seconds: 10),
@@ -1300,9 +1439,9 @@ void main() {
       // reports the run incomplete, so an empty first pass still ends in the
       // generic notification.
       var failingPasses = 0;
-      final failing = PushWakeRunner((budget) {
+      final failing = PushWakeRunner((timeouts) {
         if (++failingPasses > 1) throw StateError('storage unreadable');
-        return fixture.wake(timeouts: PushWakeTimeouts(total: budget));
+        return fixture.wake(timeouts: timeouts);
       });
       final kept = relay.message(dm, friend, 'before a failed rerun');
       final held = relay.hold = Completer<void>();
@@ -1336,10 +1475,8 @@ void main() {
       // A message lost by one pass stays lost, so a clean rerun still
       // reports it.
       var lostPasses = 0;
-      final losing = PushWakeRunner((budget) async {
-        final result = await fixture.wake(
-          timeouts: PushWakeTimeouts(total: budget),
-        );
+      final losing = PushWakeRunner((timeouts) async {
+        final result = await fixture.wake(timeouts: timeouts);
         return ++lostPasses > 1
             ? result
             : PushWakeResult(
