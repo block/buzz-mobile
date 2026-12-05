@@ -376,6 +376,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(videoOpacity(), 1);
     expect(posterOpacity(), 0);
+    final showing = tester.state(find.byType(AvatarImageContent));
     player.events!.addError(
       PlatformException(code: 'failed', message: 'playback failed'),
     );
@@ -383,6 +384,8 @@ void main() {
     await tester.pump();
     expect(find.byKey(const Key('video')), findsNothing);
     expect(posterOpacity(), 1);
+    // The poster that was already loaded stays mounted, not reloaded.
+    expect(tester.state(find.byType(AvatarImageContent)), same(showing));
     await tester.pumpWidget(const SizedBox.shrink());
     debugDefaultTargetPlatformOverride = null;
   });

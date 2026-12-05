@@ -167,7 +167,13 @@ class PresetAgentAvatar extends HookWidget {
       return () => active = false;
     }, [videoShown, playing, controller]);
 
-    final nativeVideoVisible = isIos && videoShown;
+    // Keyed on readiness, not failure: a player failing after it is ready
+    // keeps the same unclipped poster, so it isn't remounted (and reloaded).
+    final nativeVideoVisible =
+        isIos &&
+        showNativeVideo &&
+        controller != null &&
+        ready.value == controller;
     // HEVC artwork carries its own alpha silhouette. A Flutter path clip around
     // its platform view can also clip selection overlays above other native views.
     Widget clipArtwork(Widget child) =>
