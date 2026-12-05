@@ -9,7 +9,7 @@
  * with the Flutter app. Same ids, same names, same keywords, same category
  * order — so a `:shortcode:` means the same thing on both clients.
  *
- * The output is committed. Regenerate with `just mobile-emoji-data` after
+ * The output is committed. Regenerate with `EMOJI_MART_DATA=<path> node scripts/generate-emoji-data.mjs` after
  * bumping the emoji-mart dependency.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
