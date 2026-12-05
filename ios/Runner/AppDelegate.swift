@@ -63,6 +63,7 @@ import os.log
   private var nativeProfileTextEditorCoordinator: NativeProfileTextEditorCoordinator?
   private var identityFilePlugin: IdentityFilePlugin?
   private var photoLibrarySaver: PhotoLibrarySaver?
+  private var watchPairingPlugin: WatchPairingPlugin?
   private var hostedHpkeChannel: FlutterMethodChannel?
   private var browserAuthBridge: BuzzBrowserAuthBridge?
   private var deviceTranscriptionPlugin: DeviceTranscriptionPlugin?
@@ -110,6 +111,10 @@ import os.log
     }
     identityFilePlugin = IdentityFilePlugin(messenger: messenger)
     photoLibrarySaver = PhotoLibrarySaver(messenger: messenger)
+    #if DEBUG
+    // Proof of concept; the Settings row that uses it is debug-only too.
+    watchPairingPlugin = WatchPairingPlugin(messenger: messenger)
+    #endif
     HomeScreenShortcuts.shared.attach(messenger: messenger)
     shareSuggestions = ShareSuggestions { [weak self] in
       self?.appGroupIdentifier.flatMap {
