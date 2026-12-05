@@ -723,7 +723,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       }
     }
 
-    final retention = ephemeralChannelDisplay(resolvedChannel);
+    // Ticks in the native header alone, so a countdown does not rebuild the
+    // conversation.
+    final retentionLabel = useEphemeralTooltipLabel(resolvedChannel);
 
     // The page also rebuilds for read state, presence, roster and layout
     // changes. Reformat only when events, reaction identity, or trusted edit
@@ -947,7 +949,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         nativeViewSuppressed: messageActionBackdropActive,
         nativeTitle: dmHeader.label,
         nativeSubtitle: '',
-        nativeEphemeralLabel: retention?.tooltipLabel,
+        nativeEphemeralLabel: retentionLabel,
         nativeTitleAvatars: dmHeader.avatars,
         nativeTitleMaxWidth: conversationTitleMaxWidth(
           MediaQuery.sizeOf(context).width,
