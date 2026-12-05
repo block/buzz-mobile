@@ -206,16 +206,7 @@ _watchThreadMessages(
 }) {
   final replySources = ref.watch(threadReplySourcesProvider(args));
   final relayReplyState = replySources.relay;
-  final authoritativeReplies = relayReplyState.value;
-  final includeReplyOverlays =
-      replySources.local.isNotEmpty ||
-      (replySources.live.isNotEmpty && authoritativeReplies != null);
-  final liveThreadReplies = includeReplyOverlays
-      ? replySources.live
-      : const <NostrEvent>[];
-  final localThreadReplies = includeReplyOverlays
-      ? replySources.local
-      : const <NostrEvent>[];
+  final replyLists = threadReplyLists(replySources);
   final channelState = ref.watch(channelMessagesProvider(args.channelId));
   final accessDenied = [
     relayReplyState.error,
@@ -232,26 +223,10 @@ _watchThreadMessages(
   // keeping channel-event precedence so deletions/edits suppress either source.
   final savedReplies = relayRepliesAvailable ? null : saved;
   final events = useMemoized(
-    () =>
-        savedReplies == null &&
-            authoritativeReplies == null &&
-            liveThreadReplies.isEmpty &&
-            localThreadReplies.isEmpty
+    () => savedReplies == null && replyLists.isEmpty
         ? live
-        : mergeThreadEventLists([
-            ?savedReplies,
-            ?authoritativeReplies,
-            if (liveThreadReplies.isNotEmpty) liveThreadReplies,
-            if (localThreadReplies.isNotEmpty) localThreadReplies,
-            live,
-          ]),
-    [
-      savedReplies,
-      authoritativeReplies,
-      liveThreadReplies,
-      localThreadReplies,
-      live,
-    ],
+        : mergeThreadEventLists([?savedReplies, ...replyLists, live]),
+    [savedReplies, ...replyLists, live],
   );
   // A head outside relay history comes from the saved page. These events
   // include [events], so one authority covers both lists formatted here.
@@ -354,16 +329,14 @@ _watchThreadMessages(
                 event.id,
           }.difference({
             for (final event in live) event.id,
-            for (final event in authoritativeReplies ?? const <NostrEvent>[])
-              event.id,
-            for (final event in liveThreadReplies) event.id,
-            for (final event in localThreadReplies) event.id,
+            for (final replies in replyLists)
+              for (final event in replies) event.id,
             for (final message in routeSnapshot)
               if (!headFromSavedPage || message.id != threadHead.id) message.id,
           }),
     accessDenied: accessDenied,
     liveDeletionHidesHead: headDeleted,
-    hasFetchedReplies: authoritativeReplies != null || includeReplyOverlays,
+    hasFetchedReplies: replyLists.isNotEmpty,
     // After a failed fetch, a target in the saved page can be shown during
     // retries. Other targets wait for relay history or a settled fallback.
     canUseMessagesForInitialTarget:

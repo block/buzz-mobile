@@ -149,7 +149,11 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     final relayReplies = threadRepliesProvider(args);
     if (ref.exists(relayReplies)) {
       final current = ref.read(relayReplies);
-      if (current.hasError && !current.hasValue) {
+      // A settled error (first load or a refresh whose retries ran out) is
+      // repaired by the next live reply, as a re-query did before folding.
+      // While a request or scheduled retry is loading, fold instead so the
+      // in-flight fetch isn't cancelled.
+      if (current.hasError && !current.isLoading) {
         if (!isRelayChannelAccessDenied(current.error!)) {
           ref.invalidate(relayReplies);
         }
@@ -157,6 +161,16 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       }
     }
     ref.read(liveReplies.notifier).fold(replies);
+  }
+
+  /// Re-queries open threads whose earlier query a complete scan proved stale.
+  void _refreshOpenThreads(Iterable<String> roots) {
+    for (final root in roots) {
+      final provider = threadRepliesProvider(
+        ThreadRepliesArgs(channelId: channelId, rootId: root),
+      );
+      if (ref.exists(provider)) ref.invalidate(provider);
+    }
   }
 
   void _confirmLocalThreadReplies(String root, Set<String> ids) {
@@ -1020,7 +1034,14 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
         .take(eventId);
     if (accepted?.threadReference.parentId != null) {
       cacheConfirmedThreadReplies([accepted!]);
-      final root = accepted.threadReference.rootId;
+      // The bounded channel cache can evict this reply later, so an open
+      // thread keeps it the same way it keeps an echoed live reply.
+      final thread = accepted.threadReference;
+      final root = thread.rootId;
+      if (root != null) _foldLiveThreadReplies(root, [accepted]);
+      if (thread.parentId case final parentId? when parentId != root) {
+        _foldLiveThreadReplies(parentId, [accepted]);
+      }
       if (root != null &&
           cachedThreadReplyIds(root).length >= _maxCachedRepliesPerRoot) {
         _queueOverflowSummary(root);
