@@ -862,7 +862,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
           .where(
             (event) => !isDeletion(event) && targetsAny(event, retainedIds),
           )
-          .toList();
+          .toSet();
       // A deletion can target a kept reaction rather than a row.
       retainedIds.addAll([
         ...aux.map((event) => event.id),
