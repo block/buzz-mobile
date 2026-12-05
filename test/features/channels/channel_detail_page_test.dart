@@ -749,6 +749,7 @@ Future<void> _scrollDetailsTo(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  _ephemeralCountdownTests();
   _savedChannelPreviewTests();
   testWidgets('chat Back follows visibility of the conversation list', (
     tester,
@@ -25286,3 +25287,59 @@ class _SoloMetadataRelaySession extends RelaySessionNotifier {
 }
 
 void _noAgentChoice() {}
+
+void _ephemeralCountdownTests() {
+  testWidgets('a cleanup countdown does not rebuild the conversation', (
+    tester,
+  ) async {
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    final start = tester.binding.clock.now();
+    final base = DateTime.now();
+    final testClock = Clock(
+      () => base.add(tester.binding.clock.now().difference(start)),
+    );
+    await withClock(testClock, () async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'temporary general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: clock.now(),
+        memberCount: 2,
+        isMember: true,
+        // Under an hour, so the countdown label changes every minute.
+        ttlDeadline: clock.now().add(const Duration(minutes: 30)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          channel: channel,
+          messages: [
+            for (var i = 0; i < 5; i++)
+              _textMsg(
+                id: 'm$i',
+                pubkey: 'someone',
+                content: 'Event $i',
+                createdAt: 1000 + i,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      var pageBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget.runtimeType.toString() ==
+            '_ResolvedChannelDetailPage') {
+          pageBuilds++;
+        }
+      };
+      await tester.pump(const Duration(seconds: 61));
+      await tester.pump();
+      debugOnRebuildDirtyWidget = previous;
+      expect(pageBuilds, 0);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+}
