@@ -133,7 +133,7 @@ jobs:
           --dart-define=BUZZ_DISTRIBUTION=internal
           --dart-define=BUZZ_BUILDERLAB_URL=https://id.example.org
           --dart-define=BUZZ_BUILDERLAB_RELAYS=buzz.example.org
-          test/features/onboarding/internal_build_entry_test.dart
+          $(cat scripts/internal-build-tests.txt)
       - name: Test public build
         if: matrix.lane == 'checks'
         run: >-
@@ -141,30 +141,7 @@ jobs:
           --dart-define=BUZZ_DISTRIBUTION=public
           --dart-define=BUZZ_BUILDERLAB_URL=https://app.builderlab.xyz
           --dart-define=BUZZ_BUILDERLAB_RELAYS=communities.buzz.xyz
-          test/shared/auth/community_entry_requirements_test.dart
-          test/features/agents/agent_creation_link_journey_test.dart
-          test/features/invites/invite_join_provider_test.dart
-          test/features/onboarding/onboarding_entry_routes_test.dart
-          test/shared/hosted/self_hosted_entry_test.dart
-          test/features/agents/agents_signed_out_prompt_test.dart
-          test/features/agents/agents_restore_prompt_test.dart
-          test/shared/hosted/relay_auth_isolation_test.dart
-          test/features/onboarding/hosted_app_gate_environment_test.dart
-          test/features/settings/builderlab_account_row_test.dart
-          test/features/settings/settings_sign_out_test.dart
-          test/features/onboarding/hosted_journeys_test.dart
-          test/features/onboarding/hosted_backup_consent_test.dart
-          test/features/onboarding/onboarding_sign_out_test.dart
-          test/features/onboarding/hosted_communities_test.dart
-          test/features/onboarding/account_community_entry_test.dart
-          test/features/onboarding/account_sync_recovery_test.dart
-          test/features/onboarding/known_communities_provider_test.dart
-          test/features/onboarding/known_community_sync_integration_test.dart
-          test/features/onboarding/known_community_sync_test.dart
-          test/shared/hosted/builderlab_account_test.dart
-          test/features/pairing/pairing_hosted_handoff_test.dart
-          test/shared/agents/remote_agents_test.dart
-          test/features/agents
+          $(cat scripts/public-build-tests.txt)
       - name: Test mobile recipe argument forwarding
         if: matrix.lane == 'checks'
         run: /bin/bash scripts/test-mobile-gateway-recipes.sh
@@ -366,12 +343,17 @@ jobs:
           public=(--dart-define=BUZZ_DISTRIBUTION=public
             --dart-define=BUZZ_BUILDERLAB_URL=https://app.builderlab.xyz
             --dart-define=BUZZ_BUILDERLAB_RELAYS=communities.buzz.xyz)
+          # Like the Checks lane, a test also runs with a build's defines only
+          # when it is on that build's list, matched by path prefix.
+          pick() { for f in "${files[@]}"; do while read -r p; do
+            case "$f" in "$p"*) echo "$f"; break ;; esac; done < "$1"; done; }
+          mapfile -t int_files < <(pick scripts/internal-build-tests.txt)
+          mapfile -t pub_files < <(pick scripts/public-build-tests.txt)
           failed=0
           for i in $(seq 1 10); do
-            # The default, internal and public builds, as the Mobile lanes run them.
             if flutter test "${files[@]}" \
-              && flutter test "${internal[@]}" "${files[@]}" \
-              && flutter test "${public[@]}" "${files[@]}"; then
+              && { [ ${#int_files[@]} -eq 0 ] || flutter test "${internal[@]}" "${int_files[@]}"; } \
+              && { [ ${#pub_files[@]} -eq 0 ] || flutter test "${public[@]}" "${pub_files[@]}"; }; then
               result=passed
             else
               result=failed
