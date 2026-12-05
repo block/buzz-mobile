@@ -67,6 +67,7 @@ dependencies:
   path: ^1.9.1
   sentry_flutter: ^10.5.0
   sqlite3: 3.9.1
+  timezone: ^0.11.2
 
 dev_dependencies:
   leak_tracker: ^11.0.2
@@ -94,6 +95,7 @@ flutter:
     - ios/Runner/Assets.xcassets/tabler-home-filled.imageset/icon.svg
     - assets/images/inbox-meditation.webp
     - assets/images/inbox-meditation-still.webp
+    - assets/images/profile-world.svg
     - assets/images/welcome-bee.svg
     - assets/images/buzz-icon.png
     - assets/images/shell-gradient.png
