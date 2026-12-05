@@ -106,7 +106,9 @@ class HomePage extends HookConsumerWidget {
     revealMessagesOnOpen.value = hasRail || fullWidthHome;
     // A phone shows a chat opened from Home over it. One opened in Messages
     // stays behind Home, including after rotating the open Duo to portrait.
-    final openedOnHome = useRef(false);
+    // State, so reopening the selected chat from Home, which leaves the pane
+    // unchanged, still rebuilds Home to show it.
+    final openedOnHome = useState(false);
     useEffect(() {
       conversations.onOpen = () {
         if (revealMessagesOnOpen.value) selectedTab.value = MobileTab.messages;
