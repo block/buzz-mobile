@@ -1433,9 +1433,15 @@ void main() {
       await relay.subscribed;
       await _pumpEventQueue();
       replies.forEach(relay.emit);
+      // The relay's count settles the cap recount before the reconnect.
+      relay.emit(
+        _summary(rootId: threadIdRoot, replyCount: 256, createdAt: 14),
+      );
       await _pumpEventQueue();
       await Future<void>.delayed(const Duration(milliseconds: 250));
       await _pumpEventQueue();
+      expect(rootLabel(container), '256');
+      expect(recounts(relay), 0);
 
       final window = Completer<List<NostrEvent>>();
       relay._queryResults
