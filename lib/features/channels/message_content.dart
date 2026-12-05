@@ -453,7 +453,7 @@ class MessageContent extends HookConsumerWidget {
         child: GptMarkdown(
           text,
           style: style,
-          styleSheet: bubble
+          styleSheet: bubble || externalBubble
               ? GptMarkdownStyleSheet(
                   blockQuote: BlockQuoteStyle(barColor: bubbleInk),
                   hr: HrStyle(color: bubbleInk.withValues(alpha: 0.3)),

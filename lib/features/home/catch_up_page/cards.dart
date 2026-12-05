@@ -650,7 +650,7 @@ class _ThreadExchange extends ConsumerWidget {
           ? palette.subtle ?? context.colors.surface
           : context.colors.surface;
       final ink = strong ? palette.foreground : context.colors.onSurface;
-      return reactionBubble(
+      final card = reactionBubble(
         item.channel.id,
         event,
         (bottomInset, effective) => Container(
@@ -700,69 +700,30 @@ class _ThreadExchange extends ConsumerWidget {
                 children: [
                   _CardByline(author: author, at: at),
                   bubble,
-                  if (opener)
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: Grid.twelve),
-                      child: _VisibleHomeValue<ThreadSummary?>(
-                        initial: null,
-                        requireCurrentRoute: true,
-                        read: (ref) => ref
-                            .watch(
-                              homeThreadSummaryProvider((
-                                channelId: item.channel.id,
-                                messageId: event.id,
-                                createdAt: event.createdAt,
-                              )),
-                            )
-                            .value,
-                        builder: (summary) {
-                          final visibleReplies = {
-                            item.replyHeadId,
-                            item.messageId,
-                          }..remove(event.id);
-                          final older =
-                              (summary?.replyCount ?? 0) -
-                              visibleReplies.length;
-                          final label =
-                              summary == null ||
-                                  summary.isCountPending ||
-                                  older <= 0
-                              ? 'View thread'
-                              : '$older${summary.isLowerBound ? '+' : ''} older ${older == 1 && !summary.isLowerBound ? 'reply' : 'replies'}';
-                          return TextButton(
-                            onPressed: () => openThread(event.id),
-                            style: TextButton.styleFrom(
-                              padding: EdgeInsets.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              minimumSize: const Size(44, Grid.lg),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              textDirection: own
-                                  ? TextDirection.rtl
-                                  : TextDirection.ltr,
-                              children: [
-                                CustomPaint(
-                                  size: const Size(Grid.twelve, Grid.lg),
-                                  painter: ReplyConnectorPainter(
-                                    context.colors.outlineVariant,
-                                    own ? TextDirection.rtl : TextDirection.ltr,
-                                    0,
-                                  ),
-                                ),
-                                const SizedBox(width: Grid.xxs),
-                                Text(label),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ),
                 ],
               ),
             ),
           ],
         ),
+      );
+      if (!opener) return card;
+      // Below the reactions, which overlap the bottom of the bubble's row.
+      return Column(
+        crossAxisAlignment: own
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        children: [
+          card,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Grid.twelve),
+            child: _OpenerThreadLink(
+              item: item,
+              opener: event,
+              own: own,
+              onPressed: () => openThread(event.id),
+            ),
+          ),
+        ],
       );
     }
 
@@ -778,6 +739,7 @@ class _ThreadExchange extends ConsumerWidget {
     }
 
     final reply = _recapEvent(item);
+    // Stable instances let a reloading parent skip rebuilding the reply.
     late final smallReply = message(reply, messageAvatarSize);
     late final largeReply = message(reply, 64);
     return _VisibleHomeValue<NostrEvent?>(
@@ -802,9 +764,7 @@ class _ThreadExchange extends ConsumerWidget {
         final size = compact ? messageAvatarSize : 64.0;
         return Column(
           children: [
-            if (compact &&
-                item.replyRootId != parent.id &&
-                item.replyRootId != reply.id)
+            if (compact && item.replyRootId != parent.id)
               _VisibleHomeValue<NostrEvent?>(
                 key: ValueKey((item.channel.id, item.replyRootId)),
                 initial: null,
@@ -836,10 +796,7 @@ class _ThreadExchange extends ConsumerWidget {
                 child: message(
                   parent,
                   size,
-                  opener:
-                      compact &&
-                      (item.replyRootId == parent.id ||
-                          item.replyRootId == reply.id),
+                  opener: compact && item.replyRootId == parent.id,
                 ),
               ),
             compact ? smallReply : largeReply,
@@ -855,6 +812,72 @@ ButtonStyle _secondaryActionStyle(BuildContext context) => TextButton.styleFrom(
   backgroundColor: context.colors.surface,
   foregroundColor: context.colors.onSurface,
 );
+
+/// Links a thread opener to its full thread, counting replies outside the
+/// preview when the relay has a settled count.
+class _OpenerThreadLink extends StatelessWidget {
+  const _OpenerThreadLink({
+    required this.item,
+    required this.opener,
+    required this.own,
+    required this.onPressed,
+  });
+  final CatchUpEntry item;
+  final NostrEvent opener;
+  final bool own;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final direction = own ? TextDirection.rtl : TextDirection.ltr;
+    return _VisibleHomeValue<ThreadSummary?>(
+      initial: null,
+      requireCurrentRoute: true,
+      read: (ref) => ref
+          .watch(
+            homeThreadSummaryProvider((
+              channelId: item.channel.id,
+              messageId: opener.id,
+              createdAt: opener.createdAt,
+              newestReply: item.messageId,
+            )),
+          )
+          .value,
+      builder: (summary) {
+        final visibleReplies = {item.replyHeadId, item.messageId}
+          ..remove(opener.id);
+        final older = (summary?.replyCount ?? 0) - visibleReplies.length;
+        final label = summary == null || summary.isCountPending || older <= 0
+            ? 'View thread'
+            : '$older${summary.isLowerBound ? '+' : ''} older ${older == 1 && !summary.isLowerBound ? 'reply' : 'replies'}';
+        return TextButton(
+          onPressed: onPressed,
+          style: TextButton.styleFrom(
+            padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            minimumSize: const Size(44, 44),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            textDirection: direction,
+            children: [
+              CustomPaint(
+                size: const Size(Grid.twelve, 44),
+                painter: ReplyConnectorPainter(
+                  context.colors.outlineVariant,
+                  direction,
+                  0,
+                ),
+              ),
+              const SizedBox(width: Grid.xxs),
+              Flexible(child: Text(label)),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
 
 class _SecondaryButton extends StatelessWidget {
   const _SecondaryButton({required this.label, required this.onPressed});
