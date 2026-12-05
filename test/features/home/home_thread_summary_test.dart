@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -10,9 +11,11 @@ const _channel = 'mobile';
 final _opener = 'ab${'0' * 61}5';
 
 class _WindowRelay extends RelaySessionNotifier {
-  _WindowRelay({this.served = true});
+  _WindowRelay({this.served = true, this.failure});
   final bool served;
+  final Exception? failure;
   final queries = <List<NostrFilter>>[];
+  void setStatus(SessionStatus status) => state = SessionState(status: status);
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -23,6 +26,7 @@ class _WindowRelay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queries.add(filters);
+    if (failure case final failure?) throw failure;
     return [
       NostrEvent(
         id: _opener,
@@ -121,5 +125,61 @@ void main() {
     );
     await container.pump();
     expect(relay.queries, hasLength(1));
+  });
+
+  final target = (
+    channelId: _channel,
+    messageId: _opener,
+    createdAt: 50,
+    newestReply: 'reply',
+  );
+
+  test('a refused lookup settles on View thread without retrying', () {
+    fakeAsync((time) {
+      final relay = _WindowRelay(
+        failure: RelayQueryException(
+          429,
+          '{"error":"rate-limited: quota exceeded; retry in 4s"}',
+        ),
+      );
+      final container = ProviderContainer(
+        retry: relayProviderRetry,
+        overrides: [relaySessionProvider.overrideWith(() => relay)],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(
+        homeThreadSummaryProvider(target),
+        (_, _) {},
+      );
+
+      time.elapse(const Duration(seconds: 60));
+
+      expect(relay.queries, hasLength(1));
+      expect(sub.read().value, isNull);
+    });
+  });
+
+  test('a settled count survives a reconnect', () async {
+    final relay = _WindowRelay();
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => relay)],
+    );
+    addTearDown(container.dispose);
+    final seen = <int?>[];
+    container.listen(
+      homeThreadSummaryProvider(target),
+      (_, next) => seen.add(next.value?.replyCount),
+    );
+    await container.read(homeThreadSummaryProvider(target).future);
+
+    relay.setStatus(SessionStatus.connecting);
+    await container.pump();
+    relay.setStatus(SessionStatus.connected);
+    await container.pump();
+
+    expect(relay.queries, hasLength(1));
+    expect(seen, everyElement(anyOf(isNull, 7)));
+    expect(seen.last, 7);
+    expect(seen.skipWhile((count) => count != 7), everyElement(7));
   });
 }

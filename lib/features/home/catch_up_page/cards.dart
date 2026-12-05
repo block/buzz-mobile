@@ -742,19 +742,39 @@ class _ThreadExchange extends ConsumerWidget {
     // Stable instances let a reloading parent skip rebuilding the reply.
     late final smallReply = message(reply, messageAvatarSize);
     late final largeReply = message(reply, 64);
-    return _VisibleHomeValue<NostrEvent?>(
+    // A followed reply in someone else's nested exchange may show its opener.
+    // Reading both at once keeps them in one history request and one
+    // reactions batch.
+    final readsOpener =
+        item.section == 'Thread replies' &&
+        item.author != me &&
+        item.replyRootId != item.replyHeadId;
+    return _VisibleHomeValue<({NostrEvent? parent, NostrEvent? root})>(
       key: ValueKey((item.channel.id, item.replyHeadId)),
-      initial: null,
+      initial: (parent: null, root: null),
       requireCurrentRoute: true,
-      read: (ref) => ref
-          .watch(
-            catchUpParentProvider((
-              channelId: item.channel.id,
-              messageId: item.replyHeadId,
-            )),
-          )
-          .value,
-      builder: (parent) {
+      read: (ref) => (
+        parent: ref
+            .watch(
+              catchUpParentProvider((
+                channelId: item.channel.id,
+                messageId: item.replyHeadId,
+              )),
+            )
+            .value,
+        root: readsOpener
+            ? ref
+                  .watch(
+                    catchUpParentProvider((
+                      channelId: item.channel.id,
+                      messageId: item.replyRootId,
+                    )),
+                  )
+                  .value
+            : null,
+      ),
+      builder: (loaded) {
+        final (:parent, :root) = loaded;
         if (parent != null) {
           ref.read(userCacheProvider.notifier).requestLinked([parent.pubkey]);
         }
@@ -762,31 +782,16 @@ class _ThreadExchange extends ConsumerWidget {
             item.section == 'Thread replies' &&
             (parent != null && parent.pubkey != me && item.author != me);
         final size = compact ? messageAvatarSize : 64.0;
+        final opener = compact && item.replyRootId != parent.id ? root : null;
+        if (opener != null) {
+          ref.read(userCacheProvider.notifier).requestLinked([opener.pubkey]);
+        }
         return Column(
           children: [
-            if (compact && item.replyRootId != parent.id)
-              _VisibleHomeValue<NostrEvent?>(
-                key: ValueKey((item.channel.id, item.replyRootId)),
-                initial: null,
-                requireCurrentRoute: true,
-                read: (ref) => ref
-                    .watch(
-                      catchUpParentProvider((
-                        channelId: item.channel.id,
-                        messageId: item.replyRootId,
-                      )),
-                    )
-                    .value,
-                builder: (root) {
-                  if (root == null) return const SizedBox.shrink();
-                  ref.read(userCacheProvider.notifier).requestLinked([
-                    root.pubkey,
-                  ]);
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: Grid.twelve),
-                    child: message(root, size, opener: true),
-                  );
-                },
+            if (opener != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Grid.twelve),
+                child: message(opener, size, opener: true),
               ),
             if (parent == null)
               const SizedBox.shrink()
@@ -833,16 +838,20 @@ class _OpenerThreadLink extends StatelessWidget {
     return _VisibleHomeValue<ThreadSummary?>(
       initial: null,
       requireCurrentRoute: true,
-      read: (ref) => ref
-          .watch(
-            homeThreadSummaryProvider((
-              channelId: item.channel.id,
-              messageId: opener.id,
-              createdAt: opener.createdAt,
-              newestReply: item.messageId,
-            )),
-          )
-          .value,
+      // Channel windows serve stream messages only, so forum openers skip the
+      // lookup and show View thread.
+      read: (ref) => EventKind.channelWindowPageKinds.contains(opener.kind)
+          ? ref
+                .watch(
+                  homeThreadSummaryProvider((
+                    channelId: item.channel.id,
+                    messageId: opener.id,
+                    createdAt: opener.createdAt,
+                    newestReply: item.messageId,
+                  )),
+                )
+                .value
+          : null,
       builder: (summary) {
         final visibleReplies = {item.replyHeadId, item.messageId}
           ..remove(opener.id);

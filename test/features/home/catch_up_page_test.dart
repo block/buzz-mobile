@@ -121,6 +121,9 @@ Future<void> _openHome(
   String viewer = 'reader',
   String openerBody = 'Which shot should we keep?',
   String mentionBody = 'Which frame?',
+  int openerKind = 9,
+  bool relayParents = false,
+  List<String>? summaryLookups,
 }) async {
   final rows = [
     ...?inbox,
@@ -153,28 +156,29 @@ Future<void> _openHome(
         if (relay != null) relaySessionProvider.overrideWith(() => relay),
         if (relay != null)
           homeAuxObserverProvider.overrideWithValue(relay.observe),
-        catchUpReactionHistoryProvider.overrideWith(
-          (ref, channelId) async => [
-            ...history,
-            if (reactions != null)
-              for (final target in ['Walkthrough prep', 'earlier'])
-                for (final (emoji, sender) in [
-                  if (hasExistingReaction) ('🌱', author),
-                  if (reactions.target == target) ('👍', viewer),
-                ])
-                  NostrEvent(
-                    id: 'reaction-$target-$sender',
-                    pubkey: sender,
-                    createdAt: 110,
-                    kind: EventKind.reaction,
-                    tags: [
-                      ['e', target],
-                    ],
-                    content: emoji,
-                    sig: '',
-                  ),
-          ],
-        ),
+        if (!relayParents)
+          catchUpReactionHistoryProvider.overrideWith(
+            (ref, channelId) async => [
+              ...history,
+              if (reactions != null)
+                for (final target in ['Walkthrough prep', 'earlier'])
+                  for (final (emoji, sender) in [
+                    if (hasExistingReaction) ('🌱', author),
+                    if (reactions.target == target) ('👍', viewer),
+                  ])
+                    NostrEvent(
+                      id: 'reaction-$target-$sender',
+                      pubkey: sender,
+                      createdAt: 110,
+                      kind: EventKind.reaction,
+                      tags: [
+                        ['e', target],
+                      ],
+                      content: emoji,
+                      sig: '',
+                    ),
+            ],
+          ),
         if (timeline != null)
           channelMessagesProvider(
             'mobile',
@@ -194,28 +198,30 @@ Future<void> _openHome(
           }),
         catchUpCountReadyProvider.overrideWithValue(historyReady),
         savedPrefsProvider.overrideWithValue(prefs),
-        homeThreadSummaryProvider.overrideWith(
-          (ref, target) async => ThreadSummary(
+        homeThreadSummaryProvider.overrideWith((ref, target) async {
+          summaryLookups?.add(target.messageId);
+          return ThreadSummary(
             threadHeadId: target.messageId,
             replyCount: 5,
             participantPubkeys: const [],
+          );
+        }),
+        if (!relayParents)
+          catchUpParentProvider.overrideWith(
+            (ref, target) async => NostrEvent(
+              id: target.messageId,
+              pubkey: target.messageId == nestedParentId ? author : 'reader',
+              createdAt: 50,
+              kind: openerKind,
+              tags: [
+                ['h', target.channelId],
+              ],
+              content: target.messageId == nestedParentId
+                  ? 'The wide one?'
+                  : openerBody,
+              sig: '',
+            ),
           ),
-        ),
-        catchUpParentProvider.overrideWith(
-          (ref, target) async => NostrEvent(
-            id: target.messageId,
-            pubkey: target.messageId == nestedParentId ? author : 'reader',
-            createdAt: 50,
-            kind: 9,
-            tags: [
-              ['h', target.channelId],
-            ],
-            content: target.messageId == nestedParentId
-                ? 'The wide one?'
-                : openerBody,
-            sig: '',
-          ),
-        ),
 
         channelsProvider.overrideWith(
           () => _Channels(
@@ -1397,5 +1403,102 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Keep the wide shot.').hitTestable(), findsOneWidget);
     expect(find.byType(AndroidExpandingMenuButton), findsNothing);
+  });
+
+  testWidgets('a forum opener shows View thread without a count lookup', (
+    tester,
+  ) async {
+    final lookups = <String>[];
+    await _openHome(
+      tester,
+      viewer: 'observer',
+      openerKind: EventKind.forumPost,
+      summaryLookups: lookups,
+      inbox: buildInboxItems([
+        const FeedItem(
+          id: 'forum-comment',
+          kind: EventKind.forumComment,
+          pubkey: 'reply-author',
+          content: 'Keep the wide shot.',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: [
+            ['e', root, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    await tester.tap(find.text('1 thread reply'));
+    await tester.pumpAndSettle();
+    final card = find.ancestor(
+      of: find.text('Keep the wide shot.'),
+      matching: find.byType(Card),
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('View thread')),
+      findsOneWidget,
+    );
+    expect(lookups, isEmpty);
+  });
+
+  testWidgets('a nested opener shares the parent history and reactions reads', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    NostrEvent event(String id, String pubkey, String content) => NostrEvent(
+      id: id,
+      pubkey: pubkey,
+      createdAt: 50,
+      kind: 9,
+      tags: const [
+        ['h', 'mobile'],
+      ],
+      content: content,
+      sig: '',
+    );
+    relay.parentEvents.addAll([
+      event(root, 'reader', 'Which shot should we keep?'),
+      event(nestedParentId, author, 'The wide one?'),
+    ]);
+    await _openHome(
+      tester,
+      viewer: 'observer',
+      relay: relay,
+      relayParents: true,
+      inbox: buildInboxItems([
+        const FeedItem(
+          id: 'nested-reply',
+          kind: 9,
+          pubkey: 'reply-author',
+          content: 'Keep the wide shot.',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: [
+            ['e', root, '', 'root'],
+            ['e', nestedParentId, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    await tester.tap(find.text('1 thread reply'));
+    await tester.pumpAndSettle();
+    expect(find.text('Which shot should we keep?'), findsOneWidget);
+    final histories = [for (final filter in relay.parents) ?filter.ids];
+    expect(histories.single, unorderedEquals([nestedParentId, root]));
+    final reactionReads = [
+      for (final filters in relay.queries)
+        for (final filter in filters)
+          if (filter.tags['#h']?.contains('mobile') ?? false)
+            ?filter.tags['#e'],
+    ];
+    // The reply mounts first; its opener and parent then share one read.
+    expect(
+      reactionReads.where((ids) => ids.contains(root)).single,
+      contains(nestedParentId),
+    );
   });
 }
