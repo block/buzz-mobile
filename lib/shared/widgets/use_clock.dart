@@ -21,7 +21,17 @@ DateTime _useClockUntil(DateTime Function(DateTime now) next) {
   final ticks = useState(0);
   useEffect(() {
     final timer = Timer(clockDelay(now, at), () => ticks.value++);
-    return timer.cancel;
+    // Timers stop while the device sleeps, so check the boundary again on
+    // resume, and rebuild only when it has moved.
+    final lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (next(clock.now()) != at) ticks.value++;
+      },
+    );
+    return () {
+      timer.cancel();
+      lifecycle.dispose();
+    };
   }, [at, ticks.value]);
   return now;
 }

@@ -1,4 +1,7 @@
 import 'package:buzz/shared/widgets/use_clock.dart';
+import 'package:clock/clock.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -19,5 +22,78 @@ void main() {
       const Duration(seconds: 50),
     );
     expect(clockDelay(now, now), const Duration(seconds: 50));
+  });
+
+  testWidgets('a resume rebuilds only when the clock moved past its boundary', (
+    tester,
+  ) async {
+    // Timers do not run while the device sleeps; only the wall clock moves.
+    var asleep = Duration.zero;
+    final start = tester.binding.clock.now();
+    final base = DateTime(2026, 6, 1, 23, 58, 10);
+    DateTime wall() =>
+        base.add(tester.binding.clock.now().difference(start) + asleep);
+    Future<void> sleepFor(Duration duration) async {
+      const away = [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ];
+      for (final state in away) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      asleep += duration;
+      for (final state in [
+        ...away.reversed.skip(1),
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+    }
+
+    await withClock(Clock(wall), () async {
+      var minuteBuilds = 0;
+      var dayBuilds = 0;
+      late DateTime minute;
+      late DateTime today;
+      await tester.pumpWidget(
+        Column(
+          children: [
+            HookBuilder(
+              builder: (context) {
+                minuteBuilds++;
+                minute = useMinuteClock();
+                return const SizedBox();
+              },
+            ),
+            HookBuilder(
+              builder: (context) {
+                dayBuilds++;
+                today = useToday();
+                return const SizedBox();
+              },
+            ),
+          ],
+        ),
+      );
+      expect((minuteBuilds, dayBuilds), (1, 1));
+
+      // Same minute, same day: nothing to change.
+      await sleepFor(const Duration(seconds: 20));
+      expect((minuteBuilds, dayBuilds), (1, 1));
+
+      // Into the next minute, still the same day.
+      await sleepFor(const Duration(minutes: 1));
+      expect((minuteBuilds, dayBuilds), (2, 1));
+      expect(minute.minute, 59);
+
+      // Past midnight.
+      await sleepFor(const Duration(minutes: 2));
+      expect((minuteBuilds, dayBuilds), (3, 2));
+      expect(today, DateTime(2026, 6, 2));
+    });
+    await tester.pumpWidget(const SizedBox());
   });
 }
