@@ -186,14 +186,9 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
           }
         } else {
           // The initial window query's snapshot can miss this event. Keep it
-          // in the store too, as a local send is, so installing that page
-          // and the window's later publishes retain it.
+          // to merge once that page is installed, under the window's rules.
           if (_initialWindowQueryInFlight) {
-            _mergeWindowEventIntoStore(
-              event,
-              summaryVersion: summaryVersion,
-              deferTrimAndReconcile: true,
-            );
+            _liveEventsDuringInitialWindowQuery.add(event);
           }
           if (legacyEvents == null) {
             legacyEvents = List<NostrEvent>.of(

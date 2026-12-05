@@ -1020,14 +1020,42 @@ void main() {
           kind: EventKind.reaction,
           tags: const [
             ['h', _channelId],
-            ['e', 'history'],
+            ['e', threadIdRoot],
           ],
           content: '🔥',
           sig: 'sig',
         ),
       );
+      relaySession.emit(
+        _event(
+          id: 'reply-during-query',
+          createdAt: 21,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'root'],
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        ),
+      );
+      relaySession.emit(
+        NostrEvent(
+          id: 'deletion-during-query',
+          pubkey: 'alice',
+          createdAt: 22,
+          kind: EventKind.deletion,
+          tags: const [
+            ['h', _channelId],
+            ['e', 'doomed'],
+          ],
+          content: '',
+          sig: 'sig',
+        ),
+      );
       await _pumpEventQueue();
-      window.complete([_event(id: 'history', createdAt: 10), _bounds()]);
+      window.complete([
+        _event(id: threadIdRoot, createdAt: 10),
+        _event(id: 'doomed', createdAt: 5),
+        _bounds(),
+      ]);
       await _pumpEventQueue();
 
       relaySession.emit(_event(id: 'after-query', createdAt: 30));
@@ -1037,20 +1065,113 @@ void main() {
           .read(channelMessagesProvider(_channelId))
           .requireValue;
       expect(messages.map((event) => event.id), [
-        'history',
+        'doomed',
+        threadIdRoot,
         'reaction-during-query',
         'during-query',
+        'reply-during-query',
+        'deletion-during-query',
         'after-query',
       ]);
+      final timeline = formatTimeline(messages);
+      expect(timeline.map((message) => message.id), [
+        threadIdRoot,
+        'during-query',
+        'reply-during-query',
+        'after-query',
+      ], reason: 'the deletion still removes its row');
       expect(
-        formatTimeline(messages)
-            .singleWhere((message) => message.id == 'history')
+        timeline
+            .singleWhere((message) => message.id == threadIdRoot)
             .reactions
             .map((reaction) => reaction.emoji),
         ['🔥'],
       );
+      expect(
+        timeline
+            .singleWhere((message) => message.id == 'reply-during-query')
+            .parentId,
+        threadIdRoot,
+      );
     },
   );
+
+  test(
+    'holds live rows from the initial window query to its page cursor',
+    () async {
+      final window = Completer<List<NostrEvent>>();
+      final relay = _RecordingRelaySessionNotifier(
+        queryResults: [window.future],
+      );
+      final container = _buildContainer(relay);
+      addTearDown(container.dispose);
+      final provider = channelMessagesProvider(_channelId);
+      container.read(provider);
+      await relay.subscribed;
+      await _pumpEventQueue();
+
+      final ts = relay.liveFilters.single.since!;
+      final page = [
+        for (var i = 0; i < 50; i++)
+          _event(id: _paddedId(i.toRadixString(16)), createdAt: ts),
+      ];
+      final earlyBelowCursor = _paddedId('100');
+      final lateBelowCursor = _paddedId('101');
+      relay.emit(_event(id: earlyBelowCursor, createdAt: ts));
+      await _pumpEventQueue();
+      window.complete([
+        ...page,
+        _bounds(hasMore: true, cursorCreatedAt: ts, cursorId: page.last.id),
+      ]);
+      await _pumpEventQueue();
+      relay.emit(_event(id: lateBelowCursor, createdAt: ts));
+      relay.emit(_event(id: 'head', createdAt: ts + 1));
+      await _pumpEventQueue();
+
+      final ids = container.read(provider).requireValue.map((e) => e.id);
+      expect(ids, contains('head'));
+      expect(ids, isNot(contains(lateBelowCursor)));
+      expect(
+        ids,
+        isNot(contains(earlyBelowCursor)),
+        reason: 'the older page holds it, as it does a later one',
+      );
+    },
+  );
+
+  test('caps replies from the initial window query per root', () async {
+    final window = Completer<List<NostrEvent>>();
+    final relay = _RecordingRelaySessionNotifier(queryResults: [window.future]);
+    final container = _buildContainer(relay);
+    addTearDown(container.dispose);
+    final provider = channelMessagesProvider(_channelId);
+    container.read(provider);
+    await relay.subscribed;
+    await _pumpEventQueue();
+
+    final ts = relay.liveFilters.single.since!;
+    for (var i = 0; i < 257; i++) {
+      relay.emit(
+        _event(
+          id: 'reply-$i',
+          createdAt: ts,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'root'],
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        ),
+      );
+    }
+    await _pumpEventQueue();
+    window.complete([_event(id: threadIdRoot, createdAt: ts - 1), _bounds()]);
+    await _pumpEventQueue();
+
+    final replies = container
+        .read(provider)
+        .requireValue
+        .where((event) => event.id.startsWith('reply-'));
+    expect(replies, hasLength(256));
+  });
 
   test(
     'websocket fallback uses desktop channel order for equal-second history',

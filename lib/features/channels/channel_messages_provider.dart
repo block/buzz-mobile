@@ -87,6 +87,10 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// Whether a page loaded while a notice read ran, so the read runs again.
   bool _noticeFillAgain = false;
   final Set<String> _liveSummaryRootsDuringInitialWindowQuery = {};
+
+  /// Live events the initial window query's snapshot can miss, merged as live
+  /// events once its page is installed.
+  final List<NostrEvent> _liveEventsDuringInitialWindowQuery = [];
   final Map<String, NostrEvent> _deepLinkEvents = {};
   final Map<String, int> _deepLinkHolds = {}; // Pages holding each target.
   final Map<String, Future<void>> _deepLinkReads = {}; // One read per target.
@@ -279,6 +283,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       _initInFlight = false;
       _initialWindowQueryInFlight = false;
       _liveSummaryRootsDuringInitialWindowQuery.clear();
+      _liveEventsDuringInitialWindowQuery.clear();
       _clearPendingLiveEvents();
       return _accessDenial ?? AsyncData(_lastKnownMessages ?? const []);
     }
@@ -306,6 +311,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _usingChannelWindow = false;
     _initialWindowQueryInFlight = false;
     _liveSummaryRootsDuringInitialWindowQuery.clear();
+    _liveEventsDuringInitialWindowQuery.clear();
     _init();
     if (_accessDenial case final denial?) return denial;
     if (_lastKnownMessages case final cached? when cached.isNotEmpty) {
@@ -538,6 +544,11 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       );
       _reconnectSummaries = const {};
       _liveSummaryRootsDuringInitialWindowQuery.clear();
+      for (final event in _liveEventsDuringInitialWindowQuery) {
+        _mergeWindowEventIntoStore(event, deferTrimAndReconcile: true);
+      }
+      _liveEventsDuringInitialWindowQuery.clear();
+      _trimReplyOverlay();
       _pruneOffWindowReplies();
       _usingChannelWindow = true;
       _reconcilePageSummaries(page, pageVersion);
@@ -547,6 +558,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       if (!_isCurrentInit(initVersion)) rethrow;
       _initialWindowQueryInFlight = false;
       _liveSummaryRootsDuringInitialWindowQuery.clear();
+      _liveEventsDuringInitialWindowQuery.clear();
       // Legacy history would re-run the timed-out work another way.
       // An access refusal must reach the outer cache-clearing handler. A
       // second transport cannot turn that refusal into a transient failure.
@@ -1089,6 +1101,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _initInFlight = false;
     _initialWindowQueryInFlight = false;
     _liveSummaryRootsDuringInitialWindowQuery.clear();
+    _liveEventsDuringInitialWindowQuery.clear();
     _clearPendingLiveEvents();
     _clearSubscription();
   }
