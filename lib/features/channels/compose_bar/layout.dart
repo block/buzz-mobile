@@ -116,7 +116,8 @@ class _ComposeBarLayout extends HookWidget {
   /// The collapsed composer's text: the hint, or a preview of the saved
   /// draft capped at half the screen. A long draft ends in an ellipsis
   /// instead of scrolling, since a nested scroll view here emptied the iOS
-  /// accessibility tree. Tapping opens the editor, which scrolls.
+  /// accessibility tree. Tapping opens the editor, which scrolls. The box
+  /// still caps lines taller than the text, such as wrapped mention chips.
   Widget _buildInactiveText(BuildContext context) {
     final hasDraft = controller.text.isNotEmpty;
     final style = textStyle.copyWith(
@@ -139,29 +140,29 @@ class _ComposeBarLayout extends HookWidget {
       ),
       textScaler: MediaQuery.textScalerOf(context),
       textDirection: Directionality.of(context),
-    )..layout();
-    final maxLines = math.max(
-      1,
-      (MediaQuery.sizeOf(context).height / 2 / line.preferredLineHeight)
-          .floor(),
     );
+    final height = MediaQuery.sizeOf(context).height / 2;
+    final maxLines = math.max(1, (height / line.preferredLineHeight).floor());
     line.dispose();
-    return controller.bindings.isEmpty
-        ? Text(
-            controller.text,
-            maxLines: maxLines,
-            overflow: TextOverflow.ellipsis,
-            style: style,
-          )
-        : Text.rich(
-            controller.buildTextSpan(
-              context: context,
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: height),
+      child: controller.bindings.isEmpty
+          ? Text(
+              controller.text,
+              maxLines: maxLines,
+              overflow: TextOverflow.ellipsis,
               style: style,
-              withComposing: false,
+            )
+          : Text.rich(
+              controller.buildTextSpan(
+                context: context,
+                style: style,
+                withComposing: false,
+              ),
+              maxLines: maxLines,
+              overflow: TextOverflow.ellipsis,
             ),
-            maxLines: maxLines,
-            overflow: TextOverflow.ellipsis,
-          );
+    );
   }
 
   Widget _buildBar(

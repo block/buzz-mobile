@@ -130,6 +130,7 @@ void mentionChipTests() {
   testWidgets(
     'a collapsed draft with a chip previews without a nested scroll view',
     (tester) async {
+      final semantics = tester.ensureSemantics();
       final controller = await mount(
         tester,
         onSend: (_, _, {mediaTags = const []}) async {},
@@ -166,6 +167,17 @@ void mentionChipTests() {
         lessThanOrEqualTo(screenHeight / 2),
       );
       expect(tester.getSize(preview).height, greaterThan(screenHeight / 3));
+      final node = tester.getSemantics(preview);
+      expect(
+        node.label,
+        allOf(
+          startsWith('Message\n'),
+          contains('Bob'),
+          endsWith('Draft line 59'),
+        ),
+      );
+      expect(node, isSemantics(label: node.label, isButton: true));
+      semantics.dispose();
     },
     variant: const TargetPlatformVariant({
       TargetPlatform.iOS,
