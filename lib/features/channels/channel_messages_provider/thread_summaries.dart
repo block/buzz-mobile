@@ -22,12 +22,14 @@ extension _ThreadSummaryState on ChannelMessagesNotifier {
       _summaryRefreshes.cancel(root);
       _setThreadQueryVersion(root, pageVersion);
       _clearDeletionUncertainty(root, pageVersion);
-      final cached =
-          cachedReplies[root]
-              ?.where((id) => !liveReplyIds.contains(id))
-              .length ??
-          0;
-      if (cached > (row.thread?.descendantCount ?? 0)) {
+      final ids = cachedReplies[root] ?? const <String>{};
+      final cached = ids.where((id) => !liveReplyIds.contains(id)).length;
+      // A live reply at the cache cap may have no room to show how many
+      // more there are, as on the live path.
+      final liveAtCap =
+          ids.length >= _maxCachedRepliesPerRoot &&
+          ids.any(liveReplyIds.contains);
+      if (cached > (row.thread?.descendantCount ?? 0) || liveAtCap) {
         _queueOverflowSummary(root);
       }
     }

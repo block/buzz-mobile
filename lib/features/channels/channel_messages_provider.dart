@@ -571,10 +571,11 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
               _retainedDeepLinkEventIds.contains(event.threadReference.rootId),
         ),
       );
-      _trimReplyOverlay();
       _pruneOffWindowReplies();
       _usingChannelWindow = true;
       _reconcilePageSummaries(page, pageVersion, liveReplyIds: liveReplyIds);
+      // After the page's counts, so the floors of evicted threads survive.
+      _trimReplyOverlay();
       _reachedOldest = !channelWindowHasMore(_windowStore);
       return (_windowEvents(), wireEvents);
     } catch (error) {
