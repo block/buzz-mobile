@@ -6,7 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/relay/relay.dart';
-import 'channel_event_order.dart';
+import '../../shared/channels/channel_event_order.dart';
 import 'channel_open_timing.dart';
 import 'edit_authority.dart';
 import 'pending_local_messages_provider.dart';

@@ -5,7 +5,7 @@ import '../channels/dm_channel_labels.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../channels/channel_messages_provider.dart';
 import '../channels/timeline_message.dart';
-import '../channels/thread_replies_provider.dart';
+import '../../shared/channels/thread_events.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/me/me_sync.dart';
@@ -15,7 +15,7 @@ import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../activity/activity_provider.dart';
-import '../activity/feed_item.dart';
+import '../../shared/activity/feed_item.dart';
 import '../activity/inbox_item.dart';
 import '../activity/inbox_local_state_provider.dart';
 import '../activity/inbox_read_state.dart';

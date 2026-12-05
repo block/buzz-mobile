@@ -19,7 +19,7 @@ import '../profile/user_profile_sheet.dart';
 import '../channels/reaction_row.dart';
 import '../channels/message_footer_layout.dart';
 import '../channels/timeline_message.dart';
-import '../channels/thread_replies_provider.dart' show mergeThreadEvents;
+import '../../shared/channels/thread_events.dart';
 import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';

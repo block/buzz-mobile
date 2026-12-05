@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/mentions/mention_tags.dart';
-import 'channel_event_order.dart';
+import '../../shared/channels/channel_event_order.dart';
 import 'channel_window.dart';
 import 'message_media.dart';
 import 'message_content/bubble_segments.dart';

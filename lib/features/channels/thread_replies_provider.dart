@@ -5,10 +5,12 @@ import 'package:hooks_riverpod/misc.dart' show KeepAliveLink;
 
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/relay/relay.dart';
-import 'channel_event_order.dart';
+import '../../shared/channels/thread_events.dart';
 import 'channel_messages_provider.dart';
 import 'pending_local_messages_provider.dart';
 import 'saved_channel_page.dart';
+
+export '../../shared/channels/thread_events.dart' show mergeThreadEvents;
 
 const _threadReplyPageSize = 200;
 
@@ -445,7 +447,7 @@ class ThreadLocalRepliesNotifier extends Notifier<List<NostrEvent>> {
   }
 
   void add(NostrEvent event) {
-    state = _mergeReplies(state, [event]);
+    state = mergeThreadEvents(state, [event]);
   }
 
   void remove(String eventId) {
@@ -501,27 +503,7 @@ final threadRepliesWithLocalProvider = Provider.autoDispose
       // This provider supplies display events; the original query remains
       // the source of loading/error status. Preserve its retained value when
       // merging optimistic replies during a failed refresh or retry.
-      return AsyncData(_mergeReplies(authoritative ?? const [], localReplies));
+      return AsyncData(
+        mergeThreadEvents(authoritative ?? const [], localReplies),
+      );
     });
-
-/// Union two event lists by id, newest-wins, in timeline order.
-///
-/// The thread view needs this to fold the channel's live socket events into its
-/// own one-shot query result: the query returns the reactions, edits, and
-/// deletions that existed when it ran, so ones that land while a thread is
-/// open never reach it on their own.
-List<NostrEvent> mergeThreadEvents(
-  Iterable<NostrEvent> first,
-  Iterable<NostrEvent> second,
-) => _mergeReplies(first, second);
-
-List<NostrEvent> _mergeReplies(
-  Iterable<NostrEvent> first,
-  Iterable<NostrEvent> second,
-) {
-  final byId = <String, NostrEvent>{};
-  for (final event in [...first, ...second]) {
-    byId[event.id] = event;
-  }
-  return byId.values.toList()..sort(compareThreadRepliesChronologically);
-}
