@@ -2421,7 +2421,7 @@ void main() {
         rootId: threadIdRoot,
       );
       final threadSubscription = container.listen(
-        threadRepliesWithLocalProvider(args),
+        threadReplySourcesProvider(args),
         (_, _) {},
       );
       addTearDown(threadSubscription.close);
@@ -2439,10 +2439,7 @@ void main() {
 
       notifier.addLocalMessage(reply);
       expect(
-        container
-            .read(threadRepliesWithLocalProvider(args))
-            .value
-            ?.map((event) => event.id),
+        _threadReplyIds(container.read(threadReplySourcesProvider(args))),
         ['reply'],
       );
       expect(
@@ -2457,10 +2454,7 @@ void main() {
       await container.read(threadRepliesProvider(args).future);
       await _pumpEventQueue();
       expect(
-        container
-            .read(threadRepliesWithLocalProvider(args))
-            .value
-            ?.map((event) => event.id),
+        _threadReplyIds(container.read(threadReplySourcesProvider(args))),
         ['reply'],
       );
       expect(container.read(threadLocalRepliesProvider(args)), isEmpty);
@@ -2476,10 +2470,7 @@ void main() {
       notifier.addLocalMessage(rejected);
       notifier.removeLocalMessage('rejected');
       expect(
-        container
-            .read(threadRepliesWithLocalProvider(args))
-            .value
-            ?.map((event) => event.id),
+        _threadReplyIds(container.read(threadReplySourcesProvider(args))),
         ['reply'],
       );
     },
@@ -2506,7 +2497,7 @@ void main() {
         rootId: threadIdRoot,
       );
       final threadSubscription = container.listen(
-        threadRepliesWithLocalProvider(args),
+        threadReplySourcesProvider(args),
         (_, _) {},
       );
       addTearDown(threadSubscription.close);
@@ -2574,7 +2565,7 @@ void main() {
         rootId: threadIdRoot,
       );
       final subscription = container.listen(
-        threadRepliesWithLocalProvider(args),
+        threadReplySourcesProvider(args),
         (_, _) {},
       );
       addTearDown(subscription.close);
@@ -2593,10 +2584,7 @@ void main() {
       await _pumpEventQueue();
 
       expect(
-        container
-            .read(threadRepliesWithLocalProvider(args))
-            .requireValue
-            .map((event) => event.id),
+        _threadReplyIds(container.read(threadReplySourcesProvider(args))),
         ['reply'],
       );
       expect(relaySession.operations, ['subscribe', 'query', 'fetch', 'query']);
@@ -2608,7 +2596,7 @@ void main() {
         rootId: threadIdOtherRoot,
       );
       final failedSub = container.listen(
-        threadRepliesWithLocalProvider(failedArgs),
+        threadReplySourcesProvider(failedArgs),
         (_, _) {},
       );
       addTearDown(failedSub.close);
@@ -2641,6 +2629,131 @@ void main() {
       );
     },
   );
+
+  group('open thread without per-reply refetches', () {
+    const args = ThreadRepliesArgs(channelId: _channelId, rootId: threadIdRoot);
+    final root = _event(id: threadIdRoot, createdAt: 10);
+    NostrEvent reply(String id, int createdAt) => _event(
+      id: id,
+      createdAt: createdAt,
+      extraTags: const [
+        ['e', threadIdRoot, '', 'reply'],
+      ],
+    );
+
+    Future<ProviderContainer> openThread(
+      _ThreadRelay relay, {
+      Duration? Function(int, Object)? retry,
+    }) async {
+      final container = ProviderContainer(
+        retry: retry,
+        overrides: [relaySessionProvider.overrideWith(() => relay)],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelMessagesProvider(_channelId), (_, _) {});
+      await _pumpEventQueue();
+      container.listen(threadReplySourcesProvider(args), (_, _) {});
+      await container.read(threadRepliesProvider(args).future);
+      return container;
+    }
+
+    test('a settled refresh failure recovers on the next live reply', () async {
+      final old = reply('old', 20);
+      final missed = reply('missed', 30);
+      final fresh = reply('fresh', 40);
+      final during = reply('during', 50);
+      final relay = _ThreadRelay(root)..threadRows = [old];
+      final container = await openThread(relay, retry: (_, _) => null);
+      expect(_displayedThreadReplyIds(container, args), ['old']);
+
+      // Reconnect catch-up fails and settles with the old replies retained.
+      relay.setConnected(false);
+      await _pumpEventQueue();
+      relay.threadError = TimeoutException('thread query timed out');
+      relay.setConnected(true);
+      await _pumpEventQueue();
+      final failed = container.read(threadRepliesProvider(args));
+      expect(
+        (failed.hasValue, failed.hasError, failed.isLoading),
+        (true, true, false),
+      );
+
+      // The next live reply re-queries once. A reply arriving while that
+      // query is in flight folds instead of restarting it.
+      relay.threadError = null;
+      final recovery = Completer<List<NostrEvent>>();
+      relay.threadGate = recovery;
+      final queriesBefore = relay.threadQueries;
+      relay.emit(fresh);
+      await _pumpEventQueue();
+      expect(relay.threadQueries, queriesBefore + 1);
+      relay.emit(during);
+      await _pumpEventQueue();
+      expect(relay.threadQueries, queriesBefore + 1);
+
+      recovery.complete([old, missed, fresh]);
+      await _pumpEventQueue();
+      expect(container.read(threadRepliesProvider(args)).hasError, isFalse);
+      expect(_displayedThreadReplyIds(container, args), [
+        'old',
+        'missed',
+        'fresh',
+        'during',
+      ]);
+    });
+
+    test(
+      'a recount that proves a deletion removes it from the open thread',
+      () async {
+        final deleted = reply('deleted', 20);
+        final fresh = reply('fresh', 30);
+        final relay = _ThreadRelay(root)..threadRows = [deleted];
+        final container = await openThread(relay);
+        expect(_displayedThreadReplyIds(container, args), ['deleted']);
+
+        // The deletion marker was missed; the relay's lower count proves it.
+        relay.threadRows = [fresh];
+        relay.emit(fresh);
+        relay.emit(
+          _summary(rootId: threadIdRoot, replyCount: 1, createdAt: 31),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        await _pumpEventQueue();
+
+        final channel = container.read(
+          channelMessagesProvider(_channelId).notifier,
+        );
+        expect(channel.cachedThreadReplyIds(threadIdRoot), {'fresh'});
+        expect(_displayedThreadReplyIds(container, args), ['fresh']);
+      },
+    );
+
+    test(
+      'an accepted reply without an echo outlives the bounded channel cache',
+      () async {
+        final accepted = reply('accepted', 11);
+        final newer = [for (var i = 0; i < 255; i++) reply('newer-$i', 12 + i)];
+        final newest = reply('newest', 300);
+        final relay = _ThreadRelay(root);
+        final container = await openThread(relay);
+        relay.threadRows = [accepted, ...newer, newest];
+        newer.forEach(relay.emit);
+        await _pumpEventQueue();
+
+        final channel = container.read(
+          channelMessagesProvider(_channelId).notifier,
+        );
+        channel.addLocalMessage(accepted);
+        channel.completeLocalMessage(accepted.id);
+        relay.emit(newest);
+        await _pumpEventQueue();
+
+        final displayed = _displayedThreadReplyIds(container, args);
+        expect(displayed, hasLength(257));
+        expect(displayed, contains('accepted'));
+      },
+    );
+  });
 
   test(
     'successful never-echoed send releases ownership but keeps its row across reconnect',
@@ -7924,4 +8037,79 @@ class _CursorRelay extends _RecordingRelaySessionNotifier {
         .take(filter.limit)
         .toList();
   }
+}
+
+/// Reply IDs the thread view shows from its relay, live and local sources.
+List<String>? _threadReplyIds(ThreadReplySources sources) {
+  final lists = threadReplyLists(sources);
+  return lists.isEmpty
+      ? null
+      : [for (final event in mergeThreadEventLists(lists)) event.id];
+}
+
+/// Reply IDs the thread page displays: its relay, live and local sources
+/// merged with the channel's events, as `_watchThreadMessages` merges them.
+List<String> _displayedThreadReplyIds(
+  ProviderContainer container,
+  ThreadRepliesArgs args,
+) {
+  final sources = container.read(threadReplySourcesProvider(args));
+  final channel = container.read(channelMessagesProvider(args.channelId));
+  return [
+    for (final message in formatTimeline(
+      mergeThreadEventLists([
+        ...threadReplyLists(sources),
+        channel.value ?? const [],
+      ]),
+    ))
+      if (message.parentId == args.rootId) message.id,
+  ];
+}
+
+/// Serves thread queries from [threadRows], or fails them with [threadError],
+/// or holds them on [threadGate]; other reads fall through to the recorder.
+class _ThreadRelay extends _RecordingRelaySessionNotifier {
+  List<NostrEvent> threadRows = [];
+  Object? threadError;
+  Completer<List<NostrEvent>>? threadGate;
+  int threadQueries = 0;
+
+  _ThreadRelay(NostrEvent root)
+    : super(
+        queryResults: [
+          [root, _bounds()],
+          [root, _bounds()],
+        ],
+      );
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    final filter = filters.length == 1 ? filters.single : null;
+    if (filter == null || !filter.extensions.containsKey('depth_limit')) {
+      return super.queryRelay(filters, timeout: timeout);
+    }
+    // A complete scan starts below every timestamp.
+    final cursor = filter.extensions['thread_cursor'] as int? ?? -1;
+    if (filter.extensions['include_aux'] == true && cursor < 0) {
+      threadQueries++;
+      if (threadError case final error?) throw error;
+      if (threadGate case final gate?) {
+        threadGate = null;
+        return _page(await gate.future, filter, cursor);
+      }
+    }
+    return _page(threadRows, filter, cursor);
+  }
+
+  List<NostrEvent> _page(
+    List<NostrEvent> rows,
+    NostrFilter filter,
+    int cursor,
+  ) => [
+    for (final event in rows)
+      if (event.createdAt > cursor) event,
+  ].take(filter.limit).toList();
 }

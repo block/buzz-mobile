@@ -579,31 +579,22 @@ final threadReplySourcesProvider = Provider.autoDispose
       return (relay: relayReplies, live: liveReplies, local: localReplies);
     });
 
-/// Relay-backed replies merged with live replies folded while the thread is
-/// open and signed local replies still waiting for acknowledgement.
-///
-/// The relay query and live buffer are route-scoped, while the optimistic
-/// local overlay stays alive until confirmation so it can survive closing and
-/// reopening a thread.
-final threadRepliesWithLocalProvider = Provider.autoDispose
-    .family<AsyncValue<List<NostrEvent>>, ThreadRepliesArgs>((ref, args) {
-      final sources = ref.watch(threadReplySourcesProvider(args));
-      final authoritative = sources.relay.value;
-      if (sources.local.isEmpty &&
-          (sources.live.isEmpty || authoritative == null)) {
-        return sources.relay;
-      }
-      // This provider supplies display events; the original query remains
-      // the source of loading/error status. Preserve its retained value when
-      // merging live and optimistic replies during a failed refresh or retry.
-      return AsyncData(
-        mergeThreadEventLists([
-          authoritative ?? const <NostrEvent>[],
-          sources.live,
-          sources.local,
-        ]),
-      );
-    });
+/// The reply lists the thread view merges: relay history, plus live replies
+/// folded while the thread is open and signed local replies still waiting for
+/// acknowledgement. Live replies need relay history to merge onto, so they
+/// show before it only alongside a local reply. Empty means nothing to show
+/// yet; the relay query remains the source of loading and error status.
+List<List<NostrEvent>> threadReplyLists(ThreadReplySources sources) {
+  final authoritative = sources.relay.value;
+  final includeOverlays =
+      sources.local.isNotEmpty ||
+      (sources.live.isNotEmpty && authoritative != null);
+  return [
+    ?authoritative,
+    if (includeOverlays && sources.live.isNotEmpty) sources.live,
+    if (includeOverlays && sources.local.isNotEmpty) sources.local,
+  ];
+}
 
 /// Union two event lists by id, newest-wins, in timeline order.
 ///

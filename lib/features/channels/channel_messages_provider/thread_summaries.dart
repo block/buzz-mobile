@@ -351,13 +351,26 @@ extension _ThreadSummaryState on ChannelMessagesNotifier {
         isCurrent: current,
       );
       if (current()) {
-        cacheCompleteThreadQuery(
+        final resultIds = replies.map((event) => event.id).toSet();
+        final removed = snapshot.difference(resultIds)
+          ..removeAll(_localReplyRoots.keys)
+          ..removeAll(provisional);
+        // Read parents before the scan evicts the removed replies.
+        final threads = {
+          root,
+          for (final event in _cachedThreadEvents)
+            if (removed.contains(event.id)) ?event.threadReference.parentId,
+        };
+        final applied = cacheCompleteThreadQuery(
           root,
           snapshot,
           replies,
           provisionalReplyIds: provisional,
           queryVersion: version,
         );
+        // An open thread merges its own earlier query, which still holds the
+        // removed replies. Re-query it only when this scan proved removals.
+        if (applied && removed.isNotEmpty) _refreshOpenThreads(threads);
         if (_summaryRefreshes.isDirty(root)) _queueOverflowSummary(root);
       }
     } catch (error) {
