@@ -189,7 +189,7 @@ void _messagesActivityJourney(
       isTrue,
     );
 
-    void expectDestination(Channel channel, String eventId, String? parent) {
+    void expectDestination(Channel channel, String? eventId, String? parent) {
       expect(pane.selectedId, channel.id);
       final detail =
           pane.detailBuilder!(tester.element(find.byType(ChannelsPage)))
@@ -202,7 +202,15 @@ void _messagesActivityJourney(
     expectDestination(general, latestMention.id, threadIdParent);
     await tester.pump();
     expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
-    expectDestination(threadOnly, otherReply.id, null);
+    await tester.pumpAndSettle();
+    expect(find.text('Threads'), findsWidgets);
+    expect(find.byType(Dismissible), findsWidgets);
+    read.markContextRead(msgContextKey(otherReply.id), now);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Go to channel'));
+    await tester.pumpAndSettle();
+    expectDestination(threadOnly, null, null);
+    await tester.pumpAndSettle();
 
     mutes.setMute(muted: true, relayMuted: true);
     await tester.pumpAndSettle();
@@ -216,7 +224,10 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     expect(find.text('Mentions'), findsNothing);
     await tester.tap(find.text('general'));
-    expectDestination(general, generalReply.id, threadIdParent);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dismissible), findsWidgets);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     await tester.longPress(find.text('general'));
     await tester.pumpAndSettle();

@@ -464,12 +464,14 @@ class _SliverChannelsList extends HookConsumerWidget {
               channel: channel,
               hasActivityTarget: targets.containsKey(channel.id),
               unreadThread: unreadThread,
+              threadCount: targets[channel.id]?.threadCount ?? 0,
               onTap: onTap,
             )
           : _ChannelTile(
               key: ValueKey(channel.id),
               channel: channel,
               isUnread: unreadChannelIds.contains(channel.id),
+              threadCount: targets[channel.id]?.threadCount ?? 0,
               boldUnread:
                   unreadThread || rowUnreadChannelIds.contains(channel.id),
               hasAttention: attentionChannelIds.contains(channel.id),
@@ -578,10 +580,19 @@ class _SliverChannelsList extends HookConsumerWidget {
             placement: ChannelRoutePlacement.ordinary,
           );
 
-    void openActivity(Channel channel) {
+    Future<void> openActivity(Channel channel) async {
       final target = targets[channel.id];
       if (target == null) {
         openChat(channel);
+        return;
+      }
+      if (target.section == MessagesActivitySection.threads) {
+        final goToChannel = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => ChannelThreadsPage(channelId: channel.id),
+          ),
+        );
+        if (goToChannel == true && context.mounted) openChat(channel);
         return;
       }
       final hasPane = ConversationPaneScope.maybeOf(context) != null;

@@ -55,12 +55,27 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 
 part 'catch_up_page/cards.dart';
+part 'catch_up_page/channel_threads.dart';
 part 'catch_up_page/feed_card.dart';
 part 'catch_up_page/motion.dart';
 
 final _recapSpacing = TextStyle(
   letterSpacing: messageBodyTextStyle.letterSpacing,
 );
+
+({Color background, Color card}) _catchUpColors(ThemeData theme) {
+  if (theme.brightness == Brightness.dark) {
+    return (
+      background: theme.colorScheme.surface,
+      card: utilitySheetThemeData(theme).scaffoldBackgroundColor,
+    );
+  }
+  final surfaces = utilitySurfaceThemeData(theme);
+  return (
+    background: surfaces.scaffoldBackgroundColor,
+    card: surfaces.colorScheme.surfaceContainerHighest,
+  );
+}
 
 class CatchUpPage extends HookConsumerWidget {
   const CatchUpPage({
@@ -205,10 +220,7 @@ class CatchUpPage extends HookConsumerWidget {
 
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
-    final surfaces = utilitySurfaceThemeData(theme);
-    final cardColor = dark
-        ? utilitySheetThemeData(theme).scaffoldBackgroundColor
-        : surfaces.colorScheme.surfaceContainerHighest;
+    final colors = _catchUpColors(theme);
     final controller = useScrollController(keepScrollOffset: false);
     final navHeight = frostedAppBarHeight(context);
     final heading = messageBodyTextStyle.copyWith(
@@ -246,7 +258,7 @@ class CatchUpPage extends HookConsumerWidget {
           item: item,
           anchor: anchor,
           strokeColor: strokeColor,
-          cardColor: cardColor,
+          cardColor: colors.card,
         ),
       );
     });
@@ -263,7 +275,7 @@ class CatchUpPage extends HookConsumerWidget {
                   padding: const EdgeInsets.only(bottom: Grid.half),
                   child: Card(
                     margin: EdgeInsets.zero,
-                    color: cardColor,
+                    color: colors.card,
                     shape: cardShape,
                     child: SizedBox(
                       height: height,
@@ -321,9 +333,7 @@ class CatchUpPage extends HookConsumerWidget {
         : null;
     final scaffold = FrostedScaffold(
       useUtilitySurfaceTheme: !dark,
-      backgroundColor: dark
-          ? theme.colorScheme.surface
-          : surfaces.scaffoldBackgroundColor,
+      backgroundColor: colors.background,
       appBar: FrostedAppBar(
         nativeTitle: '',
         automaticallyImplyLeading: pushed,

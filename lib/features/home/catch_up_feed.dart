@@ -10,9 +10,11 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../shared/me/me_sync.dart';
 import '../../shared/theme/community_theme_preference.dart';
 import '../../shared/theme/theme_provider.dart';
+import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../activity/activity_provider.dart';
+import '../activity/feed_item.dart';
 import '../activity/inbox_item.dart';
 import '../activity/inbox_local_state_provider.dart';
 import '../activity/inbox_read_state.dart';
@@ -536,6 +538,20 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
   return result;
 });
 
+/// One Home-style card per unread thread conversation, newest first.
+final channelThreadCardsProvider = Provider((ref) {
+  final grouped = <String, List<CatchUpEntry>>{};
+  for (final entry in ref.watch(_unreadConversationActivityProvider)) {
+    if (entry.section == 'Thread replies') {
+      (grouped[entry.channel.id] ??= []).add(entry);
+    }
+  }
+  for (final cards in grouped.values) {
+    cards.sort((a, b) => b.at.compareTo(a.at));
+  }
+  return grouped;
+});
+
 /// Unread mentions and thread replies addressed to this account.
 final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
   final channels = ref.watch(channelsProvider).asData?.value ?? [];
@@ -552,40 +568,41 @@ final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
   for (final row in inbox) {
     final e = row.item;
     final c = joined[e.channelId];
-    if (c == null ||
-        isInboxItemDone(
-          row,
-          markerOf: reads.effectiveTimestamp,
-          rawMarkerOf: (id) => reads.contexts[id],
-          localUnreadOverrides: local.unreadBaselines,
-          localDoneSet: local.doneIds,
-        )) {
-      continue;
-    }
+    if (c == null) continue;
     final events = {
       for (final event in [e, ...row.groupItems]) event.id: event,
     };
-    final unread = events.values.where(
-      (event) =>
-          !isInboxEventRead(event, markerOf: reads.effectiveTimestamp) ||
-          local.unreadBaselines.containsKey(event.id),
+    late final rawReadAt = inboxItemReadAt(
+      row,
+      markerOf: (id) => reads.contexts[id],
     );
-    final replies =
-        unread
-            .where(
-              (event) =>
-                  event.category != 'mention' &&
-                  (isThreadReply(event.tags) || isChannelSentReply(event.tags)),
-            )
-            .toList()
-          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    for (final event in [
-      ...unread.where((event) => event.category == 'mention'),
-      if (replies.isNotEmpty) replies.first,
-    ]) {
+    final unread = events.values.where((event) {
+      final baseline = local.unreadBaselines[event.id];
+      return reads.isForcedUnread(msgContextKey(event.id)) ||
+          !isInboxEventRead(event, markerOf: reads.effectiveTimestamp) ||
+          (baseline != null && rawReadAt <= baseline);
+    });
+    // The inbox groups a whole DM into one row. Split its replies back
+    // into conversations before choosing representatives and read marks.
+    final groups = <String, List<FeedItem>>{};
+    final conversations = <List<FeedItem>>[];
+    for (final event in unread) {
+      if (event.category == 'mention') {
+        conversations.add([event]);
+      } else if (isThreadReply(event.tags) || isChannelSentReply(event.tags)) {
+        final key = inboxConversationId(event.tags, event.id);
+        (groups[key] ??= []).add(event);
+      }
+    }
+    conversations.addAll(groups.values);
+    for (final events in conversations) {
+      events.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      final event = events.first;
       final mention = event.category == 'mention';
       result.add((
-        id: mention ? event.id : 'thread:${row.conversationId}',
+        id: mention
+            ? event.id
+            : 'thread:${inboxConversationId(event.tags, event.id)}',
         channel: c,
         messageId: event.id,
         messageKind: event.kind,
@@ -603,10 +620,7 @@ final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
         author: event.pubkey,
         kind: mention ? 'Mentions' : 'Threads',
         at: event.createdAt,
-        marks: {
-          for (final item in mention ? [event] : replies)
-            item.id: item.createdAt,
-        },
+        marks: {for (final item in events) item.id: item.createdAt},
       ));
     }
   }

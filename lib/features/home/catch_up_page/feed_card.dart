@@ -4,16 +4,18 @@ class _FeedCard extends HookConsumerWidget {
   const _FeedCard({
     required super.key,
     required this.item,
-    required this.anchor,
+    this.anchor,
     required this.strokeColor,
     required this.cardColor,
+    this.openOnStack = false,
   });
 
   /// Held by the [_VisibleHomeValue] above while Home is hidden, so a post
   /// that arrives meanwhile neither rebuilds nor animates this card.
   final CatchUpEntry? item;
   final Color strokeColor, cardColor;
-  final GlobalKey anchor;
+  final GlobalKey? anchor;
+  final bool openOnStack;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final item = this.item;
@@ -92,12 +94,13 @@ class _FeedCard extends HookConsumerWidget {
         channel: item.channel,
         initialMessageId: messageId,
         focusComposer: focusComposer,
-        initialThreadRootId: item.threadId,
-        initialThreadRouteBehavior: compactThread || pane == null
+        initialThreadRootId:
+            item.threadId ?? (openOnStack ? item.replyHeadId : null),
+        initialThreadRouteBehavior: openOnStack || compactThread || pane == null
             ? InitialThreadRouteBehavior.replaceCurrentRoute
             : InitialThreadRouteBehavior.push,
       );
-      if (compactThread) {
+      if (openOnStack || compactThread) {
         Navigator.of(
           context,
         ).push(MaterialPageRoute<void>(builder: destination));

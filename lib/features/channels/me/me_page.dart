@@ -1,3 +1,4 @@
+import '../../../shared/widgets/thread_count_badge.dart';
 import '../channel_sections/section_show_more.dart';
 import '../channel_mutes/channel_mutes_provider.dart';
 import '../channel_stars/channel_stars_provider.dart';
