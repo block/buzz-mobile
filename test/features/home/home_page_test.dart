@@ -851,6 +851,37 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  testWidgets('reopening a chat hidden behind Home shows it over Home', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome(disableAnimations: true));
+    final pane = ConversationPaneScope.maybeOf(
+      tester.element(find.text('Personal workspace')),
+    )!;
+    Widget chat(BuildContext _) => const Text('Conversation content');
+    pane.open('sample', chat);
+    await tester.pumpAndSettle();
+    expect(find.text('Conversation content'), findsOneWidget);
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar).first)
+        .selectTab(MobileTab.home);
+    // In portrait the open Duo has no rail, so Home covers the chat.
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
+    tester.view.padding = tester.view.viewPadding;
+    await tester.pumpAndSettle();
+    expect(find.text('Conversation content'), findsNothing);
+    // Opening the same chat from Home, e.g. a Bestie shortcut.
+    pane.open('sample', chat);
+    await tester.pumpAndSettle();
+    expect(find.text('Conversation content'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets(
     'Messages lists its inventory and opens Search and Settings above it',
     (tester) async {
