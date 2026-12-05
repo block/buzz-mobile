@@ -730,7 +730,6 @@ class _ThreadExchange extends HookConsumerWidget {
       );
       if (!opener && !connect) return card;
       final loopInset = avatarSize / 2 - 4;
-      final linkInset = 24 - avatarSize / 2 - Grid.xxs;
       return Align(
         alignment: own ? Alignment.centerRight : Alignment.centerLeft,
         child: Stack(
@@ -761,7 +760,7 @@ class _ThreadExchange extends HookConsumerWidget {
                       ? Alignment.bottomRight
                       : Alignment.bottomLeft,
                   followerAnchor: own ? Alignment.topRight : Alignment.topLeft,
-                  offset: Offset(own ? -linkInset : linkInset, 8),
+                  offset: Offset(own ? -Grid.xs : Grid.xs, 8),
                   child: _OpenerThreadLink(
                     item: item,
                     opener: event,
@@ -964,7 +963,8 @@ class _ThreadLoopPainter extends CustomPainter {
       canvas.translate(column.width, 0);
       canvas.scale(-1, 1);
     }
-    final inset = nextAvatar == null ? 2.0 : 9.25; // Includes the round cap.
+    const strokeWidth = 2.5;
+    const inset = 8 + strokeWidth / 2; // Measure clearance from the round cap.
     final loopCenter = (height - inset + 2 - 32).clamp(
       inset + 12,
       double.infinity,
@@ -982,7 +982,7 @@ class _ThreadLoopPainter extends CustomPainter {
         ..color = color
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
-        ..strokeWidth = 2.5,
+        ..strokeWidth = strokeWidth,
     );
     canvas.restore();
   }

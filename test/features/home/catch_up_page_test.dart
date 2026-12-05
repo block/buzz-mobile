@@ -221,6 +221,59 @@ Future<void> _openHome(
   if (settle) await tester.pumpAndSettle();
 }
 
+void _expectThreadClearance(
+  WidgetTester tester,
+  Finder card,
+  Finder nextBody, {
+  required bool endsAtAvatar,
+}) {
+  final avatars = find.descendant(of: card, matching: find.byType(AvatarImage));
+  final exchange = find
+      .ancestor(
+        of: avatars.first,
+        matching: find.byWidgetPredicate(
+          (w) => w is CustomPaint && w.key is GlobalKey && w.painter != null,
+        ),
+      )
+      .first;
+  final canvas = TestRecordingCanvas();
+  tester
+      .widget<CustomPaint>(exchange)
+      .painter!
+      .paint(canvas, tester.getSize(exchange));
+  final calls = canvas.invocations.map((call) => call.invocation);
+  final origin =
+      tester.getTopLeft(exchange).dy +
+      (calls
+              .firstWhere((call) => call.memberName == #translate)
+              .positionalArguments[1]
+          as double);
+  final args = calls
+      .singleWhere((call) => call.memberName == #drawPath)
+      .positionalArguments;
+  final bounds = (args[0] as Path).getBounds().inflate(
+    (args[1] as Paint).strokeWidth / 2,
+  );
+  final target = endsAtAvatar
+      ? avatars.at(1)
+      : find
+            .ancestor(
+              of: nextBody,
+              matching: find.byWidgetPredicate(
+                (w) => w is Container && w.decoration is BoxDecoration,
+              ),
+            )
+            .first;
+  expect(
+    origin + bounds.top - tester.getBottomLeft(avatars.first).dy,
+    closeTo(8, 0.01),
+  );
+  expect(
+    tester.getTopLeft(target).dy - origin - bounds.bottom,
+    closeTo(8, 0.01),
+  );
+}
+
 void main() {
   testWidgets(
     'channel Threads lists conversations and offers the channel when cleared',
@@ -1781,6 +1834,12 @@ void main() {
         matching: find.byType(AvatarImage),
       );
       expect(avatars, findsNWidgets(2));
+      _expectThreadClearance(
+        tester,
+        card,
+        find.text('Keep the wide shot.'),
+        endsAtAvatar: viewer == 'later-participant',
+      );
       for (final avatar in avatars.evaluate()) {
         expect(
           tester.getSize(find.byElementPredicate((e) => e == avatar)),
@@ -1871,6 +1930,12 @@ void main() {
         tester.widget<Row>(row).textDirection,
         viewer == 'reader' ? TextDirection.rtl : TextDirection.ltr,
       );
+      _expectThreadClearance(
+        tester,
+        card,
+        find.text('The wide one?'),
+        endsAtAvatar: viewer == 'observer',
+      );
       final more = find.descendant(of: card, matching: find.text('See more'));
       if (long) {
         final before = tester.getTopLeft(find.text('The wide one?')).dy;
@@ -1900,9 +1965,9 @@ void main() {
       expect(linkBounds.top - bubbleBounds.bottom, closeTo(8, 0.001));
       expect(
         viewer == 'reader'
-            ? bubbleBounds.right - linkBounds.right
-            : linkBounds.left - bubbleBounds.left,
-        closeTo(24 - messageAvatarSize / 2 - Grid.xxs, 1),
+            ? tester.getRect(opener).right - linkBounds.right
+            : linkBounds.left - tester.getRect(opener).left,
+        closeTo(0, 0.01),
       );
       await tester.ensureVisible(countLink);
       await tester.tap(countLink);
