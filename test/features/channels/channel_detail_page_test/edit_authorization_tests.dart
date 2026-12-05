@@ -462,7 +462,8 @@ void _editAuthorizationTests() {
 
     // The first request for both timed out. A live connection does not
     // resend it, so neither edit can show until the relay reconnects.
-    expect(session.profileReads, greaterThanOrEqualTo(1));
+    expect(session.profileReads, 1);
+    expect(findRichText('Original agent message'), findsOneWidget);
     expect(findRichText('Restored agent message'), findsOneWidget);
 
     session.setStatus(SessionStatus.reconnecting);

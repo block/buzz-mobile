@@ -9,22 +9,10 @@ part of '../channel_detail_page.dart';
 /// from providers still rebuilds it through its own watch.
 _RowCache _useRowCache(_MessageList list, List<Object?> pageInputs) {
   final cache = useMemoized(_RowCache.new);
-  cache.retainFor(list, [...pageInputs, _useToday()]);
+  // The day decides the Today and Yesterday dividers, and an idle open chat
+  // has nothing else to rebuild it at midnight.
+  cache.retainFor(list, [...pageInputs, useToday()]);
   return cache;
-}
-
-/// Today's date, for the Today and Yesterday dividers. Rebuilds the list at
-/// local midnight, since an idle open chat has nothing else to rebuild it.
-DateTime _useToday() {
-  final now = clock.now();
-  final today = DateUtils.dateOnly(now);
-  final midnights = useState(0);
-  useEffect(() {
-    final midnight = DateTime(now.year, now.month, now.day + 1);
-    final timer = Timer(midnight.difference(now), () => midnights.value++);
-    return timer.cancel;
-  }, [today, midnights.value]);
-  return today;
 }
 
 class _RowCache {
