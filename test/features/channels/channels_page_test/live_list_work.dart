@@ -92,6 +92,38 @@ void _liveListWorkTests(
     expect(pageBuilds, 0);
   });
 
+  testWidgets('a cleanup tooltip counts down on an idle list', (tester) async {
+    final temporary = Channel(
+      id: '2',
+      name: 'temporary',
+      channelType: 'stream',
+      visibility: 'open',
+      description: '',
+      createdBy: 'abc',
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      isMember: true,
+      ttlDeadline: clock.now().add(const Duration(seconds: 61)),
+    );
+    final notifier = _FakeNotifier([stream('1', 'general'), temporary]);
+    await tester.pumpWidget(
+      buildTestable(overrides: [channelsProvider.overrideWith(() => notifier)]),
+    );
+    await tester.pumpAndSettle();
+    String? tooltip() => tester
+        .widget<Tooltip>(
+          find.ancestor(
+            of: find.byKey(const Key('channel-ephemeral-2')),
+            matching: find.byType(Tooltip),
+          ),
+        )
+        .message;
+    expect(tooltip(), contains('in 2 minutes'));
+
+    await tester.pump(const Duration(seconds: 2));
+    expect(tooltip(), contains('in 1 minute.'));
+  });
+
   final first = testChannels.take(2).toList();
   final second = [...first, stream('random', 'random')];
   const names = ['general', 'random'];

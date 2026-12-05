@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
+
+import 'package:clock/clock.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 
 import 'channel.dart';
 
@@ -25,7 +29,7 @@ EphemeralChannelDisplay? ephemeralChannelDisplay(
   final remainingSeconds = deadline == null
       ? null
       : ((deadline.millisecondsSinceEpoch -
-                    (now ?? DateTime.now()).millisecondsSinceEpoch) /
+                    (now ?? clock.now()).millisecondsSinceEpoch) /
                 1000)
             .ceil();
 
@@ -49,6 +53,28 @@ EphemeralChannelDisplay? ephemeralChannelDisplay(
         ? 'Ephemeral conversation. Cleanup is due now.'
         : 'Ephemeral conversation. Cleans up $verboseRemaining. Scheduled for $absoluteDeadlineLabel.',
   );
+}
+
+/// [ephemeralChannelDisplay] for a widget, rebuilt as a cleanup deadline's
+/// countdown reaches its next whole minute.
+EphemeralChannelDisplay? useEphemeralChannelDisplay(Channel channel) {
+  final now = clock.now();
+  final remaining = channel.ttlDeadline?.difference(now).inMilliseconds;
+  final ticks = useState(0);
+  useEffect(() {
+    if (remaining == null || remaining <= 0) return null;
+    final untilNextMinute = remaining % Duration.millisecondsPerMinute;
+    final timer = Timer(
+      Duration(
+        milliseconds: untilNextMinute == 0
+            ? Duration.millisecondsPerMinute
+            : untilNextMinute,
+      ),
+      () => ticks.value++,
+    );
+    return timer.cancel;
+  }, [channel.ttlDeadline, ticks.value]);
+  return ephemeralChannelDisplay(channel, now: now);
 }
 
 String formatCompactRemaining(int remainingSeconds) {
