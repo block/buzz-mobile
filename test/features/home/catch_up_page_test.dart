@@ -1,5 +1,4 @@
-import 'package:buzz/features/channels/timeline_message.dart';
-import 'package:buzz/features/channels/reply_summary_link.dart';
+import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:flutter/semantics.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
@@ -104,7 +103,6 @@ Future<void> _openHome(
   String mentionBody = 'Which frame?',
   int openerKind = 9,
   bool relayParents = false,
-  List<String>? summaryLookups,
 }) async {
   final rows = [
     ...?inbox,
@@ -179,14 +177,6 @@ Future<void> _openHome(
           }),
         catchUpCountReadyProvider.overrideWithValue(historyReady),
         savedPrefsProvider.overrideWithValue(prefs),
-        homeThreadSummaryProvider.overrideWith((ref, target) async {
-          summaryLookups?.add(target.messageId);
-          return ThreadSummary(
-            threadHeadId: target.messageId,
-            replyCount: 5,
-            participantPubkeys: const [],
-          );
-        }),
         if (!relayParents)
           catchUpParentProvider.overrideWith(
             (ref, target) async => NostrEvent(
@@ -1570,6 +1560,7 @@ void main() {
         viewer: viewer,
         pane: pane,
         openerBody: body,
+        relay: _ReactionRelay(serveThreadWindow: !long),
         inbox: buildInboxItems([
           const FeedItem(
             id: 'nested-reply',
@@ -1648,7 +1639,7 @@ void main() {
       }
       final countLink = find.descendant(
         of: card,
-        matching: find.text('3 older replies'),
+        matching: find.text(long ? 'View thread' : '3 older replies'),
       );
       await tester.ensureVisible(countLink);
       await tester.tap(countLink);
@@ -1683,12 +1674,12 @@ void main() {
   testWidgets('a forum opener shows View thread without a count lookup', (
     tester,
   ) async {
-    final lookups = <String>[];
+    final relay = _ReactionRelay();
     await _openHome(
       tester,
       viewer: 'observer',
       openerKind: EventKind.forumPost,
-      summaryLookups: lookups,
+      relay: relay,
       inbox: buildInboxItems([
         const FeedItem(
           id: 'forum-comment',
@@ -1715,7 +1706,12 @@ void main() {
       find.descendant(of: card, matching: find.text('View thread')),
       findsOneWidget,
     );
-    expect(lookups, isEmpty);
+    expect(
+      relay.queries
+          .expand((query) => query)
+          .where((filter) => filter.extensions['include_summaries'] == true),
+      isEmpty,
+    );
   });
 
   testWidgets('a nested opener shares the parent history and reactions reads', (

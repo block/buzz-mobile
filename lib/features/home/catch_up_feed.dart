@@ -4,7 +4,7 @@ import '../channels/dm_channel_labels.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../channels/channel_messages_provider.dart';
 import '../channels/timeline_message.dart';
-import '../channels/channel_window.dart';
+import '../../shared/relay/channel_window.dart';
 import '../channels/thread_replies_provider.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 

@@ -1,6 +1,9 @@
 part of 'catch_up_page_test.dart';
 
 class _ReactionRelay extends RelaySessionNotifier {
+  _ReactionRelay({this.serveThreadWindow = false});
+  final bool serveThreadWindow;
+
   void setStatus(SessionStatus status) => state = SessionState(status: status);
   final parentEvents = <NostrEvent>[];
   final parents = <NostrFilter>[];
@@ -20,6 +23,43 @@ class _ReactionRelay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queries.add(filters);
+    final filter = filters.first;
+    if (serveThreadWindow &&
+        filter.extensions['include_summaries'] == true &&
+        filter.tags['#h']?.single == 'mobile' &&
+        filter.until == 50 &&
+        filter.extensions['before_id'] == '${root.substring(0, 63)}a') {
+      NostrEvent row(
+        String id,
+        int kind,
+        List<List<String>> tags,
+        String content,
+      ) => NostrEvent(
+        id: id,
+        pubkey: author,
+        createdAt: 50,
+        kind: kind,
+        tags: tags,
+        content: content,
+        sig: '',
+      );
+      return [
+        row(root, EventKind.streamMessage, const [
+          ['h', 'mobile'],
+        ], 'Opener'),
+        row(
+          'summary',
+          EventKind.channelThreadSummary,
+          const [
+            ['e', root],
+          ],
+          '{"reply_count":2,"descendant_count":5,"last_reply_at":100,"participants":[]}',
+        ),
+        row('bounds', EventKind.channelWindowBounds, [
+          ['d', 'mobile:50:${filter.extensions['before_id']}'],
+        ], '{"has_more":false,"next_cursor":null}'),
+      ];
+    }
     return const [];
   }
 
