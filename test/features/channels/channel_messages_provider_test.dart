@@ -1018,9 +1018,10 @@ void main() {
           pubkey: 'bob',
           createdAt: 20,
           kind: EventKind.reaction,
+          // Shaped like ChannelManagementActions.addReaction: no `h` tag.
           tags: const [
-            ['h', _channelId],
             ['e', threadIdRoot],
+            ['p', 'alice'],
           ],
           content: '🔥',
           sig: 'sig',
@@ -1092,6 +1093,63 @@ void main() {
             .singleWhere((message) => message.id == 'reply-during-query')
             .parentId,
         threadIdRoot,
+      );
+    },
+  );
+
+  test(
+    'keeps a reaction removed during the initial window query removed',
+    () async {
+      final window = Completer<List<NostrEvent>>();
+      final relay = _RecordingRelaySessionNotifier(
+        queryResults: [window.future],
+      );
+      final container = _buildContainer(relay);
+      addTearDown(container.dispose);
+      final provider = channelMessagesProvider(_channelId);
+      container.read(provider);
+      await relay.subscribed;
+      await _pumpEventQueue();
+
+      // Shaped like ChannelManagementActions.addReaction / removeReaction.
+      relay.emit(
+        NostrEvent(
+          id: 'reaction',
+          pubkey: 'bob',
+          createdAt: 20,
+          kind: EventKind.reaction,
+          tags: const [
+            ['e', threadIdRoot],
+            ['p', 'alice'],
+          ],
+          content: '🔥',
+          sig: 'sig',
+        ),
+      );
+      relay.emit(
+        NostrEvent(
+          id: 'unreact',
+          pubkey: 'bob',
+          createdAt: 21,
+          kind: EventKind.deletion,
+          tags: const [
+            ['e', 'reaction'],
+          ],
+          content: '',
+          sig: 'sig',
+        ),
+      );
+      await _pumpEventQueue();
+      window.complete([_event(id: threadIdRoot, createdAt: 10), _bounds()]);
+      await _pumpEventQueue();
+
+      relay.emit(_event(id: 'after-query', createdAt: 30));
+      await _pumpEventQueue();
+
+      final timeline = formatTimeline(container.read(provider).requireValue);
+      expect(
+        timeline.singleWhere((message) => message.id == threadIdRoot).reactions,
+        isEmpty,
       );
     },
   );

@@ -849,22 +849,35 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     bool keepReply(NostrEvent event) =>
         event.threadReference.parentId == null ||
         roots.contains(event.threadReference.rootId);
+    bool isDeletion(NostrEvent event) =>
+        event.kind == EventKind.deletion ||
+        event.kind == EventKind.nip29DeleteEvent;
+    bool targetsAny(NostrEvent event, Set<String> ids) => event.tags.any(
+      (tag) => tag.length > 1 && tag[0] == 'e' && ids.contains(tag[1]),
+    );
     _updateWindowStore((store) {
       final overlay = store.liveOverlay.where(keepReply).toList();
       final retainedIds = {...roots, ...overlay.map((event) => event.id)};
+      final aux = store.liveAux
+          .where(
+            (event) => !isDeletion(event) && targetsAny(event, retainedIds),
+          )
+          .toList();
+      // A deletion can target a kept reaction rather than a row.
+      retainedIds.addAll([
+        ...aux.map((event) => event.id),
+        for (final page in store.pages) ...page.aux.map((event) => event.id),
+      ]);
       return ChannelWindowStore(
         pages: store.pages,
         liveOverlay: overlay,
-        liveAux: store.liveAux
-            .where(
-              (event) => event.tags.any(
-                (tag) =>
-                    tag.length > 1 &&
-                    tag[0] == 'e' &&
-                    retainedIds.contains(tag[1]),
-              ),
-            )
-            .toList(),
+        liveAux: [
+          for (final event in store.liveAux)
+            if (isDeletion(event)
+                ? targetsAny(event, retainedIds)
+                : aux.contains(event))
+              event,
+        ],
         liveThreadSummaries: store.liveThreadSummaries,
       );
     });
