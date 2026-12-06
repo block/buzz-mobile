@@ -105,8 +105,16 @@ class _ClipHarness {
     ),
   );
 
-  Future<bool> saved(String clip) async =>
-      (await tester.runAsync(() => disk.contains(clip)))!;
+  /// Whether [clip] is saved, or null while the cache is still busy. A
+  /// lookup joins one the widget has in flight for the same URL, which
+  /// finishes only when fake time pumps, so runAsync alone could wait on it
+  /// forever. The lookup is bounded instead.
+  Future<bool?> saved(String clip) => tester.runAsync<bool?>(
+    () => disk
+        .contains(clip)
+        .then<bool?>((saved) => saved)
+        .timeout(const Duration(milliseconds: 20), onTimeout: () => null),
+  );
 
   /// Real disk I/O runs only in runAsync. Each round gives it a moment,
   /// then runs microtasks without advancing fake time past the lookup
@@ -418,7 +426,10 @@ void main() {
     final clips = await _ClipHarness.start(tester);
 
     // A miss streams the clip, and one download saves it.
-    await clips.open(_posterA, until: () => clips.saved(_clipA));
+    await clips.open(
+      _posterA,
+      until: () async => await clips.saved(_clipA) == true,
+    );
     expect(clips.urls, [_clipA]);
     expect(clips.clipRequests, [Uri.parse(_clipA)]);
     expect(await clips.saved(_clipA), isTrue);
@@ -435,7 +446,10 @@ void main() {
     // A saved file the player can't open is removed, so the next open
     // streams again.
     clips.state = 'failed';
-    await clips.open(_posterA, until: () async => !await clips.saved(_clipA));
+    await clips.open(
+      _posterA,
+      until: () async => await clips.saved(_clipA) == false,
+    );
     expect(clips.urls.last, startsWith('file://'));
     expect(await clips.saved(_clipA), isFalse);
     clips.state = 'ready';
