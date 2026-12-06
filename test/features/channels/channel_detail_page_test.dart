@@ -18232,6 +18232,55 @@ void main() {
       });
     }
 
+    testWidgets('a stream header badge follows retention changes', (
+      tester,
+    ) async {
+      Channel stream({int? ttlSeconds, DateTime? deadline}) => Channel(
+        id: _channelId,
+        name: 'general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+        ttlSeconds: ttlSeconds,
+        ttlDeadline: deadline,
+      );
+      final initial = stream(ttlSeconds: 3600);
+      var current = initial;
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: initial,
+          channelsNotifier: _FakeChannelsNotifier([initial]),
+          channelDetails: () => ChannelDetails.fromChannel(current),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final badge = find.byKey(const Key('chat-ephemeral-badge'));
+      String? tooltip() => tester
+          .widget<Tooltip>(
+            find.ancestor(of: badge, matching: find.byType(Tooltip)).first,
+          )
+          .message;
+      expect(tooltip(), contains('after 1 hour of inactivity'));
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+      );
+      current = stream(deadline: DateTime(2020));
+      container.invalidate(channelDetailsProvider(_channelId));
+      await tester.pumpAndSettle();
+      expect(tooltip(), contains('Cleanup is due now'));
+
+      current = stream();
+      container.invalidate(channelDetailsProvider(_channelId));
+      await tester.pumpAndSettle();
+      expect(badge, findsNothing);
+    });
+
     testWidgets('an idle chat counts its cleanup down each minute', (
       tester,
     ) async {
