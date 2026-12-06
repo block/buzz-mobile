@@ -33,6 +33,7 @@ class ForumThreadPage extends HookConsumerWidget {
   final String? currentPubkey;
   final bool isMember;
   final bool isArchived;
+  final bool focusComposer;
 
   const ForumThreadPage({
     super.key,
@@ -41,6 +42,7 @@ class ForumThreadPage extends HookConsumerWidget {
     required this.currentPubkey,
     required this.isMember,
     required this.isArchived,
+    this.focusComposer = false,
   });
 
   @override
@@ -119,6 +121,7 @@ class ForumThreadPage extends HookConsumerWidget {
         ),
         data: (thread) => _ThreadContent(
           thread: thread,
+          focusComposer: focusComposer,
           channelId: channelId,
           currentPubkey: currentPubkey,
           isMember: isMember,
@@ -218,6 +221,7 @@ class _ThreadContent extends HookConsumerWidget {
   final String? currentPubkey;
   final bool isMember;
   final bool isArchived;
+  final bool focusComposer;
 
   const _ThreadContent({
     required this.thread,
@@ -225,6 +229,7 @@ class _ThreadContent extends HookConsumerWidget {
     required this.currentPubkey,
     required this.isMember,
     required this.isArchived,
+    required this.focusComposer,
   });
 
   @override
@@ -321,6 +326,7 @@ class _ThreadContent extends HookConsumerWidget {
         // Reply composer
         if (isMember && !isArchived)
           ComposeBar(
+            focusOnOpen: focusComposer,
             channelId: channelId,
             hintText: 'Reply to this post\u2026',
             textStyle: messageBodyTextStyle,

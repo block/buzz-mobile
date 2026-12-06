@@ -3,12 +3,16 @@ import 'dart:convert';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
+import 'package:buzz/features/channels/message_content.dart';
+import 'package:buzz/features/channels/message_content/linked_message_author.dart';
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/shared/identity_names/identity_names.dart';
+import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -47,6 +51,279 @@ typedef _BurstCase = ({
 });
 
 void main() {
+  testWidgets(
+    'loaded links and batched misses keep their bylines across scroll and reconnect',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final relay = FakeRelay();
+      final alice = nostr.Keys('a' * 64);
+      NostrEvent message(String channel, String content) => relay.sign(
+        kind: EventKind.streamMessage,
+        content: content,
+        author: alice,
+        tags: [
+          ['h', channel],
+        ],
+      );
+      final loaded = message(_channelId, 'already loaded');
+      final first = message(_otherChannelId, 'first');
+      final second = message(_otherChannelId, 'second');
+      relay.seed([loaded, first, second]);
+      final retries = _AuthorRetries(
+        linkedMessageAuthorProvider((
+          channelId: _otherChannelId,
+          messageId: first.id,
+        )),
+      );
+      final visible = ValueNotifier(false);
+      addTearDown(visible.dispose);
+      String url(NostrEvent event) =>
+          'buzz://message?channel=${event.channelId}&id=${event.id}';
+      await tester.pumpWidget(
+        ProviderScope(
+          observers: [retries],
+          overrides: [
+            ...relay.overrides,
+            channelsProvider.overrideWith(() => _LinkChannels()),
+            identityNameSourcesProvider.overrideWithValue(
+              IdentityNameSources(verifiedNames: {alice.public: 'Alex'}),
+            ),
+            appLifecycleProvider.overrideWith(_Resumed.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: ValueListenableBuilder(
+                valueListenable: visible,
+                builder: (_, show, _) => show
+                    ? Column(
+                        children: [
+                          MessageContent(content: url(loaded)),
+                          MessageContent(content: url(first)),
+                          MessageContent(
+                            content: '${url(first)} and ${url(second)}',
+                          ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ),
+          ),
+        ),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(Scaffold)),
+      );
+      final timeline = channelMessagesProvider(_channelId);
+      final sub = container.listen(timeline, (_, _) {});
+      addTearDown(sub.close);
+      await tester.pumpAndSettle();
+      expect(
+        container.read(timeline).requireValue.map((e) => e.id),
+        contains(loaded.id),
+      );
+      // Queue the visible links behind an outstanding read, then rename
+      // their channel while their own author requests are still pending.
+      final held = relay.holdQuery();
+      final blocker = container.listen(
+        linkedMessageAuthorProvider((
+          channelId: _otherChannelId,
+          messageId: 'ef' * 32,
+        )),
+        (_, _) {},
+      );
+      addTearDown(blocker.close);
+      await tester.pump();
+      final queryOffset = relay.queries.length;
+      final reqOffset = relay.reqs.length;
+      visible.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('#random'), findsNWidgets(3));
+      final beforeRename = retries.disposals;
+      (container.read(channelsProvider.notifier) as _LinkChannels).rename();
+      await tester.pumpAndSettle();
+      expect(find.text('#renamed'), findsNWidgets(3));
+      expect(
+        relay.queries
+            .skip(queryOffset)
+            .expand((batch) => batch)
+            .where((filter) => filter.containsKey('ids')),
+        isEmpty,
+      );
+      held.complete();
+      // A retry that withdraws its own request never resolves. Give the
+      // real resolver a bounded number of frames to publish both authors.
+      for (var frame = 0; frame < 5; frame++) {
+        await tester.pump();
+      }
+      void expectBylines() {
+        expect(
+          find.semantics.byLabel('Open message: Alex in #general'),
+          findsOne,
+        );
+        expect(
+          find.semantics.byLabel('Open message: Alex in #renamed'),
+          findsNWidgets(3),
+        );
+      }
+
+      expectBylines();
+      expect(retries.disposals - beforeRename, lessThanOrEqualTo(3));
+      visible.value = false;
+      await tester.pumpAndSettle();
+      visible.value = true;
+      await tester.pumpAndSettle();
+      expectBylines();
+      relay.drop();
+      await tester.pump();
+      expectBylines();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expectBylines();
+
+      final filters = [
+        ...relay.queries.skip(queryOffset).expand((batch) => batch),
+        ...relay.reqs
+            .skip(reqOffset)
+            .expand((req) => req.skip(2).cast<Map<String, dynamic>>()),
+      ];
+      final targetReads = filters.where((filter) {
+        final ids = filter['ids'] as List?;
+        return ids != null &&
+            ids.any({loaded.id, first.id, second.id}.contains);
+      });
+      expect(targetReads, hasLength(1));
+      expect(targetReads.single['ids'], unorderedEquals([first.id, second.id]));
+      expect(
+        filters.where(
+          (filter) =>
+              ((filter['kinds'] as List?)?.contains(39002) ?? false) &&
+              ((filter['#d'] as List?)?.contains(_otherChannelId) ?? false),
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'slow link reads discard offscreen work and yield to sends after a refusal',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final relay = FakeRelay();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            appLifecycleProvider.overrideWith(_Resumed.new),
+          ],
+          child: const SizedBox(),
+        ),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SizedBox)),
+      );
+      container.read(relaySessionProvider);
+      await tester.pumpAndSettle();
+      String id(int n) => n.toRadixString(16).padLeft(64, '0');
+      // Each provider subscription is shared by all mounted links to its target.
+      // Closing it is the last occurrence leaving the viewport.
+      ProviderSubscription<AsyncValue<String?>> mount(int n) =>
+          container.listen(
+            linkedMessageAuthorProvider((
+              channelId: _otherChannelId,
+              messageId: id(n),
+            )),
+            (_, _) {},
+          );
+      List<List<dynamic>> readIds() => [
+        for (final batch in relay.queries)
+          for (final filter in batch)
+            if (filter['ids'] case final List ids) ids,
+      ];
+
+      final slow = relay.holdQuery();
+      final first = mount(0);
+      await tester.pump();
+      expect(readIds(), [
+        [id(0)],
+      ]);
+      final queued = {for (var n = 1; n <= 90; n++) n: mount(n)};
+      final duplicate = mount(88);
+      queued[88]!.close();
+      first.close();
+      for (var n = 20; n <= 80; n++) {
+        queued[n]!.close();
+      }
+      // The last link can leave and return in the same frame, before its
+      // provider disposes. Retry the withdrawn target exactly once.
+      final event = relay.sign(
+        kind: EventKind.streamMessage,
+        tags: [
+          ['h', _otherChannelId],
+        ],
+      );
+      relay.seed([event]);
+      final target = linkedMessageAuthorProvider((
+        channelId: _otherChannelId,
+        messageId: event.id,
+      ));
+      container.listen(target, (_, _) {}).close();
+      final resumed = container.listen(target, (_, _) {});
+      // A link that leaves again before that retry runs stays withdrawn.
+      mount(92).close();
+      mount(92).close();
+      await tester.pump();
+      slow.complete();
+      await tester.pumpAndSettle();
+      // IDs 1–19 are still mounted, but a saturated queue preferred the newest
+      // viewport. IDs 20–80 left before the outstanding read finished.
+      expect(readIds(), [
+        [id(0)],
+        [for (var n = 81; n <= 90; n++) id(n), event.id],
+      ]);
+      expect(resumed.read().requireValue, event.pubkey);
+      resumed.close();
+      duplicate.close();
+      for (final sub in queued.values) {
+        sub.close();
+      }
+
+      final refused = relay.holdQuery();
+      relay.failQuery(
+        (filter) => (filter['ids'] as List?)?.contains(id(100)) == true,
+        body: '{"error":"rate-limited: retry in 2s"}',
+      );
+      final limited = mount(100);
+      await tester.pump();
+      final waiting = mount(101);
+      refused.complete();
+      await tester.pumpAndSettle();
+      final another = mount(102);
+      await tester.pumpAndSettle();
+      expect(readIds().skip(2), [
+        [id(100)],
+      ]);
+      final message = relay.sign(
+        kind: EventKind.streamMessage,
+        content: 'hello',
+        tags: [
+          ['h', _channelId],
+        ],
+      );
+      final send = relay.session.publish(message);
+      await tester.pump();
+      expect(relay.published.any((event) => event.id == message.id), isFalse);
+      await tester.pump(const Duration(seconds: 2));
+      expect((await send).id, message.id);
+      expect(readIds().skip(2), [
+        [id(100)],
+      ]);
+      limited.close();
+      waiting.close();
+      another.close();
+    },
+  );
+
   testWidgets('live burst work budgets hold across messages, replies/summaries, '
       'reactions, edits, deletes, and duplicates', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -982,4 +1259,43 @@ void main() {
 class _Resumed extends AppLifecycleNotifier {
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
+}
+
+// Recomputing the queued provider disposes its previous state. Count only
+// the target under test, through the point where its author reaches the UI.
+final class _AuthorRetries extends ProviderObserver {
+  _AuthorRetries(this.target);
+  final Object target;
+  int disposals = 0;
+
+  @override
+  void didDisposeProvider(ProviderObserverContext context) {
+    if (context.provider == target) disposals++;
+  }
+}
+
+class _LinkChannels extends ChannelsNotifier {
+  void rename() {
+    state = AsyncData([
+      for (final channel in state.requireValue)
+        channel.id == _otherChannelId
+            ? channel.copyWith(name: 'renamed')
+            : channel,
+    ]);
+  }
+
+  @override
+  Future<List<Channel>> build() async => [
+    _channel,
+    Channel(
+      id: _otherChannelId,
+      name: 'random',
+      channelType: 'stream',
+      visibility: 'open',
+      description: '',
+      createdBy: 'creator',
+      createdAt: DateTime(2025),
+      memberCount: 1,
+    ),
+  ];
 }
