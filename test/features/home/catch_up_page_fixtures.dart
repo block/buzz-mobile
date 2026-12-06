@@ -96,12 +96,14 @@ class _Channels extends ChannelsNotifier {
   bool hasCompleteUnreadWindow(String id) => completeWindow;
   _Channels({
     this.extraChannel = false,
+    this.forum = false,
     this.includeDm = false,
     this.groupDm = false,
     this.completeWindow = true,
   });
   final bool includeDm, groupDm, completeWindow;
   final bool extraChannel;
+  final bool forum;
   ObservedUnreadEvent? incoming;
   void deliver(ObservedUnreadEvent event) {
     incoming = event;
@@ -121,7 +123,11 @@ class _Channels extends ChannelsNotifier {
       Channel(
         id: name,
         name: name,
-        channelType: name == 'DM' ? 'dm' : 'stream',
+        channelType: name == 'DM'
+            ? 'dm'
+            : forum && name == 'mobile'
+            ? 'forum'
+            : 'stream',
         participantPubkeys: name == 'DM'
             ? [root, author, if (groupDm) 'other']
             : [],

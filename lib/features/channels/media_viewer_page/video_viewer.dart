@@ -18,6 +18,9 @@ class MediaVideoViewerPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final controlInsets = defaultTargetPlatform == TargetPlatform.iOS
+        ? duoContentInsetsOf(context)
+        : EdgeInsets.zero;
     final controller = useState<VideoPlayerController?>(null);
     // Tracks a VideoPlayerController that has been created (i.e. platform
     // resources allocated via createWithOptions()) but whose initialize()+play()
@@ -366,8 +369,8 @@ class MediaVideoViewerPage extends HookConsumerWidget {
           if (defaultTargetPlatform == TargetPlatform.iOS)
             Positioned(
               top: 0,
-              left: 0,
-              right: 0,
+              left: controlInsets.left,
+              right: controlInsets.right,
               height:
                   MediaQuery.paddingOf(context).top +
                   IosNavigationMetrics.of(context).compactHeight,
@@ -432,6 +435,7 @@ class MediaVideoViewerPage extends HookConsumerWidget {
               visible: controls.visible,
               dragOpacity: chromeOpacity,
               child: SafeArea(
+                minimum: controlInsets,
                 child: _VideoViewerBottomControls(
                   controller: controller.value,
                   onInteractionStart: controls.beginInteraction,
