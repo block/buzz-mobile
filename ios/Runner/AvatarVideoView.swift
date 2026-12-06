@@ -56,7 +56,17 @@ private final class AvatarVideoView: NSObject, @preconcurrency FlutterPlatformVi
         }
         self.wantsPlay = playing
         if self.looper != nil {
-          if playing { self.player.play() } else { self.player.pause() }
+          if playing {
+            // A layer that left the composition while paused can stay unready
+            // until the next loop. Re-attaching makes it show the current frame.
+            if !self.surface.videoLayer.isReadyForDisplay {
+              self.surface.videoLayer.player = nil
+              self.surface.videoLayer.player = self.player
+            }
+            self.player.play()
+          } else {
+            self.player.pause()
+          }
         }
         result(nil)
       default:
