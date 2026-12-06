@@ -88,6 +88,7 @@ class PresetAgentAvatar extends HookWidget {
       artwork = IosAvatarVideo(
         key: ValueKey(videoUrl),
         url: videoUrl,
+        visible: showNativeVideo,
         playing: playing,
         poster: posterImage,
       );
@@ -108,7 +109,8 @@ class PresetAgentAvatar extends HookWidget {
     final scaled = Transform.scale(scale: artworkScale, child: artwork);
     return SizedBox.square(
       dimension: size,
-      child: isIos && playing && videoUrl != null
+      // A fixed tree shape keeps the iOS player across visibility changes.
+      child: isIos && videoUrl != null
           ? scaled
           : AvatarClip(isAgent: true, child: scaled),
     );

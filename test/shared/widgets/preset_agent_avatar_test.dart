@@ -8,114 +8,140 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 void main() {
-  testWidgets(
-    'iOS agent portrait uses its silent native layer only while visible',
-    (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      final messenger = tester.binding.defaultBinaryMessenger;
-      final channels = <MethodChannel>[];
-      var initialState = 'loading';
-      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
-        call,
-      ) async {
-        if (call.method == 'create') {
-          final args = call.arguments as Map;
-          expect(args['viewType'], 'buzz/avatar-video');
-          final params =
-              const StandardMessageCodec().decodeMessage(
-                    ByteData.sublistView(args['params'] as Uint8List),
-                  )
-                  as Map;
-          expect(params['url'], endsWith('/hevc/gloopies/gloopies-13.mp4'));
-          final channel = MethodChannel('buzz/avatar-video/${args['id']}');
-          channels.add(channel);
-          messenger.setMockMethodCallHandler(
-            channel,
-            (_) async => initialState,
-          );
-        }
-        return null;
-      });
-      addTearDown(() {
-        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
-        for (final channel in channels) {
-          messenger.setMockMethodCallHandler(channel, null);
-        }
-      });
-      Widget surface({
-        bool visible = true,
-        bool reduced = false,
-      }) => ProviderScope(
-        child: MaterialApp(
-          home: MediaQuery(
-            data: MediaQueryData(disableAnimations: reduced),
-            child: TickerMode(
-              enabled: visible,
-              child: const DmHeaderPortrait(
-                imageUrl:
-                    'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-13.png',
-                isAgent: true,
-                initial: 'A',
-                size: 64,
-              ),
+  testWidgets('iOS agent portrait keeps one silent player while hidden', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final channels = <MethodChannel>[];
+    final playback = <bool>[];
+    var creates = 0;
+    var initialState = 'loading';
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      if (call.method == 'create') {
+        creates++;
+        final args = call.arguments as Map;
+        expect(args['viewType'], 'buzz/avatar-video');
+        final params =
+            const StandardMessageCodec().decodeMessage(
+                  ByteData.sublistView(args['params'] as Uint8List),
+                )
+                as Map;
+        expect(params['url'], endsWith('/hevc/gloopies/gloopies-13.mp4'));
+        final channel = MethodChannel('buzz/avatar-video/${args['id']}');
+        channels.add(channel);
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'setPlaying') {
+            playback.add(call.arguments as bool);
+            return null;
+          }
+          return initialState;
+        });
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      for (final channel in channels) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+    Widget surface({
+      bool visible = true,
+      bool reduced = false,
+    }) => ProviderScope(
+      child: MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduced),
+          child: TickerMode(
+            enabled: visible,
+            child: const DmHeaderPortrait(
+              imageUrl:
+                  'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-13.png',
+              isAgent: true,
+              initial: 'A',
+              size: 64,
             ),
           ),
         ),
+      ),
+    );
+    Future<void> report(String state) async {
+      await messenger.handlePlatformMessage(
+        channels.last.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('state', state),
+        ),
+        (_) {},
       );
-      Future<void> report(String state) async {
-        await messenger.handlePlatformMessage(
-          channels.last.name,
-          const StandardMethodCodec().encodeMethodCall(
-            MethodCall('state', state),
-          ),
-          (_) {},
-        );
-        await tester.pumpAndSettle();
-      }
+      await tester.pumpAndSettle();
+    }
 
-      double posterOpacity() =>
-          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity;
-      await tester.pumpWidget(surface());
-      await tester.pumpAndSettle();
-      expect(find.byType(UiKitView), findsOneWidget);
-      expect(posterOpacity(), 1);
-      await report('ready');
-      expect(posterOpacity(), 0);
-      final nav = tester.state<NavigatorState>(find.byType(Navigator));
-      nav.push<void>(MaterialPageRoute(builder: (_) => const SizedBox()));
-      await tester.pumpAndSettle();
-      nav.pop();
-      await tester.pumpAndSettle();
-      expect(posterOpacity(), 1);
-      await report('ready');
-      expect(posterOpacity(), 0);
-      await tester.pumpWidget(surface(visible: false));
-      await tester.pumpAndSettle();
-      expect(find.byType(UiKitView), findsNothing);
-      await tester.pumpWidget(surface());
-      await tester.pumpAndSettle();
-      expect(posterOpacity(), 1);
-      await report('failed');
-      expect(find.byType(UiKitView), findsNothing);
-      expect(find.byType(AvatarImageContent), findsOneWidget);
-      await tester.pumpWidget(surface(reduced: true));
-      await tester.pumpAndSettle();
-      expect(find.byType(UiKitView), findsNothing);
-      initialState = 'ready';
-      await tester.pumpWidget(surface());
-      await tester.pumpAndSettle();
-      expect(posterOpacity(), 0);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      await tester.pumpAndSettle();
-      expect(find.byType(UiKitView), findsNothing);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(find.byType(UiKitView), findsOneWidget);
-      await tester.pumpWidget(const SizedBox.shrink());
-      debugDefaultTargetPlatformOverride = null;
-    },
-  );
+    double posterOpacity() =>
+        tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity;
+    await tester.pumpWidget(surface());
+    await tester.pumpAndSettle();
+    expect(find.byType(UiKitView), findsOneWidget);
+    expect(posterOpacity(), 1);
+    await report('ready');
+    expect(creates, 1);
+    expect(playback, [true]);
+    expect(posterOpacity(), 0);
+
+    // Covering the route hides and pauses the same player.
+    final nav = tester.state<NavigatorState>(find.byType(Navigator));
+    nav.push<void>(MaterialPageRoute(builder: (_) => const SizedBox()));
+    await tester.pumpAndSettle();
+    nav.pop();
+    await tester.pumpAndSettle();
+    expect(creates, 1);
+    expect(playback, [true, false, true]);
+    expect(posterOpacity(), 0);
+
+    // An inactive app freezes on the current frame.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(find.byType(UiKitView), findsOneWidget);
+    expect(playback.last, false);
+    expect(posterOpacity(), 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(creates, 1);
+    expect(playback.last, true);
+
+    // A hidden tab keeps the player behind its poster.
+    await tester.pumpWidget(surface(visible: false));
+    await tester.pumpAndSettle();
+    expect(find.byType(UiKitView), findsOneWidget);
+    expect(playback.last, false);
+    expect(posterOpacity(), 1);
+    await tester.pumpWidget(surface());
+    await tester.pumpAndSettle();
+    expect(creates, 1);
+    expect(posterOpacity(), 0);
+
+    // A failure after reveal restores the same poster.
+    final posterElement = tester.element(find.byType(AvatarImageContent));
+    await report('failed');
+    expect(find.byType(UiKitView), findsNothing);
+    expect(tester.element(find.byType(AvatarImageContent)), posterElement);
+    expect(posterOpacity(), 1);
+
+    await tester.pumpWidget(surface(reduced: true));
+    await tester.pumpAndSettle();
+    expect(find.byType(UiKitView), findsNothing);
+    initialState = 'ready';
+    await tester.pumpWidget(surface());
+    await tester.pumpAndSettle();
+    expect(creates, 2);
+    expect(posterOpacity(), 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(playback.last, false);
+    debugDefaultTargetPlatformOverride = null;
+  });
   testWidgets('Android uses transparent renderer and pauses offscreen', (
     tester,
   ) async {
