@@ -197,10 +197,12 @@ void _wesRegressionTests() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final pane = ConversationPaneController();
       addTearDown(pane.dispose);
+      final relay = _ReactionRelay();
       await _openHome(
         tester,
         pane: pane,
         relayParents: true,
+        relay: relay,
         inbox: buildInboxItems([
           feedMessage(root, 'Mention at the start'),
           for (var i = 0; i < 15; i++)
@@ -218,12 +220,19 @@ void _wesRegressionTests() {
       expect(card, findsOneWidget);
       expect(find.text('Unread reply 0'), findsOneWidget);
       expect(find.text('Unread reply 12'), findsNothing);
+      Set<String> historyTargets() => {
+        for (final batch in relay.queries)
+          for (final filter in batch) ...?filter.tags['#e'],
+      };
+      expect(historyTargets(), contains('reply-00'));
+      expect(historyTargets(), isNot(contains('reply-14')));
       final next = find.descendant(of: card, matching: find.text('Next'));
       await tester.ensureVisible(next);
       await tester.tap(next);
       await tester.pumpAndSettle();
       expect(find.text('Unread reply 0'), findsNothing);
       expect(find.text('Unread reply 14'), findsOneWidget);
+      expect(historyTargets(), contains('reply-14'));
       final reply = find.descendant(of: card, matching: find.text('Reply'));
       await tester.ensureVisible(reply);
       await tester.tap(reply);
@@ -242,6 +251,54 @@ void _wesRegressionTests() {
       expect(state.read(readStateProvider).contexts['msg:reply-00'], isNull);
     },
   );
+
+  testWidgets('Reply on a nested DM opens the immediate parent', (
+    tester,
+  ) async {
+    final pane = ConversationPaneController();
+    addTearDown(pane.dispose);
+    await _openHome(
+      tester,
+      pane: pane,
+      includeDm: true,
+      viewer: root,
+      inbox: buildInboxItems([
+        FeedItem(
+          id: 'nested',
+          kind: 9,
+          pubkey: author,
+          content: 'Nested DM note',
+          createdAt: 120,
+          channelId: 'DM',
+          channelName: 'DM',
+          tags: const [
+            ['e', root, '', 'root'],
+            ['e', nestedParentId, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    final card = find.ancestor(
+      of: find.text('Nested DM note'),
+      matching: find.byType(Card),
+    );
+    final reply = find.descendant(of: card, matching: find.text('Reply'));
+    await tester.scrollUntilVisible(
+      reply,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(reply), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(reply);
+    await tester.pumpAndSettle();
+    final dest =
+        pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+            as ChannelDetailPage;
+    expect(dest.initialThreadRootId, nestedParentId);
+    expect(dest.initialMessageId, 'nested');
+  });
 
   testWidgets('swiping a thread card reads its channel-broadcast reply', (
     tester,

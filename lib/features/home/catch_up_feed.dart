@@ -792,7 +792,16 @@ CatchUpEntry _unreadCard(
   required String source,
   required String? threadId,
 }) {
-  final event = group.first;
+  // Preserve an unread opener even when a newer mention represents the inbox row.
+  final event =
+      group
+          .where(
+            (event) =>
+                event.category == 'mention' &&
+                threadReferenceOf(event.tags).parentId == null,
+          )
+          .firstOrNull ??
+      group.first;
   final mention = event.category == 'mention';
   final thread = threadReferenceOf(event.tags);
   final replies =

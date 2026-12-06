@@ -231,6 +231,10 @@ void _messagesActivityJourney(
     }
     expect(find.text('#general'), findsNothing);
     expect(find.text('Thread in #general'), findsNothing);
+    final renderedCard = tester.widget<Card>(find.byType(Card).first);
+    read.markContextRead(msgContextKey('unrelated-update'), now);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Card>(find.byType(Card).first), same(renderedCard));
     expect(find.text('Thread reply'), findsOneWidget);
     expect(find.textContaining('mentioned you'), findsOneWidget);
     await tester.tap(find.bySemanticsLabel('Unreads, open general'));

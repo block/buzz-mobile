@@ -48,16 +48,15 @@ class _FeedCard extends HookConsumerWidget {
             start,
             math.min(start + pageSize, allMessages.length),
           );
-    final visibleMarks = lastPage == 0
-        ? item.marks
-        : {
-            for (final event in messages)
-              if (item.marks.containsKey(event.id)) event.id: event.createdAt,
-            if (item.section == 'Mentions' &&
-                item.marks.containsKey(item.replyRootId) &&
-                item.messageId == item.replyRootId)
-              item.replyRootId: item.at,
-          };
+    final visibleMarks = {
+      for (final event in messages)
+        if (item.marks.containsKey(event.id)) event.id: event.createdAt,
+      if ((allMessages.isEmpty ||
+              (item.section == 'Mentions' &&
+                  item.messageId == item.replyRootId)) &&
+          item.marks.containsKey(item.messageId))
+        item.messageId: item.at,
+    };
     final entrance = useState<_ReactionEntrance?>(null);
     final selected = useState<String?>(null);
     useEffect(() {
