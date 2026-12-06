@@ -119,6 +119,7 @@ class ComposeBar extends HookConsumerWidget {
       [iosAttachmentPopover],
     );
     final isSending = useState(false);
+    final sendCheck = useState<({int revision, bool scanning})?>(null);
     final showFormatting = useState(false);
     final attachments = useState<List<_PendingAttachment>>([]);
     _useOwnedAttachmentCleanup(attachments);
@@ -478,6 +479,12 @@ class ComposeBar extends HookConsumerWidget {
 
     // A picked row returns the composer to the keyboard, as a channel does.
     void insertMention(MentionCandidate candidate) {
+      _loadDmRelayInformation(
+        ref,
+        ref.read(channelByIdProvider(channelId)),
+        candidate,
+        membersAsync,
+      );
       mentionChooser.insert(candidate);
       inputTool.value = null;
       unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
@@ -506,11 +513,16 @@ class ComposeBar extends HookConsumerWidget {
       _removePendingAttachment(attachments, draftRevision, id);
     }
 
+    // The draft revision a send owns while it checks and asks about mentions,
+    // shown as sending while it scans. An edit or identity change moves the
+    // revision and releases it.
+    bool checking() => sendCheck.value?.revision == draftRevision.value;
     bool canSend() =>
         preparingAttachments.value == 0 &&
         !interactionLocked &&
         (controller.text.trim().isNotEmpty || hasAttachments) &&
         !isSending.value &&
+        !checking() &&
         uploadingCount.value == 0;
 
     Future<void> send() async {
@@ -594,47 +606,41 @@ class ComposeBar extends HookConsumerWidget {
       // refuse to run after a switch, so an Invite answered after a switch
       // cannot add people in the new community.
       final channelActions = ref.read(channelActionsProvider);
-      final _NonMemberMentionScan scan;
+      // This send owns the composer until it hands off or stops, so repeated
+      // taps or Enter can't stack prompts while it checks.
+      sendCheck.value = (revision: submittedDraftRevision, scanning: true);
+      bool owns() => sendCheck.value?.revision == submittedDraftRevision;
+      final _NonMemberMentionScan? checked;
       try {
-        scan = await _scanNonMemberMentions(
+        checked = await _checkOutsideMentions(
+          context,
           ref,
           channelId: channelId,
           selectedMentions: selectedMentions,
           currentPubkey: currentPubkey,
           draftMembers: draftMembers,
-          queuesOffline: onQueueText != null && attachments.value.isEmpty,
+          queuesOffline:
+              onQueueText != null &&
+              attachments.value.isEmpty &&
+              outbox.shouldQueue(draft),
+          outgoing: outgoing,
+          channelActions: channelActions,
+          draftChanged: () => draftRevision.value != submittedDraftRevision,
+          messenger: messenger,
+          retry: send,
+          onScanned: () {
+            if (!context.mounted || !owns()) return;
+            sendCheck.value = (
+              revision: submittedDraftRevision,
+              scanning: false,
+            );
+          },
         );
-      } catch (_) {
-        // Nothing was sent and the draft is untouched, so Retry sends it again.
-        if (context.mounted) {
-          showBuzzToast(
-            context,
-            'Not sent. Couldn’t check members.',
-            kind: ToastKind.error,
-            onRetry: () => unawaited(send()),
-          );
-        }
-        return;
+      } finally {
+        if (context.mounted && owns()) sendCheck.value = null;
       }
-
-      // Mentioning anyone outside the channel, person or agent, prompts
-      // "Invite" / "Do nothing" (portable mention rules, section 7). Nobody
-      // can be added to a DM, so a DM sends them as references without asking.
-      if (scan.outside.isNotEmpty && scan.isDm) {
-        outgoing.resolveOutsideChoice(
-          _NonMemberMentionChoice.sendWithoutInviting,
-          scan.outside,
-        );
-      } else if (scan.outside.isNotEmpty) {
-        if (!context.mounted) return;
-        final choice = await _promptNonMemberMention(
-          context,
-          names: [for (final candidate in scan.outside) candidate.label],
-          canInvite: scan.canAddMembers,
-        );
-        if (choice == null) return; // Dismissed — keep the draft, send nothing.
-        outgoing.resolveOutsideChoice(choice, scan.outside);
-      }
+      if (checked == null) return;
+      final scan = checked;
 
       if (!context.mounted) return;
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
@@ -646,11 +652,8 @@ class ComposeBar extends HookConsumerWidget {
 
       // An add that was refused doesn't block the message: it is reported and
       // the un-added mentions are demoted to reference tags so the send lands.
-      Future<void> addMentionedNonMembers() => outgoing.addNonMembers(
-        channelActions,
-        scan: scan,
-        messenger: messenger,
-      );
+      Future<void> addMentionedNonMembers() =>
+          outgoing.addNonMembers(channelActions, scan, messenger);
 
       // Another submission may have finished the same asynchronous checks.
       if (!context.mounted || isSending.value) return;
@@ -726,15 +729,13 @@ class ComposeBar extends HookConsumerWidget {
             if (queueGeneration != uploadGeneration.value) return;
             await addMentionedNonMembers();
             if (queueGeneration != uploadGeneration.value) return;
-            await sendWithOrigin(
-              payload.content,
-              outgoing.pubkeys,
-              mediaTags: [...payload.mediaTags, ...outgoing.referenceTags],
-            );
+            await outgoing.send(sendWithOrigin, payload);
             _reportSentGifs(queuedAttachments);
           } catch (error) {
             if (cancellation.isCancelled) return;
-            if (context.mounted) uploadError.value = _formatUploadError(error);
+            if (context.mounted) {
+              uploadError.value = outgoing.afterJoin(_formatUploadError(error));
+            }
             if (context.mounted &&
                 queueGeneration == uploadGeneration.value &&
                 draftRevision.value == clearedDraftRevision) {
@@ -1180,7 +1181,9 @@ class ComposeBar extends HookConsumerWidget {
                   hasPendingUploads: uploadingCount.value > 0,
                   canSend: canSend(),
                   isSending:
-                      isSending.value || (draftMembers != null && sending),
+                      isSending.value ||
+                      (checking() && sendCheck.value!.scanning) ||
+                      (draftMembers != null && sending),
                   readOnly: readOnly,
                 ),
               ),

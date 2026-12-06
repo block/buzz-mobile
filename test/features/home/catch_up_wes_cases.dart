@@ -155,6 +155,35 @@ void _wesRegressionTests() {
       findsNWidgets(2),
     );
   });
+  testWidgets('a DM with a person and an agent shows the person, not a count', (
+    tester,
+  ) async {
+    await _openHome(tester, includeDm: true, agentInDm: true, viewer: root);
+    final card = find.byKey(const ValueKey('source:DM'));
+    await tester.scrollUntilVisible(
+      card,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(
+      find.descendant(
+        of: card,
+        matching: find.byKey(const ValueKey('typing-avatar-cluster')),
+      ),
+      findsNothing,
+    );
+    // The agent sent the latest message, but the card shows Honey's face.
+    final avatar = find.descendant(
+      of: card,
+      matching: find.byType(AvatarImage),
+    );
+    expect(avatar, findsOneWidget);
+    expect(tester.widget<AvatarImage>(avatar).isAgent, isFalse);
+    expect(
+      find.descendant(of: avatar, matching: find.text('H')),
+      findsOneWidget,
+    );
+  });
   testWidgets('swiping a thread card reads its channel-broadcast reply', (
     tester,
   ) async {

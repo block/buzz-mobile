@@ -16,6 +16,8 @@ import '../channels/channel_messages_provider.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/message_mention_pill.dart';
 import '../channels/channel_identity_names_provider.dart';
+import '../channels/dm_channel_labels.dart';
+import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
 import '../profile/user_profile_sheet.dart';

@@ -419,13 +419,31 @@ class _FeedCard extends HookConsumerWidget {
               .where((p) => p != viewer?.toLowerCase())
               .toSet()
         : const <String>{};
-    final groupAvatar =
+    // Who the DM's name lists, so a person with agents shows that person.
+    final named = item.channel.isDm
+        ? ref.watch(
+            identityNameSourcesProvider.select(
+              (names) => dmNamedPubkeys(
+                item.channel,
+                currentPubkey: viewer,
+                participantNames: dmParticipantNames(item.channel, names),
+              ).join(' '),
+            ),
+          )
+        : '';
+    final dmCard =
         item.section == 'DMs' && item.threadId == null && peers.length > 1;
+    final namedKeys = named.isEmpty ? const <String>[] : named.split(' ');
+    final groupAvatar = dmCard && namedKeys.length > 1;
+    final face = dmCard && namedKeys.length == 1
+        ? namedKeys.single
+        : item.author;
     final shownPeers = groupAvatar
-        ? peers.take(peers.length > 4 ? 3 : 4).toList()
+        ? namedKeys.take(namedKeys.length > 4 ? 3 : 4).toList()
         : const <String>[];
     ref.read(userCacheProvider.notifier).requestLinked({
       item.author,
+      face,
       ...shownPeers,
       ...item.overflowAuthors,
       ...item.channelMessages.map((event) => event.pubkey),
@@ -489,7 +507,7 @@ class _FeedCard extends HookConsumerWidget {
                             dimension: 64,
                             child: FittedBox(
                               child: TypingAvatarCluster(
-                                count: peers.length,
+                                count: namedKeys.length,
                                 avatars: {
                                   for (final pk in shownPeers)
                                     pk: senderAvatar(
@@ -501,7 +519,7 @@ class _FeedCard extends HookConsumerWidget {
                             ),
                           ),
                         )
-                      : senderAvatar(item.author),
+                      : senderAvatar(face),
                   senderTitle: item.section == 'Mentions'
                       ? ref.watch(
                               userCacheProvider.select(

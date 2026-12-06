@@ -101,9 +101,10 @@ class _Channels extends ChannelsNotifier {
     this.forum = false,
     this.includeDm = false,
     this.groupDm = false,
+    this.agentInDm = false,
     this.completeWindow = true,
   });
-  final bool includeDm, groupDm, completeWindow;
+  final bool includeDm, groupDm, agentInDm, completeWindow;
   final bool extraChannel;
   final List<String> olderMobileAuthors;
 
@@ -136,7 +137,7 @@ class _Channels extends ChannelsNotifier {
             ? 'forum'
             : 'stream',
         participantPubkeys: name == 'DM'
-            ? [root, author, if (groupDm) 'other']
+            ? [root, author, if (groupDm) 'other', if (agentInDm) dmAgent]
             : [],
         visibility: 'private',
         description: '',
