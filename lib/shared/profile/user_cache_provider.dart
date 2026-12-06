@@ -53,8 +53,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// are asked again once that flight settles.
   var _retryAfterFlight = false;
 
-  /// Keys whose failed batch was already asked once more on a live
-  /// connection, so a relay that keeps failing is not asked in a loop.
+  /// Linked keys whose failed batch was already asked once more on a live
+  /// connection, so a relay that keeps failing is not asked in a loop. Only
+  /// linked keys: no rebuild asks them again, while a preload's caller does.
   final Set<String> _retriedLive = {};
   static const _maxAbsent = 1000;
 
@@ -389,10 +390,12 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           completer.complete(true);
         }
       }
-    } catch (_) {
+    } catch (error) {
       // Non-gating callers show pubkeys, or the restored profile, until a
-      // later lookup answers.
-      failed = true;
+      // later lookup answers. A refusal or server deadline would repeat.
+      failed =
+          error is! RelayClosedException ||
+          classifyRelayClosed(error.message) != RelayClosedClass.terminal;
     } finally {
       if (_isCurrent(generation)) {
         _inFlight.removeAll(pubkeys);
@@ -401,25 +404,19 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           _linkedUnanswered.forEach(_scheduleFetch);
         }
         // Nothing rebuilds to ask again while the relay stays connected, so
-        // the keys a failed flight left unanswered are asked once more;
-        // after that, only a reconnect retries them.
+        // the linked keys a failed flight left unanswered are asked once
+        // more; after that, only a reconnect retries them. A marker lasts
+        // as long as its key stays linked, which also bounds the markers.
         if (failed &&
             ref.mounted &&
             ref.read(relaySessionProvider).status == SessionStatus.connected) {
           for (final pubkey in unanswered) {
-            if (_retriedLive.add(pubkey)) _scheduleFetch(pubkey);
-          }
-          // Oldest first, but a queued retry keeps its marker, or a flight
-          // larger than the bound would be asked a third time.
-          var excess = _retriedLive.length - _maxAbsent;
-          for (final pubkey in _retriedLive.toList()) {
-            if (excess <= 0) break;
-            if (_pending.contains(pubkey) || _inFlight.contains(pubkey)) {
-              continue;
+            if (_linkedUnanswered.contains(pubkey) &&
+                _retriedLive.add(pubkey)) {
+              _scheduleFetch(pubkey);
             }
-            _retriedLive.remove(pubkey);
-            excess--;
           }
+          _retriedLive.retainAll(_linkedUnanswered);
         }
       }
       if (!completer.isCompleted) completer.complete(succeeded);

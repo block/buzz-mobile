@@ -497,8 +497,7 @@ void main() {
     session.setStatus(SessionStatus.disconnected);
     session.setStatus(SessionStatus.connected);
     // The retry rides the next coalesced batch.
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(session.requestCount, 3);
+    await session.thirdRequest.future;
     expect(session.requestedFilter?.authors, ['a']);
 
     expect(await cache.preload(['a']), isTrue);
@@ -537,7 +536,7 @@ void main() {
     expect(session.requestCount, 2);
     session.setStatus(SessionStatus.disconnected);
     session.setStatus(SessionStatus.connected);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(await cache.preload(['a']), isTrue);
     expect(session.requestCount, 3);
     expect(cache.state.keys, contains('a'));
   });
@@ -554,43 +553,90 @@ void main() {
       );
       addTearDown(container.dispose);
       final cache = container.read(userCacheProvider.notifier);
-      final keys = [for (var i = 0; i <= 1000; i++) 'k$i'];
-      final loaded = cache.preload(keys);
+      cache.requestLinked([for (var i = 0; i <= 1000; i++) 'k$i']);
       await session.secondRequest.future;
       expect(session.requestedFilter?.authors, ['k1000']);
 
       // The first page answered with no profiles; only the last key failed.
       failed.completeError('timeout');
-      expect(await loaded, isFalse);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(session.requestCount, 3);
+      await session.thirdRequest.future;
       expect(session.requestedFilter?.authors, ['k1000']);
     },
   );
 
-  test('a large flight that fails twice asks no key a third time', () async {
+  test(
+    'a large link lookup that fails twice asks no key a third time',
+    () async {
+      final first = Completer<List<NostrEvent>>();
+      final second = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [first.future, second.future],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      // One more key than the links hold, so the oldest is no longer linked.
+      cache.requestLinked([for (var i = 0; i <= 1000; i++) 'k$i']);
+      await session.firstRequest.future;
+
+      first.completeError('timeout');
+      await session.secondRequest.future;
+      expect(session.requestedFilter?.authors?.first, 'k1');
+      // A preload queued behind the retry rides the next batch alone.
+      final later = cache.preload(['z']);
+      second.completeError('timeout');
+      expect(await later, isTrue);
+      expect(session.requestCount, 3);
+      expect(session.requestedFilter?.authors, ['z']);
+    },
+  );
+
+  for (final (name, failure) in [
+    (
+      'a refused link lookup',
+      RelayClosedException(RelayCall.history, 'blocked: not allowed'),
+    ),
+    (
+      'a link lookup past the server deadline',
+      RelayClosedException(RelayCall.history, 'error: query timed out'),
+    ),
+  ]) {
+    test('$name is not asked again while connected', () async {
+      final first = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(results: [first.future]);
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      cache.requestLinked(['a']);
+      await session.firstRequest.future;
+      final later = cache.preload(['z']);
+      first.completeError(failure);
+      expect(await later, isTrue);
+      expect(session.requestCount, 2);
+      expect(session.requestedFilter?.authors, ['z']);
+    });
+  }
+
+  test('a failed preload is left to its caller to ask again', () async {
     final first = Completer<List<NostrEvent>>();
-    final second = Completer<List<NostrEvent>>();
-    final session = _RecordingProfileSession(
-      results: [first.future, second.future],
-    );
+    final session = _RecordingProfileSession(results: [first.future]);
     final container = ProviderContainer(
       overrides: [relaySessionProvider.overrideWith(() => session)],
     );
     addTearDown(container.dispose);
     final cache = container.read(userCacheProvider.notifier);
-    final keys = [for (var i = 0; i <= 1000; i++) 'k$i'];
-    final loaded = cache.preload(keys);
+    final loaded = cache.preload(['a']);
     await session.firstRequest.future;
-
-    // More keys than the retry markers hold: the queued retry keeps them all.
+    final later = cache.preload(['z']);
     first.completeError('timeout');
     expect(await loaded, isFalse);
-    await session.secondRequest.future;
-    expect(session.requestedFilter?.authors?.first, 'k0');
-    second.completeError('timeout');
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(await later, isTrue);
     expect(session.requestCount, 2);
+    expect(session.requestedFilter?.authors, ['z']);
   });
 
   test('a reconnect during a failing link lookup retries after it', () async {
@@ -728,6 +774,7 @@ class _RecordingProfileSession extends RelaySessionNotifier {
   int requestCount = 0;
   final firstRequest = Completer<void>();
   final secondRequest = Completer<void>();
+  final thirdRequest = Completer<void>();
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -741,6 +788,7 @@ class _RecordingProfileSession extends RelaySessionNotifier {
     requestedFilter = filter;
     if (!firstRequest.isCompleted) firstRequest.complete();
     if (requestCount == 2) secondRequest.complete();
+    if (requestCount == 3) thirdRequest.complete();
     return _results.isEmpty ? const [] : _results.removeAt(0);
   }
 
