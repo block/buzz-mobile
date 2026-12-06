@@ -324,7 +324,11 @@ final linkedMessageLabelProvider = Provider.autoDispose
           cached ??
           (args.cacheOnly
               ? _loadedAuthor(ref, target)
-              : ref.watch(linkedMessageAuthorProvider(target)).asData?.value);
+              : ref.watch(
+                  linkedMessageAuthorProvider(
+                    target,
+                  ).select((s) => s.asData?.value),
+                ));
       if (key == null) return label;
       if (key == 'Workflow') return 'Workflow in $label';
       // A passive preview may be the only mounted surface. Don't start the

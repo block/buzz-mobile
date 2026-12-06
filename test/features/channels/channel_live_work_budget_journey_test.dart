@@ -69,12 +69,19 @@ void main() {
       final first = message(_otherChannelId, 'first');
       final second = message(_otherChannelId, 'second');
       relay.seed([loaded, first, second]);
+      final retries = _AuthorRetries(
+        linkedMessageAuthorProvider((
+          channelId: _otherChannelId,
+          messageId: first.id,
+        )),
+      );
       final visible = ValueNotifier(false);
       addTearDown(visible.dispose);
       String url(NostrEvent event) =>
           'buzz://message?channel=${event.channelId}&id=${event.id}';
       await tester.pumpWidget(
         ProviderScope(
+          observers: [retries],
           overrides: [
             ...relay.overrides,
             channelsProvider.overrideWith(() => _LinkChannels()),
@@ -115,22 +122,53 @@ void main() {
         container.read(timeline).requireValue.map((e) => e.id),
         contains(loaded.id),
       );
+      // Queue the visible links behind an outstanding read, then rename
+      // their channel while their own author requests are still pending.
+      final held = relay.holdQuery();
+      final blocker = container.listen(
+        linkedMessageAuthorProvider((
+          channelId: _otherChannelId,
+          messageId: 'ef' * 32,
+        )),
+        (_, _) {},
+      );
+      addTearDown(blocker.close);
+      await tester.pump();
       final queryOffset = relay.queries.length;
       final reqOffset = relay.reqs.length;
       visible.value = true;
       await tester.pumpAndSettle();
+      expect(find.text('#random'), findsNWidgets(3));
+      final beforeRename = retries.disposals;
+      (container.read(channelsProvider.notifier) as _LinkChannels).rename();
+      await tester.pumpAndSettle();
+      expect(find.text('#renamed'), findsNWidgets(3));
+      expect(
+        relay.queries
+            .skip(queryOffset)
+            .expand((batch) => batch)
+            .where((filter) => filter.containsKey('ids')),
+        isEmpty,
+      );
+      held.complete();
+      // A retry that withdraws its own request never resolves. Give the
+      // real resolver a bounded number of frames to publish both authors.
+      for (var frame = 0; frame < 5; frame++) {
+        await tester.pump();
+      }
       void expectBylines() {
         expect(
           find.semantics.byLabel('Open message: Alex in #general'),
           findsOne,
         );
         expect(
-          find.semantics.byLabel('Open message: Alex in #random'),
+          find.semantics.byLabel('Open message: Alex in #renamed'),
           findsNWidgets(3),
         );
       }
 
       expectBylines();
+      expect(retries.disposals - beforeRename, lessThanOrEqualTo(3));
       visible.value = false;
       await tester.pumpAndSettle();
       visible.value = true;
@@ -1223,7 +1261,29 @@ class _Resumed extends AppLifecycleNotifier {
   AppLifecycleState build() => AppLifecycleState.resumed;
 }
 
+// Recomputing the queued provider disposes its previous state. Count only
+// the target under test, through the point where its author reaches the UI.
+final class _AuthorRetries extends ProviderObserver {
+  _AuthorRetries(this.target);
+  final Object target;
+  int disposals = 0;
+
+  @override
+  void didDisposeProvider(ProviderObserverContext context) {
+    if (context.provider == target) disposals++;
+  }
+}
+
 class _LinkChannels extends ChannelsNotifier {
+  void rename() {
+    state = AsyncData([
+      for (final channel in state.requireValue)
+        channel.id == _otherChannelId
+            ? channel.copyWith(name: 'renamed')
+            : channel,
+    ]);
+  }
+
   @override
   Future<List<Channel>> build() async => [
     _channel,
