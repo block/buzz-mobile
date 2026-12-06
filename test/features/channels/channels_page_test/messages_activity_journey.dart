@@ -229,8 +229,9 @@ void _messagesActivityJourney(
       expect(bounds.left - listBounds.left, 4);
       expect(listBounds.right - bounds.right, 4);
     }
-    expect(find.text('#general'), findsOneWidget);
-    expect(find.text('Thread in #general'), findsOneWidget);
+    expect(find.text('#general'), findsNothing);
+    expect(find.text('Thread in #general'), findsNothing);
+    expect(find.textContaining('mentioned you'), findsOneWidget);
     await tester.tap(find.bySemanticsLabel('Unreads, open general'));
     await tester.pumpAndSettle();
     final fromTitle = tester.widget<ChannelDetailPage>(

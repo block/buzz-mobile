@@ -608,7 +608,8 @@ class _ChannelRecap extends StatelessWidget {
           ),
           const SizedBox(height: Grid.twelve),
         ],
-        const SizedBox(height: Grid.xxs),
+        if (source != null || sender != null || senderTitle != null)
+          const SizedBox(height: Grid.xxs),
         if (exchange != null)
           exchange!
         else if (sender == null)
