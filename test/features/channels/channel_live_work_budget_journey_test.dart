@@ -1109,6 +1109,18 @@ void main() {
         await tester.pump();
 
         final after = builtRows();
+        expect(
+          after.containsKey(incoming.id),
+          isTrue,
+          reason:
+              'round $round: delivered message ${incoming.id} must mount in '
+              'the message list',
+        );
+        expect(
+          find.text('live message $round'),
+          findsOneWidget,
+          reason: 'round $round: delivered message text must render on screen',
+        );
         var sameElement = 0;
         var sameWidget = 0;
         var remounted = 0;
