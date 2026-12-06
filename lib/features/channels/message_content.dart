@@ -898,9 +898,9 @@ class MessageContent extends HookConsumerWidget {
             Semantics(
               container: true,
               excludeSemantics: true,
-              link: true,
-              label: 'Open message: $label',
-              onTap: openLink,
+              button: true,
+              label: 'Link actions: $label',
+              onTap: showActions,
               onLongPress: showActions,
               child: _LinkLongPress(
                 url: url,
@@ -921,7 +921,13 @@ class MessageContent extends HookConsumerWidget {
               ),
             ),
           ),
-          _LinkLabelSpan(text: '\u2060$label', recognizer: recognizer),
+          // RenderParagraph uses the glyph bounds for this link, including
+          // wrapped lines. Its span exposes tap; the icon exposes the menu.
+          TextSpan(
+            text: '\u2060$label',
+            recognizer: recognizer,
+            semanticsLabel: 'Open message: $label',
+          ),
         ],
       );
     }

@@ -41,6 +41,10 @@ final _authors = NotifierProvider<_Authors, Map<LinkedMessageTarget, String>>(
 class _Authors extends Notifier<Map<LinkedMessageTarget, String>> {
   final _pending = <LinkedMessageTarget, Completer<String?>>{};
   final _absentUntil = <LinkedMessageTarget, DateTime>{};
+  final _local = <LinkedMessageTarget, String>{};
+  static const _batchSize = 64;
+  final _inFlight = <LinkedMessageTarget>{};
+  DateTime? _retryAfter;
   var _generation = 0;
   bool _running = false;
 
@@ -54,6 +58,9 @@ class _Authors extends Notifier<Map<LinkedMessageTarget, String>> {
       }
       _pending.clear();
       _absentUntil.clear();
+      _local.clear();
+      _inFlight.clear();
+      _retryAfter = null;
       _running = false;
     });
     return const {};
@@ -62,11 +69,38 @@ class _Authors extends Notifier<Map<LinkedMessageTarget, String>> {
   Future<String?> lookup(LinkedMessageTarget target) {
     final known = state[target];
     if (known != null) return Future.value(known);
+    final existing = _pending[target];
+    if (existing != null) return existing.future;
+    // Resolve an already-visible message immediately, even while another
+    // channel's read is stalled. No relay admission or queue slot is needed.
+    final loaded = _loadedAuthor(ref, target);
+    if (loaded != null) {
+      // A linker may run during widget build. Publish all local hits from
+      // that build together, outside it, without waiting for a network read.
+      if (_local.isEmpty) {
+        final generation = _generation;
+        scheduleMicrotask(() {
+          if (generation != _generation) return;
+          _remember(_local);
+          _local.clear();
+        });
+      }
+      _local[target] = loaded;
+      return Future.value(loaded);
+    }
+    if (!_canRead()) return Future.value(null);
     final retryAt = _absentUntil[target];
     if (retryAt != null && DateTime.now().isBefore(retryAt)) {
-      return Future.value(_loadedAuthor(ref, target));
+      return Future.value(null);
     }
-    final request = _pending.putIfAbsent(target, Completer<String?>.new);
+    // Keep the newest visible links when a scroll outruns a slow read.
+    if (_pending.length - _inFlight.length >= _batchSize) {
+      final oldest = _pending.keys.firstWhere(
+        (key) => !_inFlight.contains(key),
+      );
+      _pending.remove(oldest)!.complete(null);
+    }
+    final request = _pending[target] = Completer<String?>();
     if (!_running) {
       _running = true;
       final generation = _generation;
@@ -75,9 +109,41 @@ class _Authors extends Notifier<Map<LinkedMessageTarget, String>> {
     return request.future;
   }
 
+  void _remember(Map<LinkedMessageTarget, String> found) {
+    if (found.isEmpty) return;
+    final next = {...state, ...found};
+    while (next.length > 1024) {
+      next.remove(next.keys.first);
+    }
+    state = next;
+  }
+
+  bool _canRead() =>
+      (_retryAfter == null || !DateTime.now().isBefore(_retryAfter!)) &&
+      ref.read(relaySessionProvider.notifier).canReadLinkPreviews;
+
+  /// The family provider owns one shared request for all visible occurrences.
+  /// An obsolete provider must not withdraw a later request for the same ID.
+  bool withdraw(LinkedMessageTarget target, Future<String?> request) {
+    if (_inFlight.contains(target) ||
+        !identical(_pending[target]?.future, request)) {
+      return false;
+    }
+    _pending.remove(target)!.complete(null);
+    return true;
+  }
+
   Future<void> _drain(int generation) async {
     while (generation == _generation && _pending.isNotEmpty) {
-      final batch = _pending.keys.take(64).toSet();
+      if (!_canRead()) {
+        for (final request in _pending.values) {
+          request.complete(null);
+        }
+        _pending.clear();
+        break;
+      }
+      final batch = _pending.keys.take(_batchSize).toSet();
+      _inFlight.addAll(batch);
       final found = <LinkedMessageTarget, String>{};
       final missing = <String, List<String>>{};
       for (final target in batch) {
@@ -127,21 +193,18 @@ class _Authors extends Notifier<Map<LinkedMessageTarget, String>> {
             _absentUntil.remove(_absentUntil.keys.first);
           }
         } catch (_) {
-          // The link stays usable with its channel label. A subsequent mount
-          // or a reconnect can retry an unanswered lookup.
           if (generation != _generation) return;
+          // Give foreground traffic the next opportunity. In particular, a
+          // refused background read must never start another batch that can
+          // extend the session's rate-limit window while a send is waiting.
+          _retryAfter = DateTime.now().add(const Duration(minutes: 1));
         }
       }
-      if (found.isNotEmpty) {
-        final next = {...state, ...found};
-        while (next.length > 1024) {
-          next.remove(next.keys.first);
-        }
-        state = next;
-      }
+      _remember(found);
       for (final target in batch) {
         _pending.remove(target)!.complete(found[target]);
       }
+      _inFlight.clear();
     }
     if (generation == _generation) _running = false;
   }
@@ -151,7 +214,18 @@ final linkedMessageAuthorProvider = FutureProvider.autoDispose
     .family<String?, LinkedMessageTarget>((ref, target) async {
       ref.watch(relayConfigProvider);
       final cache = ref.watch(_authors.notifier);
-      final author = await cache.lookup(target);
+      final request = cache.lookup(target);
+      var withdrawn = false;
+      void withdraw() {
+        if (cache.withdraw(target, request)) withdrawn = true;
+      }
+
+      ref.onCancel(withdraw);
+      ref.onDispose(withdraw);
+      ref.onResume(() {
+        if (withdrawn) ref.invalidateSelf();
+      });
+      final author = await request;
       if (ref.mounted && author == null) {
         ref.listen(relaySessionProvider.select((s) => s.status), (
           previous,

@@ -4,6 +4,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/message_content.dart';
+import 'package:buzz/features/channels/message_content/linked_message_author.dart';
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
@@ -163,6 +164,105 @@ void main() {
         ),
         isEmpty,
       );
+    },
+  );
+
+  testWidgets(
+    'slow link reads discard offscreen work and yield to sends after a refusal',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final relay = FakeRelay();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            appLifecycleProvider.overrideWith(_Resumed.new),
+          ],
+          child: const SizedBox(),
+        ),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SizedBox)),
+      );
+      container.read(relaySessionProvider);
+      await tester.pumpAndSettle();
+      String id(int n) => n.toRadixString(16).padLeft(64, '0');
+      // Each provider subscription is shared by all mounted links to its target.
+      // Closing it is the last occurrence leaving the viewport.
+      ProviderSubscription<AsyncValue<String?>> mount(int n) =>
+          container.listen(
+            linkedMessageAuthorProvider((
+              channelId: _otherChannelId,
+              messageId: id(n),
+            )),
+            (_, _) {},
+          );
+      List<List<dynamic>> readIds() => [
+        for (final batch in relay.queries)
+          for (final filter in batch)
+            if (filter['ids'] case final List ids) ids,
+      ];
+
+      final slow = relay.holdQuery();
+      final first = mount(0);
+      await tester.pump();
+      expect(readIds(), [
+        [id(0)],
+      ]);
+      final queued = {for (var n = 1; n <= 90; n++) n: mount(n)};
+      final duplicate = mount(88);
+      queued[88]!.close();
+      first.close();
+      for (var n = 20; n <= 80; n++) {
+        queued[n]!.close();
+      }
+      await tester.pump();
+      slow.complete();
+      await tester.pumpAndSettle();
+      // IDs 1–19 are still mounted, but a saturated queue preferred the newest
+      // viewport. IDs 20–80 left before the outstanding read finished.
+      expect(readIds(), [
+        [id(0)],
+        [for (var n = 81; n <= 90; n++) id(n)],
+      ]);
+      duplicate.close();
+      for (final sub in queued.values) {
+        sub.close();
+      }
+
+      final refused = relay.holdQuery();
+      relay.failQuery(
+        (filter) => (filter['ids'] as List?)?.contains(id(100)) == true,
+        body: '{"error":"rate-limited: retry in 2s"}',
+      );
+      final limited = mount(100);
+      await tester.pump();
+      final waiting = mount(101);
+      refused.complete();
+      await tester.pumpAndSettle();
+      final another = mount(102);
+      await tester.pumpAndSettle();
+      expect(readIds().skip(2), [
+        [id(100)],
+      ]);
+      final message = relay.sign(
+        kind: EventKind.streamMessage,
+        content: 'hello',
+        tags: [
+          ['h', _channelId],
+        ],
+      );
+      final send = relay.session.publish(message);
+      await tester.pump();
+      expect(relay.published.any((event) => event.id == message.id), isFalse);
+      await tester.pump(const Duration(seconds: 2));
+      expect((await send).id, message.id);
+      expect(readIds().skip(2), [
+        [id(100)],
+      ]);
+      limited.close();
+      waiting.close();
+      another.close();
     },
   );
 

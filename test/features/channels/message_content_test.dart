@@ -3458,7 +3458,9 @@ Photos
           final link = find.semantics.byLabel(
             'Open message: Alex in #engineering',
           );
-          tester.semantics.longPress(link);
+          tester.semantics.longPress(
+            find.semantics.byLabel('Link actions: Alex in #engineering'),
+          );
           await tester.pumpAndSettle();
           expect(find.text(url), findsOneWidget);
           expect(find.text('Share link'), findsOneWidget);
@@ -3477,26 +3479,59 @@ Photos
         },
       );
 
-      testWidgets('a message link fits a narrow bubble', (tester) async {
+      testWidgets('a screen reader can open a link from each wrapped line', (
+        tester,
+      ) async {
+        _setSurfaceSize(tester, const Size(200, 600));
+        addTearDown(tester.view.reset);
         const channelId = '580ca78b-9dae-46f3-8854-bd671853ba32';
         final id = 'cd' * 32;
+        const name = 'mobile release planning';
+        const label = '#$name';
+        final url = 'buzz://message?channel=$channelId&id=$id';
         await tester.pumpWidget(
           _testable(
-            SizedBox(
-              width: 180,
-              child: MessageContent(
-                content: 'buzz://message?channel=$channelId&id=$id',
-                channelNames: const {'proj-mobile-quality': channelId},
-              ),
+            MessageContent(
+              content: 'See $url today.',
+              channelNames: const {name: channelId},
             ),
           ),
         );
         await tester.pump();
-        expect(tester.takeException(), isNull);
-        expect(
-          find.semantics.byLabel('Open message: #proj-mobile-quality'),
-          findsOneWidget,
+        expect(find.semantics.byLabel('Open message: $label'), findsOneWidget);
+        final paragraph = tester.renderObject<RenderParagraph>(
+          findLinkParagraph('\u2060$label'),
         );
+        final start = paragraph.text
+            .toPlainText(includeSemanticsLabels: false)
+            .indexOf(label);
+        final boxes = paragraph.getBoxesForSelection(
+          TextSelection(baseOffset: start, extentOffset: start + label.length),
+        );
+        expect(boxes.map((box) => box.top).toSet().length, greaterThan(1));
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MessageContent)),
+        );
+        final owner = tester.binding.renderViews.single.owner!.semanticsOwner!;
+        for (final box in boxes) {
+          // Semantics hit tests take physical pixels in the root view.
+          final point =
+              paragraph.localToGlobal(box.toRect().center) *
+              tester.view.devicePixelRatio;
+          owner.performActionAt(point, SemanticsAction.tap);
+          await tester.pump();
+          expect(
+            container.read(pendingDeepLinkProvider),
+            MessageDeepLink(channelId: channelId, messageId: id),
+          );
+          container.read(pendingDeepLinkProvider.notifier).consume();
+        }
+        tester.semantics.tap(find.semantics.byLabel('Link actions: $label'));
+        await tester.pumpAndSettle();
+        expect(find.text(url), findsOneWidget);
+        expect(find.text('Copy link'), findsOneWidget);
+        expect(find.text('Share link'), findsOneWidget);
       });
 
       testWidgets(

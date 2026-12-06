@@ -83,18 +83,3 @@ class _MessageLinkLabels extends ChangeNotifier {
     super.dispose();
   }
 }
-
-/// Pointer interactions follow the text across soft wraps. The adjacent icon
-/// supplies one accessibility stop with the label, tap and long-press actions.
-class _LinkLabelSpan extends TextSpan {
-  const _LinkLabelSpan({required String super.text, required super.recognizer});
-
-  @override
-  void computeSemanticsInformation(
-    List<InlineSpanSemanticsInformation> collector, {
-    Locale? inheritedLocale,
-    bool inheritedSpellOut = false,
-  }) {
-    collector.add(InlineSpanSemanticsInformation(text!, semanticsLabel: ''));
-  }
-}
