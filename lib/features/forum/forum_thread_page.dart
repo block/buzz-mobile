@@ -591,6 +591,7 @@ class _ReplyRow extends ConsumerWidget {
                 height: 28,
                 child: IconButton(
                   onPressed: () => _showActions(context, ref),
+                  tooltip: 'Reply actions',
                   icon: Icon(
                     BuzzIcons.ellipsis,
                     size: 16,

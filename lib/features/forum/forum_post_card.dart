@@ -162,6 +162,7 @@ class ForumPostCard extends HookConsumerWidget {
                   height: 24,
                   child: IconButton(
                     onPressed: () => _showActions(context),
+                    tooltip: 'Post actions',
                     icon: Icon(
                       BuzzIcons.ellipsis,
                       size: 16,

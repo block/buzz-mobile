@@ -128,6 +128,7 @@ class _MessageCodeBlock extends HookWidget {
               height: _codeCopyButtonSize,
               child: IconButton(
                 onPressed: handleCopy,
+                tooltip: isCopied.value ? 'Copied' : 'Copy code',
                 padding: EdgeInsets.zero,
                 visualDensity: VisualDensity.compact,
                 style: IconButton.styleFrom(
