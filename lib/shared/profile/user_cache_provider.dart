@@ -409,8 +409,16 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           for (final pubkey in unanswered) {
             if (_retriedLive.add(pubkey)) _scheduleFetch(pubkey);
           }
-          while (_retriedLive.length > _maxAbsent) {
-            _retriedLive.remove(_retriedLive.first);
+          // Oldest first, but a queued retry keeps its marker, or a flight
+          // larger than the bound would be asked a third time.
+          var excess = _retriedLive.length - _maxAbsent;
+          for (final pubkey in _retriedLive.toList()) {
+            if (excess <= 0) break;
+            if (_pending.contains(pubkey) || _inFlight.contains(pubkey)) {
+              continue;
+            }
+            _retriedLive.remove(pubkey);
+            excess--;
           }
         }
       }

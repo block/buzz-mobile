@@ -568,6 +568,31 @@ void main() {
     },
   );
 
+  test('a large flight that fails twice asks no key a third time', () async {
+    final first = Completer<List<NostrEvent>>();
+    final second = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(
+      results: [first.future, second.future],
+    );
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    final keys = [for (var i = 0; i <= 1000; i++) 'k$i'];
+    final loaded = cache.preload(keys);
+    await session.firstRequest.future;
+
+    // More keys than the retry markers hold: the queued retry keeps them all.
+    first.completeError('timeout');
+    expect(await loaded, isFalse);
+    await session.secondRequest.future;
+    expect(session.requestedFilter?.authors?.first, 'k0');
+    second.completeError('timeout');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 2);
+  });
+
   test('a reconnect during a failing link lookup retries after it', () async {
     final firstBatch = Completer<List<NostrEvent>>();
     final session = _RecordingProfileSession(
