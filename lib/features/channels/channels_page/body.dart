@@ -255,10 +255,7 @@ class _SliverChannelsList extends HookConsumerWidget {
     final filters = ref.watch(channelFilterProvider);
     // The list reads only the store. A resume refresh notifies busy and
     // settle and replaces the store with an equal one.
-    useListenableSelector(
-      filters,
-      () => filters == null ? null : jsonEncode(filters.store.toJson()),
-    );
+    useListenableSelector(filters, () => filters?.store.encoded);
     final display = optionsKey == null
         ? const MessagesDisplay(messages: false)
         : ref.watch(messagesDisplayProvider);
