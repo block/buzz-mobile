@@ -216,14 +216,25 @@ final linkedMessageAuthorProvider = FutureProvider.autoDispose
       final cache = ref.watch(_authors.notifier);
       final request = cache.lookup(target);
       var withdrawn = false;
+      var listening = true;
       void withdraw() {
+        listening = false;
         if (cache.withdraw(target, request)) withdrawn = true;
       }
 
       ref.onCancel(withdraw);
       ref.onDispose(withdraw);
       ref.onResume(() {
-        if (withdrawn) ref.invalidateSelf();
+        listening = true;
+        if (!withdrawn) return;
+        // Riverpod only allows invalidation outside its lifecycle callbacks.
+        // The last link may leave again before this microtask runs.
+        scheduleMicrotask(() {
+          if (listening && withdrawn && ref.mounted) {
+            withdrawn = false;
+            ref.invalidateSelf();
+          }
+        });
       });
       final author = await request;
       if (ref.mounted && author == null) {

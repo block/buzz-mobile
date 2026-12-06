@@ -1516,7 +1516,7 @@ void main() {
               .widget<RichText>(findLinkParagraph(joinUrl))
               .text
               .toPlainText(includeSemanticsLabels: false),
-          contains('See \u{FFFC}\u2060Message. Then $joinUrl!'),
+          contains('See \u{FFFC}. Then $joinUrl!'),
         );
 
         await tester.tap(find.byKey(ValueKey('buzz-message-link:$messageUrl')));
@@ -3440,7 +3440,7 @@ Photos
             ),
           );
           await tester.pump();
-          expect(findLinkParagraph('\u2060#engineering'), findsOneWidget);
+          expect(find.text('#engineering'), findsOneWidget);
           final scroller = find.byWidgetPredicate(
             (widget) =>
                 widget is Scrollable &&
@@ -3458,9 +3458,7 @@ Photos
           final link = find.semantics.byLabel(
             'Open message: Alex in #engineering',
           );
-          tester.semantics.longPress(
-            find.semantics.byLabel('Link actions: Alex in #engineering'),
-          );
+          tester.semantics.longPress(link);
           await tester.pumpAndSettle();
           expect(find.text(url), findsOneWidget);
           expect(find.text('Share link'), findsOneWidget);
@@ -3479,60 +3477,111 @@ Photos
         },
       );
 
-      testWidgets('a screen reader can open a link from each wrapped line', (
-        tester,
-      ) async {
-        _setSurfaceSize(tester, const Size(200, 600));
-        addTearDown(tester.view.reset);
-        const channelId = '580ca78b-9dae-46f3-8854-bd671853ba32';
-        final id = 'cd' * 32;
-        const name = 'mobile release planning';
-        const label = '#$name';
-        final url = 'buzz://message?channel=$channelId&id=$id';
-        await tester.pumpWidget(
-          _testable(
-            MessageContent(
-              content: 'See $url today.',
-              channelNames: const {name: channelId},
-            ),
-          ),
+      for (final width in [220.0, 270.0]) {
+        testWidgets(
+          'touch exploration opens the correct adjacent permalink at ${width}pt',
+          (tester) async {
+            _setSurfaceSize(tester, Size(width, 600));
+            addTearDown(tester.view.reset);
+            const channel1 = '580ca78b-9dae-46f3-8854-bd671853ba32';
+            const channel2 = '580ca78b-9dae-46f3-8854-bd671853ba33';
+            final links = [
+              (name: 'ops', channel: channel1, id: 'ab' * 32),
+              (
+                name: 'mobile release planning group',
+                channel: channel2,
+                id: 'cd' * 32,
+              ),
+            ];
+            final urls = [
+              for (final link in links)
+                'buzz://message?channel=${link.channel}&id=${link.id}',
+            ];
+            await tester.pumpWidget(
+              _testable(
+                MessageContent(
+                  content: urls.join(' '),
+                  channelNames: {
+                    for (final link in links) link.name: link.channel,
+                  },
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            final container = ProviderScope.containerOf(
+              tester.element(find.byType(MessageContent)),
+            );
+            final owner =
+                tester.binding.renderViews.single.owner!.semanticsOwner!;
+            for (final (i, link) in links.indexed) {
+              final label = '#${link.name}';
+              final url = urls[i];
+              expect(
+                find.semantics.byLabel('Open message: $label'),
+                findsOneWidget,
+              );
+              final paragraph = tester.renderObject<RenderParagraph>(
+                find.byWidgetPredicate(
+                  (widget) =>
+                      widget is RichText &&
+                      widget.text
+                          .toPlainText(includeSemanticsLabels: false)
+                          .contains(label),
+                ),
+              );
+              final start = paragraph.text
+                  .toPlainText(includeSemanticsLabels: false)
+                  .indexOf(label);
+              final boxes = paragraph.getBoxesForSelection(
+                TextSelection(
+                  baseOffset: start,
+                  extentOffset: start + label.length,
+                ),
+              );
+              if (i == 1) {
+                expect(
+                  boxes.map((box) => box.top).toSet().length,
+                  greaterThan(1),
+                );
+              }
+              final icon = tester.getCenter(
+                find.byIcon(BuzzIcons.messageSquareText).at(i),
+              );
+              final words = [
+                for (final box in boxes)
+                  paragraph.localToGlobal(box.toRect().center),
+              ];
+              // Query the platform hit regions at the painted positions; an ID-based
+              // action would still work if the adjacent link covered these points.
+              for (final point in [...words, icon]) {
+                owner.performActionAt(
+                  point * tester.view.devicePixelRatio,
+                  SemanticsAction.tap,
+                );
+                await tester.pump();
+                expect(
+                  container.read(pendingDeepLinkProvider),
+                  MessageDeepLink(channelId: link.channel, messageId: link.id),
+                  reason: 'semantic tap on $label at $point',
+                );
+                container.read(pendingDeepLinkProvider.notifier).consume();
+              }
+              for (final point in [icon, words.last]) {
+                owner.performActionAt(
+                  point * tester.view.devicePixelRatio,
+                  SemanticsAction.longPress,
+                );
+                await tester.pumpAndSettle();
+                expect(find.text(url), findsOneWidget);
+                expect(find.text('Copy link'), findsOneWidget);
+                expect(find.text('Share link'), findsOneWidget);
+                await tester.drag(find.text('Copy link'), const Offset(0, 500));
+                await tester.pumpAndSettle();
+              }
+            }
+          },
         );
-        await tester.pump();
-        expect(find.semantics.byLabel('Open message: $label'), findsOneWidget);
-        final paragraph = tester.renderObject<RenderParagraph>(
-          findLinkParagraph('\u2060$label'),
-        );
-        final start = paragraph.text
-            .toPlainText(includeSemanticsLabels: false)
-            .indexOf(label);
-        final boxes = paragraph.getBoxesForSelection(
-          TextSelection(baseOffset: start, extentOffset: start + label.length),
-        );
-        expect(boxes.map((box) => box.top).toSet().length, greaterThan(1));
-
-        final container = ProviderScope.containerOf(
-          tester.element(find.byType(MessageContent)),
-        );
-        final owner = tester.binding.renderViews.single.owner!.semanticsOwner!;
-        for (final box in boxes) {
-          // Semantics hit tests take physical pixels in the root view.
-          final point =
-              paragraph.localToGlobal(box.toRect().center) *
-              tester.view.devicePixelRatio;
-          owner.performActionAt(point, SemanticsAction.tap);
-          await tester.pump();
-          expect(
-            container.read(pendingDeepLinkProvider),
-            MessageDeepLink(channelId: channelId, messageId: id),
-          );
-          container.read(pendingDeepLinkProvider.notifier).consume();
-        }
-        tester.semantics.tap(find.semantics.byLabel('Link actions: $label'));
-        await tester.pumpAndSettle();
-        expect(find.text(url), findsOneWidget);
-        expect(find.text('Copy link'), findsOneWidget);
-        expect(find.text('Share link'), findsOneWidget);
-      });
+      }
 
       testWidgets(
         'renders inline message links alongside channel and repository chips',
@@ -3560,7 +3609,7 @@ Photos
           for (final url in urls.skip(1)) {
             expect(find.byKey(ValueKey('buzz-link-chip:$url')), findsOneWidget);
           }
-          expect(findLinkParagraph('\u2060#engineering'), findsOneWidget);
+          expect(find.text('#engineering'), findsOneWidget);
           expect(find.text('engineering'), findsOneWidget);
           expect(find.text('buzz'), findsOneWidget);
           expect(find.text('buzz · cdcdcdcd'), findsNWidgets(2));
@@ -3619,7 +3668,7 @@ Photos
         );
         await tester.pump();
 
-        expect(findLinkParagraph('\u2060Message'), findsOneWidget);
+        expect(find.text('Message'), findsOneWidget);
         expect(find.text('580ca78b'), findsOneWidget);
       });
     });

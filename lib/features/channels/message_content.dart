@@ -74,7 +74,7 @@ part 'message_content/inline_components.dart';
 part 'message_content/token_pill.dart';
 part 'message_content/video_preview.dart';
 part 'message_content/link_actions.dart';
-part 'message_content/message_link_scope.dart';
+part 'message_content/message_permalink.dart';
 part 'message_content/code_block.dart';
 
 typedef OpenDownloadedFile =
@@ -446,8 +446,7 @@ class MessageContent extends HookConsumerWidget {
       [inlinePatterns, editedStyle, markerSlot],
     );
 
-    Widget renderMarkdown(String text) => _wrapMarkdownMessageLinks(
-      text,
+    Widget renderMarkdown(String text) => KeyedSubtree(
       key: ValueKey(
         '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey',
       ),
@@ -857,6 +856,20 @@ class MessageContent extends HookConsumerWidget {
       url: url,
       onOpen: canOpen ? () => unawaited(openLink()) : null,
     );
+    if (isCanonicalBuzzLabel && buzzLink is MessageDeepLink) {
+      return link.asWidgetSpan(
+        _MessagePermalink(
+          key: ValueKey('buzz-message-link:$url'),
+          url: url,
+          link: buzzLink,
+          knownName: channelName(buzzLink.channelId),
+          style: authoredLinkStyle,
+          highlightColor: highlightColor,
+          onOpen: openLink,
+          onShowActions: showActions,
+        ),
+      );
+    }
     if (chip != null) {
       return link.asWidgetSpan(
         _LinkLongPress(
@@ -885,52 +898,6 @@ class MessageContent extends HookConsumerWidget {
       ..highlightColor = highlightColor;
     // A canonical label is drawn as its plain text, as before; an authored
     // label keeps its parsed spans (bold, code) in the link style.
-    if (isCanonicalBuzzLabel && buzzLink is MessageDeepLink) {
-      final label = _MessageLinkScope.label(
-        context,
-        buzzLink,
-        channelName(buzzLink.channelId),
-      );
-      return TextSpan(
-        style: authoredLinkStyle,
-        children: [
-          link.asWidgetSpan(
-            Semantics(
-              container: true,
-              excludeSemantics: true,
-              button: true,
-              label: 'Link actions: $label',
-              onTap: showActions,
-              onLongPress: showActions,
-              child: _LinkLongPress(
-                url: url,
-                onOpen: openLink,
-                highlightColor: highlightColor,
-                child: GestureDetector(
-                  key: ValueKey('buzz-message-link:$url'),
-                  onTap: openLink,
-                  child: Padding(
-                    padding: const EdgeInsetsDirectional.only(end: Grid.half),
-                    child: Icon(
-                      BuzzIcons.messageSquareText,
-                      size: baseStyle.fontSize,
-                      color: authoredLinkStyle.color,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          // RenderParagraph uses the glyph bounds for this link, including
-          // wrapped lines. Its span exposes tap; the icon exposes the menu.
-          TextSpan(
-            text: '\u2060$label',
-            recognizer: recognizer,
-            semanticsLabel: 'Open message: $label',
-          ),
-        ],
-      );
-    }
     if (isCanonicalBuzzLabel) {
       return TextSpan(
         text: text,

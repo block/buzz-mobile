@@ -216,6 +216,24 @@ void main() {
       for (var n = 20; n <= 80; n++) {
         queued[n]!.close();
       }
+      // The last link can leave and return in the same frame, before its
+      // provider disposes. Retry the withdrawn target exactly once.
+      final event = relay.sign(
+        kind: EventKind.streamMessage,
+        tags: [
+          ['h', _otherChannelId],
+        ],
+      );
+      relay.seed([event]);
+      final target = linkedMessageAuthorProvider((
+        channelId: _otherChannelId,
+        messageId: event.id,
+      ));
+      container.listen(target, (_, _) {}).close();
+      final resumed = container.listen(target, (_, _) {});
+      // A link that leaves again before that retry runs stays withdrawn.
+      mount(92).close();
+      mount(92).close();
       await tester.pump();
       slow.complete();
       await tester.pumpAndSettle();
@@ -223,8 +241,10 @@ void main() {
       // viewport. IDs 20–80 left before the outstanding read finished.
       expect(readIds(), [
         [id(0)],
-        [for (var n = 81; n <= 90; n++) id(n)],
+        [for (var n = 81; n <= 90; n++) id(n), event.id],
       ]);
+      expect(resumed.read().requireValue, event.pubkey);
+      resumed.close();
       duplicate.close();
       for (final sub in queued.values) {
         sub.close();
