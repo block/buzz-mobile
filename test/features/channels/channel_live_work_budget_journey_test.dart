@@ -1045,6 +1045,15 @@ void main() {
       find.text('This conversation is archived and read-only on mobile.'),
       findsOneWidget,
     );
+
+    // With no composer, arrivals must not scan the timeline for the viewer's
+    // latest message, which only feeds the composer's agent prefill.
+    final ownMessageChecks = debugLatestOwnMessageChecks;
+    relay.deliver(post('arrival while read-only', liveTs++, author: bob));
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+    expect(find.text('arrival while read-only'), findsOneWidget);
+    expect(debugLatestOwnMessageChecks, ownMessageChecks);
   });
 
   testWidgets('long scroll reuses LRU-cached rows past 400 and huddle end '

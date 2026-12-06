@@ -8618,46 +8618,6 @@ void main() {
       expect(draft(), isEmpty);
     });
 
-    testWidgets('read-only stream arrivals skip the own-message scan', (
-      tester,
-    ) async {
-      final openChannel = _testChannel.copyWith(isMember: false);
-      final existing = [
-        for (var i = 0; i < 5; i++)
-          _textMsg(
-            id: 'other-$i',
-            pubkey: 'bob',
-            content: 'Earlier message $i',
-            createdAt: 1000 + i,
-          ),
-      ];
-      final notifier = _FakeMessagesNotifier(existing);
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: existing,
-          messagesNotifier: notifier,
-          channel: openChannel,
-          channelsNotifier: _FakeChannelsNotifier([openChannel]),
-          signingPubkey: 'f' * 64,
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('channel-join-button')), findsOneWidget);
-      final checks = debugLatestOwnMessageChecks;
-
-      final remote = _textMsg(
-        id: 'remote-arrival',
-        pubkey: 'bob',
-        content: 'A remote arrival',
-        createdAt: 1100,
-      );
-      notifier.setMessages([...existing, remote]);
-      await tester.pumpAndSettle();
-
-      expect(find.text('A remote arrival'), findsOneWidget);
-      expect(debugLatestOwnMessageChecks, checks);
-    });
-
     testWidgets('existing Solo with no agent keeps its landscape picker', (
       tester,
     ) async {
