@@ -178,7 +178,7 @@ void main() {
       overrides: [
         // Provide a fake profile and presence so the avatar doesn't hit the
         // network. [profile] swaps the current user for tests keyed to a
-        // different identity (the page reads its pubkey from profileProvider).
+        // different identity (without a signing key the page falls back to it).
         profileProvider.overrideWith(() => profile ?? _FakeProfileNotifier()),
         presenceProvider.overrideWith(() => _FakePresenceNotifier()),
         knownCommunitiesProvider.overrideWith((ref) async => const []),
@@ -1369,8 +1369,8 @@ void main() {
     );
     await tester.pumpWidget(
       buildTestable(
-        // The tile reads the current user's pubkey from profileProvider, so
-        // the self-DM needs the fake profile keyed to the same participant.
+        // Without a signing key the tile falls back to the profile's pubkey,
+        // so the self-DM needs the fake profile keyed to the same participant.
         profile: _FakeProfileNotifier(pubkey: b0b),
         overrides: [
           channelsProvider.overrideWith(() => _FakeNotifier([selfDm])),
@@ -1383,6 +1383,45 @@ void main() {
     // hex-key initial `B`, never the `N` the npub label starts with.
     expect(find.text(shortPubkey(b0b)), findsOneWidget);
     expect(_dmTileAvatarInitial(tester, shortPubkey(b0b)), 'B');
+  });
+
+  testWidgets('a 1:1 DM row leaves out the viewer before a profile loads', (
+    tester,
+  ) async {
+    // A fresh invite join has a signing key but no saved profile, so the
+    // relay labels the viewer by compact npub.
+    const me =
+        'c0de000000000000000000000000000000000000000000000000000000000000';
+    const carol =
+        'ca40100000000000000000000000000000000000000000000000000000000000';
+    final dm = Channel(
+      id: 'dm-carol',
+      name: 'DM',
+      channelType: 'dm',
+      visibility: 'open',
+      description: 'Direct message',
+      createdBy: carol,
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      participants: ['Carol', shortPubkey(me)],
+      participantPubkeys: const [carol, me],
+      isMember: true,
+    );
+    await tester.pumpWidget(
+      buildTestable(
+        profile: _NoProfileNotifier(),
+        overrides: [
+          myPubkeyProvider.overrideWithValue(me),
+          channelsProvider.overrideWith(() => _FakeNotifier([dm])),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Carol'), findsOneWidget);
+    expect(find.textContaining(shortPubkey(me)), findsNothing);
+    // A single counterpart gets its own avatar, not a "2" group count.
+    expect(_dmTileAvatarInitial(tester, 'Carol'), 'C');
   });
 
   testWidgets('sizes the community header for accessible text', (tester) async {
@@ -5333,6 +5372,12 @@ class _FakeProfileNotifier extends ProfileNotifier {
   @override
   Future<UserProfile?> build() async =>
       UserProfile(pubkey: pubkey, displayName: 'Test');
+}
+
+/// The viewer before any profile loads, as on a fresh invite join.
+class _NoProfileNotifier extends _FakeProfileNotifier {
+  @override
+  Future<UserProfile?> build() async => null;
 }
 
 class _FakePresenceNotifier extends PresenceNotifier {
