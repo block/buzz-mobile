@@ -715,6 +715,35 @@ void main() {
     });
   }
 
+  test('switching relay scope isolates queued live events', () async {
+    final relay = _RecordingRelaySessionNotifier(
+      queryResults: [
+        [_event(id: 'old-history', createdAt: 10), _bounds()],
+        [_event(id: 'new-history', createdAt: 30), _bounds()],
+      ],
+    );
+    final container = _buildContainer(relay);
+    addTearDown(container.dispose);
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
+    await _pumpEventQueue();
+    final provider = channelTimelineSnapshotProvider(_channelId);
+    final old = container.read(provider);
+    final history = old.value;
+    expect(history!.single.id, 'old-history');
+    final late = _event(id: 'late', createdAt: 20);
+    relay.emit(late);
+    container
+        .read(relayConfigProvider.notifier)
+        .update(baseUrl: 'https://other.example.org');
+    final current = container.read(provider);
+    expect(current, isNot(same(old)));
+    // Deliver the pending publication before the old timeline rebuilds.
+    old.value = [...history, late];
+    await _pumpEventQueue();
+    expect(old.value, same(history));
+    expect(current.value!.single.id, 'new-history');
+  });
+
   test(
     'window access denial cannot be masked by a transient WS fallback',
     () async {
@@ -734,14 +763,30 @@ void main() {
         container.read(provider).requireValue.single.id,
         'private-transcript',
       );
+      final snapshot = container.read(
+        channelTimelineSnapshotProvider(_channelId),
+      );
+      expect(snapshot.value!.single.id, 'private-transcript');
       relay.historyError = Exception('connection reset');
       relay.setConnected(false);
       await _pumpEventQueue();
       relay.setConnected(true);
       await _pumpEventQueue();
+      expect(snapshot.value, isNull);
       expect(container.read(provider).error, same(denial));
       expect(container.read(provider).value, isNull);
       expect(relay.historyFilters, isEmpty);
+      relay.setConnected(false);
+      await _pumpEventQueue();
+      container
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'https://other.example.org');
+      await _pumpEventQueue();
+      final switched = container.read(
+        channelTimelineSnapshotProvider(_channelId),
+      );
+      expect(switched, isNot(same(snapshot)));
+      expect(switched.value, isEmpty);
     },
   );
 

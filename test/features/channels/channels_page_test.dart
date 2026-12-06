@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/covered_route_keyboard_insets.dart';
+import 'package:buzz/features/home/catch_up_page.dart';
 import '../../helpers/widget_helpers.dart';
 
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
@@ -17,7 +19,7 @@ import 'package:buzz/shared/hosted/known_communities_provider.dart';
 import 'package:buzz/shared/hosted/organization_sign_in.dart';
 import 'package:buzz/features/agents/agents_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/features/activity/feed_item.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
 import 'package:buzz/features/channels/conversation_row_icon.dart';
@@ -164,6 +166,7 @@ void main() {
     SharedPreferences? prefs,
   }) {
     final channelsPage = ChannelsPage(
+      threadsPageBuilder: ChannelThreadsPage.new,
       settingsPageBuilder: _buildSettingsPage,
       communityInvitePageBuilder: (_) =>
           const Scaffold(body: Text('Invite destination')),
