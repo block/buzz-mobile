@@ -116,14 +116,10 @@ class CatchUpPage extends HookConsumerWidget {
       get,
     ) {
       final ready = get(catchUpCountReadyProvider);
-      final cached = get(
-        presentedHomeFeedProvider.select((feed) => feed.cached),
-      );
-      final rows = get(_feedLayoutProvider).rows;
       return (
-        rows,
-        cached ? rows.length : get(catchUpCountProvider),
-        ready || cached,
+        get(_feedLayoutProvider).rows,
+        get(catchUpCountProvider),
+        ready,
         !ready && get(catchUpIncompleteProvider),
       );
     });
@@ -142,10 +138,6 @@ class CatchUpPage extends HookConsumerWidget {
       duration: _feedRevealDuration,
       initialValue: feedPending ? 0 : 1,
     );
-    final cardsInteractive = useListenableSelector(
-      reveal,
-      () => reveal.value == 1,
-    );
     final showLoadingHeader = useState(feedPending);
     useEffect(() {
       if (feedPending || reducedMotion) {
@@ -162,6 +154,10 @@ class CatchUpPage extends HookConsumerWidget {
       });
       return () => active = false;
     }, [feedPending, reducedMotion]);
+    final cardsInteractive = useListenableSelector(
+      reveal,
+      () => reveal.value == 1,
+    );
     final phraseIndex = useState(0);
     final hasShownLoader = useRef(false);
     if (feedPending && visible) hasShownLoader.value = true;
@@ -189,7 +185,7 @@ class CatchUpPage extends HookConsumerWidget {
       });
       return timer.cancel;
     }, [feedPending, visible, waitingForConnection.value]);
-    final caughtUp = ready && !incomplete && total == 0 && digest.isEmpty;
+    final caughtUp = ready && total == 0 && digest.isEmpty;
     final hasShownCards = useRef(false);
     final displayed = feedPending ? const <_FeedRow>[] : digest;
     if (displayed.isNotEmpty) hasShownCards.value = true;

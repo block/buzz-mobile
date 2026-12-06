@@ -245,6 +245,33 @@ Future<void> _openHome(
 void main() {
   _reviewRegressionTests();
   _wesRegressionTests();
+  testWidgets('with animations disabled, revealed cards accept taps', (
+    tester,
+  ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final ready = ValueNotifier(false);
+    addTearDown(ready.dispose);
+    await tester.binding.setSurfaceSize(const Size(500, 6000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _openHome(
+      tester,
+      includeDm: true,
+      viewer: root,
+      liveReady: ready,
+      settle: false,
+    );
+    await tester.pump();
+    ready.value = true;
+    await tester.pump();
+    await tester.pumpAndSettle();
+    // AnimatedSize asserts on a zero duration under disabled animations,
+    // as it does on main.
+    tester.takeException();
+    expect(find.byKey(const ValueKey('source:DM')).hitTestable(), findsWidgets);
+  });
+
   testWidgets(
     'Home counts top-level and threaded DMs once and shows their conversation layouts',
     (tester) async {
@@ -544,6 +571,16 @@ void main() {
         findsNothing,
       );
       expect(find.text('Hey'), findsOneWidget);
+      expect(find.byType(FlappingBee), findsNothing);
+
+      ready.value = false;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.byKey(const ValueKey('Pulling on threads')), findsOneWidget);
+      expect(find.byType(FlappingBee), findsNothing);
+      ready.value = true;
+      await tester.pump();
       expect(find.byType(FlappingBee), findsNothing);
     },
   );

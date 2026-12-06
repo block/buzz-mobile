@@ -328,12 +328,12 @@ class _ChannelActivity {
   }
 }
 
-Set<String> _deletionTargets(NostrEvent deletion) => {
-  for (final tag in deletion.tags)
-    if (tag.length >= 2 && tag[0] == 'e') tag[1],
-};
-
 extension _ChannelLatestMessages on ChannelsNotifier {
+  Set<String> _deletionTargets(NostrEvent deletion) => {
+    for (final tag in deletion.tags)
+      if (tag.length >= 2 && tag[0] == 'e') tag[1],
+  };
+
   /// Fetches each channel's independent latest-message window in one HTTP
   /// bridge request, with [_ChannelActivity.authenticHeadIds] of the result.
   /// The relay preserves NIP-01 per-filter limits while executing the filters
