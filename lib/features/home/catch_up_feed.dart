@@ -660,10 +660,8 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
           author: latest.pubkey,
           kind: 'Source',
           at: latest.createdAt,
-          mentionIds: {
-            for (final e in sorted)
-              if (inboxMentionIds.contains(e.id)) e.id,
-          },
+          // Recipient tags on DMs address the conversation's participants.
+          mentionIds: const <String>{},
           marks: {for (final e in sorted) e.id: e.createdAt},
         ));
       }

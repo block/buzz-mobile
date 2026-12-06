@@ -152,6 +152,7 @@ void _wesRegressionTests() {
       tester,
       includeDm: true,
       groupDm: true,
+      completeWindow: false,
       reactions: reactions,
       viewer: root,
       inbox: buildInboxItems([
@@ -164,8 +165,10 @@ void _wesRegressionTests() {
             createdAt: 80 + i,
             channelId: 'DM',
             channelName: 'DM',
-            tags: const [],
-            category: 'activity',
+            tags: const [
+              ['p', root],
+            ],
+            category: 'mention',
           ),
       ]),
     );
@@ -216,6 +219,14 @@ void _wesRegressionTests() {
     await tester.pump();
     await tester.pumpAndSettle();
     expect(reactions.target, 'DM');
+    final state = ProviderScope.containerOf(tester.element(card));
+    final visible = find.text('Earlier note 2');
+    await Scrollable.ensureVisible(tester.element(visible), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.drag(visible, Offset(-tester.getSize(card).width * .85, 0));
+    await tester.pumpAndSettle();
+    expect(state.read(readStateProvider).contexts['msg:older-0'], 80);
+    expect(card, findsNothing);
   });
   testWidgets(
     'a large thread previews the newest three replies and opens the full thread',

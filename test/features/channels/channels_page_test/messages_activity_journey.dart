@@ -237,7 +237,14 @@ void _messagesActivityJourney(
     expect(tester.widget<Card>(find.byType(Card).first), same(renderedCard));
     expect(find.text('Thread reply'), findsOneWidget);
     expect(find.textContaining('mentioned you'), findsOneWidget);
-    await tester.tap(find.bySemanticsLabel('Unreads, open general'));
+    final titleNode = tester.getSemantics(
+      find.bySemanticsLabel('Unreads, open general'),
+    );
+    expect(
+      titleNode.getSemanticsData().hasAction(ui.SemanticsAction.tap),
+      isTrue,
+    );
+    titleNode.owner!.performAction(titleNode.id, ui.SemanticsAction.tap);
     await tester.pumpAndSettle();
     final fromTitle = tester.widget<ChannelDetailPage>(
       find.byType(ChannelDetailPage),

@@ -83,6 +83,7 @@ class ChannelUnreadsPage extends ConsumerWidget {
             : Semantics(
                 button: true,
                 label: titleLabel,
+                onTap: openChannel,
                 excludeSemantics: true,
                 child: TextButton(
                   onPressed: openChannel,
