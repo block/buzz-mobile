@@ -4758,6 +4758,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
+      tester.getSemantics(find.byKey(const ValueKey('1'))).value,
+      'Unread',
+    );
+    expect(
       tester.widget<Text>(find.text('general')).style?.fontWeight,
       FontWeight.w600,
     );

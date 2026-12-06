@@ -139,10 +139,16 @@ void _wesRegressionTests() {
   testWidgets('group DM shows the participant cluster and each sender byline', (
     tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final reactions = _Reactions();
     await _openHome(
       tester,
       includeDm: true,
       groupDm: true,
+      reactions: reactions,
       viewer: root,
       inbox: buildInboxItems([
         for (var i = 0; i < 3; i++)
@@ -173,7 +179,7 @@ void _wesRegressionTests() {
       findsOneWidget,
     );
     expect(find.text('2 other replies'), findsNothing);
-    expect(find.text('Earlier note 0'), findsOneWidget);
+    expect(find.text('Earlier note 0'), findsNothing);
     final messageRow = find
         .ancestor(of: find.text('Earlier note 2'), matching: find.byType(Row))
         .first;
@@ -187,8 +193,29 @@ void _wesRegressionTests() {
     );
     expect(
       find.descendant(of: card, matching: find.byType(MessageAuthorMeta)),
-      findsNWidgets(5),
+      findsNWidgets(3),
     );
+    final previous = find.descendant(of: card, matching: find.text('Previous'));
+    await Scrollable.ensureVisible(tester.element(previous), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(previous);
+    await tester.pumpAndSettle();
+    expect(find.text('Earlier note 0'), findsOneWidget);
+    final react = find.descendant(
+      of: card,
+      matching: find.byTooltip('React with emoji'),
+    );
+    await Scrollable.ensureVisible(tester.element(react), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(react);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    tester
+        .widget<EmojiPickerSheet>(find.byType(EmojiPickerSheet))
+        .onSelect('👍');
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(reactions.target, 'older-1');
   });
   testWidgets(
     'a large thread pages its unread replies and reads only the current page',
@@ -228,8 +255,10 @@ void _wesRegressionTests() {
       expect(historyTargets(), isNot(contains('reply-14')));
       final next = find.descendant(of: card, matching: find.text('Next'));
       await tester.ensureVisible(next);
-      await tester.tap(next);
-      await tester.pumpAndSettle();
+      for (var i = 0; i < 4; i++) {
+        await tester.tap(next);
+        await tester.pumpAndSettle();
+      }
       expect(find.text('Unread reply 0'), findsNothing);
       expect(find.text('Unread reply 14'), findsOneWidget);
       expect(historyTargets(), contains('reply-14'));
@@ -263,6 +292,20 @@ void _wesRegressionTests() {
       includeDm: true,
       viewer: root,
       inbox: buildInboxItems([
+        FeedItem(
+          id: 'older-branch',
+          kind: 9,
+          pubkey: author,
+          content: 'Earlier DM branch',
+          createdAt: 119,
+          channelId: 'DM',
+          channelName: 'DM',
+          tags: const [
+            ['e', root, '', 'root'],
+            ['e', root, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
         FeedItem(
           id: 'nested',
           kind: 9,
@@ -298,6 +341,18 @@ void _wesRegressionTests() {
             as ChannelDetailPage;
     expect(dest.initialThreadRootId, nestedParentId);
     expect(dest.initialMessageId, 'nested');
+    final older = find.text('Earlier DM branch');
+    await Scrollable.ensureVisible(tester.element(older), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.longPress(older);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply').hitTestable().last);
+    await tester.pumpAndSettle();
+    final branch =
+        pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+            as ChannelDetailPage;
+    expect(branch.initialThreadRootId, root);
+    expect(branch.initialMessageId, 'older-branch');
   });
 
   testWidgets('swiping a thread card reads its channel-broadcast reply', (

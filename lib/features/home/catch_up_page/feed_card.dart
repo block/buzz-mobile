@@ -34,20 +34,26 @@ class _FeedCard extends HookConsumerWidget {
     if (item == null) return const SizedBox.shrink();
     final community = ref.watch(relayConfigProvider);
     final viewer = ref.watch(myPubkeyProvider);
-    const pageSize = 12;
-    final page = useState(0);
+    final pageSize = openOnStack ? 12 : 3;
+    final newestFirst = item.section == 'DMs' || item.section == 'Solo';
+    final page = useState<int?>(null);
     final allMessages = item.channelMessages;
     final lastPage = allMessages.isEmpty
         ? 0
         : (allMessages.length - 1) ~/ pageSize;
-    final currentPage = math.min(lastPage, page.value);
-    final start = currentPage * pageSize;
+    final currentPage = math.min(
+      lastPage,
+      page.value ?? (newestFirst ? lastPage : 0),
+    );
+    final end = newestFirst
+        ? allMessages.length - (lastPage - currentPage) * pageSize
+        : math.min((currentPage + 1) * pageSize, allMessages.length);
+    final start = newestFirst
+        ? math.max(0, end - pageSize)
+        : currentPage * pageSize;
     final messages = lastPage == 0
         ? allMessages
-        : allMessages.sublist(
-            start,
-            math.min(start + pageSize, allMessages.length),
-          );
+        : allMessages.sublist(start, end);
     final visibleMarks = {
       for (final event in messages)
         if (item.marks.containsKey(event.id)) event.id: event.createdAt,
@@ -333,7 +339,7 @@ class _FeedCard extends HookConsumerWidget {
                   selectedId: message.id,
                   threadRootId: item.channel.isForum
                       ? parseThreadReference(event.tags).rootId ?? event.id
-                      : null,
+                      : event.parentEventId ?? event.id,
                 ),
                 channelId: channelId,
                 canManageMessage: readCanManageMessage(
@@ -451,6 +457,12 @@ class _FeedCard extends HookConsumerWidget {
         item.section == 'Thread replies' ||
         (item.section == 'Mentions' && !standaloneMention) ||
         (item.section == 'DMs' && item.threadId != null);
+    void openCard() => openMessage(
+      item,
+      threadRootId: openOnStack && threadCard
+          ? item.threadId ?? item.replyHeadId
+          : null,
+    );
     final directMessage = item.section == 'DMs' && item.threadId == null;
     final mentionAuthor = standaloneMention
         ? ref.watch(userCacheProvider.select((p) => p[item.author]?.label)) ??
@@ -466,7 +478,7 @@ class _FeedCard extends HookConsumerWidget {
     final content = GestureDetector(
       excludeFromSemantics: true,
       behavior: HitTestBehavior.opaque,
-      onTap: () => openMessage(item),
+      onTap: openCard,
       child: Padding(
         padding: const EdgeInsets.symmetric(
           horizontal: Grid.sm,
@@ -512,8 +524,9 @@ class _FeedCard extends HookConsumerWidget {
           footer: Column(
             children: [
               if (lastPage > 0)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     TextButton(
                       onPressed: currentPage > 0
@@ -526,7 +539,10 @@ class _FeedCard extends HookConsumerWidget {
                     ),
                     TextButton(
                       onPressed: currentPage < lastPage
-                          ? () => page.value = currentPage + 1
+                          ? () => page.value =
+                                newestFirst && currentPage + 1 == lastPage
+                                ? null
+                                : currentPage + 1
                           : null,
                       child: const Text('Next'),
                     ),
@@ -535,7 +551,7 @@ class _FeedCard extends HookConsumerWidget {
               _ReplyFooter(
                 onReact: reactTo(
                   item.channel.id,
-                  _originalMessage(_recapEvent(item)),
+                  _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
                 ),
                 onReply: () => openMessage(
                   item,
@@ -555,7 +571,7 @@ class _FeedCard extends HookConsumerWidget {
       key: anchor,
       container: true,
       explicitChildNodes: true,
-      onTap: () => openMessage(item),
+      onTap: openCard,
       customSemanticsActions: {
         const CustomSemanticsAction(label: 'Mark as read'): () =>
             markRead(item),

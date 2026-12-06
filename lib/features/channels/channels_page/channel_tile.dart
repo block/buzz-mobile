@@ -82,6 +82,8 @@ class _ChannelTile extends ConsumerWidget {
               selected: selected,
               value: hasAttention || hasActivityTarget
                   ? 'Needs your attention'
+                  : isUnread
+                  ? 'Unread'
                   : null,
               child: InkWell(
                 borderRadius: BorderRadius.circular(Radii.container),

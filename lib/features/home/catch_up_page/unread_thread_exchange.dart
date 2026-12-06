@@ -164,10 +164,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
                 next: replyWidgets.first,
                 cachedPreview: cachedPreview,
                 countRow: countRow,
-                nextAvatar:
-                    (replies.first.pubkey == me) == (opener.pubkey == me)
-                    ? nextAvatar
-                    : null,
+                nextAvatar: nextAvatar,
                 opener: opener,
                 own: opener.pubkey == me,
                 onPressed: () => openThread(opener.id),
@@ -190,24 +187,33 @@ class _ThreadLoopPainter extends CustomPainter {
   );
   final GlobalKey openerAvatar;
   final GlobalKey countRow;
-  final GlobalKey? nextAvatar;
+  final GlobalKey nextAvatar;
   final Color color;
   final bool own;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final row = countRow.currentContext!.findRenderObject() as RenderBox;
-    final avatar = nextAvatar?.currentContext?.findRenderObject() as RenderBox?;
-    final upper = openerAvatar.currentContext!.findRenderObject() as RenderBox;
-    final painter = countRow.currentContext!
-        .findAncestorRenderObjectOfType<RenderCustomPaint>()!;
+    final row = countRow.currentContext?.findRenderObject();
+    final avatar = nextAvatar.currentContext?.findRenderObject();
+    final upper = openerAvatar.currentContext?.findRenderObject();
+    final painter = countRow.currentContext
+        ?.findAncestorRenderObjectOfType<RenderCustomPaint>();
+    if (upper is! RenderBox ||
+        row is! RenderBox ||
+        painter == null ||
+        avatar is! RenderBox) {
+      return;
+    }
     final rowTop = row.localToGlobal(Offset.zero, ancestor: painter).dy;
-    final start = upper
-        .localToGlobal(Offset(0, upper.size.height), ancestor: painter)
-        .dy;
-    final end =
-        avatar?.localToGlobal(Offset.zero, ancestor: painter).dy ??
-        (rowTop + row.size.height);
+    final upperEdge = upper.localToGlobal(
+      Offset(0, upper.size.height),
+      ancestor: painter,
+    );
+    final lowerEdge = avatar.localToGlobal(Offset.zero, ancestor: painter);
+    final start = upperEdge.dy;
+    final end = (upperEdge.dx - lowerEdge.dx).abs() < 1
+        ? lowerEdge.dy
+        : rowTop + row.size.height;
     canvas.save();
     if (own) {
       canvas.translate(size.width, 0);
@@ -283,7 +289,7 @@ class _UnreadReplyCount extends StatelessWidget {
   final Widget next;
   final GlobalKey openerAvatar;
   final GlobalKey countRow;
-  final GlobalKey? nextAvatar;
+  final GlobalKey nextAvatar;
 
   @override
   Widget build(BuildContext context) {
