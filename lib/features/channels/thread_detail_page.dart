@@ -80,6 +80,7 @@ part 'thread_detail_page/message_list.dart';
 part 'thread_detail_page/head_layout.dart';
 part 'thread_detail_page/sticky_date.dart';
 part 'thread_detail_helpers.dart';
+part 'thread_detail_page/initial_target.dart';
 part 'thread_detail_page/tail_alignment.dart';
 part 'thread_detail_page/thread_message.dart';
 part 'thread_detail_page/avatar.dart';
@@ -295,9 +296,16 @@ class ThreadDetailPage extends HookConsumerWidget {
               .clamp(0.0, double.infinity)
               .toDouble()
         : 0.0;
+    final keepLinkedReplyVisible =
+        focusComposer &&
+        initialMessageId != null &&
+        usesFixedAndroidImeViewport &&
+        MediaQuery.orientationOf(context) == Orientation.landscape;
     final timelineBottomInset =
         composerDockHeight.value +
-        (followsThreadTail.value || !initialTailSettle.isComplete
+        (keepLinkedReplyVisible ||
+                followsThreadTail.value ||
+                !initialTailSettle.isComplete
             ? settledImeLift
             : 0);
     final navigationBottomInset = composerDockHeight.value + settledImeLift;
@@ -585,37 +593,21 @@ class ThreadDetailPage extends HookConsumerWidget {
       ],
     );
 
-    useEffect(
-      () {
-        final targetIndex = initialHighlightTargetIndex.value;
-        if (targetIndex == null || initialTargetReadyForHighlight.value) {
-          return null;
-        }
-        var completionScheduled = false;
-        void markReadyAfterTargetLayout() {
-          if (completionScheduled ||
-              !itemPositionsListener.itemPositions.value.any(
-                (position) => position.index == targetIndex,
-              )) {
-            return;
-          }
-          completionScheduled = true;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!context.mounted) return;
-            initialTargetReadyForHighlight.value = true;
-            initialViewportReady.value = true;
-          });
-        }
-
-        itemPositionsListener.itemPositions.addListener(
-          markReadyAfterTargetLayout,
-        );
-        markReadyAfterTargetLayout();
-        return () => itemPositionsListener.itemPositions.removeListener(
-          markReadyAfterTargetLayout,
-        );
-      },
-      [initialHighlightTargetIndex.value, initialTargetReadyForHighlight.value],
+    _useInitialTargetReady(
+      context,
+      initialHighlightTargetIndex.value,
+      itemPositionsListener,
+      initialTargetReadyForHighlight,
+      initialViewportReady,
+    );
+    _useKeepLinkedReplyVisible(
+      enabled: keepLinkedReplyVisible && composerHasFocus && settledImeLift > 0,
+      target: initialHighlightTargetIndex.value,
+      height: viewportHeight,
+      bottomInset: navigationBottomInset,
+      controller: itemScrollController,
+      positions: itemPositionsListener,
+      userScrolled: userDragDetachedTailFollow,
     );
 
     // A top-anchored list doesn't stick to the newest item the way the old
