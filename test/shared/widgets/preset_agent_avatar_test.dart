@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:buzz/shared/widgets/dm_header_portrait.dart';
 import 'package:buzz/shared/widgets/preset_agent_avatar.dart';
+import 'package:buzz/shared/widgets/preset_clip_cache.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -16,8 +18,20 @@ class _Player extends VideoPlayerPlatform {
   Duration position = Duration.zero;
   @override
   Future<void> init() async {}
+
+  /// Whether a player fails to open a local file.
+  bool failFiles = false;
+
+  /// Each player's data source, oldest first.
+  final sources = <DataSource>[];
   @override
-  Future<int?> createWithOptions(VideoCreationOptions options) async => 1;
+  Future<int?> createWithOptions(VideoCreationOptions options) async {
+    sources.add(options.dataSource);
+    if (failFiles && options.dataSource.sourceType == DataSourceType.file) {
+      throw PlatformException(code: 'unsupported');
+    }
+    return 1;
+  }
 
   /// The newest player's events, for injecting playback errors.
   StreamController<VideoEvent>? events;
@@ -68,6 +82,16 @@ class _Player extends VideoPlayerPlatform {
   Future<Duration> getPosition(int id) async => position;
   @override
   Future<void> dispose(int id) async {}
+}
+
+class _SavedClips implements PresetClipCache {
+  File? saved;
+  @override
+  Future<File?> fileOrFill(Uri url) async => saved;
+  @override
+  Future<void> fill(Uri url) async {}
+  @override
+  Future<void> remove(Uri url) async => saved = null;
 }
 
 void main() {
@@ -505,6 +529,56 @@ void main() {
     expect(find.byType(AvatarImageContent), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('iOS plays a saved clip from its file', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final original = VideoPlayerPlatform.instance;
+    final player = _Player();
+    VideoPlayerPlatform.instance = player;
+    addTearDown(() => VideoPlayerPlatform.instance = original);
+    final clips = _SavedClips();
+    Future<void> open() async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [presetClipCacheProvider.overrideWithValue(clips)],
+          child: const MaterialApp(
+            home: PresetAgentAvatar(
+              imageUrl:
+                  'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-13.png',
+              size: 64,
+              fallback: Text('A'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+
+    // The file each player opened, null when it streamed.
+    List<String?> played() => [
+      for (final source in player.sources)
+        source.sourceType == DataSourceType.file
+            ? Uri.parse(source.uri!).toFilePath()
+            : null,
+    ];
+
+    // A miss streams the clip; a saved clip plays from its file.
+    await open();
+    clips.saved = File('/cache/gloopies-13.mp4');
+    await open();
+    expect(played(), [null, '/cache/gloopies-13.mp4']);
+
+    // A saved clip the player can't open is dropped, so the next open
+    // streams again.
+    player.failFiles = true;
+    await open();
+    expect(clips.saved, isNull);
+    await open();
+    expect(played().last, isNull);
     debugDefaultTargetPlatformOverride = null;
   });
 }
