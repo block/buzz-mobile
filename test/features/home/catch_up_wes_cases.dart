@@ -190,6 +190,59 @@ void _wesRegressionTests() {
       findsNWidgets(5),
     );
   });
+  testWidgets(
+    'a large thread pages its unread replies and reads only the current page',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 2600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final pane = ConversationPaneController();
+      addTearDown(pane.dispose);
+      await _openHome(
+        tester,
+        pane: pane,
+        relayParents: true,
+        inbox: buildInboxItems([
+          feedMessage(root, 'Mention at the start'),
+          for (var i = 0; i < 15; i++)
+            feedMessage(
+              'reply-${i.toString().padLeft(2, '0')}',
+              'Unread reply $i',
+              mention: false,
+            ),
+        ]),
+      );
+      final card = find.ancestor(
+        of: find.text('Mention at the start'),
+        matching: find.byType(Card),
+      );
+      expect(card, findsOneWidget);
+      expect(find.text('Unread reply 0'), findsOneWidget);
+      expect(find.text('Unread reply 12'), findsNothing);
+      final next = find.descendant(of: card, matching: find.text('Next'));
+      await tester.ensureVisible(next);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(find.text('Unread reply 0'), findsNothing);
+      expect(find.text('Unread reply 14'), findsOneWidget);
+      final reply = find.descendant(of: card, matching: find.text('Reply'));
+      await tester.ensureVisible(reply);
+      await tester.tap(reply);
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(CatchUpPage));
+      expect(
+        (pane.detailBuilder!(context) as ChannelDetailPage).initialThreadRootId,
+        root,
+      );
+      final state = ProviderScope.containerOf(context);
+      final visible = find.text('Unread reply 14');
+      await tester.ensureVisible(visible);
+      await tester.drag(visible, Offset(-tester.getSize(card).width * .85, 0));
+      await tester.pumpAndSettle();
+      expect(state.read(readStateProvider).contexts['msg:reply-14'], 100);
+      expect(state.read(readStateProvider).contexts['msg:reply-00'], isNull);
+    },
+  );
+
   testWidgets('swiping a thread card reads its channel-broadcast reply', (
     tester,
   ) async {

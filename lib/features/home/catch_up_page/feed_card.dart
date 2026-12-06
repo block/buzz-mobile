@@ -34,6 +34,30 @@ class _FeedCard extends HookConsumerWidget {
     if (item == null) return const SizedBox.shrink();
     final community = ref.watch(relayConfigProvider);
     final viewer = ref.watch(myPubkeyProvider);
+    const pageSize = 12;
+    final page = useState(0);
+    final allMessages = item.channelMessages;
+    final lastPage = allMessages.isEmpty
+        ? 0
+        : (allMessages.length - 1) ~/ pageSize;
+    final currentPage = math.min(lastPage, page.value);
+    final start = currentPage * pageSize;
+    final messages = lastPage == 0
+        ? allMessages
+        : allMessages.sublist(
+            start,
+            math.min(start + pageSize, allMessages.length),
+          );
+    final visibleMarks = lastPage == 0
+        ? item.marks
+        : {
+            for (final event in messages)
+              if (item.marks.containsKey(event.id)) event.id: event.createdAt,
+            if (item.section == 'Mentions' &&
+                item.marks.containsKey(item.replyRootId) &&
+                item.messageId == item.replyRootId)
+              item.replyRootId: item.at,
+          };
     final entrance = useState<_ReactionEntrance?>(null);
     final selected = useState<String?>(null);
     useEffect(() {
@@ -96,8 +120,8 @@ class _FeedCard extends HookConsumerWidget {
         return;
       }
       ref.read(inboxLocalStateProvider.notifier).clearUnread([
-        item.id,
-        ...item.marks.keys,
+        if (visibleMarks.length == item.marks.length) item.id,
+        ...visibleMarks.keys,
       ]);
       final source = item.id == 'source:${item.channel.id}';
       final ordinaryRecap = source && !item.channel.isDm;
@@ -132,7 +156,8 @@ class _FeedCard extends HookConsumerWidget {
             (mark) =>
                 mark.value <= item.at && !item.marks.containsKey(mark.key),
           );
-      if (frontier != null &&
+      if (visibleMarks.length == item.marks.length &&
+          frontier != null &&
           !overlapping &&
           ref
               .read(channelsProvider.notifier)
@@ -143,7 +168,7 @@ class _FeedCard extends HookConsumerWidget {
             .markContextRead(frontier, item.at, explicit: true);
         return;
       }
-      for (final entry in item.marks.entries) {
+      for (final entry in visibleMarks.entries) {
         ref
             .read(readStateProvider.notifier)
             .markContextRead(
@@ -437,7 +462,7 @@ class _FeedCard extends HookConsumerWidget {
     ref.read(userCacheProvider.notifier).requestLinked({
       item.author,
       ...shownPeers,
-      ...item.channelMessages.map((event) => event.pubkey),
+      ...messages.map((event) => event.pubkey),
     });
     final content = GestureDetector(
       excludeFromSemantics: true,
@@ -449,9 +474,11 @@ class _FeedCard extends HookConsumerWidget {
           vertical: Grid.md,
         ),
         child: _ChannelRecap(
+          messages: messages,
           showSenderAvatars: groupAvatar,
           exchange: threadCard && item.channelMessages.isNotEmpty
               ? _UnreadThreadExchange(
+                  replies: messages,
                   cachedPreview: openOnStack,
                   item: item,
                   avatar: senderAvatar,
@@ -483,12 +510,44 @@ class _FeedCard extends HookConsumerWidget {
           item: item,
           avatar: senderAvatar,
           reactionBubble: reactionBubble,
-          footer: _ReplyFooter(
-            onReact: reactTo(
-              item.channel.id,
-              _originalMessage(_recapEvent(item)),
-            ),
-            onReply: () => openMessage(item, focusComposer: true),
+          footer: Column(
+            children: [
+              if (lastPage > 0)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    TextButton(
+                      onPressed: currentPage > 0
+                          ? () => page.value = currentPage - 1
+                          : null,
+                      child: const Text('Previous'),
+                    ),
+                    Text(
+                      '${start + 1}–${start + messages.length} of ${allMessages.length}',
+                    ),
+                    TextButton(
+                      onPressed: currentPage < lastPage
+                          ? () => page.value = currentPage + 1
+                          : null,
+                      child: const Text('Next'),
+                    ),
+                  ],
+                ),
+              _ReplyFooter(
+                onReact: reactTo(
+                  item.channel.id,
+                  _originalMessage(_recapEvent(item)),
+                ),
+                onReply: () => openMessage(
+                  item,
+                  focusComposer: true,
+                  selectedId: threadCard ? messages.lastOrNull?.id : null,
+                  threadRootId: threadCard
+                      ? messages.lastOrNull?.parentEventId ?? item.replyHeadId
+                      : null,
+                ),
+              ),
+            ],
           ),
         ),
       ),

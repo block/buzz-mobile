@@ -2,6 +2,7 @@ part of '../catch_up_page.dart';
 
 class _UnreadThreadExchange extends HookConsumerWidget {
   const _UnreadThreadExchange({
+    required this.replies,
     required this.item,
     required this.cachedPreview,
     required this.avatar,
@@ -9,6 +10,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     required this.openReply,
     required this.reactionBubble,
   });
+  final List<NostrEvent> replies;
   final CatchUpEntry item;
   final bool cachedPreview;
   final ValueChanged<String> openThread;
@@ -101,7 +103,6 @@ class _UnreadThreadExchange extends HookConsumerWidget {
           : card;
     }
 
-    final replies = item.channelMessages;
     final replyWidgets = <Widget>[
       for (final (index, reply) in replies.indexed) ...[
         if (index > 0) const SizedBox(height: Grid.twelve),
@@ -136,7 +137,12 @@ class _UnreadThreadExchange extends HookConsumerWidget {
                   )),
                 )
                 .value,
-      builder: (opener) {
+      builder: (loaded) {
+        final opener =
+            loaded ??
+            (item.section == 'Mentions' && item.messageId == item.replyRootId
+                ? _recapEvent(item)
+                : null);
         if (opener != null) {
           ref.read(userCacheProvider.notifier).requestLinked([opener.pubkey]);
         }

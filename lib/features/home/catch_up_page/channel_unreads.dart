@@ -1,5 +1,19 @@
 part of '../catch_up_page.dart';
 
+class _UnreadCards {
+  const _UnreadCards(this.cards);
+  final List<CatchUpEntry> cards;
+  @override
+  bool operator ==(Object other) =>
+      other is _UnreadCards &&
+      cards.length == other.cards.length &&
+      Iterable<int>.generate(cards.length).every(
+        (i) => _SelectedEntry(cards[i]) == _SelectedEntry(other.cards[i]),
+      );
+  @override
+  int get hashCode => Object.hashAll(cards.map((card) => card.id));
+}
+
 /// The unread conversations behind a channel's Unread row in Messages.
 class ChannelUnreadsPage extends ConsumerWidget {
   const ChannelUnreadsPage({
@@ -12,7 +26,9 @@ class ChannelUnreadsPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final cards = ref.watch(channelUnreadCardsProvider(channelId));
+    final cards = ref
+        .watch(channelUnreadCardsProvider(channelId).select(_UnreadCards.new))
+        .cards;
     final current = ModalRoute.isCurrentOf(context) == true;
     final ready =
         ref.watch(channelsProvider.select((state) => state.hasValue)) &&

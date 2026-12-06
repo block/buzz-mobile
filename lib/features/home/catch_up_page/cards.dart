@@ -509,6 +509,7 @@ class _ChannelRecap extends StatelessWidget {
   const _ChannelRecap({
     this.sender,
     this.senderTitle,
+    required this.messages,
     required this.showSenderAvatars,
     required this.reactionBubble,
     this.exchange,
@@ -519,6 +520,7 @@ class _ChannelRecap extends StatelessWidget {
   });
   final Widget? sender, exchange;
   final String? senderTitle;
+  final List<NostrEvent> messages;
   final bool showSenderAvatars;
   final _BubbleBuilder reactionBubble;
   final String? source;
@@ -536,9 +538,8 @@ class _ChannelRecap extends StatelessWidget {
       letterSpacing: messageBodyTextStyle.letterSpacing,
       color: ink,
     );
-    final messages = item.channelMessages;
-    final multipleAuthors =
-        item.channelMessages.map((e) => e.pubkey).toSet().length > 1;
+
+    final multipleAuthors = messages.map((e) => e.pubkey).toSet().length > 1;
     Widget bubble(NostrEvent event) => reactionBubble(
       item.channel.id,
       event,
