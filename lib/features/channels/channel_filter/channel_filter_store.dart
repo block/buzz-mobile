@@ -125,8 +125,10 @@ class ChannelFilterStore {
 
   int windowFor(String group, {int fallback = defaultActiveWindowSeconds}) =>
       (_record['activeWindowSeconds'] as Map?)?[group] as int? ?? fallback;
-  Map<String, dynamic> toJson() =>
-      jsonDecode(jsonEncode(_record)) as Map<String, dynamic>;
+
+  /// The whole record encoded once; the store never changes it.
+  late final String encoded = jsonEncode(_record);
+  Map<String, dynamic> toJson() => jsonDecode(encoded) as Map<String, dynamic>;
 
   ChannelFilterStore edit(
     String group,

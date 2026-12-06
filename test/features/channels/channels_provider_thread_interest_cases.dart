@@ -113,6 +113,62 @@ void _threadInterestCases() {
       },
     );
   }
+  _testWithClock('a root lookup retry skips a reply that passed the cutoff', (
+    async,
+  ) {
+    int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final from = now();
+    final reply = NostrEvent(
+      id: 'reply-a',
+      pubkey: 'alice',
+      // Inside the cutoff at the first lookup, and past it two seconds on.
+      createdAt: readStateFloor(from) + 2,
+      kind: 9,
+      tags: [
+        ['h', _channelA],
+        ['e', 'a' * 64, '', 'reply'],
+      ],
+      content: 'reply',
+      sig: '',
+    );
+    final relay = _RootLookupRelay([reply])..fail = true;
+    final container = _buildContainer(
+      session: relay,
+      overrides: [
+        // An idle screen publishes the floor once an hour.
+        readStateProvider.overrideWith(
+          () => _FixedReadState(
+            ReadStateState(
+              isReady: true,
+              pubkey: 'me',
+              contexts: const {},
+              version: 1,
+              retentionFloor: readStateFloor(from) - 3600,
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(channelsProvider);
+    async.flushMicrotasks();
+    expect(relay.attempts, 1);
+    relay.fail = false;
+    relay.recentMessages = [];
+    // The cutoff reads the wall clock, so wait for it to pass the reply.
+    while (now() < from + 2) {
+      sleep(const Duration(milliseconds: 20));
+    }
+    async.elapse(const Duration(seconds: 10));
+    expect(relay.attempts, 1);
+    expect(
+      container
+          .read(channelsProvider.notifier)
+          .observedUnreadEventsByChannel[_channelA]?['reply-a'],
+      isNull,
+    );
+  });
+
   test('unread catch-up saves own thread interest once per batch', () async {
     const self = 'me';
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;

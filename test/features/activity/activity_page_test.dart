@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/rendering.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
@@ -1205,6 +1206,81 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No direct messages yet'), findsOneWidget);
+  });
+
+  testWidgets('an idle reminder list shows a reminder coming due', (
+    tester,
+  ) async {
+    final dueAt = clock.now().millisecondsSinceEpoch ~/ 1000 + 90;
+    await tester.pumpWidget(
+      await buildTestable(
+        reminders: [
+          Reminder(
+            id: 'reminder-soon',
+            notBefore: dueAt,
+            status: 'pending',
+            target: null,
+            note: 'Call back',
+            createdAt: dueAt - 600,
+            eventId: 'reminder-event-soon',
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _chooseActivityType(tester, 'Reminders');
+    expect(find.textContaining('Due '), findsOneWidget);
+    expect(find.text('Due now'), findsNothing);
+
+    await tester.pump(const Duration(minutes: 2));
+    await tester.pump();
+    expect(find.text('Due now'), findsOneWidget);
+  });
+
+  testWidgets('an idle inbox row turns its time into Yesterday at midnight', (
+    tester,
+  ) async {
+    // A fixed local evening, so the run never starts just after midnight.
+    final start = tester.binding.clock.now();
+    final evening = DateTime(2026, 6, 1, 23, 58);
+    final pinned = Clock(
+      () => evening.add(tester.binding.clock.now().difference(start)),
+    );
+    await withClock(pinned, () async {
+      final now = clock.now();
+      await tester.pumpWidget(
+        await buildTestable(
+          feed: HomeFeedResponse(
+            mentions: [
+              FeedItem(
+                id: 'm1',
+                kind: 9,
+                pubkey: testMention.pubkey,
+                content: 'Late question',
+                createdAt: now.millisecondsSinceEpoch ~/ 1000 - 60,
+                channelId: 'ch1',
+                channelName: 'general',
+                tags: const [],
+                category: 'mention',
+              ),
+            ],
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      String timestamp() => tester
+          .widget<Text>(find.byKey(const ValueKey('activity-timestamp-m1')))
+          .data!;
+      expect(timestamp(), isNot('Yesterday'));
+
+      final midnight = DateTime(now.year, now.month, now.day + 1);
+      await tester.pump(midnight.difference(clock.now()));
+      await tester.pump();
+      expect(timestamp(), 'Yesterday');
+    });
   });
 
   testWidgets('sender menu supports accessibility text scaling', (
