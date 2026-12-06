@@ -46,6 +46,7 @@ import 'media_viewer_page.dart';
 import 'native_photo_zoom_preview.dart';
 import 'native_video_files.dart';
 import 'message_content/link_normalizer.dart';
+import 'message_content/linked_message_author.dart';
 import 'message_content/markdown_escapes.dart';
 import 'message_content/markdown_tables.dart';
 import 'message_content/preview_text.dart';
@@ -337,6 +338,18 @@ class MessageContent extends HookConsumerWidget {
     final normalizedContent = useMemoized(() => normalizeBareLinks(content), [
       content,
     ]);
+    final messageLinks = useMemoized(
+      () => canonicalMessageLinks(normalizedContent),
+      [normalizedContent],
+    );
+    final messageLabels = {
+      for (final entry in messageLinks.entries)
+        entry.key: linkedMessageLabel(
+          ref,
+          entry.value,
+          _channelNameForId(resolvedChannelNames, entry.value.channelId),
+        ),
+    };
     final trailingGallery = maxLines == null
         ? extractTrailingImageGallery(
             normalizedContent,
@@ -446,7 +459,7 @@ class MessageContent extends HookConsumerWidget {
 
     Widget renderMarkdown(String text) => KeyedSubtree(
       key: ValueKey(
-        '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey',
+        '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey\u0000${messageLabels.values.join('\u0001')}',
       ),
       child: _LinkPressHighlight(
         pressed: pressedLink,
@@ -487,6 +500,7 @@ class MessageContent extends HookConsumerWidget {
             style,
             resolvedChannelTap,
             resolvedChannelNames,
+            messageLabels,
             linkRecognizers,
             imetaByUrl,
           ),
@@ -700,6 +714,7 @@ class MessageContent extends HookConsumerWidget {
     TextStyle? fallbackStyle,
     void Function(String channelId) resolvedChannelTap,
     Map<String, String> resolvedChannelNames,
+    Map<String, String> messageLabels,
     _LinkTextRecognizers recognizers,
     Map<String, ImetaEntry> imetaByUrl,
   ) {
@@ -736,13 +751,6 @@ class MessageContent extends HookConsumerWidget {
         icon: BuzzIcons.hash,
         label: buzzLabel!,
         semanticLabel: 'Open channel $buzzLabel',
-        interactive: true,
-      ),
-      MessageDeepLink(:final channelId, :final messageId) => (
-        icon: BuzzIcons.messageSquare,
-        label: buzzLabel!,
-        semanticLabel:
-            'Open message ${shortBuzzId(messageId)} in channel ${buzzChannelLabel(channelId, channelName)}',
         interactive: true,
       ),
       EntityDeepLink(:final type, :final repository, :final eventId) => (
@@ -889,6 +897,40 @@ class MessageContent extends HookConsumerWidget {
       ..highlightColor = highlightColor;
     // A canonical label is drawn as its plain text, as before; an authored
     // label keeps its parsed spans (bold, code) in the link style.
+    if (isCanonicalBuzzLabel && buzzLink is MessageDeepLink) {
+      final label = messageLabels[url] ?? 'Message';
+      return TextSpan(
+        style: authoredLinkStyle,
+        children: [
+          link.asWidgetSpan(
+            ExcludeSemantics(
+              child: _LinkLongPress(
+                url: url,
+                onOpen: openLink,
+                highlightColor: highlightColor,
+                child: GestureDetector(
+                  key: ValueKey('buzz-message-link:$url'),
+                  onTap: openLink,
+                  child: Padding(
+                    padding: const EdgeInsetsDirectional.only(end: Grid.half),
+                    child: Icon(
+                      BuzzIcons.messageSquareText,
+                      size: baseStyle.fontSize,
+                      color: authoredLinkStyle.color,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          TextSpan(
+            text: '\u2060$label',
+            recognizer: recognizer,
+            semanticsLabel: 'Open message: $label',
+          ),
+        ],
+      );
+    }
     if (isCanonicalBuzzLabel) {
       return TextSpan(
         text: text,

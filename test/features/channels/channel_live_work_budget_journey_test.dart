@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
+import 'package:buzz/features/channels/message_content.dart';
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
@@ -47,6 +48,53 @@ typedef _BurstCase = ({
 });
 
 void main() {
+  testWidgets('visible references to one message share one relay read', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final relay = FakeRelay();
+    final target = relay.sign(
+      kind: EventKind.streamMessage,
+      tags: [
+        ['h', _channelId],
+        ['buzz:workflow', 'true'],
+      ],
+    );
+    relay.seed([target]);
+    final url = 'buzz://message?channel=$_channelId&id=${target.id}';
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          channelsProvider.overrideWith(() => _LinkChannels()),
+          appLifecycleProvider.overrideWith(_Resumed.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                MessageContent(content: url),
+                MessageContent(content: 'See $url'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.semantics.byLabel('Open message: Workflow in #general'),
+      findsNWidgets(2),
+    );
+    final reads = relay.reqs
+        .expand((req) => req.skip(2).cast<Map<String, dynamic>>())
+        .where(
+          (filter) => (filter['ids'] as List?)?.contains(target.id) == true,
+        );
+    expect(reads.length, 1);
+  });
+
   testWidgets('live burst work budgets hold across messages, replies/summaries, '
       'reactions, edits, deletes, and duplicates', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -982,4 +1030,9 @@ void main() {
 class _Resumed extends AppLifecycleNotifier {
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
+}
+
+class _LinkChannels extends ChannelsNotifier {
+  @override
+  Future<List<Channel>> build() async => [_channel];
 }
