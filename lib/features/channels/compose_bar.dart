@@ -44,6 +44,7 @@ import '../../shared/huddle/huddle_session.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/shortcuts/keyboard_shortcuts.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/widgets/anchored_popover_menu.dart';

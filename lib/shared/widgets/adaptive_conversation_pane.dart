@@ -305,6 +305,9 @@ class ConversationPaneController extends ChangeNotifier {
   /// Reveals the pane for explicit navigation, including an already selected chat.
   VoidCallback? onOpen;
   String? selectedId;
+
+  /// Keeps the last conversation identifiable when a compact detail closes.
+  String? lastOpenedId;
   WidgetBuilder? detailBuilder;
   bool animateSelection = true;
   int _request = 0;
@@ -323,6 +326,7 @@ class ConversationPaneController extends ChangeNotifier {
     if (id == selectedId && !reopen) return;
     if (reopen) _request++;
     selectedId = id;
+    lastOpenedId = id;
     detailBuilder = builder;
     animateSelection = animate;
     notifyListeners();
@@ -937,6 +941,44 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
     secondaryAnimation,
     child,
   );
+}
+
+final _pinPopGuards = Expando<Set<bool Function()>>();
+
+/// Keeps pin navigation from discarding transient composer state on this route.
+void usePinPopGuard(BuildContext context, bool Function() shouldKeepRoute) {
+  final route = ModalRoute.of(context);
+  final current = useRef(shouldKeepRoute)..value = shouldKeepRoute;
+  useEffect(() {
+    if (route == null) return null;
+    final guards = _pinPopGuards[route] ??= {};
+    bool guard() => current.value();
+    guards.add(guard);
+    return () => guards.remove(guard);
+  }, [route]);
+}
+
+/// A pin returns to the existing chat page, preserving its composer and history.
+void openPinnedConversation(
+  BuildContext context,
+  String id,
+  WidgetBuilder builder,
+) {
+  if (ConversationPaneScope.maybeOf(context)?.selectedId == id) {
+    final owner = ModalRoute.of(context);
+    if (owner != null) {
+      _paneNavigators[owner]?.currentState?.popUntil(
+        (route) =>
+            route.settings is Page ||
+            route.isFirst ||
+            route is! PageRoute ||
+            (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
+            route.popDisposition == RoutePopDisposition.doNotPop,
+      );
+    }
+    return;
+  }
+  openConversationPane(context, id, builder);
 }
 
 /// Opens a result in its workspace's detail pane, or an ordinary pushed route.
