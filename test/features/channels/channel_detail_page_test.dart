@@ -15682,10 +15682,9 @@ void main() {
       await tester.pumpAndSettle();
       final before = messagesNotifier.fetchOlderCalls;
 
-      await tester.fling(
+      await tester.drag(
         find.byKey(const ValueKey('channel-message-list')),
-        const Offset(0, 600),
-        4000,
+        const Offset(0, 20000),
       );
       await tester.pumpAndSettle();
 

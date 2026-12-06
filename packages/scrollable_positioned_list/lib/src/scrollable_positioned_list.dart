@@ -59,10 +59,8 @@ class ScrollablePositionedList extends StatefulWidget {
     this.minCacheExtent,
     this.itemKeyBuilder,
     this.findItemIndex,
-    this.cacheExtentViewports,
   })  : assert(itemCount != null),
         assert(itemBuilder != null),
-        assert(cacheExtentViewports == null || cacheExtentViewports > 0),
         itemPositionsNotifier = itemPositionsListener as ItemPositionsNotifier?,
         scrollOffsetNotifier = scrollOffsetListener as ScrollOffsetNotifier?,
         separatorBuilder = null,
@@ -96,7 +94,6 @@ class ScrollablePositionedList extends StatefulWidget {
         assert(separatorBuilder != null),
         itemKeyBuilder = null,
         findItemIndex = null,
-        cacheExtentViewports = null,
         itemPositionsNotifier = itemPositionsListener as ItemPositionsNotifier?,
         scrollOffsetNotifier = scrollOffsetListener as ScrollOffsetNotifier?,
         super(key: key);
@@ -107,9 +104,6 @@ class ScrollablePositionedList extends StatefulWidget {
 
   /// Current index of the item [itemKeyBuilder] gave this key, or null.
   final int? Function(Key key)? findItemIndex;
-
-  /// Cache extent in viewports; null keeps the package default of 2.
-  final double? cacheExtentViewports;
 
   /// Number of items the [itemBuilder] can produce.
   final int itemCount;
@@ -503,7 +497,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
         (widget.scrollDirection == Axis.vertical
                 ? constraints.maxHeight
                 : constraints.maxWidth) *
-            (widget.cacheExtentViewports ?? _screenScrollCount),
+            _screenScrollCount,
         widget.minCacheExtent ?? 0,
       );
 
@@ -554,31 +548,6 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     }
   }
 
-  double _clampToKnownExtents(_ListDisplayDetails list, double offset) {
-    if (widget.itemCount <= 0) return offset;
-    final position = list.scrollController.position;
-    final lastIndex = widget.itemCount - 1;
-    var minKnown = false;
-    var maxKnown = false;
-    for (final item in list.itemPositionsNotifier.itemPositions.value) {
-      if (item.index == 0) minKnown = true;
-      if (item.index == lastIndex) maxKnown = true;
-      if (minKnown && maxKnown) break;
-    }
-    var result = offset;
-    if (minKnown &&
-        position.minScrollExtent.isFinite &&
-        result < position.minScrollExtent) {
-      result = position.minScrollExtent;
-    }
-    if (maxKnown &&
-        position.maxScrollExtent.isFinite &&
-        result > position.maxScrollExtent) {
-      result = position.maxScrollExtent;
-    }
-    return result;
-  }
-
   Future<void> _startScroll({
     required int index,
     required double alignment,
@@ -592,24 +561,17 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
             (ItemPosition itemPosition) => itemPosition.index == index);
     if (itemPosition != null) {
       // Scroll directly.
-      final primaryPos = primary.scrollController.position;
-      final localScrollAmount =
-          itemPosition.itemLeadingEdge * primaryPos.viewportDimension;
-      final target = _clampToKnownExtents(
-        primary,
-        primary.scrollController.offset +
-            localScrollAmount -
-            alignment * primaryPos.viewportDimension,
-      );
-      await primary.scrollController
-          .animateTo(target, duration: duration, curve: curve);
+      final localScrollAmount = itemPosition.itemLeadingEdge *
+          primary.scrollController.position.viewportDimension;
+      await primary.scrollController.animateTo(
+          primary.scrollController.offset +
+              localScrollAmount -
+              alignment * primary.scrollController.position.viewportDimension,
+          duration: duration,
+          curve: curve);
     } else {
-      final fadeScreens = min(
-        _screenScrollCount.toDouble(),
-        widget.cacheExtentViewports ?? _screenScrollCount.toDouble(),
-      );
-      final scrollAmount =
-          fadeScreens * primary.scrollController.position.viewportDimension;
+      final scrollAmount = _screenScrollCount *
+          primary.scrollController.position.viewportDimension;
       final startCompleter = Completer<void>();
       final endCompleter = Completer<void>();
       startAnimationCallback = () {
@@ -620,22 +582,18 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
               AnimationController(vsync: this, duration: duration)..forward();
           opacity.parent = _opacityAnimation(opacityAnimationWeights)
               .animate(_animationController);
-          final secondaryPos = secondary.scrollController.position;
-          final secondaryStart = _clampToKnownExtents(
-            secondary,
-            -direction * fadeScreens * secondaryPos.viewportDimension,
-          );
-          final primaryEnd = _clampToKnownExtents(
-            primary,
-            primary.scrollController.offset + direction * scrollAmount,
-          );
-          final secondaryEnd = _clampToKnownExtents(secondary, 0.0);
-          secondary.scrollController.jumpTo(secondaryStart);
+          secondary.scrollController.jumpTo(-direction *
+              (_screenScrollCount *
+                      primary.scrollController.position.viewportDimension -
+                  alignment *
+                      secondary.scrollController.position.viewportDimension));
 
-          startCompleter.complete(primary.scrollController
-              .animateTo(primaryEnd, duration: duration, curve: curve));
+          startCompleter.complete(primary.scrollController.animateTo(
+              primary.scrollController.offset + direction * scrollAmount,
+              duration: duration,
+              curve: curve));
           endCompleter.complete(secondary.scrollController
-              .animateTo(secondaryEnd, duration: duration, curve: curve));
+              .animateTo(0, duration: duration, curve: curve));
         });
       };
       setState(() {
