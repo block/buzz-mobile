@@ -4,6 +4,7 @@ import 'package:buzz/features/channels/channel_sections/pin_shortcuts.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/widgets/dm_header_cluster.dart';
+import 'package:buzz/shared/widgets/dm_header_portrait.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/material.dart';
@@ -94,6 +95,7 @@ void main() {
                 right: left ? 0 : 60,
               ),
               child: PinShortcutGrid<String>(
+                duoPins: true,
                 items: List.generate(10, (i) => 'Pin $i'),
                 label: (s) => s,
                 idOf: (s) => s,
@@ -107,7 +109,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final viewport = find.byType(SingleChildScrollView);
+      final viewport = find.byType(ListView);
       expect(tester.getRect(viewport).left, 0);
       expect(tester.getRect(viewport).right, 466);
       expect(
@@ -145,6 +147,7 @@ void main() {
                   isClearanceEstimated: false,
                 ),
                 child: PinShortcutGrid<String>(
+                  duoPins: true,
                   items: List.generate(10, (i) => 'Pin $i'),
                   label: (s) => s,
                   idOf: (s) => s,
@@ -159,9 +162,10 @@ void main() {
         ),
       ),
     );
-    final viewport = find.byType(SingleChildScrollView);
+    final viewport = find.byType(ListView);
     expect(tester.getRect(viewport).left, 0);
     expect(tester.getRect(viewport).right, 360);
+    expect(find.text('Pin 9'), findsNothing);
     await tester.drag(viewport, const Offset(-800, 0));
     await tester.pumpAndSettle();
     expect(
@@ -252,18 +256,19 @@ void main() {
       final filled = find.bySemanticsLabel(RegExp('Open pinned General'));
       final first = find.byKey(const ValueKey('channel-0'));
       final last = find.byKey(const ValueKey('channel-4'));
-      expect(tester.getTopLeft(last).dy, tester.getTopLeft(first).dy);
-      expect(tester.getTopRight(last).dx, greaterThan(420 - 16 - Grid.xs));
+      final rowTop = tester.getTopLeft(first).dy;
       await tester.drag(first, const Offset(-300, 0));
       await tester.pumpAndSettle();
       expect(tester.getTopRight(last).dx, lessThan(420));
+      expect(tester.getTopLeft(last).dy, rowTop);
       await tester.tap(find.text('General 4'));
       expect(pane.selectedId, 'channel-4');
       pane.clear();
-      await tester.drag(last, const Offset(300, 0));
-      await tester.pumpAndSettle();
+      await tester.pump();
       final ring = find.byKey(const ValueKey('selected-pin-ring'));
       expect(find.descendant(of: last, matching: ring), findsOneWidget);
+      await tester.drag(last, const Offset(300, 0));
+      await tester.pumpAndSettle();
       final caption = find.text('General 0');
       expect(caption, findsOneWidget);
       expect(tester.getCenter(caption).dx, tester.getCenter(filled.first).dx);
@@ -289,7 +294,12 @@ void main() {
         find.descendant(of: ring, matching: find.byType(DmHeaderCluster)),
         findsOneWidget,
       );
-      expect(find.byType(DmHeaderCluster), findsNWidgets(6));
+
+      final haloPortraits = tester.widgetList<DmHeaderPortrait>(
+        find.descendant(of: ring, matching: find.byType(DmHeaderPortrait)),
+      );
+      expect(haloPortraits, hasLength(2));
+      expect(haloPortraits.every((portrait) => !portrait.animate), isTrue);
       expect(pane.selectedId, 'channel-0');
       final formerFirst = tester.getTopLeft(filled.first);
       final nextPin = find.bySemanticsLabel('Open pinned General 1');

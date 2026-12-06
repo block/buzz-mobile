@@ -62,11 +62,13 @@ class _MessagesAlignmentPainter extends BoxPainter {
 
 class _HomePinsSection extends ConsumerWidget {
   const _HomePinsSection({
+    required this.duoPins,
     required this.pins,
     required this.currentPubkey,
     required this.onOpen,
     required this.onLongPress,
   });
+  final bool duoPins;
   final List<Channel> pins;
   final String? currentPubkey;
   final ValueChanged<Channel> onOpen;
@@ -82,6 +84,7 @@ class _HomePinsSection extends ConsumerWidget {
     );
     return SliverToBoxAdapter(
       child: HomePins(
+        duoPins: duoPins,
         channels: pins,
         label: label,
         onOpen: onOpen,

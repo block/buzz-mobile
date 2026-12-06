@@ -12,6 +12,7 @@ class _ChannelsBody extends StatelessWidget {
   final ValueChanged<bool> onReadyChanged;
   final String? currentPubkey;
   final double topSectionHeight;
+  final bool duoPins;
   final bool usesPinnedGradient;
   final ScrollController scrollController;
   final Future<void> Function() onRefresh;
@@ -30,6 +31,7 @@ class _ChannelsBody extends StatelessWidget {
     required this.onReadyChanged,
     required this.currentPubkey,
     required this.topSectionHeight,
+    required this.duoPins,
     required this.usesPinnedGradient,
     required this.scrollController,
     required this.onRefresh,
@@ -104,6 +106,7 @@ class _ChannelsBody extends StatelessWidget {
               hitTestBehavior: HitTestBehavior.translucent,
               slivers: [
                 _SliverChannelsList(
+                  duoPins: duoPins,
                   optionsKey: optionsKey,
                   headerHeight: barHeight,
                   inbox: onInbox == null ? null : inbox,
@@ -161,12 +164,14 @@ class _SliverChannelsList extends HookConsumerWidget {
   final Widget? soloSliver;
   final ConversationStepperSlot? stepper;
 
+  final bool duoPins;
   final bool usesPinnedGradient;
   final double headerHeight;
   final Widget? inbox;
   final VoidCallback? onSearch;
 
   const _SliverChannelsList({
+    required this.duoPins,
     required this.usesPinnedGradient,
     required this.headerHeight,
     this.inbox,
@@ -674,6 +679,7 @@ class _SliverChannelsList extends HookConsumerWidget {
 
     final pinsCard = soloSliver != null && pins.isNotEmpty
         ? _HomePinsSection(
+            duoPins: duoPins,
             pins: pins,
             onLongPress: (channel) {
               if (isSoloRow(channel)) {
@@ -694,7 +700,12 @@ class _SliverChannelsList extends HookConsumerWidget {
               );
             },
             currentPubkey: currentPubkey,
-            onOpen: openChat,
+            onOpen: (channel) => openConversationPane(
+              context,
+              channel.id,
+              (_) => buildDetail(channel),
+              reopen: true,
+            ),
           )
         : null;
     final keys = layout.sectionKeys.where((key) => key != 'forums').toList();
@@ -741,7 +752,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       };
     }
     // Option+Arrow steps through the rows each section shows, in order, as
-    // desktop's sidebar does. Pins and Solo chats keep their own surfaces.
+    // desktop's sidebar does. A pin with an activity row is visited there.
     List<Channel> shownRows(String key) {
       if (key == 'solo' || !sectionExpanded(key)) return const [];
       if (key.startsWith('group:') &&
@@ -762,9 +773,15 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool step({required bool forward, required bool unreadOnly}) {
       if (!context.mounted) return false;
       final pane = ConversationPaneScope.maybeOf(context);
-      final rows = [
+      final activityRows = [
         for (final section in MessagesActivitySection.values)
           if (sectionExpanded(section.key)) ...?activityGroups[section],
+      ];
+      final activityIds = activityRows.map((c) => c.id).toSet();
+      final rows = [
+        for (final pin in pins)
+          if (!activityIds.contains(pin.id)) pin,
+        ...activityRows,
         for (final key in resolveMobileSectionOrder(keys, saved))
           ...shownRows(key),
       ];
@@ -783,7 +800,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         final channel = rows[index];
         if (channel.id == pane?.selectedId) return false;
         if (eligible(channel)) {
-          if (promotedIds.contains(channel.id)) {
+          if (activityIds.contains(channel.id)) {
             openActivity(channel);
           } else {
             openChat(channel);
@@ -815,8 +832,6 @@ class _SliverChannelsList extends HookConsumerWidget {
         nativeMessages && inbox == null && !noticeVisible && sections.isNotEmpty
         ? 25.0 - Grid.xxs
         : 0.0;
-    final duoPins =
-        nativeMessages && soloSliver != null && usesDuoPinViewport(context);
     final paneInsets = duoPins ? duoContentInsetsOf(context) : EdgeInsets.zero;
     Widget inset(Widget sliver) => paneInsets == EdgeInsets.zero
         ? sliver
@@ -829,7 +844,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         if (empty) ...[
           if (pinsCard != null) bucket(pinsCard),
           if (soloSliver != null) inset(soloSliver!),
-          const SliverToBoxAdapter(child: _EmptyState()),
+          inset(const SliverToBoxAdapter(child: _EmptyState())),
         ] else
           for (final (index, section) in sections.indexed) ...[
             if (index > 0 && sections[index - 1] is! _HomePinsSection)

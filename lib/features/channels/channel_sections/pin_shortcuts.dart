@@ -23,6 +23,7 @@ import '../dm_channel_labels.dart';
 
 class HomePins extends StatelessWidget {
   const HomePins({
+    this.duoPins = false,
     required this.channels,
     required this.label,
     required this.onOpen,
@@ -30,6 +31,7 @@ class HomePins extends StatelessWidget {
     required this.viewer,
     super.key,
   });
+  final bool duoPins;
   final List<Channel> channels;
   final String Function(Channel) label;
   final ValueChanged<Channel> onOpen;
@@ -38,6 +40,7 @@ class HomePins extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PinShortcutGrid<Channel>(
+    duoPins: duoPins,
     items: channels,
     idOf: (channel) => channel.id,
     label: label,
@@ -88,7 +91,8 @@ class _PinArtwork extends HookConsumerWidget {
             .toSet()
             .take(4)
             .toList();
-    Widget artwork = peer == null && portraits.isNotEmpty
+    Widget buildPortrait({bool animate = true}) =>
+        peer == null && portraits.isNotEmpty
         ? FittedBox(
             child: DmHeaderCluster(
               count: portraits.length,
@@ -103,6 +107,7 @@ class _PinArtwork extends HookConsumerWidget {
                       ref.read(userCacheProvider.notifier).preload([key]);
                     }
                     return DmHeaderPortrait(
+                      animate: animate,
                       imageUrl: person?.avatarUrl,
                       size: size,
                       standalone: portraits.length == 1,
@@ -144,7 +149,7 @@ class _PinArtwork extends HookConsumerWidget {
     final agent = profile?.isAgent == true;
     final selected =
         ConversationPaneScope.maybeOf(context)?.lastOpenedId == channel.id;
-    final portrait = artwork;
+    Widget artwork = buildPortrait();
     if (status != null) {
       final contour = _PinStatusClipper(agent);
       artwork = CustomPaint(
@@ -191,7 +196,9 @@ class _PinArtwork extends HookConsumerWidget {
                               ),
                               child: Transform.scale(
                                 scale: 1.5,
-                                child: ExcludeSemantics(child: portrait),
+                                child: ExcludeSemantics(
+                                  child: buildPortrait(animate: false),
+                                ),
                               ),
                             )
                           : null,

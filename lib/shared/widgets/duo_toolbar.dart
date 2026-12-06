@@ -1,6 +1,5 @@
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -112,12 +111,6 @@ EdgeInsets duoContentInsetsOf(BuildContext context) {
     right: strip?.side == FoldStripSide.right ? strip!.width : 0,
   );
 }
-
-/// Messages pins scroll edge to edge on either iOS Duo display.
-bool usesDuoPinViewport(BuildContext context) =>
-    defaultTargetPlatform == TargetPlatform.iOS &&
-    (DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip) !=
-        null;
 
 /// Projects the current route's controls into the window's side strip.
 /// The portal retains route ownership and inherited providers for callbacks.

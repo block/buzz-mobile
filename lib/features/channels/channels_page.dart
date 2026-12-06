@@ -667,6 +667,7 @@ class ChannelsPage extends HookConsumerWidget {
       // Retain the inventory during header animation. Provider and parent
       // updates still construct a fresh body with current channel data.
       child: _ChannelsBody(
+        duoPins: largeMessagesTitle && strip != null && soloSliver != null,
         optionsKey: messages ? optionsKey : null,
         soloSliver: soloSliver,
         onInbox: onInbox,

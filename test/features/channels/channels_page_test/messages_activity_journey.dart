@@ -235,6 +235,9 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     expectDestination(general, latestMention.id, threadIdParent);
     expect(find.text(threadOnly.name), findsNWidgets(2));
+    await tester.tap(pin);
+    await tester.pumpAndSettle();
+    expectDestination(general, null, null);
     expect(find.text('No stream channels yet'), findsNothing);
     final allPinnedTeam = find.bySemanticsLabel('See all Team');
     await tester.ensureVisible(allPinnedTeam);
@@ -295,6 +298,15 @@ void _messagesActivityJourney(
       tester.widget<Text>(find.text(solo.name)).style?.fontWeight,
       FontWeight.w400,
     );
+    pins.show({solo.id});
+    pane.clear();
+    await tester.pumpAndSettle();
+    expect(stepper.step!(forward: true, unreadOnly: false), isTrue);
+    expectDestination(solo, null, null);
+    expect(stepper.step!(forward: true, unreadOnly: false), isTrue);
+    expect(pane.selectedId, isNot(solo.id));
+    expect(stepper.step!(forward: false, unreadOnly: false), isTrue);
+    expectDestination(solo, null, null);
   });
 }
 

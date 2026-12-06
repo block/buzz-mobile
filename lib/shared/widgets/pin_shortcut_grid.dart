@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../theme/theme.dart';
@@ -15,6 +15,7 @@ const _compactSlotSize = 80.0;
 /// Pin shortcuts scroll horizontally when they exceed the available width.
 class PinShortcutGrid<T> extends HookWidget {
   const PinShortcutGrid({
+    this.duoPins = false,
     required this.items,
     required this.label,
     required this.onOpen,
@@ -24,6 +25,7 @@ class PinShortcutGrid<T> extends HookWidget {
     required this.decorate,
     super.key,
   });
+  final bool duoPins;
   final List<T> items;
   final String Function(T) label;
   final ValueChanged<T> onOpen;
@@ -67,7 +69,6 @@ class PinShortcutGrid<T> extends HookWidget {
       },
       const [],
     );
-    final duoPins = usesDuoPinViewport(context);
     final rail = duoPins ? duoContentInsetsOf(context) : EdgeInsets.zero;
     final scrollInsets = duoPins
         ? EdgeInsets.only(
@@ -90,9 +91,7 @@ class PinShortcutGrid<T> extends HookWidget {
                 final phone =
                     defaultTargetPlatform == TargetPlatform.iOS &&
                     MediaQuery.sizeOf(context).shortestSide < 600 &&
-                    (DuoToolbarScope.maybeStripOf(context) ??
-                            FoldGeometry.of(context).strip) ==
-                        null;
+                    !duoPins;
                 final baseSlotSize = phone
                     ? math
                           .min(104.0, (available - 2 * gap) / 3)
@@ -146,73 +145,66 @@ class PinShortcutGrid<T> extends HookWidget {
                       (duration != Duration.zero &&
                           entering.value.contains(idOf(item)));
                   void hold() => onLongPress(item);
-                  return AnimatedPositionedDirectional(
-                    key: ValueKey(idOf(item)),
-                    duration: duration,
-                    curve: Curves.easeOutQuad,
-                    start: startInset + index * step,
-                    top: 0,
-                    child: IgnorePointer(
-                      ignoring: hidden,
-                      child: ExcludeSemantics(
-                        excluding: hidden,
-                        child: TweenAnimationBuilder<double>(
-                          tween: Tween(begin: 0.0, end: hidden ? 0.0 : 1.0),
-                          duration: duration,
-                          curve: Curves.easeOutQuad,
-                          builder: (_, scale, child) =>
-                              Transform.scale(scale: scale, child: child),
-                          child: decorate(
-                            context,
-                            Semantics(
-                              button: true,
-                              onLongPress: hold,
-                              selected:
-                                  ConversationPaneScope.maybeOf(
-                                    context,
-                                  )?.lastOpenedId ==
-                                  idOf(item),
-                              onTap: () => onOpen(item),
-                              label: 'Open pinned $name',
-                              excludeSemantics: true,
-                              child: Tooltip(
-                                triggerMode: TooltipTriggerMode.manual,
-                                message: name,
-                                child: InkWell(
-                                  onLongPress: hold,
-                                  customBorder: const CircleBorder(),
-                                  onTap: () => onOpen(item),
-                                  child: SizedBox(
-                                    width: slotSize,
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        SizedBox.square(
-                                          dimension: slotSize,
-                                          child: FittedBox(
-                                            child: SizedBox.square(
-                                              dimension: _compactSlotSize,
-                                              child: artwork(item),
-                                            ),
+                  final child = IgnorePointer(
+                    ignoring: hidden,
+                    child: ExcludeSemantics(
+                      excluding: hidden,
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(begin: 0.0, end: hidden ? 0.0 : 1.0),
+                        duration: duration,
+                        curve: Curves.easeOutQuad,
+                        builder: (_, scale, child) =>
+                            Transform.scale(scale: scale, child: child),
+                        child: decorate(
+                          context,
+                          Semantics(
+                            button: true,
+                            onLongPress: hold,
+                            selected:
+                                ConversationPaneScope.maybeOf(
+                                  context,
+                                )?.lastOpenedId ==
+                                idOf(item),
+                            onTap: () => onOpen(item),
+                            label: 'Open pinned $name',
+                            excludeSemantics: true,
+                            child: Tooltip(
+                              triggerMode: TooltipTriggerMode.manual,
+                              message: name,
+                              child: InkWell(
+                                onLongPress: hold,
+                                customBorder: const CircleBorder(),
+                                onTap: () => onOpen(item),
+                                child: SizedBox(
+                                  width: slotSize,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SizedBox.square(
+                                        dimension: slotSize,
+                                        child: FittedBox(
+                                          child: SizedBox.square(
+                                            dimension: _compactSlotSize,
+                                            child: artwork(item),
                                           ),
                                         ),
-                                        Transform.translate(
-                                          // The portrait fills 80% of its square slot.
-                                          offset: Offset(0, -slotSize * .05),
-                                          child: Text(
-                                            name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            textAlign: TextAlign.center,
-                                            style: TextStyle(
-                                              fontSize: captionSize,
-                                              height: captionLineHeight,
-                                              color: captionColor,
-                                            ),
+                                      ),
+                                      Transform.translate(
+                                        // The portrait fills 80% of its square slot.
+                                        offset: Offset(0, -slotSize * .05),
+                                        child: Text(
+                                          name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: captionSize,
+                                            height: captionLineHeight,
+                                            color: captionColor,
                                           ),
                                         ),
-                                      ],
-                                    ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
@@ -222,36 +214,60 @@ class PinShortcutGrid<T> extends HookWidget {
                       ),
                     ),
                   );
+                  if (overflow) {
+                    return Align(
+                      key: ValueKey(idOf(item)),
+                      alignment: AlignmentDirectional.topStart,
+                      child: child,
+                    );
+                  }
+                  return AnimatedPositionedDirectional(
+                    key: ValueKey(idOf(item)),
+                    duration: duration,
+                    curve: Curves.easeOutQuad,
+                    start: startInset + index * step,
+                    top: 0,
+                    child: child,
+                  );
                 }
 
-                final strip = AnimatedContainer(
-                  duration: duration,
-                  curve: Curves.easeOutQuad,
-                  width: overflow ? (count - 1) * step + slotSize : available,
-                  height: rowHeight,
-                  child: Stack(
-                    children: [
-                      for (var i = 0; i < count; i++)
-                        slot(
-                          current[idOf(slots[i])] ?? slots[i],
-                          i,
-                          leaving: !current.containsKey(idOf(slots[i])),
-                        ),
-                    ],
-                  ),
+                Widget buildSlot(int i) => slot(
+                  current[idOf(slots[i])] ?? slots[i],
+                  i,
+                  leaving: !current.containsKey(idOf(slots[i])),
                 );
+                final strip = overflow
+                    ? ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: scrollInsets,
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(0),
+                        itemCount: count,
+                        findItemIndexCallback: (key) {
+                          final i = slots.indexWhere(
+                            (item) => key == ValueKey(idOf(item)),
+                          );
+                          return i < 0 ? null : i;
+                        },
+                        itemBuilder: (_, i) => buildSlot(i),
+                        separatorBuilder: (_, _) => const SizedBox(width: gap),
+                      )
+                    : Padding(
+                        padding: scrollInsets,
+                        child: Stack(
+                          children: [
+                            for (var i = 0; i < count; i++) buildSlot(i),
+                          ],
+                        ),
+                      );
                 // The artwork starts 10% into its slot and the caption is
                 // raised by 5%. Balance the visible gaps around the strip.
                 final topGap =
                     Grid.inventorySectionTopInset - Grid.xxs - slotSize * .05;
                 return Padding(
                   padding: EdgeInsets.only(top: topGap),
-                  child: ClipRect(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      padding: scrollInsets,
-                      child: strip,
-                    ),
+                  child: SizedBox(
+                    height: rowHeight,
+                    child: ClipRect(child: strip),
                   ),
                 );
               },
