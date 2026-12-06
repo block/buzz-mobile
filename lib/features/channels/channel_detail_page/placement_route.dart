@@ -77,3 +77,22 @@ class ChannelDetailPage extends ConsumerWidget {
     );
   }
 }
+
+Channel? _watchListedChannel(
+  WidgetRef ref,
+  String channelId, {
+  required bool ignoreStreamActivity,
+}) {
+  Channel? findChannel(AsyncValue<List<Channel>> channels) =>
+      channels.value?.where((channel) => channel.id == channelId).firstOrNull;
+
+  if (!ignoreStreamActivity) {
+    return ref.watch(channelsProvider.select(findChannel));
+  }
+  ref.watch(
+    channelsProvider.select(
+      (channels) => findChannel(channels)?.detailPageMetadata,
+    ),
+  );
+  return findChannel(ref.read(channelsProvider));
+}

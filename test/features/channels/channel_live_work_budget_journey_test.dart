@@ -9,8 +9,10 @@ import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -222,6 +224,8 @@ void main() {
     var timelinePublishes = 0;
     var channelsPublishes = 0;
     var composeBuilds = 0;
+    var headerBuilds = 0;
+    var messageListBuilds = 0;
 
     final timelineSub = container.listen(
       channelMessagesProvider(_channelId),
@@ -241,6 +245,12 @@ void main() {
     debugOnRebuildDirtyWidget = (element, builtOnce) {
       if (element.widget is ComposeBar) {
         composeBuilds++;
+      }
+      if (element.widget is FrostedAppBar) {
+        headerBuilds++;
+      }
+      if (element.widget.key == const ValueKey('channel-message-list')) {
+        messageListBuilds++;
       }
       previousRebuildHook?.call(element, builtOnce);
     };
@@ -415,6 +425,11 @@ void main() {
         expectUntouchedRowReuse: true,
         verifyVisible: (_) {
           expect(find.text('live-msg-11'), findsOneWidget);
+          expect(
+            (headerBuilds, composeBuilds, messageListBuilds),
+            (0, 0, 1),
+            reason: 'a live flush builds the list once with no chrome builds',
+          );
         },
       ),
       (
@@ -506,6 +521,8 @@ void main() {
       timelinePublishes = 0;
       channelsPublishes = 0;
       composeBuilds = 0;
+      headerBuilds = 0;
+      messageListBuilds = 0;
 
       for (final event in scenario.buildEvents()) {
         relay.deliver(event);
@@ -570,6 +587,28 @@ void main() {
       }
       scenario.verifyVisible?.call(tester);
     }
+
+    // A published read timestamp does not dirty the conversation layout.
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    headerBuilds = composeBuilds = messageListBuilds = 0;
+    final readAt = container
+        .read(readStateProvider)
+        .effectiveTimestamp(_channelId);
+    final nextReadAt = (readAt ?? liveTs) + 1;
+    container
+        .read(readStateProvider.notifier)
+        .markContextRead(_channelId, nextReadAt);
+    await tester.pump();
+    expect(
+      container.read(readStateProvider).effectiveTimestamp(_channelId),
+      nextReadAt,
+    );
+    expect(
+      (headerBuilds, composeBuilds, messageListBuilds),
+      (0, 0, 0),
+      reason: 'an ordinary channel read advances without rebuilding the page',
+    );
 
     // Composer growth rebuilds must not recompute main timeline entries or
     // membership grouping.

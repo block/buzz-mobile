@@ -10,7 +10,10 @@ String? _channelNameForId(Map<String, String> channels, String channelId) {
 class _ChannelLinkMd {
   final Map<String, String> channelNames;
   final void Function(String channelId)? onChannelTap;
-  late final RegExp _exp = channelTokenPattern(channelNames.keys);
+  late final RegExp _exp = switch (channelNames) {
+    final ChannelNameSnapshot snapshot => snapshot.tokenPattern,
+    _ => channelTokenPattern(channelNames.keys),
+  };
 
   _ChannelLinkMd({required this.channelNames, this.onChannelTap});
 
