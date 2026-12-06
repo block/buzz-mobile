@@ -2,7 +2,10 @@ import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:flutter/semantics.dart';
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_provider.dart';
+import 'package:buzz/features/forum/forum_posts_view.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/shared/widgets/ios_navigation_metrics.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
@@ -107,6 +110,7 @@ Future<void> _openHome(
   String mentionBody = 'Which frame?',
   int openerKind = 9,
   bool relayParents = false,
+  bool iosMetricsHost = false,
 }) async {
   final rows = [
     ...?inbox,
@@ -233,6 +237,9 @@ Future<void> _openHome(
       ],
       child: MaterialApp(
         theme: dark ? AppTheme.dark() : AppTheme.light(),
+        builder: iosMetricsHost
+            ? (context, child) => IosNavigationMetricsHost(child: child!)
+            : null,
         home: pane == null
             ? page
             : ConversationPaneScope(
@@ -1025,6 +1032,149 @@ void main() {
       }),
     );
   }
+
+  for (final (name, size, inset) in [
+    ('a tablet', const Size(1024, 768), 0.0),
+    ('the unfolded Duo', const Size(951, 669), 76.0),
+  ]) {
+    testWidgets('a plain Home thread tap keeps the keyboard hidden on $name', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      tester.view.viewPadding = FakeViewPadding(right: inset);
+      tester.view.padding = FakeViewPadding(right: inset);
+      addTearDown(tester.view.reset);
+      await _openHome(
+        tester,
+        page: CatchUpPage(fullWidth: inset > 0),
+        timeline: [
+          NostrEvent(
+            id: root,
+            pubkey: author,
+            createdAt: 50,
+            kind: 9,
+            tags: const [
+              ['h', 'mobile'],
+            ],
+            content: 'Thread head',
+            sig: '',
+          ),
+        ],
+      );
+      final message = find.text('Keep the wide shot.');
+      await tester.scrollUntilVisible(
+        message,
+        260,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(message);
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isFalse);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets('a plain Home forum reply tap opens the forum', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await _openHome(tester, forum: true);
+    final message = find.text('Keep the wide shot.');
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(message);
+    await tester.pumpAndSettle();
+    expect(find.byType(ForumThreadPage), findsNothing);
+    expect(find.byType(ForumPostsView), findsOneWidget);
+  });
+
+  testWidgets('Reply on a Home forum card reads it', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await _openHome(tester, forum: true);
+    final message = find.text('Keep the wide shot.');
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    final reply = find.descendant(
+      of: find.ancestor(of: message, matching: find.byType(Card)),
+      matching: find.text('Reply'),
+    );
+    await tester.ensureVisible(reply);
+    await tester.tap(reply);
+    await tester.pumpAndSettle();
+    final thread = find.byType(ForumThreadPage);
+    expect(thread, findsOneWidget);
+    await Navigator.of(tester.element(thread)).maybePop();
+    await tester.pumpAndSettle();
+    expect(find.byType(CatchUpPage), findsOneWidget);
+    expect(find.text('Keep the wide shot.'), findsNothing);
+  });
+
+  testWidgets('a portrait Duo thread list starts under its aligned header', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.padding = const FakeViewPadding(top: 82);
+    tester.view.viewPadding = const FakeViewPadding(top: 82);
+    addTearDown(tester.view.reset);
+    await _openHome(
+      tester,
+      iosMetricsHost: true,
+      timeline: [
+        NostrEvent(
+          id: root,
+          pubkey: author,
+          createdAt: 50,
+          kind: 9,
+          tags: const [
+            ['h', 'mobile'],
+          ],
+          content: 'Thread head',
+          sig: '',
+        ),
+      ],
+    );
+    IosNavigationMetrics.updatePortraitHeader(
+      tester.element(find.byType(CatchUpPage)),
+      [669, 951, 0, 20, 535, 56],
+    );
+    await tester.pumpAndSettle();
+    final message = find.text('Keep the wide shot.');
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(message);
+    await tester.pumpAndSettle();
+    final thread = find.byType(ThreadDetailPage);
+    final list = find.byKey(const ValueKey('thread-message-list'));
+    final header = find.descendant(
+      of: thread,
+      matching: find.byType(FrostedAppBar),
+    );
+    expect(
+      tester.widget<ScrollablePositionedList>(list).padding!.top,
+      tester.getSize(header).height,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('rotating the open Duo keeps Home scrolled', (tester) async {
     tester.view.devicePixelRatio = 1;
