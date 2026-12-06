@@ -1,6 +1,7 @@
 import 'package:buzz/features/agents/agent_avatar_category.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:buzz/features/agents/agent_avatar_choices.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/features/agents/agent_avatar_picker.dart';
@@ -8,11 +9,73 @@ import 'package:buzz/shared/agents/agent_avatar_catalog.dart';
 import 'package:buzz/shared/emoji/emoji_data.dart';
 import 'package:buzz/shared/emoji/emoji_data_provider.dart';
 import 'package:buzz/shared/widgets/avatar_shape.dart';
+import 'package:buzz/shared/widgets/preset_clip_cache.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+class _RecordingClips implements PresetClipCache {
+  final lookups = <(Uri, bool)>[];
+  @override
+  Future<File?> fileOrFill(Uri url, {bool save = true}) async {
+    lookups.add((url, save));
+    return null;
+  }
+
+  @override
+  Future<void> fill(Uri url) async {}
+  @override
+  Future<void> remove(Uri url) async {}
+}
+
 void main() {
+  testWidgets('browsing characters on iOS saves no clips', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (call) async => null,
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    final clips = _RecordingClips();
+    var selection = AgentAvatarSelection.url(agentAvatarCatalog.first.url);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [presetClipCacheProvider.overrideWithValue(clips)],
+        child: MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => SingleChildScrollView(
+                child: AgentAvatarPicker(
+                  selection: selection,
+                  disabled: false,
+                  onBusyChanged: (_) {},
+                  onChanged: (value) => setState(() => selection = value),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await tester.ensureVisible(find.byKey(const ValueKey('agent-avatar-1')));
+    await tester.tap(find.byKey(const ValueKey('agent-avatar-1')));
+    await tester.pump(const Duration(seconds: 1));
+    expect(clips.lookups.map((lookup) => lookup.$1.path).toSet(), hasLength(2));
+    expect(clips.lookups.map((lookup) => lookup.$2), everyElement(isFalse));
+    await tester.pumpWidget(const SizedBox.shrink());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets('reopening restores the avatar mode and reveals its category', (
     tester,
   ) async {

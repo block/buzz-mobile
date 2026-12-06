@@ -22,6 +22,7 @@ class PresetAgentAvatar extends HookConsumerWidget {
     required this.fallback,
     this.posterPlaceholder,
     this.artworkScale = animatedAvatarArtworkScale,
+    this.saveClip = true,
   });
 
   final String imageUrl;
@@ -31,6 +32,11 @@ class PresetAgentAvatar extends HookConsumerWidget {
 
   /// A preloaded poster for spatial transitions in the character picker.
   final Widget? posterPlaceholder;
+
+  /// Whether a clip that isn't saved yet is saved for later opens. A
+  /// preview of characters the user is only browsing streams instead, so
+  /// browsing doesn't fill the media cache.
+  final bool saveClip;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -70,9 +76,10 @@ class PresetAgentAvatar extends HookConsumerWidget {
     // WebView already keeps clips in its HTTP cache.
     final clips = isIos ? ref.watch(presetClipCacheProvider) : null;
     final lookup = useMemoized(
-      () =>
-          videoUrl == null || clips == null ? null : clips.fileOrFill(videoUrl),
-      [videoUrl, clips],
+      () => videoUrl == null || clips == null
+          ? null
+          : clips.fileOrFill(videoUrl, save: saveClip),
+      [videoUrl, clips, saveClip],
     );
     final saved = useFuture(lookup);
     final clipFile = saved.data;

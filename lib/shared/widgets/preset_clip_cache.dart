@@ -20,7 +20,7 @@ class PresetClipCache {
   final MediaDiskCache _disk;
   final http.Client _client;
 
-  /// Largest clip saved. The bundled clips are at most about 4.4 MB.
+  /// Largest clip saved. Catalog clips are at most about 6.2 MB.
   static const maxClipBytes = 8 * 1024 * 1024;
 
   /// Longest a player waits for the index before streaming instead.
@@ -29,13 +29,14 @@ class PresetClipCache {
   /// Downloads in flight, so avatars showing one clip start one download.
   static final _filling = <(MediaDiskCache, String), Future<void>>{};
 
-  /// The saved file for [url], or null after starting a background download
-  /// that saves it for the next play. The caller streams [url] meanwhile.
-  Future<File?> fileOrFill(Uri url) async {
+  /// The saved file for [url], or null. On a miss with [save], starts a
+  /// background download that saves it for the next play. The caller streams
+  /// [url] meanwhile.
+  Future<File?> fileOrFill(Uri url, {bool save = true}) async {
     final file = await _disk
         .file(url.toString())
         .timeout(lookupTimeout, onTimeout: () => null);
-    if (file == null) unawaited(fill(url));
+    if (file == null && save) unawaited(fill(url));
     return file;
   }
 

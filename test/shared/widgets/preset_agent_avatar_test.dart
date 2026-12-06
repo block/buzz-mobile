@@ -13,7 +13,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 class _SavedClips implements PresetClipCache {
   File? saved;
   @override
-  Future<File?> fileOrFill(Uri url) async => saved;
+  Future<File?> fileOrFill(Uri url, {bool save = true}) async => saved;
   @override
   Future<void> fill(Uri url) async {}
   @override
