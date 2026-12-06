@@ -393,6 +393,7 @@ class _FeedCard extends HookConsumerWidget {
     ref.read(userCacheProvider.notifier).requestLinked({
       item.author,
       ...shownPeers,
+      ...item.overflowAuthors,
       ...item.channelMessages.map((event) => event.pubkey),
     });
     return Semantics(
@@ -428,6 +429,7 @@ class _FeedCard extends HookConsumerWidget {
                   exchange:
                       (item.section == 'Thread replies' ||
                           item.section == 'Channels' ||
+                          item.section == 'Solo' ||
                           (item.section == 'DMs' && item.threadId != null))
                       ? _ThreadExchange(
                           cachedPreview: openOnStack,
@@ -444,6 +446,7 @@ class _FeedCard extends HookConsumerWidget {
                   sender:
                       (item.section == 'Thread replies' ||
                           item.section == 'Channels' ||
+                          item.section == 'Solo' ||
                           (item.section == 'DMs' && item.threadId != null))
                       ? null
                       : groupAvatar
@@ -539,6 +542,7 @@ class _SelectedEntry {
             a.kind == b.kind &&
             a.at == b.at &&
             _sameTags(a.tags, b.tags) &&
+            listEquals(a.overflowAuthors, b.overflowAuthors) &&
             mapEquals(a.marks, b.marks) &&
             a.channelMessages.length == b.channelMessages.length &&
             Iterable<int>.generate(a.channelMessages.length).every((i) {

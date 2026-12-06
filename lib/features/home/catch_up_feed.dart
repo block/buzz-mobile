@@ -38,6 +38,7 @@ typedef CatchUpEntry = ({
   String source,
   String title,
   List<NostrEvent> channelMessages,
+  List<String> overflowAuthors,
   String message,
   List<List<String>> tags,
   String author,
@@ -647,6 +648,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
           section: 'DMs',
           source: source,
           title: source,
+          overflowAuthors: const <String>[],
           channelMessages: group.key == null
               ? sorted.skip(sorted.length > 3 ? sorted.length - 3 : 0).toList()
               : const <NostrEvent>[],
@@ -663,6 +665,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
     if (events.isEmpty) continue;
     final latest = events.first;
     final solo = c.isSoloChat(legacy);
+    final previewCount = solo ? 1 : 3;
     result.add((
       id: 'source:${c.id}',
       channel: c,
@@ -678,7 +681,15 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       title: solo
           ? c.name
           : '${events.length} unread ${events.length == 1 ? 'message' : 'messages'}',
-      channelMessages: events.take(3).toList().reversed.toList(),
+      overflowAuthors: solo
+          ? const <String>[]
+          : events
+                .skip(previewCount)
+                .map((e) => e.pubkey)
+                .toSet()
+                .take(4)
+                .toList(),
+      channelMessages: events.take(previewCount).toList().reversed.toList(),
       message: latest.content,
       tags: latest.tags,
       author: latest.pubkey,
@@ -807,6 +818,7 @@ final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
         section: mention ? 'Mentions' : 'Thread replies',
         source: c.isSoloChat(legacy) || c.isDm ? c.name : '#${c.name}',
         title: event.displayContent,
+        overflowAuthors: const <String>[],
         channelMessages: const <NostrEvent>[],
         message: event.displayContent,
         tags: event.tags,
