@@ -242,7 +242,6 @@ class _SliverChannelsList extends HookConsumerWidget {
             : 'channels',
       );
       sectionKeyOf[channel.id] = key;
-      if (display.messages && pinnedIds.contains(channel.id)) continue;
       // Solo's own section lists its chats itself.
       if (key != 'solo') (buckets[key] ??= []).add(channel);
     }
@@ -434,7 +433,8 @@ class _SliverChannelsList extends HookConsumerWidget {
 
     bool visible(String group, Channel channel) {
       if (display.messages &&
-          (promotedIds.contains(channel.id) ||
+          (pinnedIds.contains(channel.id) ||
+              promotedIds.contains(channel.id) ||
               mutedChannelIds.contains(channel.id))) {
         return false;
       }
