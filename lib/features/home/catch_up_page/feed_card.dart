@@ -380,6 +380,7 @@ class _FeedCard extends HookConsumerWidget {
             final fallback = Center(
               child: Text(
                 (profile?.label ?? shortPubkey(author)).characters.first,
+                textScaler: TextScaler.noScaling,
                 style: _recapSpacing.copyWith(fontSize: size * .4),
               ),
             );

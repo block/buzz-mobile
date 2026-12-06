@@ -1873,6 +1873,11 @@ void main() {
 
   for (final viewer in ['reader', 'later-participant']) {
     testWidgets('thread exchange avatar size for $viewer', (tester) async {
+      final large = viewer == 'later-participant';
+      tester.platformDispatcher.textScaleFactorTestValue = large ? 2 : 1;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(500, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       await _openHome(tester, viewer: viewer);
       await tester.tap(find.text('1 thread reply'));
       await tester.pumpAndSettle();
@@ -1888,16 +1893,24 @@ void main() {
       for (final avatar in avatars.evaluate()) {
         expect(
           tester.getSize(find.byElementPredicate((e) => e == avatar)),
-          Size.square(messageAvatarSize),
+          Size.square(large ? 64 : 47),
         );
+        final fallback = (avatar.widget as AvatarImage).fallback as Center;
+        expect((fallback.child as Text).textScaler, TextScaler.noScaling);
       }
     });
   }
 
-  for (final viewer in ['reader', 'observer']) {
-    testWidgets('compact nested thread starts with its opener for $viewer', (
+  for (final (viewer, scale) in [
+    ('reader', 1.0),
+    ('reader', 2.0),
+    ('observer', 1.0),
+  ]) {
+    testWidgets('nested thread opener for $viewer at ${scale}x', (
       tester,
     ) async {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final long = viewer == 'observer';
       final body = long
           ? 'Which shot should we keep? ' * 16

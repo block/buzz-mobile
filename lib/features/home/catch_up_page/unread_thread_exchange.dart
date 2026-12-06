@@ -20,6 +20,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final avatarSize = _cardMessageAvatarSize(context);
     final openerAvatar = useMemoized(GlobalKey.new);
     final nextAvatar = useMemoized(GlobalKey.new);
     final countRow = useMemoized(GlobalKey.new);
@@ -27,12 +28,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     final palette = ChatColors.of(context);
     Color bubbleFill(String author) =>
         author == me ? palette.outgoing : context.colors.surface;
-    Widget message(
-      NostrEvent event,
-      double avatarSize, {
-      bool opener = false,
-      Key? avatarKey,
-    }) {
+    Widget message(NostrEvent event, {bool opener = false, Key? avatarKey}) {
       final author = event.pubkey;
       final at = event.createdAt;
       final own = author == me;
@@ -112,11 +108,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
           key: ValueKey(('unread-reply', reply.id)),
           behavior: HitTestBehavior.opaque,
           onTap: () => openReply(reply),
-          child: message(
-            reply,
-            messageAvatarSize,
-            avatarKey: index == 0 ? nextAvatar : null,
-          ),
+          child: message(reply, avatarKey: index == 0 ? nextAvatar : null),
         ),
       ],
     ];
@@ -157,14 +149,13 @@ class _UnreadThreadExchange extends HookConsumerWidget {
                 child: const Text('See all replies'),
               ),
             if (opener != null && replies.isEmpty)
-              message(opener, messageAvatarSize, opener: true),
+              message(opener, opener: true),
             if (opener != null && replies.isNotEmpty)
               _UnreadReplyCount(
                 item: item,
                 omittedUnread: omittedUnread,
                 openerWidget: message(
                   opener,
-                  messageAvatarSize,
                   opener: true,
                   avatarKey: openerAvatar,
                 ),
@@ -230,7 +221,7 @@ class _ThreadLoopPainter extends CustomPainter {
       canvas.translate(size.width, 0);
       canvas.scale(-1, 1);
     }
-    canvas.translate(messageAvatarSize / 2 - 4, 0);
+    canvas.translate(upper.size.width / 2 - 4, 0);
     const strokeWidth = 2.5;
     final inset = math.min(8 + strokeWidth / 2, (end - start) / 5);
     final radius = math.min(12.0, (end - start - 2 * inset) / 2);
@@ -365,7 +356,7 @@ class _UnreadReplyCount extends StatelessWidget {
                 key: countRow,
                 padding: EdgeInsets.symmetric(
                   horizontal:
-                      messageAvatarSize +
+                      _cardMessageAvatarSize(context) +
                       Grid.xxs +
                       messageBubbleHorizontalInset,
                 ),

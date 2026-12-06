@@ -1,5 +1,12 @@
 part of '../catch_up_page.dart';
 
+double _cardMessageAvatarSize(BuildContext context) => math.min(
+  64.0,
+  2 * Grid.twelve +
+      MediaQuery.textScalerOf(context).scale(messageBodyTextStyle.fontSize!) *
+          messageBodyTextStyle.height!,
+);
+
 class _ExpandableHomeCard extends HookWidget {
   const _ExpandableHomeCard({
     required this.child,
@@ -539,6 +546,7 @@ class _ChannelRecap extends StatelessWidget {
       color: ink,
     );
 
+    final avatarSize = _cardMessageAvatarSize(context);
     final multipleAuthors = messages.map((e) => e.pubkey).toSet().length > 1;
     Widget bubble(NostrEvent event) => reactionBubble(
       item.channel.id,
@@ -564,14 +572,12 @@ class _ChannelRecap extends StatelessWidget {
           ),
         ),
       ),
-      avatarGutter: showSenderAvatars ? messageAvatarSize + Grid.xxs : 0,
+      avatarGutter: showSenderAvatars ? avatarSize + Grid.xxs : 0,
       wrapMessage: showSenderAvatars
           ? (content) => Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                ExcludeSemantics(
-                  child: avatar(event.pubkey, size: messageAvatarSize),
-                ),
+                ExcludeSemantics(child: avatar(event.pubkey, size: avatarSize)),
                 const SizedBox(width: Grid.xxs),
                 Flexible(
                   child: Column(
