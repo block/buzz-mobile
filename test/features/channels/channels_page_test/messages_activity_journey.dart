@@ -231,6 +231,7 @@ void _messagesActivityJourney(
     }
     expect(find.text('#general'), findsNothing);
     expect(find.text('Thread in #general'), findsNothing);
+    expect(find.text('Thread reply'), findsOneWidget);
     expect(find.textContaining('mentioned you'), findsOneWidget);
     await tester.tap(find.bySemanticsLabel('Unreads, open general'));
     await tester.pumpAndSettle();
