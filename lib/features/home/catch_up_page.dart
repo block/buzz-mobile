@@ -116,10 +116,14 @@ class CatchUpPage extends HookConsumerWidget {
       get,
     ) {
       final ready = get(catchUpCountReadyProvider);
+      final cached = get(
+        presentedHomeFeedProvider.select((feed) => feed.cached),
+      );
+      final rows = get(_feedLayoutProvider).rows;
       return (
-        get(_feedLayoutProvider).rows,
-        get(catchUpCountProvider),
-        ready,
+        rows,
+        cached ? rows.length : get(catchUpCountProvider),
+        ready || cached,
         !ready && get(catchUpIncompleteProvider),
       );
     });
@@ -172,7 +176,7 @@ class CatchUpPage extends HookConsumerWidget {
       });
       return timer.cancel;
     }, [feedPending, visible, waitingForConnection.value]);
-    final caughtUp = ready && total == 0 && digest.isEmpty;
+    final caughtUp = ready && !incomplete && total == 0 && digest.isEmpty;
     final hasShownCards = useRef(false);
     final displayed = feedPending ? const <_FeedRow>[] : digest;
     if (displayed.isNotEmpty) hasShownCards.value = true;

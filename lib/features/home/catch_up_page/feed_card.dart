@@ -481,11 +481,14 @@ class _FeedCard extends HookConsumerWidget {
 typedef _FeedRow = ({String id, String section});
 
 final _feedIndexProvider = Provider(
-  (ref) => {for (final item in ref.watch(catchUpFeedProvider)) item.id: item},
+  (ref) => {
+    for (final item in ref.watch(presentedHomeFeedProvider).entries)
+      item.id: item,
+  },
 );
 final _feedLayoutProvider = Provider(
   (ref) => _FeedLayout([
-    for (final item in ref.watch(catchUpFeedProvider))
+    for (final item in ref.watch(presentedHomeFeedProvider).entries)
       (id: item.id, section: item.section),
   ]),
 );

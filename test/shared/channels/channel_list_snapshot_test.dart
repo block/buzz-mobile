@@ -138,7 +138,21 @@ void main() {
     final stale = storage.capture(_pubkey, _relay);
     await storage.write(stale, _snapshot());
 
+    for (final record in HomeCacheRecord.values) {
+      await storage.writeHomeRecord(stale, record, 'sample');
+      expect(
+        storage.readHomeRecord(storage.capture('other', _relay), record),
+        isNull,
+      );
+    }
     await ChannelListSnapshotStorage(prefs).remove(_pubkey, _relay);
+    for (final record in HomeCacheRecord.values) {
+      await storage.writeHomeRecord(stale, record, 'late');
+      expect(
+        storage.readHomeRecord(storage.capture(_pubkey, _relay), record),
+        isNull,
+      );
+    }
 
     expect(storage.read(_pubkey, _relay), isNull);
     expect(await storage.write(stale, _snapshot()), isFalse);

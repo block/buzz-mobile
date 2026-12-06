@@ -11,6 +11,8 @@ import '../theme/theme_provider.dart';
 const _keyPrefix = 'buzz.channel-list.v1';
 const _version = 1;
 
+enum HomeCacheRecord { feed, history }
+
 /// Snapshots beyond these bounds are not stored; the list loads from the relay.
 const maxChannelListSnapshotChannels = 2000;
 const maxChannelListSnapshotBytes = 2 * 1024 * 1024;
@@ -108,7 +110,31 @@ class ChannelListSnapshotStorage {
   /// Captures write permission for the scope before its fetch starts.
   ChannelListSnapshotToken capture(String pubkey, String relayUrl) {
     final key = ChannelListSnapshotStorage.key(pubkey, relayUrl);
-    return ChannelListSnapshotToken._(key, _epochs[key] ?? 0);
+    return ChannelListSnapshotToken._(key, _epochs.putIfAbsent(key, () => 0));
+  }
+
+  String? readHomeRecord(
+    ChannelListSnapshotToken token,
+    HomeCacheRecord record,
+  ) {
+    if (_epochs[token._key] != token._epoch) return null;
+    return _prefs.getString('${token._key}/${record.name}');
+  }
+
+  Future<void> writeHomeRecord(
+    ChannelListSnapshotToken token,
+    HomeCacheRecord record,
+    String? raw,
+  ) async {
+    if (_epochs[token._key] != token._epoch) return;
+    final key = '${token._key}/${record.name}';
+    if (raw == null ||
+        raw.length > maxChannelListSnapshotBytes ||
+        utf8.encode(raw).length > maxChannelListSnapshotBytes) {
+      await _prefs.remove(key);
+    } else if (_prefs.getString(key) != raw) {
+      await _prefs.setString(key, raw);
+    }
   }
 
   /// Replaces the scope's snapshot. Returns false when [token] was retired,
@@ -159,7 +185,10 @@ class ChannelListSnapshotStorage {
   /// Retires and deletes snapshots without a stored community. Failed deletes
   /// remain on disk for retry at the next startup or community mutation.
   Future<void> removeOrphans(Set<String> retainedKeys) async {
-    final keys = {..._prefs.getKeys(), ..._epochs.keys};
+    final keys = {
+      for (final key in _prefs.getKeys()) key.split('/').first,
+      ..._epochs.keys,
+    };
     // Start every deletion before yielding: later community additions must not
     // have a new writer retired by an older cleanup's delayed next iteration.
     await Future.wait([
@@ -174,7 +203,13 @@ class ChannelListSnapshotStorage {
   Future<void> _removeKey(String key) async {
     _savedValues.remove(key);
     _epochs[key] = (_epochs[key] ?? 0) + 1;
-    if (!await _prefs.remove(key)) {
+    final results = await Future.wait([
+      _prefs.remove(key),
+      for (final record in HomeCacheRecord.values)
+        if (_prefs.containsKey('$key/${record.name}'))
+          _prefs.remove('$key/${record.name}'),
+    ]);
+    if (results.contains(false)) {
       throw StateError('Channel list snapshot could not be removed.');
     }
   }

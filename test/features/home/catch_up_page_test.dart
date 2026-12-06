@@ -95,6 +95,7 @@ Future<void> _openHome(
   bool dark = false,
   bool settle = true,
   bool historyReady = true,
+  SharedPreferences? existingPrefs,
   ValueNotifier<bool>? liveReady,
   bool completeWindow = true,
   ValueNotifier<int>? liveCount,
@@ -133,8 +134,8 @@ Future<void> _openHome(
           ),
       ]),
   ];
-  SharedPreferences.setMockInitialValues({});
-  final prefs = await SharedPreferences.getInstance();
+  if (existingPrefs == null) SharedPreferences.setMockInitialValues({});
+  final prefs = existingPrefs ?? await SharedPreferences.getInstance();
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -742,6 +743,34 @@ void main() {
         tester.getBottomLeft(summary).dy,
         lessThanOrEqualTo(tester.getTopLeft(find.byType(Card).first).dy),
       );
+    },
+  );
+
+  testWidgets(
+    'a repeat launch shows the last complete Home while new history is pending',
+    (tester) async {
+      await _openHome(tester, viewer: root, includeDm: true);
+      expect(find.text('2 DMs'), findsOneWidget);
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(const SizedBox());
+      final ready = ValueNotifier(false);
+      addTearDown(ready.dispose);
+      await _openHome(
+        tester,
+        viewer: root,
+        includeDm: true,
+        existingPrefs: prefs,
+        liveReady: ready,
+        liveFeed: ValueNotifier(const []),
+        settle: false,
+      );
+      await tester.pump();
+      expect(find.text('2 DMs'), findsOneWidget);
+      expect(find.byType(SkeletonShimmer), findsNothing);
+      ready.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('2 DMs'), findsNothing);
+      expect(find.text('You’re all caught up.'), findsOneWidget);
     },
   );
 

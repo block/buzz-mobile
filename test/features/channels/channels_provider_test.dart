@@ -3844,6 +3844,51 @@ void main() {
       },
     );
 
+    test(
+      'a cold restart restores old evidence and fetches the overlapping delta',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final old = message('old', now - 86400, mention: true);
+        final fresh = message('new', now, mention: true);
+        Future<List<int?>> launch(
+          List<NostrEvent> events,
+          List<String> expected,
+        ) async {
+          final session = _FakeRelaySession(
+            memberships: [_membership(_channelA, myPk)],
+            metadata: [_meta(id: _channelA, name: 'general')],
+            recentMessages: events,
+          );
+          final container = _buildContainer(
+            session: session,
+            overrides: [savedPrefsProvider.overrideWithValue(prefs)],
+          );
+          try {
+            await container.read(channelsProvider.future);
+            final notifier = container.read(channelsProvider.notifier);
+            await notifier.waitForUnreadCatchUp();
+            expect(
+              notifier.observedUnreadEventsByChannel[_channelA]?.keys,
+              unorderedEquals(expected),
+            );
+            return [
+              for (final f in session.queryBatches.lastWhere(isUnread)) f.since,
+            ];
+          } finally {
+            container.dispose();
+          }
+        }
+
+        expect(await launch([old], ['old']), [0, 0]);
+        expect(await launch([fresh], ['old', 'new']), [
+          greaterThanOrEqualTo(now - relayCrossDeviceSkewSeconds),
+          0,
+        ]);
+      },
+    );
+
     test('a channel whose fallback failed catches up over its whole window '
         'again', () async {
       int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;

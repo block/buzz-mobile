@@ -191,9 +191,26 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _publishUnreadCatchUp(const {});
       }
       final failedChannelIds = <String>{};
-      final events = await _fetchChannelHistoryBatch(
+      // Only a cold pass needs the disk checkpoint. Later passes already have
+      // the observed registry and use the in-memory cursors above.
+      final storage = _snapshotStorage();
+      final token = cursorsAtStart.values.every((cursor) => cursor == null)
+          ? storage?.capture(
+              myPk,
+              _lifecycleRef.read(relayConfigProvider).baseUrl,
+            )
+          : null;
+      final checkpoint = token == null
+          ? null
+          : _ChannelHistoryCheckpoint(
+              storage!,
+              token,
+              requestedAt,
+              channelById,
+            );
+      final fetched = await _fetchChannelHistoryBatch(
         session,
-        filters,
+        checkpoint?.resume(filters) ?? filters,
         operation: 'unread catch-up',
         failedChannelIds: failedChannelIds,
       );
@@ -206,13 +223,16 @@ extension _UnreadCatchUp on ChannelsNotifier {
       }
       // Unavailable: keep the unread state already observed, but not the
       // activity, which may have missed a post.
-      if (events == null) {
+      if (fetched == null) {
         incomplete = true;
         if (_activity.noteCatchUp(catchUpChannelIds, catchUpChannelIds)) {
           _publishUnreadCatchUp(const {});
         }
         return;
       }
+
+      final events =
+          checkpoint?.mergeAndSave(fetched, failedChannelIds) ?? fetched;
 
       _recordUnreadCaughtUp(
         readAtByChannel,

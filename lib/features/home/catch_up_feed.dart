@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+
+import '../../shared/channels/channel_list_snapshot.dart';
 
 import '../channels/dm_channel_labels.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
@@ -12,6 +15,7 @@ import '../../shared/me/me_sync.dart';
 import '../../shared/theme/community_theme_preference.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/read_state/read_state_provider.dart';
+import '../../shared/read_state/read_state_format.dart' show msgContextKey;
 import '../../shared/relay/relay.dart';
 import '../activity/activity_provider.dart';
 import '../activity/inbox_item.dart';
@@ -21,6 +25,8 @@ import '../channels/channel.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/channels_provider.dart';
 import '../channels/unread_badge/observed_unread_event.dart';
+
+part 'home_feed_cache.dart';
 
 /// One recap and the message read markers it covers.
 typedef CatchUpEntry = ({
