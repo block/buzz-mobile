@@ -11,7 +11,10 @@ class ThreadCountBadge extends StatelessWidget {
     final label = MaterialLocalizations.of(context).formatDecimal(count);
     return Container(
       constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Grid.xxs,
+        vertical: Grid.quarter,
+      ),
       decoration: ShapeDecoration(
         shape: const StadiumBorder(),
         color: context.colors.primary,

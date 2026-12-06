@@ -300,7 +300,7 @@ final catchUpMessageAuxProvider = Provider.autoDispose
 
 // The Messages drill-down previews the activity already on this device. Only
 // Home initiates the additional history requests used by its richer recaps.
-final _threadPreviewSnapshotProvider = Provider.autoDispose.family((
+final channelThreadPreviewSnapshotProvider = Provider.autoDispose.family((
   ref,
   String channelId,
 ) {
@@ -353,7 +353,7 @@ final _threadPreviewSnapshotProvider = Provider.autoDispose.family((
 final channelThreadPreviewAuxProvider = Provider.autoDispose
     .family<List<NostrEvent>, CatchUpReactionTarget>((ref, target) {
       final snapshot = ref.watch(
-        _threadPreviewSnapshotProvider(target.channelId),
+        channelThreadPreviewSnapshotProvider(target.channelId),
       );
       final history = catchUpReactionHistoryProvider(target);
       final cached = ref.exists(history) ? ref.watch(history).value : null;
@@ -368,7 +368,7 @@ final channelThreadPreviewAuxProvider = Provider.autoDispose
 final channelThreadPreviewParentProvider = Provider.autoDispose
     .family<NostrEvent?, CatchUpReactionTarget>((ref, target) {
       final snapshot = ref.watch(
-        _threadPreviewSnapshotProvider(target.channelId),
+        channelThreadPreviewSnapshotProvider(target.channelId),
       );
       final channels = ref.watch(channelsProvider.notifier);
       final deleted = ref.watch(
