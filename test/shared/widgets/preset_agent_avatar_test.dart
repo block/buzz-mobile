@@ -532,89 +532,53 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
-    testWidgets('${platform.name} plays a saved clip from its file', (
-      tester,
-    ) async {
-      debugDefaultTargetPlatformOverride = platform;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      final original = VideoPlayerPlatform.instance;
-      final player = _Player();
-      VideoPlayerPlatform.instance = player;
-      addTearDown(() => VideoPlayerPlatform.instance = original);
-      final messenger = tester.binding.defaultBinaryMessenger;
-      // The clip each Android view was created with, null when streamed.
-      final androidFiles = <String?>[];
-      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
-        call,
-      ) async {
-        if (call.method == 'create') {
-          final args = call.arguments as Map;
-          final params = const StandardMessageCodec().decodeMessage(
-            ByteData.sublistView(args['params'] as Uint8List),
-          );
-          androidFiles.add((params as Map)['file'] as String?);
-          return 1;
-        }
-        if (call.method == 'resize') {
-          final args = call.arguments as Map;
-          return {'width': args['width'], 'height': args['height']};
-        }
-        return null;
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(
-          SystemChannels.platform_views,
-          null,
-        ),
-      );
-      final clips = _SavedClips();
-      Future<void> open() async {
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [presetClipCacheProvider.overrideWithValue(clips)],
-            child: const MaterialApp(
-              home: PresetAgentAvatar(
-                imageUrl:
-                    'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-13.png',
-                size: 64,
-                fallback: Text('A'),
-              ),
+  testWidgets('iOS plays a saved clip from its file', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final original = VideoPlayerPlatform.instance;
+    final player = _Player();
+    VideoPlayerPlatform.instance = player;
+    addTearDown(() => VideoPlayerPlatform.instance = original);
+    final clips = _SavedClips();
+    Future<void> open() async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [presetClipCacheProvider.overrideWithValue(clips)],
+          child: const MaterialApp(
+            home: PresetAgentAvatar(
+              imageUrl:
+                  'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-13.png',
+              size: 64,
+              fallback: Text('A'),
             ),
           ),
-        );
-        await tester.pumpAndSettle();
-      }
-
-      List<String?> played() => platform == TargetPlatform.iOS
-          ? [
-              for (final source in player.sources)
-                source.sourceType == DataSourceType.file
-                    ? Uri.parse(source.uri!).toFilePath()
-                    : null,
-            ]
-          : androidFiles;
-
-      // A miss streams the clip.
-      await open();
-      expect(played(), [null]);
+        ),
+      );
+      await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());
-      clips.saved = File('/cache/gloopies-13');
-      await open();
-      expect(played(), [null, '/cache/gloopies-13']);
-      await tester.pumpWidget(const SizedBox.shrink());
-      if (platform == TargetPlatform.iOS) {
-        // A saved clip the player can't open is dropped, so the next open
-        // streams again.
-        player.failFiles = true;
-        await open();
-        expect(clips.saved, isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
-        await open();
-        expect(played().last, isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
-      }
-      debugDefaultTargetPlatformOverride = null;
-    });
-  }
+    }
+
+    // The file each player opened, null when it streamed.
+    List<String?> played() => [
+      for (final source in player.sources)
+        source.sourceType == DataSourceType.file
+            ? Uri.parse(source.uri!).toFilePath()
+            : null,
+    ];
+
+    // A miss streams the clip; a saved clip plays from its file.
+    await open();
+    clips.saved = File('/cache/gloopies-13.mp4');
+    await open();
+    expect(played(), [null, '/cache/gloopies-13.mp4']);
+
+    // A saved clip the player can't open is dropped, so the next open
+    // streams again.
+    player.failFiles = true;
+    await open();
+    expect(clips.saved, isNull);
+    await open();
+    expect(played().last, isNull);
+    debugDefaultTargetPlatformOverride = null;
+  });
 }

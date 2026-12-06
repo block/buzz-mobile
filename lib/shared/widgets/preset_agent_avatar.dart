@@ -67,8 +67,9 @@ class PresetAgentAvatar extends HookConsumerWidget {
         : null;
     // A clip saved by an earlier play is read from disk. Otherwise it streams
     // while a background download saves it; only the index lookup is waited
-    // for, never the download.
-    final clips = ref.watch(presetClipCacheProvider);
+    // for, never the download. Android's WebView keeps its own HTTP cache of
+    // the clip, so it skips this.
+    final clips = isAndroid ? null : ref.watch(presetClipCacheProvider);
     final lookup = useMemoized(
       () =>
           videoUrl == null || clips == null ? null : clips.fileOrFill(videoUrl),
@@ -222,15 +223,12 @@ class PresetAgentAvatar extends HookConsumerWidget {
         Transform.scale(
           scale: artworkScale,
           child: isAndroid && videoUrl != null
-              ? sourceKnown
-                    ? AndroidTransparentAvatar(
-                        key: ValueKey(videoUrl),
-                        url: videoUrl,
-                        file: clipFile,
-                        playing: playing,
-                        fallback: posterImage,
-                      )
-                    : posterImage
+              ? AndroidTransparentAvatar(
+                  key: ValueKey(videoUrl),
+                  url: videoUrl,
+                  playing: playing,
+                  fallback: posterImage,
+                )
               : !isIos
               ? videoShown
                     ? VideoPlayer(controller)
