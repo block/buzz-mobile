@@ -431,6 +431,49 @@ void main() {
   );
 
   testWidgets(
+    'Home keeps its cards and scroll when readiness drops after the reveal',
+    (tester) async {
+      final ready = ValueNotifier(true);
+      addTearDown(ready.dispose);
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _openHome(
+        tester,
+        includeDm: true,
+        extraChannel: true,
+        viewer: root,
+        liveReady: ready,
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      final position = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(CatchUpPage),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      position.jumpTo(300);
+      await tester.pumpAndSettle();
+      final extent = position.maxScrollExtent;
+
+      ready.value = false;
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(SkeletonShimmer), findsNothing);
+      expect(position.maxScrollExtent, extent);
+      expect(position.pixels, 300);
+
+      ready.value = true;
+      await tester.pumpAndSettle();
+      expect(position.pixels, 300);
+    },
+  );
+
+  testWidgets(
     'pending feed cycles loading phrases until the greeting is ready',
     (tester) async {
       final ready = ValueNotifier(false);

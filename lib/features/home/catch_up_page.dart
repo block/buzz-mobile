@@ -123,7 +123,16 @@ class CatchUpPage extends HookConsumerWidget {
         !ready && get(catchUpIncompleteProvider),
       );
     });
-    final feedPending = viewer != null && !ready && !incomplete;
+    // Hold the feed for the first load only. After that, a reconnect or
+    // refresh keeps showing what Home already has.
+    final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
+    final settledScope = useRef<(String?, String)?>(null);
+    if (ready || incomplete) settledScope.value = scope;
+    final feedPending =
+        viewer != null &&
+        !ready &&
+        !incomplete &&
+        (settledScope.value != scope || digest.isEmpty);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final reveal = useAnimationController(
       duration: _feedRevealDuration,
