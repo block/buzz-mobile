@@ -34,26 +34,10 @@ class _FeedCard extends HookConsumerWidget {
     if (item == null) return const SizedBox.shrink();
     final community = ref.watch(relayConfigProvider);
     final viewer = ref.watch(myPubkeyProvider);
-    final pageSize = openOnStack ? 12 : 3;
-    final newestFirst = item.section == 'DMs' || item.section == 'Solo';
-    final page = useState<int?>(null);
+    // Grow the chronological preview as its trailing edge enters the viewport.
+    final shown = useState(3);
     final allMessages = item.channelMessages;
-    final lastPage = allMessages.isEmpty
-        ? 0
-        : (allMessages.length - 1) ~/ pageSize;
-    final currentPage = math.min(
-      lastPage,
-      page.value ?? (newestFirst ? lastPage : 0),
-    );
-    final end = newestFirst
-        ? allMessages.length - (lastPage - currentPage) * pageSize
-        : math.min((currentPage + 1) * pageSize, allMessages.length);
-    final start = newestFirst
-        ? math.max(0, end - pageSize)
-        : currentPage * pageSize;
-    final messages = lastPage == 0
-        ? allMessages
-        : allMessages.sublist(start, end);
+    final messages = allMessages.take(shown.value).toList(growable: false);
     final visibleMarks = {
       for (final event in messages)
         if (item.marks.containsKey(event.id)) event.id: event.createdAt,
@@ -521,49 +505,22 @@ class _FeedCard extends HookConsumerWidget {
           item: item,
           avatar: senderAvatar,
           reactionBubble: reactionBubble,
-          footer: Column(
-            children: [
-              if (lastPage > 0)
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    TextButton(
-                      onPressed: currentPage > 0
-                          ? () => page.value = currentPage - 1
-                          : null,
-                      child: const Text('Previous'),
-                    ),
-                    Text(
-                      '${start + 1}–${start + messages.length} of ${allMessages.length}',
-                    ),
-                    TextButton(
-                      onPressed: currentPage < lastPage
-                          ? () => page.value =
-                                newestFirst && currentPage + 1 == lastPage
-                                ? null
-                                : currentPage + 1
-                          : null,
-                      child: const Text('Next'),
-                    ),
-                  ],
+          footer: messages.length < allMessages.length
+              ? _UnreadContinuation(onVisible: () => shown.value += 3)
+              : _ReplyFooter(
+                  onReact: reactTo(
+                    item.channel.id,
+                    _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
+                  ),
+                  onReply: () => openMessage(
+                    item,
+                    focusComposer: true,
+                    selectedId: threadCard ? messages.lastOrNull?.id : null,
+                    threadRootId: threadCard
+                        ? messages.lastOrNull?.parentEventId ?? item.replyHeadId
+                        : null,
+                  ),
                 ),
-              _ReplyFooter(
-                onReact: reactTo(
-                  item.channel.id,
-                  _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
-                ),
-                onReply: () => openMessage(
-                  item,
-                  focusComposer: true,
-                  selectedId: threadCard ? messages.lastOrNull?.id : null,
-                  threadRootId: threadCard
-                      ? messages.lastOrNull?.parentEventId ?? item.replyHeadId
-                      : null,
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );

@@ -179,7 +179,7 @@ void _wesRegressionTests() {
       findsOneWidget,
     );
     expect(find.text('2 other replies'), findsNothing);
-    expect(find.text('Earlier note 0'), findsNothing);
+    expect(find.text('Earlier note 0'), findsOneWidget);
     final messageRow = find
         .ancestor(of: find.text('Earlier note 2'), matching: find.byType(Row))
         .first;
@@ -191,16 +191,12 @@ void _wesRegressionTests() {
       find.descendant(of: messageRow, matching: find.byType(MessageAuthorMeta)),
       findsOneWidget,
     );
-    expect(
-      find.descendant(of: card, matching: find.byType(MessageAuthorMeta)),
-      findsNWidgets(3),
+    expect(find.text('Previous'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.descendant(of: card, matching: find.byTooltip('React with emoji')),
+      200,
+      scrollable: find.byType(Scrollable).first,
     );
-    final previous = find.descendant(of: card, matching: find.text('Previous'));
-    await Scrollable.ensureVisible(tester.element(previous), alignment: .5);
-    await tester.pumpAndSettle();
-    await tester.tap(previous);
-    await tester.pumpAndSettle();
-    expect(find.text('Earlier note 0'), findsOneWidget);
     final react = find.descendant(
       of: card,
       matching: find.byTooltip('React with emoji'),
@@ -215,12 +211,12 @@ void _wesRegressionTests() {
         .onSelect('👍');
     await tester.pump();
     await tester.pumpAndSettle();
-    expect(reactions.target, 'older-1');
+    expect(reactions.target, 'DM');
   });
   testWidgets(
-    'a large thread pages its unread replies and reads only the current page',
+    'a large thread reveals its unread replies with ordinary scrolling',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1000, 2600));
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final pane = ConversationPaneController();
       addTearDown(pane.dispose);
@@ -253,13 +249,14 @@ void _wesRegressionTests() {
       };
       expect(historyTargets(), contains('reply-00'));
       expect(historyTargets(), isNot(contains('reply-14')));
-      final next = find.descendant(of: card, matching: find.text('Next'));
-      await tester.ensureVisible(next);
-      for (var i = 0; i < 4; i++) {
-        await tester.tap(next);
-        await tester.pumpAndSettle();
-      }
-      expect(find.text('Unread reply 0'), findsNothing);
+      expect(find.text('Next'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('Unread reply 14'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Unread reply 0'), findsOneWidget);
       expect(find.text('Unread reply 14'), findsOneWidget);
       expect(historyTargets(), contains('reply-14'));
       final reply = find.descendant(of: card, matching: find.text('Reply'));
@@ -277,7 +274,7 @@ void _wesRegressionTests() {
       await tester.drag(visible, Offset(-tester.getSize(card).width * .85, 0));
       await tester.pumpAndSettle();
       expect(state.read(readStateProvider).contexts['msg:reply-14'], 100);
-      expect(state.read(readStateProvider).contexts['msg:reply-00'], isNull);
+      expect(state.read(readStateProvider).contexts['msg:reply-00'], 100);
     },
   );
 

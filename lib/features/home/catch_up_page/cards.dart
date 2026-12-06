@@ -689,6 +689,49 @@ class _SecondaryButton extends StatelessWidget {
   );
 }
 
+/// Loads the next unread bubbles through the surrounding feed's scroll.
+class _UnreadContinuation extends HookWidget {
+  const _UnreadContinuation({required this.onVisible});
+  final VoidCallback onVisible;
+
+  @override
+  Widget build(BuildContext context) {
+    final position = Scrollable.of(context).position;
+    useEffect(() {
+      var active = true;
+      var scheduled = false;
+      void checkAfterLayout() {
+        if (scheduled) return;
+        scheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          scheduled = false;
+          if (!active || !context.mounted || !position.hasContentDimensions) {
+            return;
+          }
+          final box = context.findRenderObject();
+          if (box is! RenderBox || !box.attached || !box.hasSize) return;
+          final viewport = RenderAbstractViewport.maybeOf(box);
+          if (viewport == null) return;
+          final bottom = viewport.getOffsetToReveal(box, 1).offset;
+          final top = viewport.getOffsetToReveal(box, 0).offset;
+          if (bottom <= position.pixels + Grid.md &&
+              top >= position.pixels - Grid.md) {
+            onVisible();
+          }
+        });
+      }
+
+      checkAfterLayout();
+      position.addListener(checkAfterLayout);
+      return () {
+        active = false;
+        position.removeListener(checkAfterLayout);
+      };
+    }, [position, onVisible]);
+    return const SizedBox(height: Grid.md);
+  }
+}
+
 class _ReplyFooter extends StatelessWidget {
   const _ReplyFooter({required this.onReply, required this.onReact});
   final VoidCallback onReply;
