@@ -211,7 +211,9 @@ extension on _ResolvedChannelDetailPage {
       ],
     );
 
-    Widget buildComposerDock() => AndroidImeLift(
+    if (!showsComposer) return null;
+
+    return AndroidImeLift(
       child: Align(
         alignment: Alignment.bottomCenter,
         child: ComposerDockSizeReporter(
@@ -247,23 +249,5 @@ extension on _ResolvedChannelDetailPage {
         ),
       ),
     );
-    final stableDock = useMemoized(
-      () =>
-          stableStreamChrome &&
-              showsComposer &&
-              refreshNotice == null &&
-              outboxRows == null
-          ? buildComposerDock()
-          : null,
-      [
-        stableStreamChrome,
-        showsComposer,
-        stableComposer,
-        refreshNotice == null,
-        outboxRows == null,
-      ],
-    );
-
-    return showsComposer ? stableDock ?? buildComposerDock() : null;
   }
 }
