@@ -126,11 +126,15 @@ class _ComposeBarLayout extends HookWidget {
           : context.colors.onSurfaceVariant,
     );
     if (!hasDraft) {
-      return Text(
-        resolvedHint,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: style,
+      // The button around this text is already labeled with the hint, so a
+      // second copy here would make screen readers say it twice.
+      return ExcludeSemantics(
+        child: Text(
+          resolvedHint,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: style,
+        ),
       );
     }
     final line = TextPainter(

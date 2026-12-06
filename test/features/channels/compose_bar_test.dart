@@ -1162,6 +1162,12 @@ void main() {
           onSend: (content, mentionPubkeys, {mediaTags = const []}) async {},
         );
         await tester.pumpWidget(composeBar());
+        // With no draft the button says the hint once, not once for its
+        // label and again for the text it shows.
+        expect(
+          tester.getSemantics(_collapsedInput),
+          isSemantics(label: 'Message', isButton: true),
+        );
         await _expandComposer(tester);
         final draft = List.generate(60, (i) => 'Draft line $i').join('\n');
         await tester.enterText(find.byType(TextField), draft);
