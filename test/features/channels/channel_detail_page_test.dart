@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/buzz_toast_host.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
@@ -40,6 +41,8 @@ import 'package:buzz/features/channels/saved_channel_page.dart';
 
 import 'dart:async';
 
+import 'package:clock/clock.dart';
+
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 
@@ -76,7 +79,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
-import 'package:buzz/features/channels/channel_window.dart';
+import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
@@ -747,6 +750,7 @@ Future<void> _scrollDetailsTo(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  _ephemeralCountdownTests();
   _savedChannelPreviewTests();
   testWidgets('chat Back follows visibility of the conversation list', (
     tester,
@@ -15804,10 +15808,9 @@ void main() {
       await tester.pumpAndSettle();
       final before = messagesNotifier.fetchOlderCalls;
 
-      await tester.fling(
+      await tester.drag(
         find.byKey(const ValueKey('channel-message-list')),
-        const Offset(0, 600),
-        4000,
+        const Offset(0, 20000),
       );
       await tester.pumpAndSettle();
 
@@ -17199,8 +17202,7 @@ void main() {
         of: row,
         matching: find.byWidgetPredicate(
           (widget) =>
-              widget is CustomPaint &&
-              widget.painter.runtimeType.toString() == '_ReplyConnector',
+              widget is CustomPaint && widget.painter is ReplyConnectorPainter,
         ),
       );
       // The channel's typing row, by its line of the spoken status. The
@@ -25309,3 +25311,59 @@ class _SoloMetadataRelaySession extends RelaySessionNotifier {
 }
 
 void _noAgentChoice() {}
+
+void _ephemeralCountdownTests() {
+  testWidgets('a cleanup countdown does not rebuild the conversation', (
+    tester,
+  ) async {
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    final start = tester.binding.clock.now();
+    final base = DateTime.now();
+    final testClock = Clock(
+      () => base.add(tester.binding.clock.now().difference(start)),
+    );
+    await withClock(testClock, () async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'temporary general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: clock.now(),
+        memberCount: 2,
+        isMember: true,
+        // Under an hour, so the countdown label changes every minute.
+        ttlDeadline: clock.now().add(const Duration(minutes: 30)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          channel: channel,
+          messages: [
+            for (var i = 0; i < 5; i++)
+              _textMsg(
+                id: 'm$i',
+                pubkey: 'someone',
+                content: 'Event $i',
+                createdAt: 1000 + i,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      var pageBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget.runtimeType.toString() ==
+            '_ResolvedChannelDetailPage') {
+          pageBuilds++;
+        }
+      };
+      await tester.pump(const Duration(seconds: 61));
+      await tester.pump();
+      debugOnRebuildDirtyWidget = previous;
+      expect(pageBuilds, 0);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+}

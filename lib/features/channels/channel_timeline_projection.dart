@@ -1,9 +1,9 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
-import 'channel_event_order.dart';
+import '../../shared/relay/channel_event_order.dart';
 import 'channel_messages_provider.dart';
-import 'channel_window.dart';
+import '../../shared/relay/channel_window.dart';
 import 'me/me_messages_provider.dart';
 import 'saved_channel_page.dart';
 

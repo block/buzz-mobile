@@ -953,7 +953,6 @@ class _MessageList extends HookConsumerWidget {
                 final chron = slotIndexById[value.substring(5)];
                 return chron == null ? null : displayEntries.length - 1 - chron;
               },
-              cacheExtentViewports: 0.5,
               itemScrollController: itemScrollController,
               itemPositionsListener: itemPositionsListener,
               reverse: true,

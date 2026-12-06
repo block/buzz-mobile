@@ -189,6 +189,13 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
             }
           }
         } else {
+          // The initial window query's snapshot can miss this event. Keep it
+          // to merge once that page is installed, under the window's rules.
+          // A local send is already in the store, and a rollback removes it
+          // from there.
+          if (_initialWindowQueryInFlight && authoritative) {
+            _liveEventsDuringInitialWindowQuery.add(event);
+          }
           if (legacyEvents == null) {
             legacyEvents = List<NostrEvent>.of(
               _historyState.value ?? _lastKnownMessages ?? const <NostrEvent>[],
@@ -275,8 +282,9 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
     }
 
     // Fold live replies into any open thread once per flush without
-    // re-querying the relay. Reconnects and manual refreshes still refetch via
-    // threadRepliesProvider.
+    // re-querying the relay. threadRepliesProvider still refetches on
+    // reconnect, the error Retry, reopening the thread, a settled error on the
+    // next live reply, and a recount that proves a removal.
     for (final entry in liveRepliesByThreadRoot.entries) {
       _foldLiveThreadReplies(entry.key, entry.value);
     }

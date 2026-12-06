@@ -1017,189 +1017,191 @@ void main() {
     );
   });
 
-  testWidgets('stable row keys keep existing row elements mounted on live '
-      'arrivals and 0.5-viewport pre-build bounds built rows at rest', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+  testWidgets(
+    'stable row keys keep existing row elements mounted on live arrivals',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
 
-    final relay = FakeRelay();
-    final alice = nostr.Keys('a' * 64);
-    final bob = nostr.Keys('b' * 64);
-    const baseTime = 1700000000;
+      final relay = FakeRelay();
+      final alice = nostr.Keys('a' * 64);
+      final bob = nostr.Keys('b' * 64);
+      const baseTime = 1700000000;
 
-    NostrEvent post(String text, int createdAt, nostr.Keys author) =>
+      NostrEvent post(String text, int createdAt, nostr.Keys author) =>
+          relay.sign(
+            kind: EventKind.streamMessageV2,
+            content: text,
+            createdAt: createdAt,
+            author: author,
+            tags: [
+              ['h', _channelId],
+            ],
+          );
+
+      final seeded = [
+        for (var i = 0; i < 45; i++)
+          post('seed message $i', baseTime + i * 400, i.isEven ? alice : bob),
+      ];
+      relay.seed([
         relay.sign(
-          kind: EventKind.streamMessageV2,
-          content: text,
-          createdAt: createdAt,
-          author: author,
+          kind: 39002,
+          createdAt: baseTime,
           tags: [
-            ['h', _channelId],
+            ['d', _channelId],
+            ['p', relay.pubkey],
+            ['p', alice.public],
+            ['p', bob.public],
           ],
-        );
-
-    final seeded = [
-      for (var i = 0; i < 45; i++)
-        post('seed message $i', baseTime + i * 400, i.isEven ? alice : bob),
-    ];
-    relay.seed([
-      relay.sign(
-        kind: 39002,
-        createdAt: baseTime,
-        tags: [
-          ['d', _channelId],
-          ['p', relay.pubkey],
-          ['p', alice.public],
-          ['p', bob.public],
-        ],
-      ),
-      relay.sign(
-        kind: 39000,
-        createdAt: baseTime,
-        tags: [
-          ['d', _channelId],
-          ['name', 'general'],
-          ['t', 'stream'],
-          ['public'],
-        ],
-      ),
-      ...seeded,
-    ]);
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          ...relay.overrides,
-          savedPrefsProvider.overrideWithValue(prefs),
-          appLifecycleProvider.overrideWith(_Resumed.new),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.light(),
-          home: ChannelDetailPage(channel: _channel),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+        relay.sign(
+          kind: 39000,
+          createdAt: baseTime,
+          tags: [
+            ['d', _channelId],
+            ['name', 'general'],
+            ['t', 'stream'],
+            ['public'],
+          ],
+        ),
+        ...seeded,
+      ]);
 
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(ChannelDetailPage)),
-    );
-    await container.read(channelsProvider.future);
-    await container.read(channelsProvider.notifier).waitForUnreadCatchUp();
-    await tester.pumpAndSettle();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump();
-
-    final liveTs =
-        relay.reqs
-            .expand((req) => req.skip(2).cast<Map<String, dynamic>>())
-            .where((filter) => filter['since'] is int)
-            .map((filter) => filter['since'] as int)
-            .reduce((a, b) => a > b ? a : b) +
-        10;
-
-    final tracked = List<NostrEvent>.of(seeded);
-    Map<String, (Element, Widget)> builtRows() {
-      final rows = <String, (Element, Widget)>{};
-      for (final event in tracked) {
-        final elements = find
-            .byKey(
-              ValueKey('channel-message-send-${event.id}'),
-              skipOffstage: false,
-            )
-            .evaluate()
-            .toList();
-        if (elements.isEmpty) continue;
-        rows[event.id] = (elements.single, elements.single.widget);
-      }
-      return rows;
-    }
-
-    // 0.5-viewport pre-build bounds the number of built rows at rest instead
-    // of eagerly mounting ~25-30 rows across 2 full offscreen viewports.
-    final initialBuilt = builtRows();
-    expect(
-      initialBuilt.length,
-      inInclusiveRange(6, 16),
-      reason:
-          '0.5-viewport pre-build should keep built rows at rest well below '
-          'the 2-viewport baseline (~25-30); got ${initialBuilt.length}',
-    );
-    expect(
-      initialBuilt.containsKey(seeded.last.id),
-      isTrue,
-      reason: 'newest seeded row must be mounted at rest',
-    );
-    expect(
-      initialBuilt.containsKey(seeded.first.id),
-      isFalse,
-      reason: 'oldest seeded row far outside 0.5 viewport must not pre-build',
-    );
-
-    // Single live arrivals: only the row crossing out of the center sliver
-    // may remount (<= 1); every other surviving row keeps its Element.
-    for (var round = 0; round < 3; round++) {
-      final before = builtRows();
-      final incoming = post('live message $round', liveTs + round, alice);
-      tracked.add(incoming);
-
-      relay.deliver(incoming);
-      await tester.pump(const Duration(milliseconds: 20));
-      await tester.pump();
-      await tester.pump();
-
-      final after = builtRows();
-      var sameElement = 0;
-      var sameWidget = 0;
-      var remounted = 0;
-      for (final entry in before.entries) {
-        final now = after[entry.key];
-        if (now == null) continue;
-        if (identical(now.$1, entry.value.$1)) {
-          sameElement++;
-        } else {
-          remounted++;
-        }
-        if (identical(now.$2, entry.value.$2)) {
-          sameWidget++;
-        }
-      }
-
-      expect(
-        after.length,
-        lessThanOrEqualTo(16),
-        reason: 'round $round: 0.5-viewport pre-build must stay bounded',
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+            appLifecycleProvider.overrideWith(_Resumed.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: ChannelDetailPage(channel: _channel),
+          ),
+        ),
       );
-      expect(
-        remounted,
-        lessThanOrEqualTo(1),
-        reason:
-            'round $round: at most the center-sliver row may remount on a '
-            'live arrival (remounted=$remounted, sameElement=$sameElement)',
+      await tester.pumpAndSettle();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
       );
-      expect(
-        sameElement,
-        greaterThanOrEqualTo(before.length - 2),
-        reason:
-            'round $round: surviving rows must reuse their existing Element '
-            '(sameElement=$sameElement, builtBefore=${before.length})',
-      );
-      expect(
-        sameWidget,
-        greaterThanOrEqualTo(before.length - 3),
-        reason:
-            'round $round: untouched rows must keep cached Widget identity '
-            '(sameWidget=$sameWidget, builtBefore=${before.length})',
-      );
+      await container.read(channelsProvider.future);
+      await container.read(channelsProvider.notifier).waitForUnreadCatchUp();
+      await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pump();
-    }
-  });
+
+      final liveTs =
+          relay.reqs
+              .expand((req) => req.skip(2).cast<Map<String, dynamic>>())
+              .where((filter) => filter['since'] is int)
+              .map((filter) => filter['since'] as int)
+              .reduce((a, b) => a > b ? a : b) +
+          10;
+
+      final tracked = List<NostrEvent>.of(seeded);
+      Map<String, (Element, Widget)> builtRows() {
+        final rows = <String, (Element, Widget)>{};
+        for (final event in tracked) {
+          final elements = find
+              .byKey(
+                ValueKey('channel-message-send-${event.id}'),
+                skipOffstage: false,
+              )
+              .evaluate()
+              .toList();
+          if (elements.isEmpty) continue;
+          rows[event.id] = (elements.single, elements.single.widget);
+        }
+        return rows;
+      }
+
+      // Default 2-viewport pre-build mounts the visible window plus offscreen
+      // cache rows; stable keys keep those surviving elements mounted on arrival.
+      final initialBuilt = builtRows();
+      expect(
+        initialBuilt.length,
+        greaterThanOrEqualTo(20),
+        reason:
+            'default 2-viewport pre-build should mount the full cached window '
+            'before measuring element reuse; got ${initialBuilt.length}',
+      );
+      expect(
+        initialBuilt.containsKey(seeded.last.id),
+        isTrue,
+        reason: 'newest seeded row must be mounted at rest',
+      );
+
+      // Single live arrivals: only the row crossing out of the center sliver
+      // may remount (<= 1); every other surviving row keeps its Element.
+      for (var round = 0; round < 3; round++) {
+        final before = builtRows();
+        final incoming = post('live message $round', liveTs + round, alice);
+        tracked.add(incoming);
+
+        relay.deliver(incoming);
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.pump();
+        await tester.pump();
+
+        final after = builtRows();
+        expect(
+          after.containsKey(incoming.id),
+          isTrue,
+          reason:
+              'round $round: delivered message ${incoming.id} must mount in '
+              'the message list',
+        );
+        expect(
+          find.text('live message $round'),
+          findsOneWidget,
+          reason: 'round $round: delivered message text must render on screen',
+        );
+        var sameElement = 0;
+        var sameWidget = 0;
+        var remounted = 0;
+        for (final entry in before.entries) {
+          final now = after[entry.key];
+          if (now == null) continue;
+          if (identical(now.$1, entry.value.$1)) {
+            sameElement++;
+          } else {
+            remounted++;
+          }
+          if (identical(now.$2, entry.value.$2)) {
+            sameWidget++;
+          }
+        }
+
+        expect(
+          remounted,
+          lessThanOrEqualTo(1),
+          reason:
+              'round $round: at most the center-sliver row may remount on a '
+              'live arrival (remounted=$remounted, sameElement=$sameElement)',
+        );
+        expect(
+          sameElement,
+          greaterThanOrEqualTo(before.length - 2),
+          reason:
+              'round $round: surviving rows must reuse their existing Element '
+              '(sameElement=$sameElement, builtBefore=${before.length})',
+        );
+        expect(
+          sameWidget,
+          greaterThanOrEqualTo(before.length - 3),
+          reason:
+              'round $round: untouched rows must keep cached Widget identity '
+              '(sameWidget=$sameWidget, builtBefore=${before.length})',
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+      }
+    },
+  );
 }
 
 class _Resumed extends AppLifecycleNotifier {

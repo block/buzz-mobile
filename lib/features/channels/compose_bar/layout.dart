@@ -113,22 +113,64 @@ class _ComposeBarLayout extends HookWidget {
     );
   }
 
+  /// The collapsed composer's text: the hint, or a preview of the saved
+  /// draft capped at half the screen. A long draft fades out at the bottom
+  /// instead of scrolling, since a nested scroll view here emptied the iOS
+  /// accessibility tree. Tapping opens the editor, which scrolls. The box
+  /// still caps lines taller than the text, such as wrapped mention chips.
+  Widget _buildInactiveText(BuildContext context) {
+    final hasDraft = controller.text.isNotEmpty;
+    final style = textStyle.copyWith(
+      color: hasDraft
+          ? context.colors.onSurface
+          : context.colors.onSurfaceVariant,
+    );
+    if (!hasDraft) {
+      return Text(
+        resolvedHint,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    final line = TextPainter(
+      text: TextSpan(
+        text: ' ',
+        style: DefaultTextStyle.of(context).style.merge(style),
+      ),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: Directionality.of(context),
+    );
+    final height = MediaQuery.sizeOf(context).height / 2;
+    final maxLines = math.max(1, (height / line.preferredLineHeight).floor());
+    line.dispose();
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: height),
+      child: controller.bindings.isEmpty
+          ? Text(
+              controller.text,
+              maxLines: maxLines,
+              overflow: TextOverflow.fade,
+              style: style,
+            )
+          : Text.rich(
+              controller.buildTextSpan(
+                context: context,
+                style: style,
+                withComposing: false,
+              ),
+              maxLines: maxLines,
+              overflow: TextOverflow.fade,
+            ),
+    );
+  }
+
   Widget _buildBar(
     BuildContext context,
     Animation<double> recordingTransition,
     GlobalKey stripKey,
   ) {
     final hasDraft = controller.text.isNotEmpty;
-    final inactiveText = Text(
-      hasDraft ? controller.text : resolvedHint,
-      maxLines: hasDraft ? null : 1,
-      overflow: hasDraft ? TextOverflow.clip : TextOverflow.ellipsis,
-      style: textStyle.copyWith(
-        color: hasDraft
-            ? context.colors.onSurface
-            : context.colors.onSurfaceVariant,
-      ),
-    );
     final hasVoiceNoteAttachment = attachments.any(
       (attachment) => attachment.kind == _PendingAttachmentKind.voiceNote,
     );
@@ -221,26 +263,7 @@ class _ComposeBarLayout extends HookWidget {
                         ),
                         child: Align(
                           alignment: Alignment.centerLeft,
-                          child: hasDraft
-                              ? ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxHeight:
-                                        MediaQuery.sizeOf(context).height / 2,
-                                  ),
-                                  child: SingleChildScrollView(
-                                    primary: false,
-                                    child: controller.bindings.isEmpty
-                                        ? inactiveText
-                                        : Text.rich(
-                                            controller.buildTextSpan(
-                                              context: context,
-                                              style: inactiveText.style,
-                                              withComposing: false,
-                                            ),
-                                          ),
-                                  ),
-                                )
-                              : inactiveText,
+                          child: _buildInactiveText(context),
                         ),
                       ),
                     ),
