@@ -1424,6 +1424,57 @@ void main() {
     expect(_dmTileAvatarInitial(tester, 'Carol'), 'C');
   });
 
+  testWidgets(
+    'a DM peer with no profile is not asked for again on presence changes',
+    (tester) async {
+      const me =
+          'c0de000000000000000000000000000000000000000000000000000000000000';
+      const peer =
+          'ca40100000000000000000000000000000000000000000000000000000000000';
+      final dm = Channel(
+        id: 'dm-without-profiles',
+        name: 'DM',
+        channelType: 'dm',
+        visibility: 'private',
+        description: 'Direct message',
+        createdBy: peer,
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        participants: [shortPubkey(peer), shortPubkey(me)],
+        participantPubkeys: const [peer, me],
+        isMember: true,
+      );
+      // The relay answers every profile query empty, so the peer stays unnamed.
+      final relay = _PeerProfileQueryRelay(peer)..emptySnapshots = true;
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          profile: _NoProfileNotifier(),
+          overrides: [
+            myPubkeyProvider.overrideWithValue(me),
+            channelsProvider.overrideWith(() => _FakeNotifier([dm])),
+            relaySessionProvider.overrideWith(() => relay),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(shortPubkey(peer)), findsOneWidget);
+      expect(relay.subscriptions, greaterThan(0));
+      final initial = relay.peerProfileQueries;
+      for (final (index, status) in ['online', 'away', 'online'].indexed) {
+        relay.emit(presenceEvent(peer, status, timestamp: 1000 + index));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+      }
+      // The empty answer is remembered, so presence rebuilds don't re-ask.
+      expect(relay.peerProfileQueries, initial);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('sizes the community header for accessible text', (tester) async {
     await tester.pumpWidget(
       buildTestable(
@@ -5627,4 +5678,24 @@ class _RefusingCreateActions implements ChannelActions {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Counts kind-0 history queries that name [peer].
+class _PeerProfileQueryRelay extends PresenceTestRelay {
+  _PeerProfileQueryRelay(this.peer);
+
+  final String peer;
+  int peerProfileQueries = 0;
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (filter.kinds.contains(EventKind.profile) &&
+        filter.authors?.contains(peer) == true) {
+      peerProfileQueries++;
+    }
+    return [];
+  }
 }
