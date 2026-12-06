@@ -17,24 +17,34 @@ void _useKeepLinkedReplyVisible({
     if (placed.value || !enabled || target == null || height <= 0) return null;
     var cancelled = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (cancelled ||
-          !context.mounted ||
-          userScrolled.value ||
-          !controller.isAttached) {
+      if (cancelled || !context.mounted || !controller.isAttached) return;
+      // A reader who scrolled keeps their place from then on.
+      if (userScrolled.value) {
+        placed.value = true;
         return;
       }
       final position = positions.itemPositions.value
           .where((p) => p.index == target)
           .firstOrNull;
+      final top = _threadHeaderHeight(context);
       final bottom = height - bottomInset - Grid.xs;
       placed.value = true;
-      if (position != null && position.itemTrailingEdge * height <= bottom) {
+      // Moving a row that cannot fit between the header and the composer
+      // would show only its edge, and would put its neighbours where they
+      // are read without being seen.
+      if (position == null ||
+          position.itemTrailingEdge * height <= bottom ||
+          (position.itemTrailingEdge - position.itemLeadingEdge) * height >
+              height - bottomInset - top) {
         return;
       }
-      final top = _threadHeaderHeight(context);
+      // Move the row the least: its bottom just above the composer.
+      final rowHeight =
+          (position.itemTrailingEdge - position.itemLeadingEdge) * height;
+      final rowTop = bottom - rowHeight > top ? bottom - rowHeight : top;
       controller.jumpTo(
         index: target,
-        alignment: (top / height).clamp(0.0, 1.0),
+        alignment: (rowTop / height).clamp(0.0, 1.0),
       );
     });
     return () => cancelled = true;
