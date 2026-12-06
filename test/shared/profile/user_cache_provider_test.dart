@@ -542,6 +542,32 @@ void main() {
     expect(cache.state.keys, contains('a'));
   });
 
+  test(
+    'a live retry asks only the keys a failed flight left unanswered',
+    () async {
+      final failed = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [Future.value(const []), failed.future],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      final keys = [for (var i = 0; i <= 1000; i++) 'k$i'];
+      final loaded = cache.preload(keys);
+      await session.secondRequest.future;
+      expect(session.requestedFilter?.authors, ['k1000']);
+
+      // The first page answered with no profiles; only the last key failed.
+      failed.completeError('timeout');
+      expect(await loaded, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(session.requestCount, 3);
+      expect(session.requestedFilter?.authors, ['k1000']);
+    },
+  );
+
   test('a reconnect during a failing link lookup retries after it', () async {
     final firstBatch = Completer<List<NostrEvent>>();
     final session = _RecordingProfileSession(

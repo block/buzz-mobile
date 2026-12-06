@@ -355,6 +355,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     final generation = _generation;
     var succeeded = false;
     var failed = false;
+    final unanswered = pubkeys.toSet();
     try {
       final session = ref.read(relaySessionProvider.notifier);
       var remaining = pubkeys.length;
@@ -369,6 +370,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         _unrevalidated.removeAll(batch);
         _linkedUnanswered.removeAll(batch);
         _retriedLive.removeAll(batch);
+        unanswered.removeAll(batch);
         final answered = DateTime.now();
         for (final pubkey in batch) {
           if (state.containsKey(pubkey)) continue;
@@ -399,12 +401,12 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           _linkedUnanswered.forEach(_scheduleFetch);
         }
         // Nothing rebuilds to ask again while the relay stays connected, so
-        // a failed batch is asked once more; after that, only a reconnect
-        // retries it.
+        // the keys a failed flight left unanswered are asked once more;
+        // after that, only a reconnect retries them.
         if (failed &&
             ref.mounted &&
             ref.read(relaySessionProvider).status == SessionStatus.connected) {
-          for (final pubkey in pubkeys) {
+          for (final pubkey in unanswered) {
             if (_retriedLive.add(pubkey)) _scheduleFetch(pubkey);
           }
           while (_retriedLive.length > _maxAbsent) {
