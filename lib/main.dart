@@ -12,12 +12,14 @@ import 'app.dart';
 import 'diagnostic_screens.dart';
 import 'features/age_gate/age_signal_push_bootstrap.dart';
 import 'features/agents/agents_page.dart';
+import 'features/channels/message_content.dart';
 import 'features/invites/invite_join_provider.dart';
 import 'shared/agents/agents_surface.dart';
 import 'shared/diagnostics/diagnostic_member_binding.dart';
 import 'shared/diagnostics/diagnostic_navigation_observer.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
 import 'shared/diagnostics/diagnostic_startup.dart';
+import 'shared/extensions/app_extension_widgets.dart';
 import 'shared/push/android_push_wake.dart';
 import 'shared/push/push_bridge.dart';
 import 'shared/relay/media_disk_cache.dart';
@@ -91,6 +93,9 @@ ProviderScope buildRootProviderScope({
       (context, link) async => unawaited(showAgents(context, draft: link)),
     ),
     diagnosticReporterProvider.overrideWithValue(reporter),
+    extensionMarkdownProvider.overrideWithValue(
+      (text) => MessageContent(content: text),
+    ),
     diagnosticScreenClassifierProvider.overrideWithValue(diagnosticScreenOf),
     savedPrefsProvider.overrideWithValue(prefs),
     if (queueDirectory != null)

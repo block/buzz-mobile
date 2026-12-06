@@ -25,6 +25,8 @@ import '../../shared/community/community_provider.dart';
 import '../../shared/shortcuts/keyboard_shortcuts.dart';
 import '../../shared/community/community_icon_provider.dart';
 import '../../shared/community/community_avatar.dart';
+import '../../shared/extensions/extension_destination_button.dart';
+import '../../shared/extensions/extension_registry.dart';
 import '../../shared/widgets/ios_message_create_button.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/bottom_up_page_route.dart';
@@ -147,6 +149,7 @@ class HomePage extends HookConsumerWidget {
     final homeShown = useRef(homeSelected)..value = homeSelected;
     final communitySwitcher = useValueNotifier<VoidCallback?>(null);
     final hasUnreadInbox = ref.watch(inboxHasUnreadProvider);
+    final extensionDestinations = ref.watch(extensionDestinationsProvider);
     final inboxLabel = hasUnreadInbox ? 'Activity, unread items' : 'Activity';
     final newChat = useValueNotifier<VoidCallback?>(null);
     final newWorkspace = useValueNotifier<VoidCallback?>(null);
@@ -410,6 +413,20 @@ class HomePage extends HookConsumerWidget {
                       onTap: () => openPage(catchUp),
                     ),
                   ),
+                  // With no Home tab, extension destinations join Home here.
+                  for (final extension in extensionDestinations)
+                    SliverToBoxAdapter(
+                      child: Semantics(
+                        identifier: extension.semanticsIdentifier,
+                        child: ListTile(
+                          leading: Icon(extension.destination.icon),
+                          title: Text(extension.destination.label),
+                          onTap: () => unawaited(
+                            openExtensionDestination(context, extension),
+                          ),
+                        ),
+                      ),
+                    ),
                   ?solo,
                 ],
               )
@@ -434,6 +451,7 @@ class HomePage extends HookConsumerWidget {
       strip,
       hasRail,
       hasUnreadInbox,
+      extensionDestinations,
       reducedMotion,
       Theme.of(context),
       newChat.value,
@@ -522,6 +540,19 @@ class HomePage extends HookConsumerWidget {
         selectedTab.value = selected;
       },
     );
+    // Destinations from compiled-in extensions sit after Home and Messages.
+    Widget tabBar() => extensionDestinations.isEmpty
+        ? navigationBar(Axis.horizontal)
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              navigationBar(Axis.horizontal),
+              for (final extension in extensionDestinations) ...[
+                const SizedBox(width: Grid.xs),
+                ExtensionDestinationButton(destination: extension),
+              ],
+            ],
+          );
     final workspace = DuoWorkspaceScaffold(
       navigationBuilder: (context, placement) => _NativeControlsGate(
         builder: (railContext, visible) {
@@ -579,6 +610,13 @@ class HomePage extends HookConsumerWidget {
                           height: 44,
                           plain: false,
                         ),
+                        for (final extension in extensionDestinations) ...[
+                          const SizedBox(height: Grid.xs),
+                          ExtensionDestinationButton(
+                            destination: extension,
+                            size: 44,
+                          ),
+                        ],
                         const Spacer(),
                         navigationBar(Axis.vertical),
                       ],
@@ -602,7 +640,7 @@ class HomePage extends HookConsumerWidget {
                     builder: (_, nativeControlsVisible) =>
                         (defaultTargetPlatform != TargetPlatform.iOS ||
                             nativeControlsVisible)
-                        ? Center(child: navigationBar(Axis.horizontal))
+                        ? Center(child: tabBar())
                         : const SizedBox.shrink(),
                   ),
                 ),
@@ -734,9 +772,7 @@ class HomePage extends HookConsumerWidget {
                                     defaultTargetPlatform !=
                                             TargetPlatform.iOS ||
                                         nativeControlsVisible
-                                    ? Center(
-                                        child: navigationBar(Axis.horizontal),
-                                      )
+                                    ? Center(child: tabBar())
                                     : const SizedBox.shrink(),
                               ),
                             ),

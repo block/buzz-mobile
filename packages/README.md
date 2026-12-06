@@ -1,4 +1,18 @@
-# Native packages
+# Local packages
+
+Local Dart packages the app depends on by `path:`.
+
+## Extension API
+
+`buzz_extension_api` is the API a build-time extension implements and the
+only part of the app it may import. It depends on nothing but the Flutter
+SDK, so an extension package can build against it without the app. Changes
+to it are changes to a contract with code outside this repository: add
+members with defaults, and increase `buzzExtensionApiVersion` for anything
+that could break an existing extension. See
+[ADR 0009](../docs/adr/0009-build-time-extensions.md).
+
+## Native packages
 
 Local Dart packages that wrap a native C library through `dart:ffi`. Each one
 compiles its library from vendored source with a Dart build hook
@@ -6,7 +20,7 @@ compiles its library from vendored source with a Dart build hook
 target (iOS, Android, and the host for `flutter test`). No CocoaPods, Gradle,
 or CMake plugin wiring is involved.
 
-## Layout
+### Layout
 
 ```
 packages/<name>/
@@ -19,7 +33,7 @@ packages/<name>/
   test/                 # upstream test vectors where they exist
 ```
 
-## Adding a library
+### Adding a library
 
 1. Vendor the smallest source subset from a tagged upstream release and record
    the tag and tarball sha256 in `third_party/<lib>/VENDORED.md`. Do not edit
@@ -32,4 +46,5 @@ packages/<name>/
 
 ## Packages
 
+- `buzz_extension_api`: build-time extension API.
 - `buzz_secp256k1`: bitcoin-core/libsecp256k1 (BIP-340 Schnorr, ECDH).

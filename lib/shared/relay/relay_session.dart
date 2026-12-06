@@ -445,6 +445,12 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     return () => _unsubscribe(subId);
   }
 
+  /// Increases each time the session is rebuilt for a new connection context
+  /// (relay, key, sign-in or age signal). A rebuild drops every live
+  /// subscription without calling its `onClosed`, so a long-lived subscriber
+  /// compares this to resubscribe.
+  int get contextGeneration => _contextGeneration;
+
   /// Capture a fence for work whose authority must not cross a reconnect.
   /// Invoke it after awaited work and immediately before publication.
   void Function() captureConnectionFence() {
