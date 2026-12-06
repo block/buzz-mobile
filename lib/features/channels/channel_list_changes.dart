@@ -130,6 +130,10 @@ extension _ChannelListChanges on ChannelsNotifier {
   /// reads it again, as Retry would; a refusal still in force shows again.
   void _recheckRefusedChannel(String? channelId) {
     if (channelId == null) return;
+    // A chat the reader left stays cached, and reading it would rebuild it
+    // and subscribe again. It reads afresh when it is opened.
+    final session = _lifecycleRef.read(relaySessionProvider.notifier);
+    if (!session.showsChannel(channelId)) return;
     final messages = channelMessagesProvider(channelId);
     if (_lifecycleRef.exists(messages) &&
         _lifecycleRef.read(messages.notifier).isAccessDenied) {
