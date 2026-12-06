@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:buzz/features/activity/feed_item.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/activity/inbox_read_state.dart';
 import 'package:flutter_test/flutter_test.dart';

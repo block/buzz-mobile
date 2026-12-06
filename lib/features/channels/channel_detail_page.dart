@@ -33,6 +33,7 @@ import 'dart:convert';
 import 'dart:math' show cos, max, min, pi;
 import 'dart:ui' show FontFeature, ImageFilter, lerpDouble;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent, ScrollDirection;
@@ -76,6 +77,7 @@ import '../../shared/widgets/keyboard_dismiss_on_drag.dart';
 import '../../shared/widgets/load_error_view.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/widgets/skeleton.dart';
+import '../../shared/widgets/use_clock.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
 import '../forum/forum_posts_view.dart';
@@ -521,6 +523,11 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       )),
     );
     final messagesState = timeline.messages;
+    _useHuddleExpiry(
+      resolvedChannel.isDm
+          ? [...messagesState.value ?? const [], ...huddleLifecycle]
+          : const [],
+    );
     final refreshNotice = timeline.isShowingPreview
         ? _PreviewRefreshNotice(
             onRetry:
@@ -723,7 +730,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       }
     }
 
-    final retention = ephemeralChannelDisplay(resolvedChannel);
+    // Ticks in the native header alone, so a countdown does not rebuild the
+    // conversation.
+    final retentionLabel = useEphemeralTooltipLabel(resolvedChannel);
 
     // The page also rebuilds for read state, presence, roster and layout
     // changes. Reformat only when events, reaction identity, or trusted edit
@@ -945,7 +954,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         nativeViewSuppressed: messageActionBackdropActive,
         nativeTitle: dmHeader.label,
         nativeSubtitle: '',
-        nativeEphemeralLabel: retention?.tooltipLabel,
+        nativeEphemeralLabel: retentionLabel,
         nativeTitleAvatars: dmHeader.avatars,
         nativeTitleMaxWidth: conversationTitleMaxWidth(
           MediaQuery.sizeOf(context).width,
