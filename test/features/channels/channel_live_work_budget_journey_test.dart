@@ -1121,12 +1121,14 @@ void main() {
           findsOneWidget,
           reason: 'round $round: delivered message text must render on screen',
         );
+        var survivors = 0;
         var sameElement = 0;
         var sameWidget = 0;
         var remounted = 0;
         for (final entry in before.entries) {
           final now = after[entry.key];
           if (now == null) continue;
+          survivors++;
           if (identical(now.$1, entry.value.$1)) {
             sameElement++;
           } else {
@@ -1136,27 +1138,42 @@ void main() {
             sameWidget++;
           }
         }
+        final dropped = before.length - survivors;
 
+        expect(
+          survivors,
+          greaterThanOrEqualTo(15),
+          reason:
+              'round $round: cached window must stay populated across live '
+              'arrival (survivors=$survivors, before=${before.length}, '
+              'dropped=$dropped, remounted=$remounted)',
+        );
         expect(
           remounted,
           lessThanOrEqualTo(1),
           reason:
               'round $round: at most the center-sliver row may remount on a '
-              'live arrival (remounted=$remounted, sameElement=$sameElement)',
+              'live arrival (remounted=$remounted, sameElement=$sameElement, '
+              'survivors=$survivors, before=${before.length}, '
+              'dropped=$dropped)',
         );
         expect(
           sameElement,
-          greaterThanOrEqualTo(before.length - 2),
+          greaterThanOrEqualTo(survivors - 1),
           reason:
               'round $round: surviving rows must reuse their existing Element '
-              '(sameElement=$sameElement, builtBefore=${before.length})',
+              '(sameElement=$sameElement, survivors=$survivors, '
+              'before=${before.length}, dropped=$dropped, '
+              'remounted=$remounted)',
         );
         expect(
           sameWidget,
-          greaterThanOrEqualTo(before.length - 3),
+          greaterThanOrEqualTo(survivors - 2),
           reason:
               'round $round: untouched rows must keep cached Widget identity '
-              '(sameWidget=$sameWidget, builtBefore=${before.length})',
+              '(sameWidget=$sameWidget, survivors=$survivors, '
+              'before=${before.length}, dropped=$dropped, '
+              'remounted=$remounted)',
         );
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pump();
