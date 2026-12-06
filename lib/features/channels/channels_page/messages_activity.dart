@@ -29,6 +29,7 @@ typedef MessagesActivityTarget = ({
   String messageId,
   String? threadHeadId,
   int at,
+  int threadCount,
 });
 
 final messagesActivityItemsProvider = Provider.autoDispose((ref) {
@@ -58,6 +59,7 @@ class _MessagesActivityTargets
     final local = ref.watch(inboxLocalStateProvider);
     final items = ref.watch(messagesActivityItemsProvider);
     final targets = <String, MessagesActivityTarget>{};
+    final conversations = <String, Set<String>>{};
     for (final row in items) {
       late final rawReadAt = inboxItemReadAt(
         row,
@@ -86,6 +88,11 @@ class _MessagesActivityTargets
             (baseline == null || rawReadAt > baseline)) {
           continue;
         }
+        if (section == MessagesActivitySection.threads) {
+          (conversations[channelId] ??= {}).add(
+            inboxConversationId(event.tags, event.id),
+          );
+        }
         final previous = targets[channelId];
         if (previous != null) {
           final priority = section.index.compareTo(previous.section.index);
@@ -106,6 +113,19 @@ class _MessagesActivityTargets
               ? threadReferenceOf(event.tags).parentId
               : null,
           at: event.createdAt,
+          threadCount: 0,
+        );
+      }
+    }
+    for (final entry in conversations.entries) {
+      final target = targets[entry.key]!;
+      if (target.section == MessagesActivitySection.threads) {
+        targets[entry.key] = (
+          section: target.section,
+          messageId: target.messageId,
+          threadHeadId: target.threadHeadId,
+          at: target.at,
+          threadCount: entry.value.length,
         );
       }
     }

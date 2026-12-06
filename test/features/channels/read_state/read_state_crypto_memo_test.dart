@@ -128,6 +128,117 @@ void main() {
     });
   });
 
+  group('ReadStateCrypto blob memo', () {
+    NostrEvent slot(ReadStateCrypto writer, int i) => NostrEvent(
+      id: 'slot-$i',
+      pubkey: keys.public,
+      createdAt: 1700000000,
+      kind: EventKind.readState,
+      tags: [
+        ['d', '${readStateDTagPrefix}slot$i'],
+        ['t', 'read-state'],
+      ],
+      content: writer.encrypt(
+        jsonEncode(
+          ReadStateBlob(
+            clientId: 'device-$i',
+            contexts: {'channel-$i': 10 + i},
+          ).toJson(),
+        ),
+      ),
+      sig: 'sig',
+    );
+
+    test('a replayed slot parses once and shares its immutable blob', () {
+      final crypto = ReadStateCrypto.forTesting(_key(keys));
+      final event = slot(ReadStateCrypto.forTesting(_key(keys)), 0);
+      var parses = 0;
+      ReadStateBlob? counted(
+        String ciphertext,
+        int version,
+        ReadStateBlob? Function() parse,
+      ) => crypto.memoBlob(ciphertext, version, () {
+        parses++;
+        return parse();
+      });
+      DecodedReadStateEvent? decode() => decodeReadStateEvent(
+        event,
+        pubkey: keys.public,
+        decrypt: crypto.decrypt,
+        blobMemo: counted,
+      );
+
+      final first = decode()!;
+      final second = decode()!;
+      expect(parses, 1);
+      expect(identical(first.blob, second.blob), isTrue);
+      expect(first.blob.contexts, {'channel-0': 10});
+      expect(() => first.blob.contexts['x'] = 1, throwsUnsupportedError);
+    });
+
+    test('a parse lives and evicts with its plaintext', () {
+      final writer = ReadStateCrypto.forTesting(_key(keys));
+      final events = [for (var i = 0; i < 3; i++) slot(writer, i)];
+      final bounded = ReadStateCrypto.forTesting(
+        _key(keys),
+        // Room for one ciphertext and its shorter plaintext, not two.
+        maxRetainedLength: events.first.content.length * 2,
+      );
+      for (final event in events) {
+        decodeReadStateEvent(
+          event,
+          pubkey: keys.public,
+          decrypt: bounded.decrypt,
+          blobMemo: bounded.memoBlob,
+        );
+      }
+      expect(bounded.retainedBlobs, 1);
+
+      // A ciphertext whose plaintext is not retained keeps no parse.
+      final tiny = ReadStateCrypto.forTesting(
+        _key(keys),
+        maxRetainedLength: 10,
+      );
+      decodeReadStateEvent(
+        events.first,
+        pubkey: keys.public,
+        decrypt: tiny.decrypt,
+        blobMemo: tiny.memoBlob,
+      );
+      expect(tiny.retainedBlobs, 0);
+    });
+
+    test('a resume replay of the same slots keeps the merged result', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final crypto = ReadStateCrypto.forTesting(_key(keys));
+      final writer = ReadStateCrypto.forTesting(_key(keys));
+      final session = _CapturingRelaySession()
+        ..history = [for (var i = 0; i < 3; i++) slot(writer, i)];
+      Future<Map<String, int>> merge() async {
+        final manager = ReadStateManager(
+          pubkey: keys.public,
+          relayUrl: _relayUrl,
+          prefs: prefs,
+          crypto: crypto,
+          relaySession: session,
+          signedEventRelay: _RecordingSignedEventRelay(),
+          remoteEnabled: true,
+          onChanged: () {},
+        );
+        await manager.initialize();
+        final contexts = Map.of(manager.effectiveContexts);
+        manager.dispose(flushPending: false);
+        return contexts;
+      }
+
+      final first = await merge();
+      expect(crypto.retainedBlobs, 3);
+      expect(await merge(), first);
+      expect(first, {'channel-0': 10, 'channel-1': 11, 'channel-2': 12});
+    });
+  });
+
   group('ReadStateManager decrypt work', () {
     test('echo and later pre-publish fetches do not re-decrypt', () async {
       SharedPreferences.setMockInitialValues({});

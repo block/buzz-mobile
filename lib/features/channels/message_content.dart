@@ -46,6 +46,7 @@ import 'media_viewer_page.dart';
 import 'native_photo_zoom_preview.dart';
 import 'native_video_files.dart';
 import 'message_content/link_normalizer.dart';
+import 'message_content/linked_message_author.dart';
 import 'message_content/markdown_escapes.dart';
 import 'message_content/markdown_tables.dart';
 import 'message_content/preview_text.dart';
@@ -73,6 +74,7 @@ part 'message_content/inline_components.dart';
 part 'message_content/token_pill.dart';
 part 'message_content/video_preview.dart';
 part 'message_content/link_actions.dart';
+part 'message_content/message_permalink.dart';
 part 'message_content/code_block.dart';
 
 typedef OpenDownloadedFile =
@@ -738,13 +740,6 @@ class MessageContent extends HookConsumerWidget {
         semanticLabel: 'Open channel $buzzLabel',
         interactive: true,
       ),
-      MessageDeepLink(:final channelId, :final messageId) => (
-        icon: BuzzIcons.messageSquare,
-        label: buzzLabel!,
-        semanticLabel:
-            'Open message ${shortBuzzId(messageId)} in channel ${buzzChannelLabel(channelId, channelName)}',
-        interactive: true,
-      ),
       EntityDeepLink(:final type, :final repository, :final eventId) => (
         icon: switch (type) {
           'repo' => BuzzIcons.folderGit2,
@@ -861,6 +856,20 @@ class MessageContent extends HookConsumerWidget {
       url: url,
       onOpen: canOpen ? () => unawaited(openLink()) : null,
     );
+    if (isCanonicalBuzzLabel && buzzLink is MessageDeepLink) {
+      return link.asWidgetSpan(
+        _MessagePermalink(
+          key: ValueKey('buzz-message-link:$url'),
+          url: url,
+          link: buzzLink,
+          knownName: channelName(buzzLink.channelId),
+          style: authoredLinkStyle,
+          highlightColor: highlightColor,
+          onOpen: openLink,
+          onShowActions: showActions,
+        ),
+      );
+    }
     if (chip != null) {
       return link.asWidgetSpan(
         _LinkLongPress(

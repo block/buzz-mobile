@@ -239,6 +239,9 @@ class ReactionRow extends HookWidget {
   /// Groups reaction controls in one capsule attached to a bubble.
   final bool combined;
 
+  /// Space reserved below the combined capsule.
+  final double combinedBottomSpacing;
+
   /// Surface behind a combined capsule when the page overrides its theme.
   final Color? strokeColor;
 
@@ -269,6 +272,7 @@ class ReactionRow extends HookWidget {
     required this.onToggle,
     this.showAddButton = false,
     this.combined = false,
+    this.combinedBottomSpacing = Grid.xxs,
     this.enteringEmoji,
     this.entranceProgress = 1,
     this.enteringCapsule = false,
@@ -334,7 +338,7 @@ class ReactionRow extends HookWidget {
         onAddReaction: showAddButton ? onAddReaction : null,
       );
       return Padding(
-        padding: const EdgeInsets.only(bottom: Grid.xxs),
+        padding: EdgeInsets.only(bottom: combinedBottomSpacing),
         child: Align(
           widthFactor: 1,
           alignment: Alignment.centerLeft,

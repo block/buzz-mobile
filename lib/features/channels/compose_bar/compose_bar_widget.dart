@@ -97,7 +97,8 @@ class ComposeBar extends HookConsumerWidget {
     useEffect(
       () => () {
         androidImeFallbackTimer.value?.cancel();
-        _dismissComposerKeyboard(focusNode);
+        // A replacement route may already own the keyboard.
+        if (focusNode.hasFocus) _dismissComposerKeyboard(focusNode);
       },
       [focusNode],
     );

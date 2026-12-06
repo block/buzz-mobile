@@ -25,6 +25,7 @@ class _ChannelsBody extends StatelessWidget {
   final ScrollController scrollController;
   final Future<void> Function() onRefresh;
   final Future<void> Function(Channel channel) onSelectChannel;
+  final ChannelThreadsPageBuilder threadsPageBuilder;
   final ConversationStepperSlot? stepper;
 
   const _ChannelsBody({
@@ -44,6 +45,7 @@ class _ChannelsBody extends StatelessWidget {
     required this.scrollController,
     required this.onRefresh,
     required this.onSelectChannel,
+    required this.threadsPageBuilder,
     this.stepper,
   });
 
@@ -123,6 +125,7 @@ class _ChannelsBody extends StatelessWidget {
                   channels: loadedChannels,
                   currentPubkey: currentPubkey,
                   onSelectChannel: onSelectChannel,
+                  threadsPageBuilder: threadsPageBuilder,
                   soloSliver: soloSliver,
                   stepper: stepper,
                 ),
@@ -165,6 +168,7 @@ class _SliverChannelsList extends HookConsumerWidget {
   final List<Channel> channels;
   final String? currentPubkey;
   final Future<void> Function(Channel channel) onSelectChannel;
+  final ChannelThreadsPageBuilder threadsPageBuilder;
 
   /// Home's Solo chats, rendered at the Solo section's place in the order.
   /// Without it, Solo chats stay out of this list.
@@ -187,6 +191,7 @@ class _SliverChannelsList extends HookConsumerWidget {
     required this.channels,
     required this.currentPubkey,
     required this.onSelectChannel,
+    required this.threadsPageBuilder,
     this.soloSliver,
     this.optionsKey,
     this.stepper,
@@ -280,7 +285,9 @@ class _SliverChannelsList extends HookConsumerWidget {
 
     final sortState = ref.watch(channelSortProvider);
     final filters = ref.watch(channelFilterProvider);
-    useListenable(filters);
+    // The list reads only the store. A resume refresh notifies busy and
+    // settle and replaces the store with an equal one.
+    useListenableSelector(filters, () => filters?.store.encoded);
     final selectedChannel = useState<String?>(null);
     final clock = useState(0);
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -496,18 +503,21 @@ class _SliverChannelsList extends HookConsumerWidget {
     ]) {
       final unreadThread =
           targets[channel.id]?.section == MessagesActivitySection.threads;
+      final threadCount = targets[channel.id]?.threadCount ?? 0;
       if (isSoloRow(channel)) {
         return SoloChatTile(
           key: ValueKey(channel.id),
           channel: channel,
           hasActivityTarget: targets.containsKey(channel.id),
           unreadThread: unreadThread,
+          threadCount: threadCount,
           onTap:
               onTap ??
               (activity ? () => activityLatest.value?.call(channel) : null),
         );
       }
       final inputs = (
+        threadCount: threadCount,
         isUnread: unreadChannelIds.contains(channel.id),
         boldUnread: unreadThread || rowUnreadChannelIds.contains(channel.id),
         hasAttention: attentionChannelIds.contains(channel.id),
@@ -519,6 +529,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       Widget tile(VoidCallback onTap) => _ChannelTile(
         key: ValueKey(channel.id),
         channel: channel,
+        threadCount: inputs.threadCount,
         isUnread: inputs.isUnread,
         boldUnread: inputs.boldUnread,
         hasAttention: inputs.hasAttention,
@@ -641,10 +652,39 @@ class _SliverChannelsList extends HookConsumerWidget {
             placement: ChannelRoutePlacement.ordinary,
           );
 
-    void openActivity(Channel channel) {
+    Future<void> openActivity(Channel channel) async {
       final target = targets[channel.id];
       if (target == null) {
         openChat(channel);
+        return;
+      }
+      if (target.threadCount > 1) {
+        final pane = ConversationPaneScope.maybeOf(context);
+        if (pane != null) {
+          pane.open(
+            channel.id,
+            (_) => CoveredRouteKeyboardInsets(
+              child: threadsPageBuilder(
+                channelId: channel.id,
+                onGoToChannel: () => pane.open(
+                  channel.id,
+                  (_) => buildDetail(channel),
+                  reopen: true,
+                ),
+              ),
+            ),
+            reopen: true,
+          );
+          return;
+        }
+        final goToChannel = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => CoveredRouteKeyboardInsets(
+              child: threadsPageBuilder(channelId: channel.id),
+            ),
+          ),
+        );
+        if (goToChannel == true && context.mounted) openChat(channel);
         return;
       }
       final hasPane = ConversationPaneScope.maybeOf(context) != null;

@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart' show listEquals;
+
 import 'queued_event_journal.dart';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -104,14 +106,23 @@ class SendMessage {
         authorPubkey: authorPubkey,
         dmRecipientPubkeys: dmRecipientPubkeys,
       );
+      // A saved event was stamped when it was signed, and the caller may pass
+      // back only part of that stamp, so compare both without stamp tags.
+      final savedTags = saved?.tags
+          .where((tag) => !ClientStamp.isStampTag(tag))
+          .toList();
+      final unstampedTags = tags
+          .where((tag) => !ClientStamp.isStampTag(tag))
+          .toList();
       if (saved != null &&
+          savedTags != null &&
           (saved.pubkey != authorPubkey ||
               saved.kind != EventKind.streamMessage ||
               saved.content != content ||
-              saved.tags.length != tags.length ||
+              savedTags.length != unstampedTags.length ||
               !Iterable<int>.generate(
-                tags.length,
-              ).every((i) => listEquals(saved.tags[i], tags[i])))) {
+                unstampedTags.length,
+              ).every((i) => listEquals(savedTags[i], unstampedTags[i])))) {
         throw QueuedEventChanged();
       }
     } on Exception catch (error) {
@@ -140,10 +151,12 @@ class SendMessage {
       }
 
       Future<void> signAndSend() async {
+        final stamp = ClientStamp.now();
         await _signedEventRelay.submit(
           kind: EventKind.streamMessage,
           content: content,
-          tags: tags,
+          tags: stamp.fill(tags),
+          createdAt: stamp.createdAt,
           onSigned: (event) async {
             await journal?.persist(event);
             await insert(event);

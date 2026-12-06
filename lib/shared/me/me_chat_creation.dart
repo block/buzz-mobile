@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../crypto/nip44.dart';
 import '../crypto/event_signing.dart';
+import '../relay/client_stamp.dart';
 import '../relay/nostr_models.dart';
 import 'me_sync.dart';
 import 'me_journal.dart';
@@ -197,12 +198,15 @@ class MeChatCreation {
       )) {
         return record;
       }
+      // Keep the client-id, but take a fresh time so `ms` matches it.
+      final stamp = ClientStamp.now();
       message = NostrEvent.fromJson(
         signNostrEvent(
           kind: message.kind,
           content: message.content,
-          tags: message.tags,
+          tags: stamp.restamp(message.tags),
           secretKey: sync.privateHex,
+          createdAt: stamp.createdAt,
         ).toMap(),
       );
       await MeChatCreation(
