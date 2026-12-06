@@ -71,7 +71,7 @@ void _messagesActivityJourney(
       id: id,
       kind: 9,
       pubkey: 'alice',
-      content: 'Update',
+      content: 'Update $id',
       createdAt: now - secondsAgo,
       channelId: channel.id,
       channelName: channel.name,
@@ -112,14 +112,6 @@ void _messagesActivityJourney(
         ['broadcast', '1'],
       ],
     );
-    final secondThread = event(
-      id: 'second-reply',
-      channel: threadOnly,
-      secondsAgo: 15,
-      tags: const [
-        ['e', threadIdOldDashRoot, '', 'reply'],
-      ],
-    );
     await prefs().setString('messages-display.v1:test', '{"mode":"all"}');
     await tester.pumpWidget(
       buildTestable(
@@ -145,7 +137,7 @@ void _messagesActivityJourney(
               HomeFeedResponse(
                 mentions: [olderMention, latestMention],
                 needsAction: const [],
-                activity: [generalReply, otherReply, secondThread],
+                activity: [generalReply, otherReply],
                 agentActivity: const [],
               ),
             ),
@@ -156,8 +148,10 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
 
     double headingY(String label) => tester.getTopLeft(find.text(label)).dy;
-    expect(headingY('Mentions'), lessThan(headingY('Threads')));
-    expect(headingY('Threads'), lessThan(headingY('Unread')));
+    expect(find.text('Mentions'), findsNothing);
+    expect(find.text('Threads'), findsNothing);
+    expect(headingY('Unread'), lessThan(headingY('Team')));
+    expect(find.text('2'), findsOneWidget);
     expect(find.text('Team'), findsOneWidget);
     expect(find.text('Direct messages'), findsOneWidget);
     expect(find.text('Solo'), findsOneWidget);
@@ -165,18 +159,15 @@ void _messagesActivityJourney(
     expect(find.text(solo.name), findsOneWidget);
     expect(find.byKey(ValueKey(dm.id)), findsOneWidget);
     expect(
+      find.byKey(ValueKey('channel-attention-dot-${dm.id}')),
+      findsNothing,
+    );
+    expect(
       tester.widget<Text>(find.text(threadOnly.name)).style?.fontWeight,
       FontWeight.w600,
     );
-    expect(
-      find.descendant(
-        of: find.byKey(ValueKey(threadOnly.id)),
-        matching: find.text('2'),
-      ),
-      findsOneWidget,
-    );
     final title = tester.widget<Text>(find.text('general'));
-    expect(title.style?.fontWeight, FontWeight.w400);
+    expect(title.style?.fontWeight, FontWeight.w600);
     expect(
       tester.widget<Text>(find.text(solo.name)).style?.fontWeight,
       FontWeight.w600,
@@ -190,7 +181,7 @@ void _messagesActivityJourney(
             ),
           )
           .emphasized,
-      isFalse,
+      isTrue,
     );
     expect(
       tester
@@ -204,7 +195,7 @@ void _messagesActivityJourney(
       isTrue,
     );
 
-    void expectDestination(Channel channel, String? eventId, String? parent) {
+    void expectDestination(Channel channel, String eventId, String? parent) {
       expect(pane.selectedId, channel.id);
       final detail =
           pane.detailBuilder!(tester.element(find.byType(ChannelsPage)))
@@ -213,51 +204,80 @@ void _messagesActivityJourney(
       expect(detail.initialThreadRootId, parent);
     }
 
-    expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
-    expectDestination(general, latestMention.id, threadIdParent);
-    await tester.pump();
-    expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
-    await tester.pumpAndSettle();
-    expect(pane.selectedId, threadOnly.id);
-    final wrapper =
-        pane.detailBuilder!(tester.element(find.byType(ChannelsPage)))
-            as CoveredRouteKeyboardInsets;
-    final threads = wrapper.child as ChannelThreadsPage;
-    expect(threads.channelId, threadOnly.id);
-    read.markContextRead(msgContextKey(secondThread.id), now);
-    threads.onGoToChannel!();
-    await tester.pumpAndSettle();
-    expectDestination(threadOnly, null, null);
-    await tester.pumpAndSettle();
-
+    await tester.tap(find.byKey(ValueKey(dm.id)));
+    expect(pane.selectedId, dm.id);
     await tester.tap(find.text(threadOnly.name));
-    await tester.pumpAndSettle();
     expectDestination(threadOnly, otherReply.id, null);
-    read.markContextRead(msgContextKey(otherReply.id), now);
-    await tester.pumpAndSettle();
-
-    mutes.setMute(muted: true, relayMuted: true);
-    await tester.pumpAndSettle();
-    expect(find.text('Mentions'), findsOneWidget);
-    read.markContextRead(msgContextKey(latestMention.id), now);
-    await tester.pumpAndSettle();
     await tester.tap(find.text('general'));
-    expectDestination(general, olderMention.id, null);
+    expect(pane.selectedId, general.id);
+    final context = tester.element(find.byType(ChannelsPage));
+    final groupedPage = pane.detailBuilder!(context);
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => groupedPage));
+    await tester.pumpAndSettle();
+    expect(find.text('Unreads'), findsOneWidget);
+    expect(find.byType(Card), findsNWidgets(2));
+    final listBounds = tester.getRect(
+      find.descendant(
+        of: find.byType(ChannelUnreadsPage),
+        matching: find.byType(ListView),
+      ),
+    );
+    for (final card in find.byType(Card).evaluate()) {
+      final bounds = tester.getRect(find.byWidget(card.widget));
+      expect(bounds.left - listBounds.left, 4);
+      expect(listBounds.right - bounds.right, 4);
+    }
+    expect(find.text('#general'), findsOneWidget);
+    expect(find.text('Thread in #general'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('Unreads, open general'));
+    await tester.pumpAndSettle();
+    final fromTitle = tester.widget<ChannelDetailPage>(
+      find.byType(ChannelDetailPage),
+    );
+    expect(fromTitle.channel.id, general.id);
+    expect(fromTitle.initialMessageId, isNull);
+    expect(fromTitle.initialThreadRootId, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Unreads'), findsOneWidget);
 
+    final standalone = find.text('Update ${olderMention.id}');
+    await tester.ensureVisible(standalone);
+    await tester.tap(standalone);
+    await tester.pumpAndSettle();
+    final channelPage = tester.widget<ChannelDetailPage>(
+      find.byType(ChannelDetailPage).last,
+    );
+    expect(channelPage.initialMessageId, olderMention.id);
+    expect(channelPage.initialThreadRootId, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final mentionCard = find.text('Update ${latestMention.id}');
+    final laterReply = find.byKey(ValueKey(('unread-reply', generalReply.id)));
+    expect(
+      tester.getTopLeft(mentionCard).dy,
+      lessThan(tester.getTopLeft(laterReply).dy),
+    );
+    await tester.ensureVisible(mentionCard);
+    await tester.tap(mentionCard);
+    await tester.pumpAndSettle();
+    final destination = tester.widget<ChannelDetailPage>(
+      find.byType(ChannelDetailPage, skipOffstage: false).last,
+    );
+    expect(destination.initialMessageId, latestMention.id);
+    expect(destination.initialThreadRootId, threadIdParent);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    mutes.setMute(muted: true, relayMuted: true);
+    read.markContextRead(msgContextKey(latestMention.id), now);
     read.markContextRead(msgContextKey(olderMention.id), now);
     await tester.pumpAndSettle();
-    expect(find.text('Mentions'), findsNothing);
-    expect(
-      find.descendant(
-        of: find.byKey(ValueKey(general.id)),
-        matching: find.text('1'),
-      ),
-      findsNothing,
-    );
     await tester.tap(find.text('general'));
-    await tester.pumpAndSettle();
     expectDestination(general, generalReply.id, threadIdParent);
-    await tester.pumpAndSettle();
 
     await tester.longPress(find.text('general'));
     await tester.pumpAndSettle();

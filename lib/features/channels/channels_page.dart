@@ -1,4 +1,4 @@
-import '../../shared/widgets/thread_count_badge.dart';
+import '../../shared/widgets/unread_count_badge.dart';
 import '../../shared/widgets/inventory_status_slot.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
 import '../../shared/outbox/text_outbox_store.dart';
@@ -155,13 +155,16 @@ const double _kTopSectionBottomPadding = Grid.xxs;
 const double _kTopSectionInset = Grid.twelve;
 const double _kHeaderFrostScrollDistance = Grid.xxl;
 
-typedef ChannelThreadsPageBuilder =
-    Widget Function({required String channelId, VoidCallback? onGoToChannel});
+typedef ChannelUnreadsPageBuilder =
+    Widget Function({
+      required String channelId,
+      required WidgetBuilder channelPageBuilder,
+    });
 
 class ChannelsPage extends HookConsumerWidget {
   const ChannelsPage({
     required this.settingsPageBuilder,
-    required this.threadsPageBuilder,
+    required this.unreadsPageBuilder,
     this.onSearch,
     this.messagesActionsBuilder,
     this.soloSliver,
@@ -178,7 +181,7 @@ class ChannelsPage extends HookConsumerWidget {
   });
 
   final WidgetBuilder settingsPageBuilder;
-  final ChannelThreadsPageBuilder threadsPageBuilder;
+  final ChannelUnreadsPageBuilder unreadsPageBuilder;
 
   /// Builds Home's Messages header actions. Without it, the page uses the
   /// standalone Channels header.
@@ -713,7 +716,7 @@ class ChannelsPage extends HookConsumerWidget {
                   manager.refresh(),
               ]);
             },
-            threadsPageBuilder: threadsPageBuilder,
+            unreadsPageBuilder: unreadsPageBuilder,
             onSelectChannel: openChannel,
             stepper: conversationStepper,
           );

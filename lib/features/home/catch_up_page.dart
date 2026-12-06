@@ -13,6 +13,8 @@ import '../channels/channel_messages_provider.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/message_mention_pill.dart';
 import '../channels/channel_identity_names_provider.dart';
+import '../channels/dm_channel_labels.dart';
+import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
 import '../profile/user_profile_sheet.dart';
@@ -58,8 +60,9 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 
 part 'catch_up_page/cards.dart';
-part 'catch_up_page/channel_threads.dart';
 part 'catch_up_page/feed_card.dart';
+part 'catch_up_page/channel_unreads.dart';
+part 'catch_up_page/unread_thread_exchange.dart';
 part 'catch_up_page/motion.dart';
 
 final _recapSpacing = TextStyle(
@@ -188,13 +191,9 @@ class CatchUpPage extends HookConsumerWidget {
     );
     final displayed = feedPending ? const <_FeedRow>[] : digest;
     final sections = <String, List<_FeedRow>>{};
-    for (final item in displayed.where((item) => item.section != 'Channels')) {
+    for (final item in displayed) {
       (sections[item.section] ??= []).add(item);
     }
-    final digestChannels = displayed
-        .where((item) => item.section == 'Channels')
-        .toList();
-    if (digestChannels.isNotEmpty) sections['Channels'] = digestChannels;
     final ordered = sections.values.expand((items) => items).toList();
     final cardKeys = useMemoized(() => <String, GlobalKey>{});
     final ids = digest.map((item) => item.id).toSet();

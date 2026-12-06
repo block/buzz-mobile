@@ -1,4 +1,4 @@
-import '../../../shared/widgets/thread_count_badge.dart';
+import '../../../shared/widgets/unread_count_badge.dart';
 import '../../../shared/widgets/inventory_status_slot.dart';
 import '../channel_sections/section_show_more.dart';
 import '../channel_mutes/channel_mutes_provider.dart';
@@ -499,9 +499,9 @@ class _SoloFilterSection extends HookConsumerWidget {
         .where(
           (c) =>
               !display.messages ||
-              !(unread.contains(c.id) ||
-                  targets.containsKey(c.id) ||
-                  mutes?[c.id]?.muted == true),
+              (!unread.contains(c.id) &&
+                  !targets.containsKey(c.id) &&
+                  mutes?[c.id]?.muted != true),
         )
         .toList();
     final orderedChats =
