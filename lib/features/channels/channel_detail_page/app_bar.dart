@@ -375,7 +375,9 @@ FrostedAppBar _useChannelAppBar(
     () => openDetailsAction.value(),
     [openDetailsAction],
   );
-  final retention = ephemeralChannelDisplay(resolvedChannel);
+  // Ticks in the native header alone, so a countdown does not rebuild the
+  // conversation.
+  final retentionLabel = useEphemeralTooltipLabel(resolvedChannel);
 
   final androidHeader = Theme.of(context).platform == TargetPlatform.android;
   final headerBottom = conversationNavigationBottomPadding(context);
@@ -406,7 +408,7 @@ FrostedAppBar _useChannelAppBar(
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: dmHeader.label,
     nativeSubtitle: '',
-    nativeEphemeralLabel: retention?.tooltipLabel,
+    nativeEphemeralLabel: retentionLabel,
     nativeTitleAvatars: dmHeader.avatars,
     nativeTitleMaxWidth: headerTitleMaxWidth,
     // Loaded content stays readable while it reconnects and catches up;
@@ -463,7 +465,7 @@ FrostedAppBar _useChannelAppBar(
               avatar.imageUrl,
               avatar.avatarIsAgent,
             ),
-        retention?.tooltipLabel,
+        retentionLabel,
         headerTitleMaxWidth,
         refreshing,
         centerTitle,
