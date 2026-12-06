@@ -1752,6 +1752,19 @@ void main() {
         viewer: viewer,
         pane: pane,
         openerBody: body,
+        history: const [
+          NostrEvent(
+            id: 'opener-reaction',
+            pubkey: author,
+            createdAt: 110,
+            kind: EventKind.reaction,
+            tags: [
+              ['e', root],
+            ],
+            content: '👍',
+            sig: '',
+          ),
+        ],
         relay: _ReactionRelay(serveThreadWindow: !long),
         inbox: buildInboxItems([
           const FeedItem(
@@ -1829,6 +1842,29 @@ void main() {
                 widget.painter.runtimeType.toString() == '_ThreadLoopPainter',
           ),
         );
+        expect(
+          find.descendant(of: card, matching: find.byType(ReactionRow)),
+          findsOneWidget,
+        );
+        final canvas = TestRecordingCanvas();
+        tester
+            .widget<CustomPaint>(loop)
+            .painter!
+            .paint(canvas, tester.getSize(loop));
+        final stroke = canvas.invocations
+            .singleWhere((call) => call.invocation.memberName == #drawPath)
+            .invocation
+            .positionalArguments;
+        final path = stroke.first as Path;
+        final paint = stroke.last as Paint;
+        final strokeTop =
+            tester.getTopLeft(loop).dy +
+            path.getBounds().top -
+            paint.strokeWidth / 2;
+        final avatar = find
+            .descendant(of: card, matching: find.byType(AvatarImage))
+            .first;
+        expect(strokeTop - tester.getBottomLeft(avatar).dy, closeTo(8, 0.01));
         expect(
           tester.getBottomLeft(loop).dy,
           greaterThan(tester.getBottomLeft(earlier).dy),

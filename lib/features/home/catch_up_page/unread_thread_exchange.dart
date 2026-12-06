@@ -20,6 +20,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final openerAvatar = useMemoized(GlobalKey.new);
     final nextAvatar = useMemoized(GlobalKey.new);
     final countRow = useMemoized(GlobalKey.new);
     final me = ref.watch(myPubkeyProvider);
@@ -148,11 +149,18 @@ class _UnreadThreadExchange extends HookConsumerWidget {
         }
         return Column(
           children: [
-            if (opener != null)
+            if (opener != null && replies.isEmpty)
               message(opener, messageAvatarSize, opener: true),
             if (opener != null && replies.isNotEmpty)
               _UnreadReplyCount(
                 item: item,
+                openerWidget: message(
+                  opener,
+                  messageAvatarSize,
+                  opener: true,
+                  avatarKey: openerAvatar,
+                ),
+                openerAvatar: openerAvatar,
                 next: replyWidgets.first,
                 cachedPreview: cachedPreview,
                 countRow: countRow,
@@ -176,9 +184,11 @@ class _ThreadLoopPainter extends CustomPainter {
   const _ThreadLoopPainter(
     this.color,
     this.own,
+    this.openerAvatar,
     this.countRow,
     this.nextAvatar,
   );
+  final GlobalKey openerAvatar;
   final GlobalKey countRow;
   final GlobalKey? nextAvatar;
   final Color color;
@@ -188,10 +198,16 @@ class _ThreadLoopPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final row = countRow.currentContext!.findRenderObject() as RenderBox;
     final avatar = nextAvatar?.currentContext?.findRenderObject() as RenderBox?;
-    final height = avatar == null
-        ? row.size.height
-        : avatar.localToGlobal(Offset.zero).dy -
-              row.localToGlobal(Offset.zero).dy;
+    final upper = openerAvatar.currentContext!.findRenderObject() as RenderBox;
+    final painter = countRow.currentContext!
+        .findAncestorRenderObjectOfType<RenderCustomPaint>()!;
+    final rowTop = row.localToGlobal(Offset.zero, ancestor: painter).dy;
+    final start = upper
+        .localToGlobal(Offset(0, upper.size.height), ancestor: painter)
+        .dy;
+    final end =
+        avatar?.localToGlobal(Offset.zero, ancestor: painter).dy ??
+        (rowTop + row.size.height);
     canvas.save();
     if (own) {
       canvas.translate(size.width, 0);
@@ -199,11 +215,11 @@ class _ThreadLoopPainter extends CustomPainter {
     }
     canvas.translate(messageAvatarSize / 2 - 4, 0);
     const strokeWidth = 2.5;
-    final inset = math.min(8 + strokeWidth / 2, height / 5);
-    final radius = math.min(12.0, (height - 2 * inset) / 2);
-    final loopCenter = row.size.height / 2;
+    final inset = math.min(8 + strokeWidth / 2, (end - start) / 5);
+    final radius = math.min(12.0, (end - start - 2 * inset) / 2);
+    final loopCenter = rowTop + row.size.height / 2;
     final path = Path()
-      ..moveTo(4, inset)
+      ..moveTo(4, start + inset)
       ..lineTo(4, loopCenter - radius)
       ..cubicTo(
         4,
@@ -229,7 +245,7 @@ class _ThreadLoopPainter extends CustomPainter {
         4,
         loopCenter + radius,
       )
-      ..lineTo(4, height - inset);
+      ..lineTo(4, end - inset);
     canvas.drawPath(
       path,
       Paint()
@@ -252,6 +268,8 @@ class _UnreadReplyCount extends StatelessWidget {
     required this.opener,
     required this.own,
     required this.onPressed,
+    required this.openerWidget,
+    required this.openerAvatar,
     required this.next,
     required this.countRow,
     required this.nextAvatar,
@@ -261,7 +279,9 @@ class _UnreadReplyCount extends StatelessWidget {
   final NostrEvent opener;
   final bool own;
   final VoidCallback onPressed;
+  final Widget openerWidget;
   final Widget next;
+  final GlobalKey openerAvatar;
   final GlobalKey countRow;
   final GlobalKey? nextAvatar;
 
@@ -294,6 +314,7 @@ class _UnreadReplyCount extends StatelessWidget {
             count <= 0) {
           return Column(
             children: [
+              openerWidget,
               const SizedBox(height: Grid.twelve),
               next,
             ],
@@ -312,12 +333,14 @@ class _UnreadReplyCount extends StatelessWidget {
                     0.08,
                   )!,
                   own,
+                  openerAvatar,
                   countRow,
                   nextAvatar,
                 )
               : null,
           child: Column(
             children: [
+              openerWidget,
               Padding(
                 key: countRow,
                 padding: EdgeInsets.symmetric(
