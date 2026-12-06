@@ -28,6 +28,8 @@ FrostedAppBar _threadAppBar(
         ? Grid.gutter
         : Grid.xxs,
     bottomHeight: conversationNavigationBottomPadding(context),
+    nativePaneSoftEdge: true,
+    alignWithStatusRegion: true,
     alwaysFrosted: true,
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: 'Thread',
@@ -59,4 +61,5 @@ FrostedAppBar _threadAppBar(
 double _threadHeaderHeight(BuildContext context) => frostedAppBarHeight(
   context,
   bottomHeight: conversationNavigationBottomPadding(context),
+  alignWithStatusRegion: true,
 );

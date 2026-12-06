@@ -105,7 +105,7 @@ class _FeedCard extends HookConsumerWidget {
       Widget destination(BuildContext _) => ChannelDetailPage(
         channel: item.channel,
         initialMessageId: messageId,
-        focusComposer: focusComposer,
+        focusComposer: focusComposer || thread != null,
         initialThreadRootId: thread,
         initialThreadRouteBehavior: compactThread || duoRoute || pane == null
             ? InitialThreadRouteBehavior.replaceCurrentRoute

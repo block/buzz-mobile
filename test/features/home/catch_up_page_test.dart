@@ -938,6 +938,47 @@ void main() {
     });
   }
 
+  testWidgets(
+    'Home thread opens with the keyboard on phones',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await _openHome(
+        tester,
+        timeline: [
+          NostrEvent(
+            id: root,
+            pubkey: author,
+            createdAt: 50,
+            kind: 9,
+            tags: const [
+              ['h', 'mobile'],
+            ],
+            content: 'Thread head',
+            sig: '',
+          ),
+        ],
+      );
+      final message = find.text('Keep the wide shot.');
+      await tester.scrollUntilVisible(
+        message,
+        260,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(message);
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isTrue);
+    },
+    variant: TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
   testWidgets('rotating the open Duo keeps Home scrolled', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(951, 669);
@@ -1016,7 +1057,17 @@ void main() {
     expect(opacity(), allOf(greaterThan(0), lessThan(1)));
     await tester.pump(const Duration(milliseconds: 500));
     final chatPage = find.byType(ChannelDetailPage);
-    final chat = tester.getRect(chatPage);
+    final chat = tester.getRect(
+      find.descendant(of: chatPage, matching: find.byType(ComposeBar)).first,
+    );
+    expect(
+      tester
+          .getSize(
+            find.descendant(of: chatPage, matching: find.byType(FrostedAppBar)),
+          )
+          .width,
+      951,
+    );
     expect(feed.width, 499);
     expect(chat.width, feed.width);
     expect(chat.center.dx, feed.center.dx);
@@ -1049,7 +1100,7 @@ void main() {
             find.ancestor(of: followUp, matching: find.byType(Navigator)).first,
           )
           .width,
-      feed.width,
+      951,
     );
     // System Back closes the column's top page first, and the swipe waits.
     expect(column.popGestureEnabled, isFalse);
@@ -1127,6 +1178,19 @@ void main() {
     await tester.pumpAndSettle();
     final thread = find.byType(ThreadDetailPage);
     expect(thread, findsOneWidget);
+    final header = find.descendant(
+      of: thread,
+      matching: find.byType(FrostedAppBar),
+    );
+    expect(tester.getSize(header).width, 951);
+    expect(tester.widget<FrostedAppBar>(header).nativePaneSoftEdge, isTrue);
+    final editor = find.descendant(
+      of: thread,
+      matching: find.byType(ComposeBar),
+    );
+    expect(tester.getSize(editor).width, feed.width);
+    expect(tester.getCenter(editor).dx, feed.center.dx);
+    expect(tester.testTextInput.isVisible, isTrue);
     expect(chatPage, findsNothing);
     await Navigator.of(tester.element(thread)).maybePop();
     await tester.pumpAndSettle();
