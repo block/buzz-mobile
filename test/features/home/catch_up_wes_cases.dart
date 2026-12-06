@@ -1,24 +1,28 @@
 part of 'catch_up_page_test.dart';
 
 void _wesRegressionTests() {
-  FeedItem feedMessage(String id, String text, {bool mention = true}) =>
-      FeedItem(
-        id: id,
-        kind: 9,
-        pubkey: author,
-        content: text,
-        createdAt: 100,
-        channelId: 'mobile',
-        channelName: 'mobile',
-        tags: [
-          ['h', 'mobile'],
-          if (!mention) ...[
-            ['e', root, '', 'reply'],
-            ['broadcast', '1'],
-          ],
-        ],
-        category: mention ? 'mention' : 'activity',
-      );
+  FeedItem feedMessage(
+    String id,
+    String text, {
+    bool mention = true,
+    int at = 100,
+  }) => FeedItem(
+    id: id,
+    kind: 9,
+    pubkey: author,
+    content: text,
+    createdAt: at,
+    channelId: 'mobile',
+    channelName: 'mobile',
+    tags: [
+      ['h', 'mobile'],
+      if (!mention) ...[
+        ['e', root, '', 'reply'],
+        ['broadcast', '1'],
+      ],
+    ],
+    category: mention ? 'mention' : 'activity',
+  );
 
   testWidgets(
     'Home folds historical and live edits with the conversation edit authority',
@@ -228,11 +232,26 @@ void _wesRegressionTests() {
         relay: relay,
         inbox: buildInboxItems([
           feedMessage(root, 'Mention at the start'),
+          FeedItem(
+            id: 'hidden-mention',
+            kind: 9,
+            pubkey: author,
+            content: 'A mention in a nested branch',
+            createdAt: 101,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: const [
+              ['e', root, '', 'root'],
+              ['e', nestedParentId, '', 'reply'],
+            ],
+            category: 'mention',
+          ),
           for (var i = 0; i < 15; i++)
             feedMessage(
               'reply-${i.toString().padLeft(2, '0')}',
               'Unread reply $i',
               mention: false,
+              at: 102,
             ),
         ]),
       );
@@ -245,6 +264,16 @@ void _wesRegressionTests() {
       for (final i in [12, 13, 14]) {
         expect(find.text('Unread reply $i'), findsOneWidget);
       }
+      final opener = find.text('Mention at the start');
+      await Scrollable.ensureVisible(tester.element(opener), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(opener);
+      await tester.pumpAndSettle();
+      final opened =
+          pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+              as ChannelDetailPage;
+      expect(opened.initialMessageId, root);
+      expect(opened.initialThreadRootId, root);
       final targets = {
         for (final batch in relay.queries)
           for (final filter in batch) ...?filter.tags['#e'],
@@ -276,11 +305,65 @@ void _wesRegressionTests() {
       await tester.ensureVisible(visible);
       await tester.drag(visible, Offset(-tester.getSize(card).width * .85, 0));
       await tester.pumpAndSettle();
-      expect(state.read(readStateProvider).contexts['msg:reply-14'], 100);
-      expect(state.read(readStateProvider).contexts['msg:reply-00'], isNull);
+      expect(state.read(readStateProvider).contexts['msg:reply-14'], 102);
+      expect(state.read(readStateProvider).contexts['msg:reply-00'], 102);
+      expect(
+        state.read(readStateProvider).contexts['msg:hidden-mention'],
+        isNull,
+      );
+      expect(state.read(readStateProvider).contexts['msg:$root'], 100);
     },
   );
 
+  testWidgets('Unreads keeps replies usable when a mounted opener is deleted', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    await _openHome(
+      tester,
+      relay: relay,
+      page: ChannelUnreadsPage(
+        channelId: 'mobile',
+        channelPageBuilder: (_) => const SizedBox(),
+      ),
+      inbox: buildInboxItems([
+        feedMessage(root, 'Original mention'),
+        for (var i = 0; i < 5; i++)
+          feedMessage('reply-$i', 'Reply $i', mention: false),
+      ]),
+    );
+    final opener = find.text('Original mention');
+    expect(opener, findsOneWidget);
+    expect(find.text('See all replies'), findsOneWidget);
+    relay.deliver(
+      'mobile',
+      const NostrEvent(
+        id: 'delete-opener',
+        kind: EventKind.deletion,
+        pubkey: author,
+        createdAt: 110,
+        tags: [
+          ['e', root],
+          ['h', 'mobile'],
+        ],
+        content: '',
+        sig: '',
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    expect(opener, findsNothing);
+    final reply = find.text('Reply 4');
+    await tester.ensureVisible(reply);
+    await tester.tap(reply);
+    await tester.pumpAndSettle();
+    final destination = tester.widget<ChannelDetailPage>(
+      find.byType(ChannelDetailPage).last,
+    );
+    expect(destination.initialMessageId, 'reply-4');
+    expect(destination.initialThreadRootId, root);
+  });
   testWidgets('Reply on a nested DM opens the immediate parent', (
     tester,
   ) async {
@@ -353,6 +436,23 @@ void _wesRegressionTests() {
             as ChannelDetailPage;
     expect(branch.initialThreadRootId, root);
     expect(branch.initialMessageId, 'older-branch');
+    final top = find.text('Update in DM');
+    await tester.scrollUntilVisible(
+      top,
+      -250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(top), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.longPress(top);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply').hitTestable().last);
+    await tester.pumpAndSettle();
+    final dm =
+        pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+            as ChannelDetailPage;
+    expect(dm.initialThreadRootId, isNull);
+    expect(dm.initialMessageId, 'DM');
   });
 
   testWidgets('swiping a thread card reads its channel-broadcast reply', (

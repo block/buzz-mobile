@@ -40,15 +40,6 @@ class _FeedCard extends HookConsumerWidget {
     final messages = hasMore
         ? allMessages.sublist(allMessages.length - previewLimit)
         : allMessages;
-    final visibleMarks = {
-      for (final event in messages)
-        if (item.marks.containsKey(event.id)) event.id: event.createdAt,
-      if ((allMessages.isEmpty ||
-              (item.section == 'Mentions' &&
-                  item.messageId == item.replyRootId)) &&
-          item.marks.containsKey(item.messageId))
-        item.messageId: item.at,
-    };
     final entrance = useState<_ReactionEntrance?>(null);
     final selected = useState<String?>(null);
     useEffect(() {
@@ -110,9 +101,18 @@ class _FeedCard extends HookConsumerWidget {
           ref.read(relayConfigProvider).baseUrl != community.baseUrl) {
         return;
       }
+      final hiddenMentions = item.mentionIds.difference({
+        for (final message in messages) message.id,
+        if (allMessages.isEmpty || item.messageId == item.replyRootId)
+          item.messageId,
+      });
+      final marks = hiddenMentions.isEmpty
+          ? item.marks
+          : (Map.of(item.marks)
+              ..removeWhere((id, _) => hiddenMentions.contains(id)));
       ref.read(inboxLocalStateProvider.notifier).clearUnread([
-        if (visibleMarks.length == item.marks.length) item.id,
-        ...visibleMarks.keys,
+        if (hiddenMentions.isEmpty) item.id,
+        ...marks.keys,
       ]);
       final source = item.id == 'source:${item.channel.id}';
       final ordinaryRecap = source && !item.channel.isDm;
@@ -147,7 +147,7 @@ class _FeedCard extends HookConsumerWidget {
             (mark) =>
                 mark.value <= item.at && !item.marks.containsKey(mark.key),
           );
-      if (visibleMarks.length == item.marks.length &&
+      if (hiddenMentions.isEmpty &&
           frontier != null &&
           !overlapping &&
           ref
@@ -159,7 +159,7 @@ class _FeedCard extends HookConsumerWidget {
             .markContextRead(frontier, item.at, explicit: true);
         return;
       }
-      for (final entry in visibleMarks.entries) {
+      for (final entry in marks.entries) {
         ref
             .read(readStateProvider.notifier)
             .markContextRead(
@@ -226,6 +226,14 @@ class _FeedCard extends HookConsumerWidget {
       }
     }
 
+    final standaloneMention =
+        item.section == 'Mentions' &&
+        item.threadId == null &&
+        item.channelMessages.isEmpty;
+    final threadCard =
+        item.section == 'Thread replies' ||
+        (item.section == 'Mentions' && !standaloneMention) ||
+        (item.section == 'DMs' && item.threadId != null);
     Widget reactionBubble(
       String channelId,
       NostrEvent event,
@@ -325,7 +333,7 @@ class _FeedCard extends HookConsumerWidget {
                   selectedId: message.id,
                   threadRootId: item.channel.isForum
                       ? parseThreadReference(event.tags).rootId ?? event.id
-                      : event.parentEventId ?? event.id,
+                      : event.parentEventId ?? (threadCard ? event.id : null),
                 ),
                 channelId: channelId,
                 canManageMessage: readCanManageMessage(
@@ -435,17 +443,9 @@ class _FeedCard extends HookConsumerWidget {
               .where((p) => p != viewer?.toLowerCase())
               .toSet()
         : const <String>{};
-    final standaloneMention =
-        item.section == 'Mentions' &&
-        item.threadId == null &&
-        item.channelMessages.isEmpty;
-    final threadCard =
-        item.section == 'Thread replies' ||
-        (item.section == 'Mentions' && !standaloneMention) ||
-        (item.section == 'DMs' && item.threadId != null);
     void openCard() => openMessage(
       item,
-      threadRootId: openOnStack && threadCard
+      threadRootId: (openOnStack || item.section == 'Mentions') && threadCard
           ? item.threadId ?? item.replyHeadId
           : null,
     );
@@ -610,6 +610,7 @@ class _SelectedEntry {
             a.at == b.at &&
             _sameTags(a.tags, b.tags) &&
             mapEquals(a.marks, b.marks) &&
+            setEquals(a.mentionIds, b.mentionIds) &&
             a.channelMessages.length == b.channelMessages.length &&
             Iterable<int>.generate(a.channelMessages.length).every((i) {
               final x = a.channelMessages[i], y = b.channelMessages[i];

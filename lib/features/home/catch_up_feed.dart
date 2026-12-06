@@ -45,6 +45,7 @@ typedef CatchUpEntry = ({
   String kind,
   int at,
   Map<String, int> marks,
+  Set<String> mentionIds,
 });
 
 /// A message whose reactions can appear in a Home recap.
@@ -545,10 +546,14 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
     for (final c in channels)
       if (c.isMember && !c.isArchived) c.id: c,
   };
+  final inboxMentionIds = <String>{};
   final dmInbox = <String, Map<String, NostrEvent>>{};
   final local = ref.watch(inboxLocalStateProvider);
   final viewer = ref.watch(myPubkeyProvider);
   for (final row in ref.watch(_homeInboxProvider)) {
+    for (final event in [row.item, ...row.groupItems]) {
+      if (event.category == 'mention') inboxMentionIds.add(event.id);
+    }
     final channel = joined[row.item.channelId];
     if (channel == null ||
         !channel.isDm ||
@@ -655,6 +660,10 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
           author: latest.pubkey,
           kind: 'Source',
           at: latest.createdAt,
+          mentionIds: {
+            for (final e in sorted)
+              if (inboxMentionIds.contains(e.id)) e.id,
+          },
           marks: {for (final e in sorted) e.id: e.createdAt},
         ));
       }
@@ -681,6 +690,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       author: latest.pubkey,
       kind: 'Source',
       at: latest.createdAt,
+      mentionIds: window.marks.keys.where(inboxMentionIds.contains).toSet(),
       marks: window.marks,
     ));
   }
@@ -751,9 +761,7 @@ final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
               ? event.id
               : 'thread:${inboxConversationId(event.tags, event.id)}',
           source: c.isSoloChat(legacy) || c.isDm ? c.name : '#${c.name}',
-          threadId: isBroadcastReply(event.tags) && row.threadRootId == null
-              ? null
-              : threadReferenceOf(event.tags).parentId,
+          broadcastInThread: row.threadRootId != null,
         ),
       );
     }
@@ -778,9 +786,6 @@ final channelUnreadCardsProvider = Provider.autoDispose
             group,
             id: inboxConversationId(group.first.tags, group.first.id),
             source: channel.isDm ? channel.name : '#${channel.name}',
-            threadId: isThreadReply(group.first.tags)
-                ? threadReferenceOf(group.first.tags).parentId
-                : null,
           ),
       ];
     });
@@ -790,7 +795,7 @@ CatchUpEntry _unreadCard(
   List<FeedItem> group, {
   required String id,
   required String source,
-  required String? threadId,
+  bool broadcastInThread = false,
 }) {
   // Preserve an unread opener even when a newer mention represents the inbox row.
   final event =
@@ -826,7 +831,9 @@ CatchUpEntry _unreadCard(
     channel: channel,
     messageId: event.id,
     messageKind: event.kind,
-    threadId: threadId,
+    threadId: isBroadcastReply(event.tags) && !broadcastInThread
+        ? null
+        : thread.parentId,
     replyHeadId: thread.parentId ?? event.id,
     replyRootId: thread.rootId ?? event.id,
     section: mention ? 'Mentions' : 'Thread replies',
@@ -838,6 +845,10 @@ CatchUpEntry _unreadCard(
     author: event.pubkey,
     kind: mention ? 'Mentions' : 'Threads',
     at: event.createdAt,
+    mentionIds: {
+      for (final item in group)
+        if (item.category == 'mention') item.id,
+    },
     marks: {for (final item in group) item.id: item.createdAt},
   );
 }

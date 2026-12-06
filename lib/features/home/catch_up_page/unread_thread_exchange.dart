@@ -77,7 +77,8 @@ class _UnreadThreadExchange extends HookConsumerWidget {
           textDirection: own ? TextDirection.rtl : TextDirection.ltr,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            KeyedSubtree(
+            SizedBox.square(
+              dimension: avatarSize,
               key: avatarKey,
               child: avatar(author, size: avatarSize),
             ),
@@ -200,17 +201,20 @@ class _ThreadLoopPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final row = countRow.currentContext?.findRenderObject();
-    final avatar = nextAvatar.currentContext?.findRenderObject();
-    final upper = openerAvatar.currentContext?.findRenderObject();
-    final painter = countRow.currentContext
-        ?.findAncestorRenderObjectOfType<RenderCustomPaint>();
-    if (upper is! RenderBox ||
-        row is! RenderBox ||
-        painter == null ||
-        avatar is! RenderBox) {
-      return;
+    RenderBox? anchor(GlobalKey key) {
+      final element = key.currentContext;
+      if (element is! RenderObjectElement) return null;
+      final box = element.renderObject;
+      return box is RenderBox && box.attached && box.hasSize ? box : null;
     }
+
+    final row = anchor(countRow);
+    final avatar = anchor(nextAvatar);
+    final upper = anchor(openerAvatar);
+    if (row == null || avatar == null || upper == null) return;
+    final painter = countRow.currentContext!
+        .findAncestorRenderObjectOfType<RenderCustomPaint>();
+    if (painter == null || !painter.attached || !painter.hasSize) return;
     final rowTop = row.localToGlobal(Offset.zero, ancestor: painter).dy;
     final upperEdge = upper.localToGlobal(
       Offset(0, upper.size.height),
