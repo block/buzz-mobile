@@ -5,9 +5,9 @@ class _FeedCard extends HookConsumerWidget {
     required super.key,
     required this.item,
     this.anchor,
+    this.openOnStack = false,
     required this.strokeColor,
     required this.cardColor,
-    this.openOnStack = false,
   });
 
   /// Held by the [_VisibleHomeValue] above while Home is hidden, so a post
@@ -94,9 +94,12 @@ class _FeedCard extends HookConsumerWidget {
       bool focusComposer = false,
       String? selectedId,
       String? threadRootId,
+      NostrEvent? reply,
     }) {
-      final thread = threadRootId ?? item.threadId;
-      final messageId = selectedId ?? item.messageId;
+      final thread = reply == null
+          ? threadRootId ?? item.threadId
+          : reply.parentEventId;
+      final messageId = reply?.id ?? selectedId ?? item.messageId;
       final pane = ConversationPaneScope.maybeOf(context);
       final compactThread =
           thread != null &&
@@ -108,7 +111,7 @@ class _FeedCard extends HookConsumerWidget {
         channel: item.channel,
         initialMessageId: messageId,
         focusComposer: focusComposer,
-        initialThreadRootId: thread ?? (openOnStack ? item.replyHeadId : null),
+        initialThreadRootId: thread,
         initialThreadRouteBehavior:
             openOnStack || compactThread || duoRoute || pane == null
             ? InitialThreadRouteBehavior.replaceCurrentRoute
@@ -165,8 +168,8 @@ class _FeedCard extends HookConsumerWidget {
           return _ReactionBubble(
             live: catchUpMessageReactions(aux, event.id, viewer),
             wrapMessage: wrapMessage,
-            avatarGutter: avatarGutter,
             trailing: trailing,
+            avatarGutter: avatarGutter,
             strokeColor: strokeColor,
             channelId: channelId,
             message: message,
@@ -252,7 +255,11 @@ class _FeedCard extends HookConsumerWidget {
         },
       ),
     );
-    Widget senderAvatar(String author, {double size = 64}) {
+    Widget senderAvatar(
+      String author, {
+      double size = 64,
+      bool alignWithHeading = false,
+    }) {
       return ExcludeSemantics(
         child: Consumer(
           builder: (context, ref, _) {
@@ -290,13 +297,20 @@ class _FeedCard extends HookConsumerWidget {
                   preferPosterThumbnail: false,
                 );
               }
-              return SizedBox.square(
+              final portrait = SizedBox.square(
                 dimension: size,
                 child: Padding(
                   padding: const EdgeInsets.all(inset),
                   child: artwork,
                 ),
               );
+              // The portrait canvas includes transparent space around the character.
+              return alignWithHeading
+                  ? Transform.translate(
+                      offset: const Offset(-Grid.xxs, 0),
+                      child: portrait,
+                    )
+                  : portrait;
             }
             return AvatarImage(
               imageUrl: profile?.avatarUrl,
@@ -385,16 +399,80 @@ class _FeedCard extends HookConsumerWidget {
               .where((p) => p != viewer?.toLowerCase())
               .toSet()
         : const <String>{};
-    final groupAvatar =
-        item.section == 'DMs' && item.threadId == null && peers.length > 1;
-    final shownPeers = groupAvatar
-        ? peers.take(peers.length > 4 ? 3 : 4).toList()
-        : const <String>[];
+    final standaloneMention =
+        item.section == 'Mentions' &&
+        item.threadId == null &&
+        item.channelMessages.isEmpty;
+    final threadCard =
+        item.section == 'Thread replies' ||
+        (item.section == 'Mentions' && !standaloneMention) ||
+        (item.section == 'DMs' && item.threadId != null);
+    final directMessage = item.section == 'DMs' && item.threadId == null;
+    final mentionAuthor = standaloneMention
+        ? ref.watch(userCacheProvider.select((p) => p[item.author]?.label)) ??
+              shortPubkey(item.author)
+        : null;
+    final groupAvatar = directMessage && peers.length > 1;
+    final shownPeers = groupAvatar ? peers.take(4).toList() : const <String>[];
     ref.read(userCacheProvider.notifier).requestLinked({
       item.author,
       ...shownPeers,
       ...item.channelMessages.map((event) => event.pubkey),
     });
+    final content = GestureDetector(
+      excludeFromSemantics: true,
+      behavior: HitTestBehavior.opaque,
+      onTap: () => openMessage(item),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Grid.sm,
+          vertical: Grid.md,
+        ),
+        child: _ChannelRecap(
+          showSenderAvatars: groupAvatar,
+          exchange: threadCard && item.channelMessages.isNotEmpty
+              ? _UnreadThreadExchange(
+                  cachedPreview: openOnStack,
+                  item: item,
+                  avatar: senderAvatar,
+                  openThread: (id) =>
+                      openMessage(item, selectedId: id, threadRootId: id),
+                  openReply: (event) => openMessage(item, reply: event),
+                  reactionBubble: reactionBubble,
+                )
+              : null,
+          sender: threadCard
+              ? null
+              : groupAvatar
+              ? _PreviewAuthors(
+                  authors: shownPeers,
+                  size: 64,
+                  avatar: senderAvatar,
+                )
+              : senderAvatar(item.author, alignWithHeading: true),
+          senderTitle: directMessage
+              ? item.source
+              : mentionAuthor != null
+              ? '$mentionAuthor mentioned you'
+              : null,
+          source: openOnStack || directMessage
+              ? null
+              : threadCard
+              ? 'Thread in ${item.source}'
+              : item.source,
+          item: item,
+          avatar: senderAvatar,
+          reactionBubble: reactionBubble,
+          footer: _ReplyFooter(
+            onReact: reactTo(
+              item.channel.id,
+              _originalMessage(_recapEvent(item)),
+            ),
+            onReply: () => openMessage(item, focusComposer: true),
+          ),
+        ),
+      ),
+    );
     return Semantics(
       key: anchor,
       container: true,
@@ -415,77 +493,7 @@ class _FeedCard extends HookConsumerWidget {
             color: cardColor,
             shape: cardShape,
             clipBehavior: Clip.antiAlias,
-            child: GestureDetector(
-              excludeFromSemantics: true,
-              behavior: HitTestBehavior.opaque,
-              onTap: () => openMessage(item),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Grid.sm,
-                  vertical: Grid.md,
-                ),
-                child: _ChannelRecap(
-                  exchange:
-                      (item.section == 'Thread replies' ||
-                          item.section == 'Channels' ||
-                          (item.section == 'DMs' && item.threadId != null))
-                      ? _ThreadExchange(
-                          cachedPreview: openOnStack,
-                          item: item,
-                          avatar: senderAvatar,
-                          openThread: (id) => openMessage(
-                            item,
-                            selectedId: id,
-                            threadRootId: id,
-                          ),
-                          reactionBubble: reactionBubble,
-                        )
-                      : null,
-                  sender:
-                      (item.section == 'Thread replies' ||
-                          item.section == 'Channels' ||
-                          (item.section == 'DMs' && item.threadId != null))
-                      ? null
-                      : groupAvatar
-                      ? ExcludeSemantics(
-                          child: SizedBox.square(
-                            dimension: 64,
-                            child: FittedBox(
-                              child: TypingAvatarCluster(
-                                count: peers.length,
-                                avatars: {
-                                  for (final pk in shownPeers)
-                                    pk: senderAvatar(
-                                      pk,
-                                      size: messageAvatarSize,
-                                    ),
-                                },
-                              ),
-                            ),
-                          ),
-                        )
-                      : senderAvatar(item.author),
-                  senderTitle: item.section == 'Mentions'
-                      ? ref.watch(
-                              userCacheProvider.select(
-                                (p) => p[item.author]?.label,
-                              ),
-                            ) ??
-                            shortPubkey(item.author)
-                      : null,
-                  source: item.source,
-                  item: item,
-                  reactionBubble: reactionBubble,
-                  footer: _ReplyFooter(
-                    onReact: reactTo(
-                      item.channel.id,
-                      _originalMessage(_recapEvent(item)),
-                    ),
-                    onReply: () => openMessage(item, focusComposer: true),
-                  ),
-                ),
-              ),
-            ),
+            child: content,
           ),
         ),
       ),

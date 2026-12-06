@@ -141,6 +141,7 @@ class IosNavigationBar extends HookConsumerWidget {
     this.titlePresenceColor,
     this.titleRefreshing = false,
     this.onTitlePressed,
+    this.titleAccessibilityLabel,
     this.largeTitle = false,
     this.externalExpandedTitle = false,
     this.alwaysFrosted = false,
@@ -177,6 +178,7 @@ class IosNavigationBar extends HookConsumerWidget {
   /// Shows a refresh bar along the bottom of the subtitled title capsule.
   final bool titleRefreshing;
   final VoidCallback? onTitlePressed;
+  final String? titleAccessibilityLabel;
   final bool largeTitle;
   final bool externalExpandedTitle;
 
@@ -403,6 +405,8 @@ class IosNavigationBar extends HookConsumerWidget {
       'titleRefreshing': titleRefreshing,
       'titleRefreshColor': ChatColors.of(context).outgoing.toARGB32(),
       'titleEnabled': onTitlePressed != null,
+      if (titleAccessibilityLabel != null)
+        'titleAccessibilityLabel': titleAccessibilityLabel,
       'largeTitle': largeTitle,
       'externalExpandedTitle': externalExpandedTitle,
       'alwaysFrosted': alwaysFrosted,

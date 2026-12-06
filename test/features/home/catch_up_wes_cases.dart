@@ -114,7 +114,7 @@ void _wesRegressionTests() {
     });
   }
   testWidgets(
-    'summary jump reaches the channel after twelve variable-height mentions',
+    'summary jump reaches Solo after twelve variable-height mentions',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -128,15 +128,37 @@ void _wesRegressionTests() {
             ),
         ]),
       );
-      await tester.tap(find.text('1 unread channel'));
+      await tester.tap(find.text('1 Solo update'));
       await tester.pumpAndSettle();
-      expect(find.text('Update in mobile').hitTestable(), findsOneWidget);
+      expect(
+        find.text('Update in Walkthrough prep').hitTestable(),
+        findsOneWidget,
+      );
     },
   );
   testWidgets('group DM shows the participant cluster and each sender byline', (
     tester,
   ) async {
-    await _openHome(tester, includeDm: true, groupDm: true, viewer: root);
+    await _openHome(
+      tester,
+      includeDm: true,
+      groupDm: true,
+      viewer: root,
+      inbox: buildInboxItems([
+        for (var i = 0; i < 3; i++)
+          FeedItem(
+            id: 'older-$i',
+            kind: 9,
+            pubkey: 'peer-$i',
+            content: 'Earlier note $i',
+            createdAt: 80 + i,
+            channelId: 'DM',
+            channelName: 'DM',
+            tags: const [],
+            category: 'activity',
+          ),
+      ]),
+    );
     final card = find.byKey(const ValueKey('source:DM'));
     await tester.scrollUntilVisible(
       card,
@@ -150,9 +172,22 @@ void _wesRegressionTests() {
       ),
       findsOneWidget,
     );
+    expect(find.text('2 other replies'), findsNothing);
+    expect(find.text('Earlier note 0'), findsOneWidget);
+    final messageRow = find
+        .ancestor(of: find.text('Earlier note 2'), matching: find.byType(Row))
+        .first;
+    expect(
+      find.descendant(of: messageRow, matching: find.byType(AvatarImage)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: messageRow, matching: find.byType(MessageAuthorMeta)),
+      findsOneWidget,
+    );
     expect(
       find.descendant(of: card, matching: find.byType(MessageAuthorMeta)),
-      findsNWidgets(2),
+      findsNWidgets(5),
     );
   });
   testWidgets('swiping a thread card reads its channel-broadcast reply', (
