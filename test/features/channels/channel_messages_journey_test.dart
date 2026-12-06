@@ -1,17 +1,22 @@
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channel_typing_provider.dart';
+import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/pending_local_messages_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
 
 const _channel = '11111111-1111-4111-8111-111111111111';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test(
     'a channel loads, follows, settles sends, recovers and detaches once left',
     () {
@@ -182,4 +187,114 @@ void main() {
       });
     },
   );
+
+  test('a member removed from an open private channel sees it again once '
+      're-added, and a refusal still in force stays', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    fakeAsync((async) {
+      final relay = FakeRelay();
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      var version = 0;
+      NostrEvent roster({required bool withMe}) => relay.sign(
+        kind: 39002,
+        createdAt: 1700000000 + ++version,
+        tags: [
+          ['d', _channel],
+          if (withMe) ['p', relay.pubkey],
+        ],
+      );
+      NostrEvent message(String text, int createdAt) => relay.sign(
+        kind: EventKind.streamMessage,
+        content: text,
+        createdAt: createdAt,
+        tags: [
+          ['h', _channel],
+        ],
+      );
+      NostrEvent notice(int kind) => relay.sign(
+        kind: kind,
+        tags: [
+          ['p', relay.pubkey],
+          ['h', _channel],
+        ],
+      );
+      bool channelRead(Map<String, dynamic> filter) =>
+          (filter['kinds'] as List).contains(EventKind.streamMessage) &&
+          ((filter['#h'] as List?)?.contains(_channel) ?? false) &&
+          filter['since'] != null;
+      void settle() => async.elapse(const Duration(milliseconds: 50));
+      void remove() {
+        relay.seed([roster(withMe: false)]);
+        // The relay ends live delivery, then refuses the fresh read.
+        relay.refuseReq(channelRead, 'restricted: not a channel member');
+        relay.closeLive(channelRead, 'restricted: channel access revoked');
+        relay.deliver(notice(EventKind.memberRemovedNotification));
+        settle();
+      }
+
+      relay.seed([
+        roster(withMe: true),
+        relay.sign(
+          kind: 39000,
+          createdAt: 1700000000,
+          tags: [
+            ['d', _channel],
+            ['name', 'secret'],
+            ['t', 'stream'],
+            ['private'],
+          ],
+        ),
+        message('before', now - 20),
+      ]);
+      final container = ProviderContainer(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      final messages = container.listen(
+        channelMessagesProvider(_channel),
+        (_, _) {},
+      );
+      bool refused() {
+        final error = messages.read().error;
+        return error != null && isRelayChannelAccessDenied(error);
+      }
+
+      List<String> timeline() => [
+        for (final event in messages.read().requireValue) event.content,
+      ];
+      settle();
+      expect(timeline(), ['before']);
+
+      remove();
+      expect(refused(), isTrue);
+      expect(messages.read().value, isNull);
+
+      // Being added back reads the channel again, with nothing to tap.
+      relay.seed([roster(withMe: true), message('while away', now - 10)]);
+      relay.deliver(notice(EventKind.memberAddedNotification));
+      settle();
+      expect(timeline(), ['before', 'while away']);
+
+      // Removed again, and the relay still refuses when a re-add notice
+      // arrives: the refusal stays, with no history behind it.
+      remove();
+      expect(refused(), isTrue);
+      relay.refuseReq(channelRead, 'restricted: not a channel member');
+      relay.deliver(notice(EventKind.memberAddedNotification));
+      settle();
+      expect(refused(), isTrue);
+      expect(messages.read().value, isNull);
+
+      // That notice spent the refusal, so the next re-add loads again.
+      relay.seed([roster(withMe: true)]);
+      relay.deliver(notice(EventKind.memberAddedNotification));
+      settle();
+      expect(timeline(), ['before', 'while away']);
+    });
+  });
 }
