@@ -4,6 +4,8 @@ import 'package:buzz/shared/custom_emoji/custom_emoji_provider.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clock/clock.dart';
+
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
 import 'package:buzz/features/channels/channel_sections/workspace_layout.dart';
@@ -91,6 +93,9 @@ void main() {
           ? 'interrupted Solo recovery uses fresh membership before creating'
           : 'New Solo chat submits its discovery label through the production action',
       (tester) async {
+        final sendTime = DateTime.fromMillisecondsSinceEpoch(
+          (DateTime.now().millisecondsSinceEpoch ~/ 1000 - 5) * 1000 + 123,
+        );
         const mediaChannel = MethodChannel('buzz/media_upload');
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           mediaChannel,
@@ -308,8 +313,13 @@ void main() {
           sections.lock();
           await tester.pumpAndSettle();
           final composer = tester.widget<ComposeBar>(find.byType(ComposeBar));
+          // A fixed send time a few seconds back, so a stamp whose
+          // `createdAt` went missing would sign the real time instead.
           unawaited(
-            composer.onSend('Mobile Solo', const []).catchError((_) {}),
+            withClock(
+              Clock.fixed(sendTime),
+              () => composer.onSend('Mobile Solo', const []),
+            ).catchError((_) {}),
           );
         }
         for (
@@ -431,8 +441,8 @@ void main() {
           ];
           final clientId = values(first, 'client-id').single;
           expect(Uuid.isValidUUID(fromString: clientId), isTrue);
-          final ms = values(first, 'ms').single;
-          expect(ms, matches(RegExp(r'^(0|[1-9][0-9]{0,2})$')));
+          expect(values(first, 'ms').single, '123');
+          expect(first.createdAt, sendTime.millisecondsSinceEpoch ~/ 1000);
           expect(command.kind, 9007);
           expect(command.pubkey, owner.public);
           expect(command.tags, contains(equals(['t', 'buzz.solo'])));
