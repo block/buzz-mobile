@@ -1,4 +1,4 @@
-import 'package:buzz/features/channels/channel_identity_names_provider.dart';
+import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/features/channels/message_content/linked_message_author.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/widgets/buzz_agent_icon.dart';
@@ -1512,8 +1512,11 @@ void main() {
         );
         expect(findLinkParagraph(joinUrl), findsOneWidget);
         expect(
-          _allRichText(tester),
-          contains('See \u{FFFC}Open message: Message. Then $joinUrl!'),
+          tester
+              .widget<RichText>(findLinkParagraph(joinUrl))
+              .text
+              .toPlainText(includeSemanticsLabels: false),
+          contains('See \u{FFFC}\u2060Message. Then $joinUrl!'),
         );
 
         await tester.tap(find.byKey(ValueKey('buzz-message-link:$messageUrl')));
@@ -3395,73 +3398,84 @@ Photos
         expect(_hasBoldSpan(tester, 'design discussion'), isTrue);
       });
 
-      testWidgets('resolves the linked author and routes a tap on the byline', (
-        tester,
-      ) async {
-        const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
-        final id = 'cd' * 32;
-        final author = 'ab' * 32;
-        final event = Completer<NostrEvent?>();
-        final target = (channelId: channel, messageId: id);
-        await tester.pumpWidget(
-          _testable(
-            MessageContent(
-              content: 'See buzz://message?channel=$channel&id=$id today',
-            ),
-            overrides: [
-              channelsProvider.overrideWith(
-                () => _TestChannelsNotifier(
-                  Future.value([
-                    Channel(
-                      id: channel,
-                      name: 'engineering',
-                      channelType: 'stream',
-                      visibility: 'open',
-                      description: '',
-                      createdBy: author,
-                      createdAt: DateTime(2026),
-                      memberCount: 1,
-                    ),
-                  ]),
+      testWidgets(
+        'resolves a formatted permalink without resetting a code block',
+        (tester) async {
+          const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
+          final id = 'cd' * 32;
+          final author = 'ab' * 32;
+          final linkedAuthor = Completer<String?>();
+          final target = (channelId: channel, messageId: id);
+          final url = 'buzz://message?channel=$channel&id=$id';
+          final code = 'word ' * 60;
+          await tester.pumpWidget(
+            _testable(
+              MessageContent(
+                content: 'See [**$url**]($url) today.\n\n```text\n$code\n```',
+              ),
+              overrides: [
+                channelsProvider.overrideWith(
+                  () => _TestChannelsNotifier(
+                    Future.value([
+                      Channel(
+                        id: channel,
+                        name: 'engineering',
+                        channelType: 'stream',
+                        visibility: 'open',
+                        description: '',
+                        createdBy: author,
+                        createdAt: DateTime(2026),
+                        memberCount: 1,
+                      ),
+                    ]),
+                  ),
                 ),
-              ),
-              linkedMessageEventProvider(
-                target,
-              ).overrideWith((ref) => event.future),
-              channelIdentityNamesProvider(channel).overrideWith(
-                (ref) => IdentityNameSources(
-                  verifiedNames: {author: 'Alex'},
-                ).scope([author]),
-              ),
-            ],
-          ),
-        );
-        await tester.pump();
-        expect(findLinkParagraph('\u2060#engineering'), findsOneWidget);
-        event.complete(
-          NostrEvent(
-            id: id,
-            pubkey: author,
-            createdAt: 1,
-            kind: 9,
-            tags: [
-              ['h', channel],
-            ],
-            content: '',
-            sig: '',
-          ),
-        );
-        await tester.pumpAndSettle();
-        await tester.tapAt(linkCenter(tester, '\u2060Alex in #engineering'));
-        await tester.pump();
-        final container = ProviderScope.containerOf(
-          tester.element(find.byType(MessageContent)),
-        );
-        expect(
-          container.read(pendingDeepLinkProvider),
-          MessageDeepLink(channelId: channel, messageId: id),
-        );
-      });
+                linkedMessageAuthorProvider(
+                  target,
+                ).overrideWith((ref) => linkedAuthor.future),
+                identityNameSourcesProvider.overrideWithValue(
+                  IdentityNameSources(verifiedNames: {author: 'Alex'}),
+                ),
+              ],
+            ),
+          );
+          await tester.pump();
+          expect(findLinkParagraph('\u2060#engineering'), findsOneWidget);
+          final scroller = find.byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.right,
+          );
+          await tester.drag(scroller, const Offset(-120, 0));
+          await tester.pumpAndSettle();
+          final scroll = tester.state<ScrollableState>(scroller);
+          final offset = scroll.position.pixels;
+          expect(offset, greaterThan(0));
+          linkedAuthor.complete(author);
+          await tester.pumpAndSettle();
+          expect(tester.state<ScrollableState>(scroller), same(scroll));
+          expect(scroll.position.pixels, offset);
+          final link = find.semantics.byLabel(
+            'Open message: Alex in #engineering',
+          );
+          tester.semantics.longPress(link);
+          await tester.pumpAndSettle();
+          expect(find.text(url), findsOneWidget);
+          expect(find.text('Share link'), findsOneWidget);
+          expect(find.text('Copy link'), findsOneWidget);
+          await tester.drag(find.text('Copy link'), const Offset(0, 500));
+          await tester.pumpAndSettle();
+          tester.semantics.tap(link);
+          await tester.pump();
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(MessageContent)),
+          );
+          expect(
+            container.read(pendingDeepLinkProvider),
+            MessageDeepLink(channelId: channel, messageId: id),
+          );
+        },
+      );
 
       testWidgets('a message link fits a narrow bubble', (tester) async {
         const channelId = '580ca78b-9dae-46f3-8854-bd671853ba32';

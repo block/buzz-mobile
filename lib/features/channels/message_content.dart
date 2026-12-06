@@ -74,6 +74,7 @@ part 'message_content/inline_components.dart';
 part 'message_content/token_pill.dart';
 part 'message_content/video_preview.dart';
 part 'message_content/link_actions.dart';
+part 'message_content/message_link_scope.dart';
 part 'message_content/code_block.dart';
 
 typedef OpenDownloadedFile =
@@ -338,18 +339,6 @@ class MessageContent extends HookConsumerWidget {
     final normalizedContent = useMemoized(() => normalizeBareLinks(content), [
       content,
     ]);
-    final messageLinks = useMemoized(
-      () => canonicalMessageLinks(normalizedContent),
-      [normalizedContent],
-    );
-    final messageLabels = {
-      for (final entry in messageLinks.entries)
-        entry.key: linkedMessageLabel(
-          ref,
-          entry.value,
-          _channelNameForId(resolvedChannelNames, entry.value.channelId),
-        ),
-    };
     final trailingGallery = maxLines == null
         ? extractTrailingImageGallery(
             normalizedContent,
@@ -457,9 +446,10 @@ class MessageContent extends HookConsumerWidget {
       [inlinePatterns, editedStyle, markerSlot],
     );
 
-    Widget renderMarkdown(String text) => KeyedSubtree(
+    Widget renderMarkdown(String text) => _wrapMarkdownMessageLinks(
+      text,
       key: ValueKey(
-        '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey\u0000${messageLabels.values.join('\u0001')}',
+        '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey',
       ),
       child: _LinkPressHighlight(
         pressed: pressedLink,
@@ -500,7 +490,6 @@ class MessageContent extends HookConsumerWidget {
             style,
             resolvedChannelTap,
             resolvedChannelNames,
-            messageLabels,
             linkRecognizers,
             imetaByUrl,
           ),
@@ -714,7 +703,6 @@ class MessageContent extends HookConsumerWidget {
     TextStyle? fallbackStyle,
     void Function(String channelId) resolvedChannelTap,
     Map<String, String> resolvedChannelNames,
-    Map<String, String> messageLabels,
     _LinkTextRecognizers recognizers,
     Map<String, ImetaEntry> imetaByUrl,
   ) {
@@ -898,12 +886,22 @@ class MessageContent extends HookConsumerWidget {
     // A canonical label is drawn as its plain text, as before; an authored
     // label keeps its parsed spans (bold, code) in the link style.
     if (isCanonicalBuzzLabel && buzzLink is MessageDeepLink) {
-      final label = messageLabels[url] ?? 'Message';
+      final label = _MessageLinkScope.label(
+        context,
+        buzzLink,
+        channelName(buzzLink.channelId),
+      );
       return TextSpan(
         style: authoredLinkStyle,
         children: [
           link.asWidgetSpan(
-            ExcludeSemantics(
+            Semantics(
+              container: true,
+              excludeSemantics: true,
+              link: true,
+              label: 'Open message: $label',
+              onTap: openLink,
+              onLongPress: showActions,
               child: _LinkLongPress(
                 url: url,
                 onOpen: openLink,
@@ -923,11 +921,7 @@ class MessageContent extends HookConsumerWidget {
               ),
             ),
           ),
-          TextSpan(
-            text: '\u2060$label',
-            recognizer: recognizer,
-            semanticsLabel: 'Open message: $label',
-          ),
+          _LinkLabelSpan(text: '\u2060$label', recognizer: recognizer),
         ],
       );
     }

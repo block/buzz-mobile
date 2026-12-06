@@ -105,7 +105,6 @@ extension _MentionLinks on MessageContent {
     TextStyle? fallbackStyle,
     void Function(String channelId) resolvedChannelTap,
     Map<String, String> resolvedChannelNames,
-    Map<String, String> messageLabels,
     _LinkTextRecognizers recognizers,
     Map<String, ImetaEntry> imetaByUrl,
   ) =>
@@ -126,7 +125,6 @@ extension _MentionLinks on MessageContent {
         fallbackStyle,
         resolvedChannelTap,
         resolvedChannelNames,
-        messageLabels,
         recognizers,
         imetaByUrl,
       );

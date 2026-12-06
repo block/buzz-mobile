@@ -10,6 +10,8 @@ import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/shared/identity_names/identity_names.dart';
+import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -48,52 +50,121 @@ typedef _BurstCase = ({
 });
 
 void main() {
-  testWidgets('visible references to one message share one relay read', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    final relay = FakeRelay();
-    final target = relay.sign(
-      kind: EventKind.streamMessage,
-      tags: [
-        ['h', _channelId],
-        ['buzz:workflow', 'true'],
-      ],
-    );
-    relay.seed([target]);
-    final url = 'buzz://message?channel=$_channelId&id=${target.id}';
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          ...relay.overrides,
-          channelsProvider.overrideWith(() => _LinkChannels()),
-          appLifecycleProvider.overrideWith(_Resumed.new),
+  testWidgets(
+    'loaded links and batched misses keep their bylines across scroll and reconnect',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final relay = FakeRelay();
+      final alice = nostr.Keys('a' * 64);
+      NostrEvent message(String channel, String content) => relay.sign(
+        kind: EventKind.streamMessage,
+        content: content,
+        author: alice,
+        tags: [
+          ['h', channel],
         ],
-        child: MaterialApp(
-          theme: AppTheme.light(),
-          home: Scaffold(
-            body: Column(
-              children: [
-                MessageContent(content: url),
-                MessageContent(content: 'See $url'),
-              ],
+      );
+      final loaded = message(_channelId, 'already loaded');
+      final first = message(_otherChannelId, 'first');
+      final second = message(_otherChannelId, 'second');
+      relay.seed([loaded, first, second]);
+      final visible = ValueNotifier(false);
+      addTearDown(visible.dispose);
+      String url(NostrEvent event) =>
+          'buzz://message?channel=${event.channelId}&id=${event.id}';
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            channelsProvider.overrideWith(() => _LinkChannels()),
+            identityNameSourcesProvider.overrideWithValue(
+              IdentityNameSources(verifiedNames: {alice.public: 'Alex'}),
+            ),
+            appLifecycleProvider.overrideWith(_Resumed.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: ValueListenableBuilder(
+                valueListenable: visible,
+                builder: (_, show, _) => show
+                    ? Column(
+                        children: [
+                          MessageContent(content: url(loaded)),
+                          MessageContent(content: url(first)),
+                          MessageContent(
+                            content: '${url(first)} and ${url(second)}',
+                          ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      find.semantics.byLabel('Open message: Workflow in #general'),
-      findsNWidgets(2),
-    );
-    final reads = relay.reqs
-        .expand((req) => req.skip(2).cast<Map<String, dynamic>>())
-        .where(
-          (filter) => (filter['ids'] as List?)?.contains(target.id) == true,
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(Scaffold)),
+      );
+      final timeline = channelMessagesProvider(_channelId);
+      final sub = container.listen(timeline, (_, _) {});
+      addTearDown(sub.close);
+      await tester.pumpAndSettle();
+      expect(
+        container.read(timeline).requireValue.map((e) => e.id),
+        contains(loaded.id),
+      );
+      final queryOffset = relay.queries.length;
+      final reqOffset = relay.reqs.length;
+      visible.value = true;
+      await tester.pumpAndSettle();
+      void expectBylines() {
+        expect(
+          find.semantics.byLabel('Open message: Alex in #general'),
+          findsOne,
         );
-    expect(reads.length, 1);
-  });
+        expect(
+          find.semantics.byLabel('Open message: Alex in #random'),
+          findsNWidgets(3),
+        );
+      }
+
+      expectBylines();
+      visible.value = false;
+      await tester.pumpAndSettle();
+      visible.value = true;
+      await tester.pumpAndSettle();
+      expectBylines();
+      relay.drop();
+      await tester.pump();
+      expectBylines();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expectBylines();
+
+      final filters = [
+        ...relay.queries.skip(queryOffset).expand((batch) => batch),
+        ...relay.reqs
+            .skip(reqOffset)
+            .expand((req) => req.skip(2).cast<Map<String, dynamic>>()),
+      ];
+      final targetReads = filters.where((filter) {
+        final ids = filter['ids'] as List?;
+        return ids != null &&
+            ids.any({loaded.id, first.id, second.id}.contains);
+      });
+      expect(targetReads, hasLength(1));
+      expect(targetReads.single['ids'], unorderedEquals([first.id, second.id]));
+      expect(
+        filters.where(
+          (filter) =>
+              ((filter['kinds'] as List?)?.contains(39002) ?? false) &&
+              ((filter['#d'] as List?)?.contains(_otherChannelId) ?? false),
+        ),
+        isEmpty,
+      );
+    },
+  );
 
   testWidgets('live burst work budgets hold across messages, replies/summaries, '
       'reactions, edits, deletes, and duplicates', (tester) async {
@@ -1034,5 +1105,17 @@ class _Resumed extends AppLifecycleNotifier {
 
 class _LinkChannels extends ChannelsNotifier {
   @override
-  Future<List<Channel>> build() async => [_channel];
+  Future<List<Channel>> build() async => [
+    _channel,
+    Channel(
+      id: _otherChannelId,
+      name: 'random',
+      channelType: 'stream',
+      visibility: 'open',
+      description: '',
+      createdBy: 'creator',
+      createdAt: DateTime(2025),
+      memberCount: 1,
+    ),
+  ];
 }
