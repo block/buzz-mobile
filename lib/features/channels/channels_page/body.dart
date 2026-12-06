@@ -748,11 +748,10 @@ class _SliverChannelsList extends HookConsumerWidget {
               );
             },
             currentPubkey: currentPubkey,
-            onOpen: (channel) => openConversationPane(
+            onOpen: (channel) => openPinnedConversation(
               context,
               channel.id,
               (_) => buildDetail(channel),
-              reopen: true,
             ),
           )
         : null;

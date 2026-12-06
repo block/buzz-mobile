@@ -101,7 +101,7 @@ void main() {
                 idOf: (s) => s,
                 onOpen: (_) {},
                 onLongPress: (_) {},
-                artwork: (_) => const Icon(Icons.chat),
+                artwork: (_, _) => const Icon(Icons.chat),
                 decorate: (_, child) => child,
               ),
             ),
@@ -109,7 +109,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final viewport = find.byType(ListView);
+      final viewport = find.byType(SingleChildScrollView);
       expect(tester.getRect(viewport).left, 0);
       expect(tester.getRect(viewport).right, 466);
       expect(
@@ -153,7 +153,8 @@ void main() {
                   idOf: (s) => s,
                   onOpen: (_) {},
                   onLongPress: (_) {},
-                  artwork: (_) => const Icon(Icons.chat),
+                  artwork: (id, animate) =>
+                      Icon(Icons.chat, key: ValueKey('$id-$animate')),
                   decorate: (_, child) => child,
                 ),
               ),
@@ -162,12 +163,19 @@ void main() {
         ),
       ),
     );
-    final viewport = find.byType(ListView);
+    final viewport = find.byType(SingleChildScrollView);
     expect(tester.getRect(viewport).left, 0);
     expect(tester.getRect(viewport).right, 360);
-    expect(find.text('Pin 9'), findsNothing);
+    expect(find.byKey(const ValueKey('Pin 9-false')), findsOneWidget);
+    expect(find.bySemanticsLabel('Open pinned Pin 9'), findsOneWidget);
+    final first = tester.element(find.byKey(const ValueKey('Pin 0-true')));
     await tester.drag(viewport, const Offset(-800, 0));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('Pin 9-true')), findsOneWidget);
+    expect(
+      tester.element(find.byKey(const ValueKey('Pin 0-true'))),
+      same(first),
+    );
     expect(
       tester.getTopRight(find.byKey(const ValueKey('Pin 9'))).dx,
       360 - Grid.gutter,
@@ -319,10 +327,18 @@ void main() {
         tester.getTopLeft(find.bySemanticsLabel('Open pinned General 1')),
         formerFirst,
       );
+      final retainedPortrait = find
+          .descendant(
+            of: find.byKey(const ValueKey('channel-1')),
+            matching: find.byType(DmHeaderPortrait),
+          )
+          .first;
+      final portraitElement = tester.element(retainedPortrait);
       updatePins(() => pins = pins.take(2).toList());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 280));
       await tester.pumpAndSettle();
+      expect(tester.element(retainedPortrait), same(portraitElement));
       expect(tester.getCenter(filled.first).dx, 121);
       expect(tester.getCenter(filled.last).dx, 299);
       updatePins(() => pins = pins.take(1).toList());

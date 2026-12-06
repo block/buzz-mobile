@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../theme/theme.dart';
@@ -31,13 +30,14 @@ class PinShortcutGrid<T> extends HookWidget {
   final ValueChanged<T> onOpen;
   final ValueChanged<T> onLongPress;
   final String Function(T) idOf;
-  final Widget Function(T) artwork;
+  final Widget Function(T, bool animate) artwork;
   final Widget Function(BuildContext, Widget) decorate;
 
   static const _duration = Duration(milliseconds: 280);
 
   @override
   Widget build(BuildContext context) {
+    final scroll = useScrollController(keepScrollOffset: false);
     final previous = usePrevious(items) ?? items;
     final held = useState<List<T>?>(null);
     final entering = useState(<String>{});
@@ -140,10 +140,34 @@ class PinShortcutGrid<T> extends HookWidget {
                 final rowHeight = slotSize + captionHeight.ceilToDouble();
                 Widget slot(T item, int index, {bool leaving = false}) {
                   final name = label(item);
+                  final start = startInset + index * step;
+                  final leading =
+                      Directionality.of(context) == TextDirection.ltr
+                      ? scrollInsets.left
+                      : scrollInsets.right;
                   final hidden =
                       leaving ||
                       (duration != Duration.zero &&
                           entering.value.contains(idOf(item)));
+                  Widget buildArtwork(BuildContext context) {
+                    final started = useRef(false);
+                    final animate = useListenableSelector(
+                      started.value ? null : scroll,
+                      () {
+                        if (started.value) return true;
+                        final offset = scroll.hasClients ? scroll.offset : 0.0;
+                        final left = leading + start - offset;
+                        if (!hidden &&
+                            left < constraints.maxWidth &&
+                            left + slotSize > 0) {
+                          started.value = true;
+                        }
+                        return started.value;
+                      },
+                    );
+                    return artwork(item, animate);
+                  }
+
                   void hold() => onLongPress(item);
                   final child = IgnorePointer(
                     ignoring: hidden,
@@ -185,7 +209,9 @@ class PinShortcutGrid<T> extends HookWidget {
                                         child: FittedBox(
                                           child: SizedBox.square(
                                             dimension: _compactSlotSize,
-                                            child: artwork(item),
+                                            child: HookBuilder(
+                                              builder: buildArtwork,
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -214,18 +240,11 @@ class PinShortcutGrid<T> extends HookWidget {
                       ),
                     ),
                   );
-                  if (overflow) {
-                    return Align(
-                      key: ValueKey(idOf(item)),
-                      alignment: AlignmentDirectional.topStart,
-                      child: child,
-                    );
-                  }
                   return AnimatedPositionedDirectional(
                     key: ValueKey(idOf(item)),
                     duration: duration,
                     curve: Curves.easeOutQuad,
-                    start: startInset + index * step,
+                    start: start,
                     top: 0,
                     child: child,
                   );
@@ -236,39 +255,24 @@ class PinShortcutGrid<T> extends HookWidget {
                   i,
                   leaving: !current.containsKey(idOf(slots[i])),
                 );
-                final strip = overflow
-                    ? ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: scrollInsets,
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(0),
-                        itemCount: count,
-                        findItemIndexCallback: (key) {
-                          final i = slots.indexWhere(
-                            (item) => key == ValueKey(idOf(item)),
-                          );
-                          return i < 0 ? null : i;
-                        },
-                        itemBuilder: (_, i) => buildSlot(i),
-                        separatorBuilder: (_, _) => const SizedBox(width: gap),
-                      )
-                    : Padding(
-                        padding: scrollInsets,
-                        child: Stack(
-                          children: [
-                            for (var i = 0; i < count; i++) buildSlot(i),
-                          ],
-                        ),
-                      );
+                final strip = SingleChildScrollView(
+                  controller: scroll,
+                  scrollDirection: Axis.horizontal,
+                  padding: scrollInsets,
+                  child: SizedBox(
+                    width: overflow ? (count - 1) * step + slotSize : available,
+                    child: Stack(
+                      children: [for (var i = 0; i < count; i++) buildSlot(i)],
+                    ),
+                  ),
+                );
                 // The artwork starts 10% into its slot and the caption is
                 // raised by 5%. Balance the visible gaps around the strip.
                 final topGap =
                     Grid.inventorySectionTopInset - Grid.xxs - slotSize * .05;
                 return Padding(
                   padding: EdgeInsets.only(top: topGap),
-                  child: SizedBox(
-                    height: rowHeight,
-                    child: ClipRect(child: strip),
-                  ),
+                  child: SizedBox(height: rowHeight, child: strip),
                 );
               },
             ),

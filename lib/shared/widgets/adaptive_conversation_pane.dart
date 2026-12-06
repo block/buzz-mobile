@@ -937,6 +937,28 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
   );
 }
 
+/// A pin returns to the existing chat page, preserving its composer and history.
+void openPinnedConversation(
+  BuildContext context,
+  String id,
+  WidgetBuilder builder,
+) {
+  if (ConversationPaneScope.maybeOf(context)?.selectedId == id) {
+    final owner = ModalRoute.of(context);
+    if (owner != null) {
+      _paneNavigators[owner]?.currentState?.popUntil(
+        (route) =>
+            route.settings is Page ||
+            route.isFirst ||
+            route is! PageRoute ||
+            route.popDisposition == RoutePopDisposition.doNotPop,
+      );
+    }
+    return;
+  }
+  openConversationPane(context, id, builder);
+}
+
 /// Opens a result in its workspace's detail pane, or an ordinary pushed route.
 Future<void> openConversationPane(
   BuildContext context,

@@ -235,9 +235,10 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     expectDestination(general, latestMention.id, threadIdParent);
     expect(find.text(threadOnly.name), findsNWidgets(2));
+    final existingPage = pane.selectionKey;
     await tester.tap(pin);
     await tester.pumpAndSettle();
-    expectDestination(general, null, null);
+    expect(pane.selectionKey, existingPage);
     expect(find.text('No stream channels yet'), findsNothing);
     final allPinnedTeam = find.bySemanticsLabel('See all Team');
     await tester.ensureVisible(allPinnedTeam);
