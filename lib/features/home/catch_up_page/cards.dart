@@ -647,13 +647,22 @@ class _ThreadExchange extends HookConsumerWidget {
   });
   final CatchUpEntry item;
   final ValueChanged<String> openThread;
-  final Widget Function(String author, {required double size}) avatar;
+  final Widget Function(String author, {required double size, bool still})
+  avatar;
   final bool cachedPreview;
   final _BubbleBuilder reactionBubble;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final me = ref.watch(myPubkeyProvider);
+    final avatarSize = math.min(
+      64.0,
+      2 * Grid.twelve +
+          MediaQuery.textScalerOf(
+                context,
+              ).scale(messageBodyTextStyle.fontSize!) *
+              messageBodyTextStyle.height!,
+    );
     final palette = ChatColors.of(context);
     Color bubbleFill(String author) =>
         author == me ? palette.outgoing : context.colors.surface;
@@ -776,11 +785,56 @@ class _ThreadExchange extends HookConsumerWidget {
     }
 
     if (item.channelMessages.isNotEmpty) {
+      final authors = item.overflowAuthors;
+      final count = item.marks.length - item.channelMessages.length;
       return Column(
         children: [
+          if (authors.isNotEmpty) ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                ExcludeSemantics(
+                  child: authors.length == 1
+                      ? avatar(authors.single, size: avatarSize, still: true)
+                      : TypingAvatarCluster(
+                          count: authors.length,
+                          compactSize: avatarSize,
+                          avatars: {
+                            for (final author in authors)
+                              author: avatar(
+                                author,
+                                size: avatarSize,
+                                still: true,
+                              ),
+                          },
+                        ),
+                ),
+                const SizedBox(width: Grid.xxs),
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Grid.xs,
+                      vertical: Grid.twelve,
+                    ),
+                    decoration: BoxDecoration(
+                      color: context.colors.surface,
+                      borderRadius: _messageBubbleCorners,
+                    ),
+                    child: Text(
+                      '$count other ${count == 1 ? 'reply' : 'replies'}',
+                      style: messageBodyTextStyle.copyWith(
+                        color: context.colors.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: Grid.twelve),
+          ],
           for (final (index, event) in item.channelMessages.indexed) ...[
             if (index > 0) const SizedBox(height: Grid.twelve),
-            message(event, messageAvatarSize),
+            message(event, avatarSize),
           ],
         ],
       );
@@ -788,15 +842,9 @@ class _ThreadExchange extends HookConsumerWidget {
 
     final reply = _recapEvent(item);
     // Stable instances let a reloading parent skip rebuilding the reply.
-    late final smallReply = message(
+    late final replyMessage = message(
       reply,
-      messageAvatarSize,
-      bubbleKey: replyKey,
-      avatarKey: replyAvatar,
-    );
-    late final largeReply = message(
-      reply,
-      64,
+      avatarSize,
       bubbleKey: replyKey,
       avatarKey: replyAvatar,
     );
@@ -846,7 +894,6 @@ class _ThreadExchange extends HookConsumerWidget {
           ref.read(userCacheProvider.notifier).requestLinked([parent.pubkey]);
         }
         final compact = item.section == 'Thread replies';
-        final size = compact ? messageAvatarSize : 64.0;
         final opener =
             compact && parent != null && item.replyRootId != parent.id
             ? root
@@ -863,7 +910,7 @@ class _ThreadExchange extends HookConsumerWidget {
         final exchange = Column(
           children: [
             if (opener != null)
-              message(opener, size, opener: true, bubbleKey: openerKey),
+              message(opener, avatarSize, opener: true, bubbleKey: openerKey),
             if (parent == null)
               const SizedBox.shrink()
             else
@@ -873,14 +920,14 @@ class _ThreadExchange extends HookConsumerWidget {
                 ),
                 child: message(
                   parent,
-                  size,
+                  avatarSize,
                   opener: compact && item.replyRootId == parent.id,
                   connect: connectParent,
                   bubbleKey: parentKey,
                   avatarKey: parentAvatar,
                 ),
               ),
-            compact ? smallReply : largeReply,
+            replyMessage,
           ],
         );
         return CustomPaint(

@@ -465,7 +465,7 @@ void _reviewRegressionTests() {
           .singleWhere((e) => e.id == 'source:Walkthrough prep');
       expect(entry.marks.keys, ['new']);
       final markers = container.read(readStateProvider).contexts;
-      if (at > 100) expect(markers, {'activity:Walkthrough prep': 100});
+      expect(markers, {'msg:Walkthrough prep': 100});
     });
   }
   testWidgets('an incomplete empty load reports the gap', (tester) async {

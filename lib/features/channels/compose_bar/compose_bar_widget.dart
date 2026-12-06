@@ -161,6 +161,15 @@ class ComposeBar extends HookConsumerWidget {
       draftRevision: draftRevision,
       attachments: attachments,
     );
+    usePinPopGuard(
+      context,
+      () =>
+          attachments.value.isNotEmpty ||
+          preparingAttachments.value > 0 ||
+          uploadingCount.value > 0 ||
+          voiceNote.isPreparing ||
+          voiceNote.isRecording,
+    );
     final voiceNoteRef = useRef(voiceNote)..value = voiceNote;
     final mentions = useListenableSelector(
       controller,

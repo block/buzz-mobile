@@ -495,11 +495,15 @@ class _SoloFilterSection extends HookConsumerWidget {
     final mutes = display.messages
         ? ref.watch(channelMutesProvider).store.channels
         : null;
+    final pins = display.messages
+        ? ref.watch(channelPinsProvider).store.channels
+        : null;
     final sectionChats = chats
         .where(
           (c) =>
               !display.messages ||
-              !(unread.contains(c.id) ||
+              !(pins?[c.id]?.enabled == true ||
+                  unread.contains(c.id) ||
                   targets.containsKey(c.id) ||
                   mutes?[c.id]?.muted == true),
         )

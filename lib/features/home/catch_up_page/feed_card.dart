@@ -99,7 +99,9 @@ class _FeedCard extends HookConsumerWidget {
         item.id,
         ...item.marks.keys,
       ]);
-      final source = item.id == 'source:${item.channel.id}';
+      // Solo shows one message, so it must never advance a channel frontier.
+      final source =
+          item.section != 'Solo' && item.id == 'source:${item.channel.id}';
       final ordinaryRecap = source && !item.channel.isDm;
       String? frontier;
       if (ordinaryRecap) {
@@ -337,7 +339,9 @@ class _FeedCard extends HookConsumerWidget {
         },
       ),
     );
-    Widget senderAvatar(String author, {double size = 64}) {
+    // [still] draws preset and animated artwork as its poster, for small
+    // summary portraits that shouldn't start a video player each.
+    Widget senderAvatar(String author, {double size = 64, bool still = false}) {
       return ExcludeSemantics(
         child: Consumer(
           builder: (context, ref, _) {
@@ -349,6 +353,7 @@ class _FeedCard extends HookConsumerWidget {
             final fallback = Center(
               child: Text(
                 (profile?.label ?? shortPubkey(author)).characters.first,
+                textScaler: TextScaler.noScaling,
                 style: _recapSpacing.copyWith(fontSize: size * .4),
               ),
             );
@@ -356,14 +361,23 @@ class _FeedCard extends HookConsumerWidget {
             if (usesInsetAgentArtwork(poster) || descriptor != null) {
               const inset = 2.0;
               final Widget artwork;
-              if (usesInsetAgentArtwork(poster)) {
+              if (still && usesInsetAgentArtwork(poster)) {
+                artwork = AvatarClip(
+                  isAgent: true,
+                  child: AvatarImageContent(
+                    imageUrl: poster,
+                    preferThumbnail: true,
+                    fallback: fallback,
+                  ),
+                );
+              } else if (usesInsetAgentArtwork(poster)) {
                 artwork = PresetAgentAvatar(
                   imageUrl: poster!,
                   size: size - 2 * inset,
                   artworkScale: 1,
                   fallback: fallback,
                 );
-              } else if (MediaQuery.disableAnimationsOf(context)) {
+              } else if (still || MediaQuery.disableAnimationsOf(context)) {
                 artwork = AvatarImageContent(
                   imageUrl: poster,
                   fallback: fallback,
@@ -413,6 +427,7 @@ class _FeedCard extends HookConsumerWidget {
     ref.read(userCacheProvider.notifier).requestLinked({
       item.author,
       ...shownPeers,
+      ...item.overflowAuthors,
       ...item.channelMessages.map((event) => event.pubkey),
     });
     return Semantics(
@@ -448,6 +463,7 @@ class _FeedCard extends HookConsumerWidget {
                   exchange:
                       (item.section == 'Thread replies' ||
                           item.section == 'Channels' ||
+                          item.section == 'Solo' ||
                           (item.section == 'DMs' && item.threadId != null))
                       ? _ThreadExchange(
                           cachedPreview: openOnStack,
@@ -464,6 +480,7 @@ class _FeedCard extends HookConsumerWidget {
                   sender:
                       (item.section == 'Thread replies' ||
                           item.section == 'Channels' ||
+                          item.section == 'Solo' ||
                           (item.section == 'DMs' && item.threadId != null))
                       ? null
                       : groupAvatar
@@ -559,6 +576,7 @@ class _SelectedEntry {
             a.kind == b.kind &&
             a.at == b.at &&
             _sameTags(a.tags, b.tags) &&
+            listEquals(a.overflowAuthors, b.overflowAuthors) &&
             mapEquals(a.marks, b.marks) &&
             a.channelMessages.length == b.channelMessages.length &&
             Iterable<int>.generate(a.channelMessages.length).every((i) {

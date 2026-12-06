@@ -396,6 +396,10 @@ class FrostedAppBar extends StatelessWidget {
             strip: strip,
             windowSize: view.physicalSize / view.devicePixelRatio,
           );
+      final insetNativeBar =
+          nativeLargeTitleWithActions &&
+          portraitTitleRow == null &&
+          !(strip != null && isCompactDuoWindow(context));
       final centerExpandedTitle =
           splitMessages ||
           (centerLargeTitleBelowActions && strip == null) ||
@@ -539,12 +543,8 @@ class FrostedAppBar extends StatelessWidget {
                                 : Grid.xxs) *
                             (extra / largeTitleHeight)
                       : 0,
-                  left: nativeLargeTitleWithActions && portraitTitleRow == null
-                      ? railInsets.left
-                      : 0,
-                  right: nativeLargeTitleWithActions && portraitTitleRow == null
-                      ? railInsets.right
-                      : 0,
+                  left: insetNativeBar ? railInsets.left : 0,
+                  right: insetNativeBar ? railInsets.right : 0,
                   height: barHeight,
                   child: nativeBar,
                 ),
