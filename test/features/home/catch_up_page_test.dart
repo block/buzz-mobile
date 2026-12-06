@@ -747,7 +747,7 @@ void main() {
   );
 
   testWidgets(
-    'a repeat launch shows the last complete Home while new history is pending',
+    'a repeat launch waits for current history before revealing a lower count',
     (tester) async {
       await _openHome(tester, viewer: root, includeDm: true);
       expect(find.text('2 DMs'), findsOneWidget);
@@ -765,8 +765,8 @@ void main() {
         settle: false,
       );
       await tester.pump();
-      expect(find.text('2 DMs'), findsOneWidget);
-      expect(find.byType(SkeletonShimmer), findsNothing);
+      expect(find.text('2 DMs'), findsNothing);
+      expect(find.byType(SkeletonShimmer), findsWidgets);
       ready.value = true;
       await tester.pumpAndSettle();
       expect(find.text('2 DMs'), findsNothing);

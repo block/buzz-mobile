@@ -1,7 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-
-import '../../shared/channels/channel_list_snapshot.dart';
 
 import '../channels/dm_channel_labels.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
