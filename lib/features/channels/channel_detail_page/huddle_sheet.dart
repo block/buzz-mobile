@@ -330,7 +330,8 @@ IosNavigationAction _huddleNavigationAction(
               );
               return;
             }
-            if (activeStart != null) {
+            // The invite was read at build; it may have expired since.
+            if (activeStart != null && _activeHuddleStart(events) != null) {
               await _openMobileHuddle(
                 context: context,
                 ref: ref,

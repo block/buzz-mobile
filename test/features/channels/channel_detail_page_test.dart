@@ -1990,6 +1990,59 @@ void main() {
       );
     });
 
+    testWidgets('an Open Huddle tap after expiry asks to start one', (
+      tester,
+    ) async {
+      final start = tester.binding.clock.now();
+      final base = DateTime(2026, 6, 1, 12);
+      var late = Duration.zero;
+      await withClock(
+        Clock(
+          () => base.add(tester.binding.clock.now().difference(start) + late),
+        ),
+        () async {
+          final started = clock.now().millisecondsSinceEpoch ~/ 1000 - 3590;
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              huddleLifecycle: [
+                _huddleMsg(
+                  id: 'expiring-huddle',
+                  kind: EventKind.huddleStarted,
+                  createdAt: started,
+                ),
+              ],
+              channel: Channel(
+                id: _channelId,
+                name: 'DM',
+                channelType: 'dm',
+                visibility: 'private',
+                description: '',
+                createdBy: 'self',
+                createdAt: DateTime(2025),
+                memberCount: 2,
+                participants: const ['Self', 'Alice'],
+                participantPubkeys: const ['self', 'alice'],
+                isMember: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+
+          // The wall clock passes expiry before the header rebuilds.
+          late = const Duration(seconds: 15);
+          await tester.tap(find.byTooltip('Open Huddle'));
+          await tester.pump();
+          await tester.pump();
+          expect(find.text('Start a Huddle?'), findsOneWidget);
+          await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    });
+
     testWidgets('a DM member can add people from its details', (tester) async {
       final dmChannel = Channel(
         id: _channelId,
