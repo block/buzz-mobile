@@ -1045,10 +1045,13 @@ void _useHuddleExpiry(List<NostrEvent> events) {
       (startedAt + _huddleLifetime.inSeconds + 1) * 1000,
     );
     void expire() => ticks.value++;
-    final timer = Timer(expiresAt.difference(clock.now()), expire);
+    var timer = Timer(expiresAt.difference(clock.now()), expire);
     final lifecycle = AppLifecycleListener(
       onResume: () {
-        if (!clock.now().isBefore(expiresAt)) expire();
+        final now = clock.now();
+        if (!now.isBefore(expiresAt)) return expire();
+        timer.cancel();
+        timer = Timer(expiresAt.difference(now), expire);
       },
     );
     return () {
