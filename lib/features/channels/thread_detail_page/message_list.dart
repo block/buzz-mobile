@@ -250,7 +250,10 @@ class _ThreadMessageList extends HookWidget {
                       padding: EdgeInsets.only(
                         left: messageListHorizontalGutter,
                         right: messageListHorizontalGutter,
-                        top: frostedAppBarHeight(context),
+                        top: frostedAppBarHeight(
+                          context,
+                          alignWithStatusRegion: true,
+                        ),
                         bottom: Grid.xs + bottomInset,
                       ),
                       // Head + replies + a stable zero-content tail target. The
@@ -415,7 +418,10 @@ class _ThreadMessageList extends HookWidget {
                 Positioned(
                   left: messageListHorizontalGutter,
                   right: messageListHorizontalGutter,
-                  top: frostedAppBarHeight(context),
+                  top: frostedAppBarHeight(
+                    context,
+                    alignWithStatusRegion: true,
+                  ),
                   child: CompositedTransformTarget(
                     link: loadingHeadLink,
                     child: const SizedBox(),
@@ -435,7 +441,11 @@ class _ThreadMessageList extends HookWidget {
                       scrollPosition: () => headScrollPosition.value,
                       positions: itemPositionsListener.itemPositions,
                       viewportTopEdge:
-                          frostedAppBarHeight(context) / constraints.maxHeight,
+                          frostedAppBarHeight(
+                            context,
+                            alignWithStatusRegion: true,
+                          ) /
+                          constraints.maxHeight,
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                           maxHeight: visible
@@ -443,7 +453,10 @@ class _ThreadMessageList extends HookWidget {
                               : math.max(
                                   0,
                                   constraints.maxHeight -
-                                      frostedAppBarHeight(context) -
+                                      frostedAppBarHeight(
+                                        context,
+                                        alignWithStatusRegion: true,
+                                      ) -
                                       Grid.xs -
                                       bottomInset,
                                 ),
