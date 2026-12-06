@@ -299,6 +299,9 @@ class ConversationPaneController extends ChangeNotifier {
   /// Reveals the pane for explicit navigation, including an already selected chat.
   VoidCallback? onOpen;
   String? selectedId;
+
+  /// Keeps the last conversation identifiable when a compact detail closes.
+  String? lastOpenedId;
   WidgetBuilder? detailBuilder;
   bool animateSelection = true;
   int _request = 0;
@@ -317,6 +320,7 @@ class ConversationPaneController extends ChangeNotifier {
     if (id == selectedId && !reopen) return;
     if (reopen) _request++;
     selectedId = id;
+    lastOpenedId = id;
     detailBuilder = builder;
     animateSelection = animate;
     notifyListeners();

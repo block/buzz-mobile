@@ -12,7 +12,7 @@ import 'duo_toolbar.dart';
 
 const _compactSlotSize = 80.0;
 
-/// Pin shortcuts wrap when the next portrait no longer fits in the card.
+/// Pin shortcuts scroll horizontally when they exceed the available width.
 class PinShortcutGrid<T> extends HookWidget {
   const PinShortcutGrid({
     required this.items,
@@ -67,17 +67,25 @@ class PinShortcutGrid<T> extends HookWidget {
       },
       const [],
     );
+    final duoPins = usesDuoPinViewport(context);
+    final rail = duoPins ? duoContentInsetsOf(context) : EdgeInsets.zero;
+    final scrollInsets = duoPins
+        ? EdgeInsets.only(
+            left: rail.left + Grid.gutter,
+            right: rail.right + Grid.gutter,
+          )
+        : EdgeInsets.zero;
+    final outerInset = scrollInsets == EdgeInsets.zero ? Grid.xs : 0.0;
     return items.isEmpty
         ? const SizedBox.shrink()
         : Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Grid.xs,
-              Grid.half,
-              Grid.xs,
-              Grid.xxs,
-            ),
+            padding: EdgeInsets.symmetric(horizontal: outerInset),
             child: LayoutBuilder(
               builder: (context, constraints) {
+                final available = math.max(
+                  1.0,
+                  constraints.maxWidth - scrollInsets.horizontal,
+                );
                 const gap = Grid.twelve;
                 final phone =
                     defaultTargetPlatform == TargetPlatform.iOS &&
@@ -85,18 +93,18 @@ class PinShortcutGrid<T> extends HookWidget {
                     (DuoToolbarScope.maybeStripOf(context) ??
                             FoldGeometry.of(context).strip) ==
                         null;
-                final slotSize = phone
+                final baseSlotSize = phone
                     ? math
-                          .min(104.0, (constraints.maxWidth - 2 * gap) / 3)
+                          .min(104.0, (available - 2 * gap) / 3)
                           .clamp(1.0, 104.0)
                           .toDouble()
                     : _compactSlotSize;
+                final slotSize = baseSlotSize * .85;
                 final capacity = phone
                     ? 3
                     : math.max(
                         1,
-                        ((constraints.maxWidth + gap) / (slotSize + gap))
-                            .floor(),
+                        ((available + gap) / (slotSize + gap)).floor(),
                       );
                 final duration = MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
@@ -106,17 +114,20 @@ class PinShortcutGrid<T> extends HookWidget {
                     ? items
                     : held.value ?? items;
                 final count = slots.length;
-                final columns = math.min(capacity, count);
-                final split = count <= 2;
-                final cellWidth = constraints.maxWidth / columns;
+                final overflow = count > capacity;
+                final columns = math.min(count, capacity);
+                final split = !overflow && count <= 2;
+                final cellWidth = available / columns;
                 final startInset = split
                     ? math.max(0.0, (cellWidth - slotSize) / 2)
                     : 0.0;
-                final step = split
+                final step = overflow
+                    ? slotSize + gap
+                    : split
                     ? cellWidth
                     : columns == 1
                     ? 0.0
-                    : (constraints.maxWidth - slotSize) / (columns - 1);
+                    : (available - slotSize) / (columns - 1);
                 const captionSize = 12.0;
                 const captionLineHeight = 1.25;
                 final captionColor =
@@ -128,7 +139,6 @@ class PinShortcutGrid<T> extends HookWidget {
                     MediaQuery.textScalerOf(context).scale(captionSize) *
                     captionLineHeight;
                 final rowHeight = slotSize + captionHeight.ceilToDouble();
-                final rows = (count / columns).ceil();
                 Widget slot(T item, int index, {bool leaving = false}) {
                   final name = label(item);
                   final hidden =
@@ -140,8 +150,8 @@ class PinShortcutGrid<T> extends HookWidget {
                     key: ValueKey(idOf(item)),
                     duration: duration,
                     curve: Curves.easeOutQuad,
-                    start: startInset + (index % columns) * step,
-                    top: (index ~/ columns) * (rowHeight + gap),
+                    start: startInset + index * step,
+                    top: 0,
                     child: IgnorePointer(
                       ignoring: hidden,
                       child: ExcludeSemantics(
@@ -160,7 +170,7 @@ class PinShortcutGrid<T> extends HookWidget {
                               selected:
                                   ConversationPaneScope.maybeOf(
                                     context,
-                                  )?.selectedId ==
+                                  )?.lastOpenedId ==
                                   idOf(item),
                               onTap: () => onOpen(item),
                               label: 'Open pinned $name',
@@ -214,10 +224,11 @@ class PinShortcutGrid<T> extends HookWidget {
                   );
                 }
 
-                return AnimatedContainer(
+                final strip = AnimatedContainer(
                   duration: duration,
                   curve: Curves.easeOutQuad,
-                  height: rows * rowHeight + (rows - 1) * gap,
+                  width: overflow ? (count - 1) * step + slotSize : available,
+                  height: rowHeight,
                   child: Stack(
                     children: [
                       for (var i = 0; i < count; i++)
@@ -227,6 +238,20 @@ class PinShortcutGrid<T> extends HookWidget {
                           leaving: !current.containsKey(idOf(slots[i])),
                         ),
                     ],
+                  ),
+                );
+                // The artwork starts 10% into its slot and the caption is
+                // raised by 5%. Balance the visible gaps around the strip.
+                final topGap =
+                    Grid.inventorySectionTopInset - Grid.xxs - slotSize * .05;
+                return Padding(
+                  padding: EdgeInsets.only(top: topGap),
+                  child: ClipRect(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: scrollInsets,
+                      child: strip,
+                    ),
                   ),
                 );
               },

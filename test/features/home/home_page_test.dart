@@ -452,7 +452,9 @@ void main() {
       final closedHeaderRect = tester.getRect(bar);
       expect(closedHeaderRect.left, 0);
       expect(closedHeaderRect.right, 466);
-      expect(tester.getRect(scrollable).right, lessThanOrEqualTo(390));
+      expect(tester.getRect(nativeTitle).left, 0);
+      expect(tester.getRect(nativeTitle).right, 466);
+      expect(tester.getRect(scrollable).right, closedHeaderRect.right);
       expect(tester.getCenter(options).dy, closeTo(47.8, .01));
       expect(tester.getCenter(menu).dx, greaterThan(390));
       expect(

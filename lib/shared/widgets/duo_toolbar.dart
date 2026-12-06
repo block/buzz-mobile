@@ -1,5 +1,6 @@
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -92,12 +93,18 @@ class DuoToolbarScope extends InheritedModel<Object> {
   bool updateShouldNotifyDependent(
     DuoToolbarScope oldWidget,
     Set<Object> dependencies,
-  ) => strip != oldWidget.strip;
+  ) =>
+      (dependencies.contains(_stripAspect) && strip != oldWidget.strip) ||
+      (dependencies.contains(#contentInsets) &&
+          contentInsets != oldWidget.contentInsets);
 }
 
 /// Content clearance for a pane, or a full-window route outside a pane.
 EdgeInsets duoContentInsetsOf(BuildContext context) {
-  final pane = DuoToolbarScope.maybeOf(context);
+  final pane = InheritedModel.inheritFrom<DuoToolbarScope>(
+    context,
+    aspect: #contentInsets,
+  );
   if (pane != null) return pane.contentInsets;
   final strip = FoldGeometry.of(context).strip;
   return EdgeInsets.only(
@@ -105,6 +112,12 @@ EdgeInsets duoContentInsetsOf(BuildContext context) {
     right: strip?.side == FoldStripSide.right ? strip!.width : 0,
   );
 }
+
+/// Messages pins scroll edge to edge on either iOS Duo display.
+bool usesDuoPinViewport(BuildContext context) =>
+    defaultTargetPlatform == TargetPlatform.iOS &&
+    (DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip) !=
+        null;
 
 /// Projects the current route's controls into the window's side strip.
 /// The portal retains route ownership and inherited providers for callbacks.

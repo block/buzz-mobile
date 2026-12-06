@@ -211,6 +211,20 @@ class _SliverChannelsList extends HookConsumerWidget {
         : channels
               .where((c) => c.isMember && !c.isArchived && isSoloRow(c))
               .toList();
+    final display = optionsKey == null
+        ? const MessagesDisplay(messages: false)
+        : ref.watch(messagesDisplayProvider);
+    final pinned = soloSliver == null
+        ? null
+        : ref.watch(channelPinsProvider).store.channels;
+    final pins = [...soloChannels, ...visibleChannels]
+        .where(
+          (c) =>
+              pinned?[c.id]?.enabled == true &&
+              (!display.messages || !mutedChannelIds.contains(c.id)),
+        )
+        .toList();
+    final pinnedIds = {for (final channel in pins) channel.id};
     // Place each row once, as desktop's sidebar does: Starred, then its
     // workspace, then its home section. Mobile doesn't show forums.
     final sectionKeyOf = <String, String>{};
@@ -228,6 +242,7 @@ class _SliverChannelsList extends HookConsumerWidget {
             : 'channels',
       );
       sectionKeyOf[channel.id] = key;
+      if (display.messages && pinnedIds.contains(channel.id)) continue;
       // Solo's own section lists its chats itself.
       if (key != 'solo') (buckets[key] ??= []).add(channel);
     }
@@ -254,9 +269,6 @@ class _SliverChannelsList extends HookConsumerWidget {
     final sortState = ref.watch(channelSortProvider);
     final filters = ref.watch(channelFilterProvider);
     useListenable(filters);
-    final display = optionsKey == null
-        ? const MessagesDisplay(messages: false)
-        : ref.watch(messagesDisplayProvider);
     final selectedChannel = useState<String?>(null);
     final clock = useState(0);
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -660,17 +672,6 @@ class _SliverChannelsList extends HookConsumerWidget {
       );
     }
 
-    final pinned = soloSliver == null
-        ? null
-        : ref.watch(channelPinsProvider).store.channels;
-    final pins = [...soloChannels, ...visibleChannels]
-        .where(
-          (c) =>
-              pinned?[c.id]?.enabled == true &&
-              !promotedIds.contains(c.id) &&
-              (!display.messages || !mutedChannelIds.contains(c.id)),
-        )
-        .toList();
     final pinsCard = soloSliver != null && pins.isNotEmpty
         ? _HomePinsSection(
             pins: pins,
@@ -704,6 +705,7 @@ class _SliverChannelsList extends HookConsumerWidget {
               const <String>[];
     final labels = <String, String>{};
     final sections = <Widget>[
+      ?pinsCard,
       for (final section in MessagesActivitySection.values)
         if (activityGroups[section] case final rows?)
           _ChannelSection(
@@ -723,7 +725,6 @@ class _SliverChannelsList extends HookConsumerWidget {
             previewLimit: null,
             emptyLabel: '',
           ),
-      ?pinsCard,
     ];
     for (final key in resolveMobileSectionOrder(keys, saved)) {
       final section = sectionFor(key);
@@ -814,17 +815,26 @@ class _SliverChannelsList extends HookConsumerWidget {
         nativeMessages && inbox == null && !noticeVisible && sections.isNotEmpty
         ? 25.0 - Grid.xxs
         : 0.0;
+    final duoPins =
+        nativeMessages && soloSliver != null && usesDuoPinViewport(context);
+    final paneInsets = duoPins ? duoContentInsetsOf(context) : EdgeInsets.zero;
+    Widget inset(Widget sliver) => paneInsets == EdgeInsets.zero
+        ? sliver
+        : SliverPadding(padding: paneInsets, sliver: sliver);
+    Widget bucket(Widget section) => section is _HomePinsSection && duoPins
+        ? section
+        : inset(soloSliver == null ? section : _homeBucket(context, section));
     final inventory = SliverMainAxisGroup(
       slivers: [
         if (empty) ...[
-          if (pinsCard != null) _homeBucket(context, pinsCard),
-          ?soloSliver,
+          if (pinsCard != null) bucket(pinsCard),
+          if (soloSliver != null) inset(soloSliver!),
           const SliverToBoxAdapter(child: _EmptyState()),
         ] else
           for (final (index, section) in sections.indexed) ...[
-            if (index > 0)
+            if (index > 0 && sections[index - 1] is! _HomePinsSection)
               const SliverToBoxAdapter(child: SizedBox(height: Grid.xxs)),
-            if (soloSliver != null) _homeBucket(context, section) else section,
+            bucket(section),
           ],
       ],
     );
@@ -849,11 +859,13 @@ class _SliverChannelsList extends HookConsumerWidget {
           ),
         ),
         if (onSearch case final search?)
-          SliverToBoxAdapter(child: _MessagesSearchButton(onPressed: search)),
-        const SliverToBoxAdapter(child: _ReadStateSyncNotice()),
+          inset(
+            SliverToBoxAdapter(child: _MessagesSearchButton(onPressed: search)),
+          ),
+        inset(const SliverToBoxAdapter(child: _ReadStateSyncNotice())),
         if (inbox != null)
           SliverPadding(
-            padding: const EdgeInsets.only(top: Grid.twelve),
+            padding: paneInsets + const EdgeInsets.only(top: Grid.twelve),
             sliver: SliverToBoxAdapter(child: inbox),
           ),
         if (usesPinnedGradient)

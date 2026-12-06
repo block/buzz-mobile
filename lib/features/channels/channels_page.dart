@@ -697,6 +697,12 @@ class ChannelsPage extends HookConsumerWidget {
         stepper: conversationStepper,
       ),
       builder: (context, frostProgress, child) => FrostedScaffold(
+        extendBodyUnderRail:
+            largeMessagesTitle &&
+            strip != null &&
+            soloSliver != null &&
+            channels != null &&
+            !(showError.value && channelsAsync.hasError),
         navigationScrollOffset: largeMessagesTitle ? listDepth : null,
         backgroundColor: usesPinnedGradient
             ? Colors.transparent

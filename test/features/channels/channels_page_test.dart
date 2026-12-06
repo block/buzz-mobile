@@ -58,6 +58,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
+import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_provider.dart';
@@ -154,6 +155,7 @@ void main() {
     _FakeProfileNotifier? profile,
     bool realHome = false,
     bool messages = false,
+    VoidCallback? onSearch,
     Widget? soloSliver,
     ConversationPaneController? pane,
     ConversationStepperSlot? conversationStepper,
@@ -167,6 +169,7 @@ void main() {
           const Scaffold(body: Text('Appearance destination')),
       onSettingsTransitionProgress: onSettingsTransitionProgress ?? (_) {},
       soloSliver: soloSliver,
+      onSearch: onSearch,
       messagesActionsBuilder: messages ? (_, _) => [] : null,
       conversationStepper: conversationStepper,
     );

@@ -3,9 +3,8 @@ part of '../channels_page.dart';
 Widget _homeBucket(BuildContext context, Widget child) {
   final sliver = child is _HomePinsSection
       ? SliverPadding(
-          padding: EdgeInsets.only(
-            left: MessagesSectionOptions.messagesGutter(context) - Grid.xs,
-            right: Grid.gutter - Grid.xs,
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.gutter - Grid.xs,
           ),
           sliver: child,
         )
