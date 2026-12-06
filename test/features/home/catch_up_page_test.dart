@@ -26,6 +26,8 @@ import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/agents/agent_avatar_catalog.dart';
+import 'package:buzz/shared/widgets/preset_agent_avatar.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
@@ -57,9 +59,13 @@ class _ConnectingRelay extends RelaySessionNotifier {
 }
 
 class _Profiles extends UserCacheNotifier {
+  _Profiles([this.extra = const {}]);
+  final Map<String, UserProfile> extra;
+
   @override
   Map<String, UserProfile> build() => {
     author: const UserProfile(pubkey: author, displayName: 'Honey'),
+    ...extra,
   };
 
   @override
@@ -99,6 +105,8 @@ Future<void> _openHome(
   Widget page = const CatchUpPage(),
   bool extraChannel = false,
   List<String> olderMobileAuthors = const [],
+  Map<String, UserProfile> profiles = const {},
+  bool unreadSnapshot = false,
   bool forum = false,
   bool includeDm = false,
   bool groupDm = false,
@@ -225,6 +233,7 @@ Future<void> _openHome(
           () => _Channels(
             extraChannel: extraChannel,
             olderMobileAuthors: olderMobileAuthors,
+            unreadSnapshot: unreadSnapshot,
             forum: forum,
             includeDm: includeDm,
             groupDm: groupDm,
@@ -232,7 +241,7 @@ Future<void> _openHome(
           ),
         ),
         readStateProvider.overrideWith(_Reads.new),
-        userCacheProvider.overrideWith(_Profiles.new),
+        userCacheProvider.overrideWith(() => _Profiles(profiles)),
         observedInboxItemsProvider.overrideWithValue(rows),
         inboxItemsProvider.overrideWithValue(rows),
       ],
@@ -1133,6 +1142,69 @@ void main() {
       }
     });
   }
+
+  testWidgets('channel overflow draws preset authors as still posters', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(500, 4000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final preset = agentAvatarCatalog.first.url;
+    await _openHome(
+      tester,
+      olderMobileAuthors: ['hidden-agent', 'shown-agent', 'shown-b'],
+      profiles: {
+        for (final agent in ['hidden-agent', 'shown-agent'])
+          agent: UserProfile(
+            pubkey: agent,
+            displayName: agent,
+            avatarUrl: preset,
+            ownerPubkey: author,
+          ),
+      },
+    );
+    final card = find.byKey(const ValueKey('source:mobile'));
+    final label = find.descendant(
+      of: card,
+      matching: find.text('1 other reply'),
+    );
+    final row = find.ancestor(of: label, matching: find.byType(Row)).first;
+    expect(
+      find.descendant(of: row, matching: find.byType(PresetAgentAvatar)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: row, matching: find.byType(AvatarImageContent)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: card, matching: find.byType(PresetAgentAvatar)),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('channel overflow authors are reused until the channel changes', (
+    tester,
+  ) async {
+    await _openHome(
+      tester,
+      olderMobileAuthors: ['a', 'b', 'shown-a', 'shown-b'],
+      unreadSnapshot: true,
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(CatchUpPage)),
+    );
+    List<String> overflow() => container
+        .read(catchUpFeedProvider)
+        .singleWhere((entry) => entry.id == 'source:mobile')
+        .overflowAuthors;
+    final feed = container.read(catchUpFeedProvider);
+    final first = overflow();
+    expect(first, ['b', 'a']);
+    (container.read(channelsProvider.notifier) as _Channels).reemit();
+    await tester.pump();
+    expect(container.read(catchUpFeedProvider), isNot(same(feed)));
+    expect(overflow(), same(first));
+  });
 
   testWidgets(
     'source view groups channel digests, mentions, Solo and thread replies',

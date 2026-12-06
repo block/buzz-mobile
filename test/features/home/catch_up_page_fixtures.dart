@@ -97,6 +97,7 @@ class _Channels extends ChannelsNotifier {
   _Channels({
     this.extraChannel = false,
     this.olderMobileAuthors = const [],
+    this.unreadSnapshot = false,
     this.forum = false,
     this.includeDm = false,
     this.groupDm = false,
@@ -105,6 +106,10 @@ class _Channels extends ChannelsNotifier {
   final bool includeDm, groupDm, completeWindow;
   final bool extraChannel;
   final List<String> olderMobileAuthors;
+
+  /// Serve unread events as a snapshot whose revisions never change, as the
+  /// real notifier does between messages, so Home reuses its windows.
+  final bool unreadSnapshot;
   final bool forum;
   ObservedUnreadEvent? incoming;
   void deliver(ObservedUnreadEvent event) {
@@ -167,9 +172,16 @@ class _Channels extends ChannelsNotifier {
     );
   }
 
+  /// Emits the same channels again, recomputing what watches them.
+  void reemit() => state = AsyncData([...state.requireValue]);
+
   @override
   Map<String, Map<String, ObservedUnreadEvent>>
-  get observedUnreadEventsByChannel => {
+  get observedUnreadEventsByChannel => unreadSnapshot
+      ? ObservedUnreadSnapshot(_observedUnread, (_) => 1)
+      : _observedUnread;
+
+  Map<String, Map<String, ObservedUnreadEvent>> get _observedUnread => {
     for (final name in names)
       name: {
         if (name == 'mobile')
