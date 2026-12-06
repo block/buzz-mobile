@@ -2,7 +2,7 @@ part of '../activity_page.dart';
 
 /// Reminders surface for the Reminders filter — due/pending NIP-ER
 /// reminders that deep-link to their target message.
-class _RemindersList extends ConsumerWidget {
+class _RemindersList extends HookConsumerWidget {
   final ScrollController scrollController;
   final void Function(Reminder reminder) onOpen;
   final Future<void> Function() onRefresh;
@@ -15,6 +15,8 @@ class _RemindersList extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Nothing else rebuilds an idle list as a reminder comes due.
+    final clockNow = useMinuteClock();
     final remindersAsync = ref.watch(remindersProvider);
     final reminders = [
       for (final r in remindersAsync.value ?? const <Reminder>[])
@@ -37,7 +39,7 @@ class _RemindersList extends ConsumerWidget {
       );
     }
 
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final now = clockNow.millisecondsSinceEpoch ~/ 1000;
     return BeeRefreshIndicator(
       onRefresh: onRefresh,
       child: ListView.builder(
@@ -64,7 +66,7 @@ class _RemindersList extends ConsumerWidget {
                 ? Text(
                     due
                         ? 'Due now'
-                        : 'Due ${_inboxTimestamp(reminder.notBefore!)}',
+                        : 'Due ${_inboxTimestamp(reminder.notBefore!, clockNow)}',
                   )
                 : null,
             onTap: () => onOpen(reminder),
@@ -146,8 +148,7 @@ class _DraftsList extends ConsumerWidget {
 
 /// Inbox list timestamp — desktop's `formatInboxTimestamp`:
 /// time today, "Yesterday", short date this year, dated otherwise.
-String _inboxTimestamp(int unixSeconds, {DateTime? now}) {
-  final current = now ?? DateTime.now();
+String _inboxTimestamp(int unixSeconds, DateTime current) {
   final date = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
   final today = DateTime(current.year, current.month, current.day);
   final day = DateTime(date.year, date.month, date.day);

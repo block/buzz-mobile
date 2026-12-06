@@ -24,7 +24,9 @@ List<TimelineMessage> Function() _useAllMessagesReader(
 /// through its own watch.
 _RowCache _useRowCache(_MessageList list, List<Object?> pageInputs) {
   final cache = useMemoized(_RowCache.new);
-  cache.retainFor(list, pageInputs);
+  // The day decides the Today and Yesterday dividers, and an idle open chat
+  // has nothing else to rebuild it at midnight.
+  cache.retainFor(list, [...pageInputs, useToday()]);
   return cache;
 }
 
@@ -152,7 +154,6 @@ List<Object?> _rowInputs(
     summary?.lastReplyAt,
     ...?summary?.participantPubkeys,
     entryGroup.length,
-    DateUtils.dateOnly(DateTime.now()), // Today and Yesterday dividers
     for (final grouped in entryGroup) grouped.message,
   ];
 }

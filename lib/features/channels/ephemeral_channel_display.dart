@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
@@ -83,6 +84,45 @@ EphemeralChannelDisplay? useEphemeralChannelDisplay(Channel channel) {
     };
   }, [channel.ttlDeadline, ticks.value, counting]);
   return ephemeralChannelDisplay(channel, now: now);
+}
+
+/// The cleanup tooltip label as a listenable that counts down on its own, so
+/// a header can show it without rebuilding the page that owns the channel.
+/// It follows the same steps and resume rule as [useEphemeralChannelDisplay].
+/// Only the iOS native header reads it, so elsewhere it stays null.
+ValueListenable<String?> useEphemeralTooltipLabel(Channel channel) {
+  final label = useValueNotifier<String?>(null);
+  useEffect(() {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return null;
+    Timer? timer;
+    AppLifecycleListener? lifecycle;
+    void show() {
+      timer?.cancel();
+      final now = clock.now();
+      label.value = ephemeralChannelDisplay(channel, now: now)?.tooltipLabel;
+      final deadline = channel.ttlDeadline;
+      final remaining = deadline == null
+          ? 0
+          : deadline.millisecondsSinceEpoch - now.millisecondsSinceEpoch;
+      if (remaining > 0) {
+        timer = Timer(
+          Duration(milliseconds: ephemeralLabelStepMillis(remaining)),
+          show,
+        );
+        lifecycle ??= AppLifecycleListener(onResume: show);
+      } else {
+        lifecycle?.dispose();
+        lifecycle = null;
+      }
+    }
+
+    show();
+    return () {
+      timer?.cancel();
+      lifecycle?.dispose();
+    };
+  }, [channel.ttlDeadline, channel.ttlSeconds]);
+  return label;
 }
 
 /// Milliseconds from [remainingMillis] until the countdown labels next

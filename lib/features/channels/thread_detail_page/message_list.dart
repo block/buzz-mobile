@@ -192,6 +192,8 @@ class _ThreadMessageList extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Rebuilds the Today and Yesterday dividers at midnight on an idle thread.
+    useToday();
     final liveMessages = savedOnlyIds.isEmpty
         ? allMessages
         : allMessages
