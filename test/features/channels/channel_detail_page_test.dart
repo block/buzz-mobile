@@ -1879,6 +1879,171 @@ void main() {
       expect(find.byTooltip('Start Huddle'), findsOneWidget);
     });
 
+    testWidgets('an idle DM header turns Open Huddle back at expiry', (
+      tester,
+    ) async {
+      final start = tester.binding.clock.now();
+      final base = DateTime(2026, 6, 1, 12);
+      await withClock(
+        Clock(() => base.add(tester.binding.clock.now().difference(start))),
+        () async {
+          final started = clock.now().millisecondsSinceEpoch ~/ 1000 - 3590;
+          final huddle = _huddleMsg(
+            id: 'expiring-huddle',
+            kind: EventKind.huddleStarted,
+            createdAt: started,
+          );
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              huddleLifecycle: [huddle],
+              channel: Channel(
+                id: _channelId,
+                name: 'DM',
+                channelType: 'dm',
+                visibility: 'private',
+                description: '',
+                createdBy: 'self',
+                createdAt: DateTime(2025),
+                memberCount: 2,
+                participants: const ['Self', 'Alice'],
+                participantPubkeys: const ['self', 'alice'],
+                isMember: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+          await tester.pump(const Duration(seconds: 11));
+          expect(find.byTooltip('Open Huddle'), findsNothing);
+          expect(find.byTooltip('Start Huddle'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    });
+
+    testWidgets('a DM header woken before Huddle expiry still turns at it', (
+      tester,
+    ) async {
+      final start = tester.binding.clock.now();
+      final base = DateTime(2026, 6, 1, 12);
+      var asleep = Duration.zero;
+      await withClock(
+        Clock(
+          () => base.add(tester.binding.clock.now().difference(start) + asleep),
+        ),
+        () async {
+          final started = clock.now().millisecondsSinceEpoch ~/ 1000 - 3590;
+          final huddle = _huddleMsg(
+            id: 'expiring-huddle',
+            kind: EventKind.huddleStarted,
+            createdAt: started,
+          );
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              huddleLifecycle: [huddle],
+              channel: Channel(
+                id: _channelId,
+                name: 'DM',
+                channelType: 'dm',
+                visibility: 'private',
+                description: '',
+                createdBy: 'self',
+                createdAt: DateTime(2025),
+                memberCount: 2,
+                participants: const ['Self', 'Alice'],
+                participantPubkeys: const ['self', 'alice'],
+                isMember: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+
+          // Asleep for 5 s: the wall clock moves, the expiry timer does not.
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+          }
+          await tester.pump();
+          asleep = const Duration(seconds: 5);
+          for (final state in [
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+          }
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+
+          await tester.pump(const Duration(seconds: 7));
+          expect(find.byTooltip('Open Huddle'), findsNothing);
+          expect(find.byTooltip('Start Huddle'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    });
+
+    testWidgets('an Open Huddle tap after expiry asks to start one', (
+      tester,
+    ) async {
+      final start = tester.binding.clock.now();
+      final base = DateTime(2026, 6, 1, 12);
+      var late = Duration.zero;
+      await withClock(
+        Clock(
+          () => base.add(tester.binding.clock.now().difference(start) + late),
+        ),
+        () async {
+          final started = clock.now().millisecondsSinceEpoch ~/ 1000 - 3590;
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              huddleLifecycle: [
+                _huddleMsg(
+                  id: 'expiring-huddle',
+                  kind: EventKind.huddleStarted,
+                  createdAt: started,
+                ),
+              ],
+              channel: Channel(
+                id: _channelId,
+                name: 'DM',
+                channelType: 'dm',
+                visibility: 'private',
+                description: '',
+                createdBy: 'self',
+                createdAt: DateTime(2025),
+                memberCount: 2,
+                participants: const ['Self', 'Alice'],
+                participantPubkeys: const ['self', 'alice'],
+                isMember: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+
+          // The wall clock passes expiry before the header rebuilds.
+          late = const Duration(seconds: 15);
+          await tester.tap(find.byTooltip('Open Huddle'));
+          await tester.pump();
+          await tester.pump();
+          expect(find.text('Start a Huddle?'), findsOneWidget);
+          await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    });
+
     testWidgets('a DM member can add people from its details', (tester) async {
       final dmChannel = Channel(
         id: _channelId,
@@ -4764,6 +4929,64 @@ void main() {
             .label,
         'Mary Jane',
       );
+    });
+
+    testWidgets('an open thread turns Today into Yesterday at midnight', (
+      tester,
+    ) async {
+      // A fixed local evening, so the run never starts just after midnight.
+      final start = tester.binding.clock.now();
+      final evening = DateTime(2026, 6, 1, 23, 58);
+      final pinned = Clock(
+        () => evening.add(tester.binding.clock.now().difference(start)),
+      );
+      await withClock(pinned, () async {
+        final now = clock.now();
+        final sent = now.millisecondsSinceEpoch ~/ 1000 - 120;
+        final root = _textMsg(
+          id: threadIdRoot,
+          pubkey: 'alice',
+          content: 'Late question',
+          createdAt: sent,
+        );
+        final reply = _textMsg(
+          id: threadIdReplyZero,
+          pubkey: 'bob',
+          content: 'Late answer',
+          createdAt: sent + 60,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [root, reply],
+            threadReplies: {
+              threadIdRoot: [reply],
+            },
+            home: ThreadDetailPage(
+              threadHead: formatTimeline([root]).single,
+              allMessages: formatTimeline([root, reply]),
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Finder divider(String label) => find.descendant(
+          of: find.byType(DayDivider),
+          matching: find.text(label),
+        );
+        expect(divider('Today'), findsOneWidget);
+
+        final midnight = DateTime(now.year, now.month, now.day + 1);
+        await tester.pump(midnight.difference(clock.now()));
+        await tester.pump();
+        expect(divider('Yesterday'), findsOneWidget);
+        expect(divider('Today'), findsNothing);
+      });
     });
 
     testWidgets('a thread with no replies reads its head', (tester) async {
@@ -15426,6 +15649,45 @@ void main() {
       }
     });
 
+    testWidgets('an open chat turns Today into Yesterday at midnight', (
+      tester,
+    ) async {
+      // A fixed local evening, so the run never starts just after midnight.
+      final start = tester.binding.clock.now();
+      final evening = DateTime(2026, 6, 1, 23, 58);
+      final pinned = Clock(
+        () => evening.add(tester.binding.clock.now().difference(start)),
+      );
+      await withClock(pinned, () async {
+        final now = clock.now();
+        final sent = now.millisecondsSinceEpoch ~/ 1000 - 60;
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: 'msg1',
+                pubkey: 'alice',
+                content: 'Evening',
+                createdAt: sent,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        Finder divider(String label) => find.descendant(
+          of: find.byType(DayDivider),
+          matching: find.text(label),
+        );
+        expect(divider('Today'), findsOneWidget);
+
+        final midnight = DateTime(now.year, now.month, now.day + 1);
+        await tester.pump(midnight.difference(clock.now()));
+        await tester.pump();
+        expect(divider('Yesterday'), findsOneWidget);
+        expect(divider('Today'), findsNothing);
+      });
+    });
+
     testWidgets('a run across midnight leaves the next day its divider', (
       tester,
     ) async {
@@ -17843,6 +18105,41 @@ void main() {
         debugDefaultTargetPlatformOverride = null;
       });
     }
+
+    testWidgets('an idle chat counts its cleanup down each minute', (
+      tester,
+    ) async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+        ttlDeadline: clock.now().add(const Duration(seconds: 61)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(messages: const [], channel: channel),
+      );
+      await tester.pumpAndSettle();
+      String? tooltip() => tester
+          .widget<Tooltip>(
+            find
+                .ancestor(
+                  of: find.byKey(const Key('chat-ephemeral-badge')),
+                  matching: find.byType(Tooltip),
+                )
+                .first,
+          )
+          .message;
+      expect(tooltip(), contains('in 2 minutes'));
+
+      await tester.pump(const Duration(seconds: 2));
+      expect(tooltip(), contains('in 1 minute.'));
+    });
 
     for (final participants in [
       const ['self', 'alice'],
@@ -20410,6 +20707,330 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets(
+      'Android landscape keeps the linked reply above the opening keyboard',
+      (tester) async {
+        tester.view.physicalSize = const Size(844, 390);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final rootEvent = _textMsg(
+          id: threadIdThreadDashRoot,
+          pubkey: 'alice',
+          content: 'Thread root',
+          createdAt: 1000,
+        );
+        final replies = [
+          for (var i = 0; i < 20; i++)
+            _textMsg(
+              id: 'reply-$i',
+              pubkey: 'bob',
+              content: 'Reply $i',
+              createdAt: 1100 + i,
+              extraTags: const [
+                ['e', threadIdThreadDashRoot, '', 'reply'],
+              ],
+            ),
+        ];
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [rootEvent],
+            threadReplies: {threadIdThreadDashRoot: replies},
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final threadHead = formatTimeline([rootEvent]).single;
+        Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ThreadDetailPage(
+              threadHead: threadHead,
+              allMessages: [threadHead],
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+              initialMessageId: 'reply-10',
+              focusComposer: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 216);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        final reply = tester.getRect(find.text('Reply 10'));
+        expect(
+          reply.top,
+          greaterThanOrEqualTo(
+            frostedAppBarHeight(tester.element(find.text('Reply 10'))),
+          ),
+        );
+        expect(
+          reply.bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')))
+                .dy,
+          ),
+        );
+        expect(tester.testTextInput.isVisible, isTrue);
+      },
+    );
+
+    Future<_FakeMessagesNotifier> openLandscapeLinkedReply(
+      WidgetTester tester, {
+      double statusBar = 0,
+      Size size = const Size(844, 390),
+      String linked = 'reply-10',
+      double? imeOnFocus,
+      ReadStateNotifier? readState,
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = FakeViewPadding(top: statusBar);
+      tester.view.viewPadding = FakeViewPadding(top: statusBar);
+      addTearDown(tester.view.reset);
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      final messagesNotifier = _FakeMessagesNotifier([rootEvent]);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          messagesNotifier: messagesNotifier,
+          readStateNotifier: readState,
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: 'reply-$i',
+                  pubkey: 'bob',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+            initialMessageId: linked,
+            focusComposer: true,
+          ),
+        ),
+      );
+      if (imeOnFocus != null) {
+        for (var i = 0; i < 12 && !tester.testTextInput.isVisible; i++) {
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        tester.view.viewInsets = FakeViewPadding(bottom: imeOnFocus);
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      await tester.pumpAndSettle();
+      return messagesNotifier;
+    }
+
+    testWidgets(
+      'Android landscape keeps the linked reply in place when an earlier '
+      'reply is deleted before the keyboard settles',
+      (tester) async {
+        final messagesNotifier = await openLandscapeLinkedReply(tester);
+        messagesNotifier.setMessages([
+          _textMsg(
+            id: threadIdThreadDashRoot,
+            pubkey: 'alice',
+            content: 'Thread root',
+            createdAt: 1000,
+          ),
+          NostrEvent(
+            id: 'delete-reply-4',
+            pubkey: 'bob',
+            createdAt: 5000,
+            kind: EventKind.deletion,
+            tags: const [
+              ['h', _channelId],
+              ['e', 'reply-4'],
+            ],
+            content: '',
+            sig: '',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 196);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        final reply = tester.getRect(find.text('Reply 10'));
+        expect(
+          reply.top,
+          greaterThanOrEqualTo(
+            frostedAppBarHeight(tester.element(find.text('Reply 10'))),
+          ),
+        );
+        expect(
+          reply.bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')))
+                .dy,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'Android landscape leaves the linked reply in place when it cannot fit '
+      'above the keyboard',
+      (tester) async {
+        final readState = _SynchronousReadStateNotifier(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {},
+            version: 0,
+          ),
+        );
+        await openLandscapeLinkedReply(
+          tester,
+          statusBar: 24,
+          imeOnFocus: 236,
+          readState: readState,
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpAndSettle();
+
+        // The row above the linked reply is behind the header, so unseen.
+        expect(readState.markedContexts, isNot(contains('msg:reply-9')));
+      },
+    );
+
+    testWidgets(
+      'Android portrait keeps the newest linked reply above the opening '
+      'keyboard',
+      (tester) async {
+        await openLandscapeLinkedReply(
+          tester,
+          size: const Size(390, 844),
+          linked: 'reply-19',
+          imeOnFocus: 300,
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(find.text('Reply 19')).bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')).last)
+                .dy,
+          ),
+        );
+      },
+    );
+
+    for (final (label, size, linked, ime) in const [
+      ('portrait', Size(390, 844), 'reply-19', 300.0),
+      ('portrait', Size(390, 844), 'reply-17', 300.0),
+      ('landscape', Size(844, 390), 'reply-19', 216.0),
+    ]) {
+      testWidgets(
+        'Android $label moves a near-tail linked reply $linked above the '
+        'keyboard without overshooting',
+        (tester) async {
+          await openLandscapeLinkedReply(tester, size: size, linked: linked);
+          final text = find.text('Reply ${linked.split('-').last}');
+          tester.view.viewInsets = FakeViewPadding(bottom: ime);
+          final tops = <double>[];
+          for (var frame = 0; frame < 60; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            if (text.evaluate().isNotEmpty) tops.add(tester.getRect(text).top);
+          }
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(text);
+          expect(
+            rect.bottom,
+            lessThanOrEqualTo(
+              tester
+                  .getTopLeft(
+                    find.byKey(const ValueKey('composer-surface')).last,
+                  )
+                  .dy,
+            ),
+          );
+          // The row only rises to its place; it never jumps past it and
+          // springs back.
+          for (final top in tops) {
+            expect(top, greaterThanOrEqualTo(rect.top - 1));
+          }
+        },
+      );
+    }
+
+    testWidgets(
+      'Android landscape does not return to the linked reply after a drag '
+      'during the keyboard settle',
+      (tester) async {
+        await openLandscapeLinkedReply(tester);
+        final list = find.byType(ScrollablePositionedList).last;
+        final gesture = await tester.startGesture(tester.getCenter(list));
+        await gesture.moveBy(const Offset(0, -20));
+        await tester.pump();
+        await gesture.moveBy(const Offset(0, -10));
+        await tester.pump();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 216);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        await gesture.up();
+        await tester.pumpAndSettle();
+        await tester.drag(list, const Offset(0, -3000));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.text('Reply 19'), findsOneWidget);
+        expect(find.text('Reply 10'), findsNothing);
+
+        await tester.enterText(
+          find.byType(TextField).last,
+          'line one\nline two',
+        );
+        for (var frame = 0; frame < 12; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(find.text('Reply 10'), findsNothing);
+        }
+      },
+    );
 
     testWidgets('thread keeps its tail above a growing composer dock', (
       tester,
@@ -25239,5 +25860,71 @@ void _ephemeralCountdownTests() {
       expect(pageBuilds, 0);
       await tester.pumpWidget(const SizedBox());
     });
+  });
+
+  testWidgets('the native header counts down on an idle chat', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    final start = tester.binding.clock.now();
+    final base = DateTime(2026, 6, 1, 12);
+    final testClock = Clock(
+      () => base.add(tester.binding.clock.now().difference(start)),
+    );
+    await withClock(testClock, () async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'temporary general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: clock.now(),
+        memberCount: 2,
+        isMember: true,
+        ttlDeadline: clock.now().add(const Duration(minutes: 30)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(channel: channel, messages: const []),
+      );
+      await tester.pumpAndSettle();
+      final view = tester.widget<UiKitView>(
+        find.byWidgetPredicate(
+          (w) => w is UiKitView && w.viewType == 'buzz/ios_navigation_bar',
+        ),
+      );
+      Map payload = view.creationParams! as Map;
+      expect(payload['ephemeralLabel'], contains('in 30 minutes'));
+      const bridge = MethodChannel('buzz/ios_navigation_bar/298');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
+        call,
+      ) async {
+        if (call.method == 'configure') payload = call.arguments as Map;
+        return null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          bridge,
+          null,
+        ),
+      );
+      view.onPlatformViewCreated!(298);
+      await tester.pump();
+      var pageBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget.runtimeType.toString() ==
+            '_ResolvedChannelDetailPage') {
+          pageBuilds++;
+        }
+      };
+      await tester.pump(const Duration(seconds: 61));
+      await tester.pump();
+      debugOnRebuildDirtyWidget = previous;
+      expect(payload['ephemeralLabel'], contains('in 29 minutes'));
+      expect(pageBuilds, 0);
+      await tester.pumpWidget(const SizedBox());
+    });
+    debugDefaultTargetPlatformOverride = null;
   });
 }

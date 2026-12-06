@@ -1,3 +1,6 @@
+import 'package:buzz/shared/identity_names/identity_names_provider.dart';
+import 'package:buzz/features/channels/message_content/linked_message_author.dart';
+import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/widgets/buzz_agent_icon.dart';
 import 'package:buzz/features/channels/local_send_bubble_surface.dart';
 import 'dart:async';
@@ -1403,8 +1406,8 @@ void main() {
           _testable(const MessageContent(content: 'See $url now')),
         );
 
-        expect(find.byKey(ValueKey('buzz-link-chip:$url')), findsOneWidget);
-        await tester.tap(find.byKey(ValueKey('buzz-link-chip:$url')));
+        expect(find.byKey(ValueKey('buzz-message-link:$url')), findsOneWidget);
+        await tester.tap(find.byKey(ValueKey('buzz-message-link:$url')));
         await tester.pump();
 
         final container = ProviderScope.containerOf(
@@ -1430,9 +1433,12 @@ void main() {
           _testable(const MessageContent(content: '**$url**. and _${url}_')),
         );
 
-        expect(find.byKey(ValueKey('buzz-link-chip:$url')), findsNWidgets(2));
+        expect(
+          find.byKey(ValueKey('buzz-message-link:$url')),
+          findsNWidgets(2),
+        );
 
-        await tester.tap(find.byKey(ValueKey('buzz-link-chip:$url')).first);
+        await tester.tap(find.byKey(ValueKey('buzz-message-link:$url')).first);
         await tester.pump();
         final container = ProviderScope.containerOf(
           tester.element(find.byType(MessageContent)),
@@ -1463,12 +1469,15 @@ void main() {
           ),
         );
 
-        expect(find.byKey(ValueKey('buzz-link-chip:$url')), findsNWidgets(4));
+        expect(
+          find.byKey(ValueKey('buzz-message-link:$url')),
+          findsNWidgets(4),
+        );
         final container = ProviderScope.containerOf(
           tester.element(find.byType(MessageContent)),
         );
         for (final link
-            in find.byKey(ValueKey('buzz-link-chip:$url')).evaluate()) {
+            in find.byKey(ValueKey('buzz-message-link:$url')).evaluate()) {
           await tester.tap(find.byWidget(link.widget));
           await tester.pump();
           expect(
@@ -1498,14 +1507,19 @@ void main() {
         );
 
         expect(
-          find.byKey(ValueKey('buzz-link-chip:$messageUrl')),
+          find.byKey(ValueKey('buzz-message-link:$messageUrl')),
           findsOneWidget,
         );
         expect(findLinkParagraph(joinUrl), findsOneWidget);
-        // The message link is a chip; the join link is text in the sentence.
-        expect(_allRichText(tester), contains('See \u{FFFC}. Then $joinUrl!'));
+        expect(
+          tester
+              .widget<RichText>(findLinkParagraph(joinUrl))
+              .text
+              .toPlainText(includeSemanticsLabels: false),
+          contains('See \u{FFFC}. Then $joinUrl!'),
+        );
 
-        await tester.tap(find.byKey(ValueKey('buzz-link-chip:$messageUrl')));
+        await tester.tap(find.byKey(ValueKey('buzz-message-link:$messageUrl')));
         await tester.pump();
         final container = ProviderScope.containerOf(
           tester.element(find.byType(MessageContent)),
@@ -1541,8 +1555,8 @@ void main() {
           _testable(const MessageContent(content: '<$url>')),
         );
 
-        expect(find.byKey(ValueKey('buzz-link-chip:$url')), findsOneWidget);
-        await tester.tap(find.byKey(ValueKey('buzz-link-chip:$url')));
+        expect(find.byKey(ValueKey('buzz-message-link:$url')), findsOneWidget);
+        await tester.tap(find.byKey(ValueKey('buzz-message-link:$url')));
         await tester.pump();
 
         final container = ProviderScope.containerOf(
@@ -3384,32 +3398,193 @@ Photos
         expect(_hasBoldSpan(tester, 'design discussion'), isTrue);
       });
 
-      testWidgets('a message link fits a narrow bubble', (tester) async {
-        const channelId = '580ca78b-9dae-46f3-8854-bd671853ba32';
-        final id = 'cd' * 32;
-        await tester.pumpWidget(
-          _testable(
-            SizedBox(
-              width: 180,
-              child: MessageContent(
-                content: 'buzz://message?channel=$channelId&id=$id',
-                channelNames: const {'proj-mobile-quality': channelId},
+      testWidgets(
+        'resolves a formatted permalink without resetting a code block',
+        (tester) async {
+          const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
+          final id = 'cd' * 32;
+          final author = 'ab' * 32;
+          final linkedAuthor = Completer<String?>();
+          final target = (channelId: channel, messageId: id);
+          final url = 'buzz://message?channel=$channel&id=$id';
+          final code = 'word ' * 60;
+          await tester.pumpWidget(
+            _testable(
+              MessageContent(
+                content: 'See [**$url**]($url) today.\n\n```text\n$code\n```',
               ),
+              overrides: [
+                channelsProvider.overrideWith(
+                  () => _TestChannelsNotifier(
+                    Future.value([
+                      Channel(
+                        id: channel,
+                        name: 'engineering',
+                        channelType: 'stream',
+                        visibility: 'open',
+                        description: '',
+                        createdBy: author,
+                        createdAt: DateTime(2026),
+                        memberCount: 1,
+                      ),
+                    ]),
+                  ),
+                ),
+                linkedMessageAuthorProvider(
+                  target,
+                ).overrideWith((ref) => linkedAuthor.future),
+                identityNameSourcesProvider.overrideWithValue(
+                  IdentityNameSources(verifiedNames: {author: 'Alex'}),
+                ),
+              ],
             ),
-          ),
+          );
+          await tester.pump();
+          expect(find.text('#engineering'), findsOneWidget);
+          final scroller = find.byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.right,
+          );
+          await tester.drag(scroller, const Offset(-120, 0));
+          await tester.pumpAndSettle();
+          final scroll = tester.state<ScrollableState>(scroller);
+          final offset = scroll.position.pixels;
+          expect(offset, greaterThan(0));
+          linkedAuthor.complete(author);
+          await tester.pumpAndSettle();
+          expect(tester.state<ScrollableState>(scroller), same(scroll));
+          expect(scroll.position.pixels, offset);
+          final link = find.semantics.byLabel(
+            'Open message: Alex in #engineering',
+          );
+          tester.semantics.longPress(link);
+          await tester.pumpAndSettle();
+          expect(find.text(url), findsOneWidget);
+          expect(find.text('Share link'), findsOneWidget);
+          expect(find.text('Copy link'), findsOneWidget);
+          await tester.drag(find.text('Copy link'), const Offset(0, 500));
+          await tester.pumpAndSettle();
+          tester.semantics.tap(link);
+          await tester.pump();
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(MessageContent)),
+          );
+          expect(
+            container.read(pendingDeepLinkProvider),
+            MessageDeepLink(channelId: channel, messageId: id),
+          );
+        },
+      );
+
+      for (final width in [220.0, 270.0]) {
+        testWidgets(
+          'touch exploration opens the correct adjacent permalink at ${width}pt',
+          (tester) async {
+            _setSurfaceSize(tester, Size(width, 600));
+            addTearDown(tester.view.reset);
+            const channel1 = '580ca78b-9dae-46f3-8854-bd671853ba32';
+            const channel2 = '580ca78b-9dae-46f3-8854-bd671853ba33';
+            final links = [
+              (name: 'ops', channel: channel1, id: 'ab' * 32),
+              (
+                name: 'mobile release planning group',
+                channel: channel2,
+                id: 'cd' * 32,
+              ),
+            ];
+            final urls = [
+              for (final link in links)
+                'buzz://message?channel=${link.channel}&id=${link.id}',
+            ];
+            await tester.pumpWidget(
+              _testable(
+                MessageContent(
+                  content: urls.join(' '),
+                  channelNames: {
+                    for (final link in links) link.name: link.channel,
+                  },
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            final container = ProviderScope.containerOf(
+              tester.element(find.byType(MessageContent)),
+            );
+            final owner =
+                tester.binding.renderViews.single.owner!.semanticsOwner!;
+            for (final (i, link) in links.indexed) {
+              final label = '#${link.name}';
+              final url = urls[i];
+              expect(
+                find.semantics.byLabel('Open message: $label'),
+                findsOneWidget,
+              );
+              final paragraph = tester.renderObject<RenderParagraph>(
+                find.byWidgetPredicate(
+                  (widget) =>
+                      widget is RichText &&
+                      widget.text
+                          .toPlainText(includeSemanticsLabels: false)
+                          .contains(label),
+                ),
+              );
+              final start = paragraph.text
+                  .toPlainText(includeSemanticsLabels: false)
+                  .indexOf(label);
+              final boxes = paragraph.getBoxesForSelection(
+                TextSelection(
+                  baseOffset: start,
+                  extentOffset: start + label.length,
+                ),
+              );
+              if (i == 1) {
+                expect(
+                  boxes.map((box) => box.top).toSet().length,
+                  greaterThan(1),
+                );
+              }
+              final icon = tester.getCenter(
+                find.byIcon(BuzzIcons.messageSquareText).at(i),
+              );
+              final words = [
+                for (final box in boxes)
+                  paragraph.localToGlobal(box.toRect().center),
+              ];
+              // Query the platform hit regions at the painted positions; an ID-based
+              // action would still work if the adjacent link covered these points.
+              for (final point in [...words, icon]) {
+                owner.performActionAt(
+                  point * tester.view.devicePixelRatio,
+                  SemanticsAction.tap,
+                );
+                await tester.pump();
+                expect(
+                  container.read(pendingDeepLinkProvider),
+                  MessageDeepLink(channelId: link.channel, messageId: link.id),
+                  reason: 'semantic tap on $label at $point',
+                );
+                container.read(pendingDeepLinkProvider.notifier).consume();
+              }
+              for (final point in [icon, words.last]) {
+                owner.performActionAt(
+                  point * tester.view.devicePixelRatio,
+                  SemanticsAction.longPress,
+                );
+                await tester.pumpAndSettle();
+                expect(find.text(url), findsOneWidget);
+                expect(find.text('Copy link'), findsOneWidget);
+                expect(find.text('Share link'), findsOneWidget);
+                await tester.drag(find.text('Copy link'), const Offset(0, 500));
+                await tester.pumpAndSettle();
+              }
+            }
+          },
         );
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-        expect(
-          find.bySemanticsLabel(
-            'Open message cdcdcdcd in channel proj-mobile-quality',
-          ),
-          findsOneWidget,
-        );
-      });
+      }
 
       testWidgets(
-        'renders message, channel, repo, PR, and issue links as chips',
+        'renders inline message links alongside channel and repository chips',
         (tester) async {
           final owner = 'ab' * 32;
           final id = 'cd' * 32;
@@ -3431,22 +3606,20 @@ Photos
           );
           await tester.pump();
 
-          for (final url in urls) {
+          for (final url in urls.skip(1)) {
             expect(find.byKey(ValueKey('buzz-link-chip:$url')), findsOneWidget);
           }
-          expect(find.text('engineering · cdcdcdcd'), findsOneWidget);
+          expect(find.text('#engineering'), findsOneWidget);
           expect(find.text('engineering'), findsOneWidget);
           expect(find.text('buzz'), findsOneWidget);
           expect(find.text('buzz · cdcdcdcd'), findsNWidgets(2));
-          expect(find.byIcon(BuzzIcons.messageSquare), findsOneWidget);
+          expect(find.byIcon(BuzzIcons.messageSquareText), findsOneWidget);
           expect(find.byIcon(BuzzIcons.hash), findsOneWidget);
           expect(find.byIcon(BuzzIcons.folderGit2), findsOneWidget);
           expect(find.byIcon(BuzzIcons.gitPullRequest), findsOneWidget);
           expect(find.byIcon(BuzzIcons.circleDot), findsOneWidget);
           expect(
-            find.bySemanticsLabel(
-              'Open message cdcdcdcd in channel engineering',
-            ),
+            find.semantics.byLabel('Open message: #engineering'),
             findsOneWidget,
           );
           expect(
@@ -3495,7 +3668,7 @@ Photos
         );
         await tester.pump();
 
-        expect(find.text('580ca78b · cdcdcdcd'), findsOneWidget);
+        expect(find.text('Message'), findsOneWidget);
         expect(find.text('580ca78b'), findsOneWidget);
       });
     });
