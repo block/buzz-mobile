@@ -642,6 +642,45 @@ void main() {
     testChannels,
   );
 
+  testWidgets('a filter refresh that reads the same store keeps the list', (
+    tester,
+  ) async {
+    final manager = _filterTestManager(cached: ChannelFilterStore.empty())
+      ..ready = true;
+    await tester.pumpWidget(
+      buildTestable(
+        overrides: [
+          channelsProvider.overrideWith(() => _FakeNotifier(testChannels)),
+          channelFilterProvider.overrideWithValue(manager),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    var listBuilds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget.runtimeType.toString() == '_SliverChannelsList') {
+        listBuilds++;
+      }
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+
+    // A resume refresh notifies busy, then settles on an equal store.
+    await manager.refresh();
+    await tester.pumpAndSettle();
+    expect(listBuilds, 0);
+
+    await manager.save('channels', ChannelFilterMode.unreads);
+    await tester.pumpAndSettle();
+    expect(listBuilds, greaterThan(0));
+    expect(find.text('general'), findsNothing);
+
+    debugOnRebuildDirtyWidget = previous;
+    await tester.pumpWidget(const SizedBox());
+    manager.dispose();
+  });
+
   testWidgets('read-only filter retains an empty header when no chats match', (
     tester,
   ) async {
