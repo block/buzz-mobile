@@ -3,16 +3,18 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
 import '../animated_avatar.dart';
 import 'avatar_image.dart';
 import 'avatar_shape.dart';
+import 'preset_clip_cache.dart';
 import 'ios_avatar_video.dart';
 import 'android_transparent_avatar.dart';
 
 /// Plays the transparent video paired with a bundled character poster.
-class PresetAgentAvatar extends HookWidget {
+class PresetAgentAvatar extends HookConsumerWidget {
   const PresetAgentAvatar({
     super.key,
     required this.imageUrl,
@@ -31,7 +33,7 @@ class PresetAgentAvatar extends HookWidget {
   final Widget? posterPlaceholder;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final poster = parseAnimatedAvatarUrl(imageUrl)?.posterUrl ?? imageUrl;
     final uri = Uri.tryParse(poster);
     final canPlay =
@@ -64,6 +66,18 @@ class PresetAgentAvatar extends HookWidget {
                 .replaceFirst(RegExp(r'\.png$'), isIos ? '.mp4' : '.webm'),
           )
         : null;
+    // iOS plays a clip saved by an earlier open from its file. Android's
+    // WebView already keeps clips in its HTTP cache.
+    final clips = isIos ? ref.watch(presetClipCacheProvider) : null;
+    final lookup = useMemoized(
+      () =>
+          videoUrl == null || clips == null ? null : clips.fileOrFill(videoUrl),
+      [videoUrl, clips],
+    );
+    final saved = useFuture(lookup);
+    final clipFile = saved.data;
+    final sourceKnown =
+        lookup == null || saved.connectionState == ConnectionState.done;
     final lifecycle = useAppLifecycleState();
     final playing =
         showNativeVideo &&
@@ -84,10 +98,17 @@ class PresetAgentAvatar extends HookWidget {
     final Widget artwork;
     if (videoUrl == null) {
       artwork = posterImage;
+    } else if (isIos && !sourceKnown) {
+      artwork = posterImage;
     } else if (isIos) {
+      final source = clipFile == null ? videoUrl : Uri.file(clipFile.path);
       artwork = IosAvatarVideo(
-        key: ValueKey(videoUrl),
-        url: videoUrl,
+        key: ValueKey(source),
+        url: source,
+        // A saved clip that fails to play streams on the next open.
+        onFailed: clipFile == null
+            ? null
+            : () => unawaited(clips?.remove(videoUrl)),
         visible: showNativeVideo,
         playing: playing,
         poster: posterImage,

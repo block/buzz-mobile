@@ -16,12 +16,16 @@ class IosAvatarVideo extends HookWidget {
     required this.visible,
     required this.playing,
     required this.poster,
+    this.onFailed,
   });
 
   final Uri url;
   final bool visible;
   final bool playing;
   final Widget poster;
+
+  /// Called once if the player cannot load or play [url].
+  final VoidCallback? onFailed;
 
   @override
   Widget build(BuildContext context) {
@@ -64,6 +68,11 @@ class IosAvatarVideo extends HookWidget {
       // Flutter defers native view disposal, so stop playback explicitly.
       return () => unawaited(_setPlaying(current, false));
     }, [channel.value]);
+    final failed = state.value == 'failed';
+    useEffect(() {
+      if (failed) onFailed?.call();
+      return null;
+    }, [failed]);
     final ready = visible && state.value == 'ready';
     return Stack(
       fit: StackFit.expand,

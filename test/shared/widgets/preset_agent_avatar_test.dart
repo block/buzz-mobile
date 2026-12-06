@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:buzz/shared/widgets/dm_header_portrait.dart';
+import 'package:buzz/shared/widgets/preset_clip_cache.dart';
 import 'package:buzz/shared/widgets/preset_agent_avatar.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +9,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+
+class _SavedClips implements PresetClipCache {
+  File? saved;
+  @override
+  Future<File?> fileOrFill(Uri url) async => saved;
+  @override
+  Future<void> fill(Uri url) async {}
+  @override
+  Future<void> remove(Uri url) async => saved = null;
+}
 
 void main() {
   testWidgets('iOS agent portrait keeps one silent player while hidden', (
@@ -258,6 +271,74 @@ void main() {
     expect(find.byType(AvatarImageContent), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
+    debugDefaultTargetPlatformOverride = null;
+  });
+  testWidgets('iOS plays a saved clip from its file', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final channels = <MethodChannel>[];
+    final urls = <String>[];
+    var state = 'ready';
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      if (call.method == 'create') {
+        final args = call.arguments as Map;
+        final params =
+            const StandardMessageCodec().decodeMessage(
+                  ByteData.sublistView(args['params'] as Uint8List),
+                )
+                as Map;
+        urls.add(params['url'] as String);
+        final channel = MethodChannel('buzz/avatar-video/${args['id']}');
+        channels.add(channel);
+        messenger.setMockMethodCallHandler(channel, (call) async => state);
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      for (final channel in channels) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+    final clips = _SavedClips();
+    Future<void> open() async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [presetClipCacheProvider.overrideWithValue(clips)],
+          child: const MaterialApp(
+            home: PresetAgentAvatar(
+              imageUrl:
+                  'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-13.png',
+              size: 64,
+              fallback: Text('A'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+
+    // A miss streams the clip.
+    await open();
+    clips.saved = File('/cache/gloopies-13.mp4');
+    await open();
+    // A saved file the player can't open is dropped, so the next open
+    // streams again.
+    state = 'failed';
+    await open();
+    expect(clips.saved, isNull);
+    state = 'ready';
+    await open();
+    expect(urls, [
+      endsWith('/hevc/gloopies/gloopies-13.mp4'),
+      'file:///cache/gloopies-13.mp4',
+      'file:///cache/gloopies-13.mp4',
+      startsWith('https://'),
+    ]);
     debugDefaultTargetPlatformOverride = null;
   });
 }

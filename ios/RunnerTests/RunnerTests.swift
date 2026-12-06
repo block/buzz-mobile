@@ -8,6 +8,35 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
+  func testAvatarVideoPlaysOnlyCdnClipsAndRegularFilesInTheCaches() throws {
+    let manager = FileManager.default
+    let base = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? manager.removeItem(at: base) }
+    let caches = base.appendingPathComponent("Library/Caches", isDirectory: true)
+    let clips = caches.appendingPathComponent("communities/c/media/s", isDirectory: true)
+    try manager.createDirectory(at: clips, withIntermediateDirectories: true)
+    let clip = clips.appendingPathComponent("clip.mp4")
+    try Data([0]).write(to: clip)
+    let outside = base.appendingPathComponent("outside.mp4")
+    try Data([0]).write(to: outside)
+    let link = clips.appendingPathComponent("link.mp4")
+    try manager.createSymbolicLink(at: link, withDestinationURL: outside)
+    func allowed(_ url: String) -> Bool {
+      AvatarVideoSource.assetURL(url, cachesDirectory: caches) != nil
+    }
+
+    XCTAssertTrue(allowed("https://dwwgwmfqqjotj.cloudfront.net/avatars/a/hevc/x/x-1.mp4"))
+    XCTAssertTrue(allowed(clip.absoluteString))
+    XCTAssertFalse(allowed("https://example.com/x.mp4"))
+    XCTAssertFalse(allowed("http://dwwgwmfqqjotj.cloudfront.net/x.mp4"))
+    XCTAssertFalse(allowed(outside.absoluteString))
+    XCTAssertFalse(allowed(link.absoluteString), "a symlink out of the caches")
+    XCTAssertFalse(allowed(clips.absoluteString), "a directory")
+    XCTAssertFalse(allowed(clips.appendingPathComponent("../../../../../outside.mp4").absoluteString))
+    XCTAssertFalse(allowed(clips.appendingPathComponent("missing.mp4").absoluteString))
+    XCTAssertFalse(AvatarVideoSource.assetURL(clip.absoluteString, cachesDirectory: nil) != nil)
+  }
+
   @MainActor
   func testAttachmentDismissalReleasesOwnerWithoutDelegateCallbackOnce() throws {
     guard #available(iOS 26.0, *) else { throw XCTSkip("Requires iOS 26") }
