@@ -14398,6 +14398,7 @@ void main() {
         await tester.tap(find.widgetWithText(FilledButton, 'View'));
         await tester.pumpAndSettle();
         expect(find.text('The transcript remains available.'), findsOneWidget);
+        expect(relay.showsChannel(_huddleChannelId), isTrue);
         relay.setConnectionStatus(SessionStatus.reconnecting);
         await tester.pumpAndSettle();
         expect(find.text('The transcript remains available.'), findsOneWidget);
@@ -14440,6 +14441,7 @@ void main() {
         await tester.pageBack();
         await tester.pumpAndSettle();
         expect(find.widgetWithText(FilledButton, 'View'), findsOneWidget);
+        expect(relay.showsChannel(_huddleChannelId), isFalse);
         final container = ProviderScope.containerOf(
           tester.element(find.byType(MobileHuddleShell)),
         );
