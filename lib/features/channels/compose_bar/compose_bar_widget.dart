@@ -125,13 +125,6 @@ class ComposeBar extends HookConsumerWidget {
     final uploadingCount = useState(0);
     final uploadProgress = useState(0.0);
     final preparingAttachments = useState(0);
-    usePinPopGuard(
-      context,
-      () =>
-          attachments.value.isNotEmpty ||
-          preparingAttachments.value > 0 ||
-          uploadingCount.value > 0,
-    );
     final lockedNow = useRef(interactionLocked);
     lockedNow.value = interactionLocked;
     bool rejectsAttachment() =>
@@ -166,6 +159,15 @@ class ComposeBar extends HookConsumerWidget {
       uploadError: uploadError,
       draftRevision: draftRevision,
       attachments: attachments,
+    );
+    usePinPopGuard(
+      context,
+      () =>
+          attachments.value.isNotEmpty ||
+          preparingAttachments.value > 0 ||
+          uploadingCount.value > 0 ||
+          voiceNote.isPreparing ||
+          voiceNote.isRecording,
     );
     final voiceNoteRef = useRef(voiceNote)..value = voiceNote;
     final mentions = useListenableSelector(
