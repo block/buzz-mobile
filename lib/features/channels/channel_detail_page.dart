@@ -210,6 +210,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final String? initialAssistant;
   final String? initialMessageId;
   final String? initialThreadRootId;
+  final ChannelMessageTarget? messageTarget;
   final bool focusComposer;
   final bool targetsAwaitWindow;
 
@@ -226,12 +227,18 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     this.initialMessageId,
     this.focusComposer = false,
     this.initialThreadRootId,
+    this.messageTarget,
     this.targetsAwaitWindow = false,
     this.initialThreadRouteBehavior = InitialThreadRouteBehavior.push,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final messageTarget = this.messageTarget;
+    final initialMessageId = messageTarget?.messageId ?? this.initialMessageId;
+    final initialThreadRootId = messageTarget == null
+        ? this.initialThreadRootId
+        : messageTarget.threadRootId;
     final messagesProvider = personalChat
         ? meMessagesProvider(channel.id)
         : channelMessagesProvider(channel.id);
@@ -580,7 +587,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       final session = ref.read(relaySessionProvider.notifier);
       return session.registerVisibleChannel(channel.id);
     }, [channel.id, shown]);
-    useOpenChannelRoute(ref, channel.id);
     useEffect(() {
       if (!resolvedChannel.isForum && messagesNotifier.hasLoadedMessages) {
         final scope = ref.read(savedMessageScopeProvider);
@@ -601,7 +607,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     targetsDue.value |= !ref.read(messagesProvider.notifier).windowRefreshDue;
     useEffect(
       () {
-        if (channel.isForum || !targetsDue.value) return null;
+        if (channel.isForum || (!targetsDue.value && messageTarget == null)) {
+          return null;
+        }
         final eventIds = {
           ?initialMessageId,
           ?initialThreadRootId,
@@ -616,6 +624,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       [
         channel.id,
         targetsDue.value,
+        messageTarget,
         initialMessageId,
         initialThreadRootId,
         initialOldestOrdinaryUnreadMessageId,
@@ -862,7 +871,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       VoidCallback? removeEmptyEdit,
     ]) => ComposeBar(
       focusOnOpen:
-          focusComposer && (personalChat || initialThreadRootId == null),
+          focusComposer && (personalChat || this.initialThreadRootId == null),
       onMissingRecipient:
           editText == null && personalChat && assistant.selected == null
           ? () async => await assistant.openPicker?.call()
@@ -1069,7 +1078,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                           data: (events) {
                             return _MessageList(
                               welcomeAgent: welcomeAgent,
-                              focusComposer: focusComposer,
+                              focusComposer:
+                                  focusComposer && messageTarget == null,
+                              messageTarget: messageTarget,
                               notifier: ref.watch(messagesProvider.notifier),
                               relayHistoryReady: timeline.relayHistoryReady,
                               inlineTyping:
@@ -1089,8 +1100,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                                   personalChat || !placementKnown
                                   ? null
                                   : initialThreadRootId,
-                              initialThreadRouteBehavior:
-                                  initialThreadRouteBehavior,
+                              initialThreadRouteBehavior: messageTarget == null
+                                  ? initialThreadRouteBehavior
+                                  : InitialThreadRouteBehavior.push,
                               initialOrdinaryUnreadMessageIds:
                                   initialOrdinaryUnreadMessageIds,
                               initialOldestOrdinaryUnreadMessageId:
