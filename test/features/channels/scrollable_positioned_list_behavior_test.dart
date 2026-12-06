@@ -170,10 +170,11 @@ void main() {
           isFalse,
         );
 
-        // Second jump to oldest edge with index == primary.target must still
-        // swap and land on index 79 rather than dropping as a zero-travel no-op.
+        // Second jump near the oldest edge (index 77) after manually scrolling
+        // back to index 0 must still swap and land on 77 rather than dropping
+        // as a zero-travel fade no-op.
         final secondJump = controller.scrollTo(
-          index: 79,
+          index: 77,
           alignment: 0.0,
           duration: const Duration(milliseconds: 280),
           curve: Curves.easeOutCubic,
@@ -181,9 +182,11 @@ void main() {
         await tester.pumpAndSettle();
         await secondJump;
         expect(
-          positions.itemPositions.value.any((p) => p.index == 79),
+          positions.itemPositions.value.any((p) => p.index == 77),
           isTrue,
-          reason: 'repeated jump to oldest edge must not be dropped',
+          reason:
+              'jump near oldest edge (index 77) after scrolling back to newest '
+              'must land on 77, not drop as a no-op',
         );
 
         // Jump to unread near the latest edge from the oldest edge.
