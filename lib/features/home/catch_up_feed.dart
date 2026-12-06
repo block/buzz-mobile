@@ -546,14 +546,10 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
     for (final c in channels)
       if (c.isMember && !c.isArchived) c.id: c,
   };
-  final inboxMentionIds = <String>{};
   final dmInbox = <String, Map<String, NostrEvent>>{};
   final local = ref.watch(inboxLocalStateProvider);
   final viewer = ref.watch(myPubkeyProvider);
   for (final row in ref.watch(_homeInboxProvider)) {
-    for (final event in [row.item, ...row.groupItems]) {
-      if (event.category == 'mention') inboxMentionIds.add(event.id);
-    }
     final channel = joined[row.item.channelId];
     if (channel == null ||
         !channel.isDm ||
@@ -682,13 +678,13 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       section: 'Solo',
       source: c.name,
       title: c.name,
-      channelMessages: events.reversed.toList(),
+      channelMessages: [latest],
       message: latest.content,
       tags: latest.tags,
       author: latest.pubkey,
       kind: 'Source',
       at: latest.createdAt,
-      mentionIds: window.marks.keys.where(inboxMentionIds.contains).toSet(),
+      mentionIds: const <String>{},
       marks: window.marks,
     ));
   }
@@ -775,7 +771,9 @@ final channelUnreadCardsProvider = Provider.autoDispose
           ?.where((c) => c.id == channelId && c.isMember && !c.isArchived)
           .firstOrNull;
       if (channel == null) return [];
-      final groups = ref.watch(messagesUnreadGroupsProvider)[channelId];
+      final groups = ref.watch(
+        messagesUnreadGroupsProvider(MessagesUnreadView.cards),
+      )[channelId];
       if (groups == null) return [];
       return [
         for (final group in groups)
@@ -845,7 +843,7 @@ CatchUpEntry _unreadCard(
     at: event.createdAt,
     mentionIds: {
       for (final item in group)
-        if (item.category == 'mention') item.id,
+        if (!channel.isDm && item.category == 'mention') item.id,
     },
     marks: {for (final item in group) item.id: item.createdAt},
   );

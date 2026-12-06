@@ -1,3 +1,4 @@
+import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:flutter/semantics.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
@@ -976,32 +977,9 @@ void main() {
       of: card,
       matching: find.text('Update in Walkthrough prep'),
     );
-    expect(
-      tester.getTopLeft(earlier).dy,
-      lessThan(tester.getTopLeft(latest).dy),
-    );
-    final avatar = find.descendant(
-      of: card,
-      matching: find.byType(AvatarImage),
-    );
-    expect(
-      find.descendant(of: card, matching: find.byType(MessageAuthorMeta)),
-      findsNWidgets(2),
-    );
-    expect(avatar, findsOneWidget);
-    expect(
-      tester
-          .getBottomLeft(
-            find.descendant(of: card, matching: find.text('Walkthrough prep')),
-          )
-          .dy,
-      lessThan(tester.getTopLeft(avatar).dy),
-    );
-    expect(
-      tester.getBottomLeft(avatar).dy,
-      lessThan(tester.getTopLeft(earlier).dy),
-    );
-    expect(tester.getTopLeft(earlier).dx, tester.getTopLeft(latest).dx);
+    expect(earlier, findsNothing);
+    expect(latest, findsOneWidget);
+    final reads = ProviderScope.containerOf(tester.element(card));
     final before = tester.getRect(card);
     final drag = await tester.startGesture(before.center);
     await drag.moveBy(const Offset(-25, 0));
@@ -1032,6 +1010,12 @@ void main() {
     expect(tester.widget<CircularProgressIndicator>(indicator).value, 1);
     await drag.up();
     await tester.pumpAndSettle();
+    expect(
+      reads
+          .read(readStateProvider)
+          .effectiveTimestamp(activityContextKey('Walkthrough prep')),
+      100,
+    );
     expect(pane.selectedId, isNull);
     expect(find.text('Update in mobile'), findsNothing);
     expect(find.text('Update in Walkthrough prep'), findsNothing);

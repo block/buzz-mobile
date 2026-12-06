@@ -301,9 +301,43 @@ void _messagesActivityJourney(
     ).push(MaterialPageRoute<void>(builder: (_) => dmPage));
     await tester.pumpAndSettle();
     expect(find.byType(ChannelUnreadsPage), findsOneWidget);
+    final mounted = ProviderScope.containerOf(dmContext);
+    (mounted.read(activityProvider.notifier) as _MessagesActivityTestFeed)
+        .deliverMention(
+          event(
+            id: 'incoming-dm',
+            channel: dm,
+            secondsAgo: 0,
+            category: 'mention',
+            tags: const [
+              ['p', 'aabb'],
+            ],
+          ),
+        );
+    await tester.pumpAndSettle();
     for (final reply in dmReplies) {
       expect(find.byKey(ValueKey(('unread-reply', reply.id))), findsOneWidget);
     }
+    final firstReply = find.byKey(
+      ValueKey(('unread-reply', dmReplies.first.id)),
+    );
+    await Scrollable.ensureVisible(tester.element(firstReply), alignment: .5);
+    await tester.pumpAndSettle();
+    final threadCard = find.ancestor(
+      of: firstReply,
+      matching: find.byType(Card),
+    );
+    await tester.drag(
+      firstReply,
+      Offset(-tester.getSize(threadCard).width * .85, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      read.markedContexts[msgContextKey(dmReplies.first.id)],
+      dmReplies.first.createdAt,
+    );
+    expect(read.markedContexts[msgContextKey(dmReplies.last.id)], isNull);
+    expect(read.markedContexts[msgContextKey('incoming-dm')], isNull);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await tester.tap(find.text(threadOnly.name));
@@ -454,6 +488,17 @@ class _MessagesActivityTestFeed extends ActivityNotifier {
   _MessagesActivityTestFeed(this.feed);
 
   final HomeFeedResponse feed;
+
+  void deliverMention(FeedItem message) {
+    state = AsyncData(
+      HomeFeedResponse(
+        mentions: [message, ...feed.mentions],
+        activity: feed.activity,
+        agentActivity: feed.agentActivity,
+        needsAction: feed.needsAction,
+      ),
+    );
+  }
 
   @override
   Future<HomeFeedResponse> build() async => feed;
