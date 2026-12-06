@@ -34,10 +34,12 @@ class _FeedCard extends HookConsumerWidget {
     if (item == null) return const SizedBox.shrink();
     final community = ref.watch(relayConfigProvider);
     final viewer = ref.watch(myPubkeyProvider);
-    // Grow the chronological preview as its trailing edge enters the viewport.
-    final shown = useState(3);
+    const previewLimit = 3;
     final allMessages = item.channelMessages;
-    final messages = allMessages.take(shown.value).toList(growable: false);
+    final hasMore = allMessages.length > previewLimit;
+    final messages = hasMore
+        ? allMessages.sublist(allMessages.length - previewLimit)
+        : allMessages;
     final visibleMarks = {
       for (final event in messages)
         if (item.marks.containsKey(event.id)) event.id: event.createdAt,
@@ -505,22 +507,36 @@ class _FeedCard extends HookConsumerWidget {
           item: item,
           avatar: senderAvatar,
           reactionBubble: reactionBubble,
-          footer: messages.length < allMessages.length
-              ? _UnreadContinuation(onVisible: () => shown.value += 3)
-              : _ReplyFooter(
-                  onReact: reactTo(
-                    item.channel.id,
-                    _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
-                  ),
-                  onReply: () => openMessage(
+          footer: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (hasMore)
+                TextButton(
+                  onPressed: () => openMessage(
                     item,
-                    focusComposer: true,
-                    selectedId: threadCard ? messages.lastOrNull?.id : null,
-                    threadRootId: threadCard
-                        ? messages.lastOrNull?.parentEventId ?? item.replyHeadId
-                        : null,
+                    selectedId: threadCard
+                        ? item.replyRootId
+                        : allMessages.first.id,
+                    threadRootId: threadCard ? item.replyRootId : null,
                   ),
+                  child: const Text('View full conversation'),
                 ),
+              _ReplyFooter(
+                onReact: reactTo(
+                  item.channel.id,
+                  _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
+                ),
+                onReply: () => openMessage(
+                  item,
+                  focusComposer: true,
+                  selectedId: threadCard ? messages.lastOrNull?.id : null,
+                  threadRootId: threadCard
+                      ? messages.lastOrNull?.parentEventId ?? item.replyHeadId
+                      : null,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
