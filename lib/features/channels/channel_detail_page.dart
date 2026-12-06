@@ -211,9 +211,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final String? initialMessageId;
   final String? initialThreadRootId;
   final ChannelMessageTarget? messageTarget;
-
-  /// [messageTarget], or else the route's initial target; marked placed once
-  /// the page has jumped to it or pushed its thread.
   final ChannelMessageTarget? pendingTarget;
   final bool focusComposer;
   final bool targetsAwaitWindow;
@@ -342,8 +339,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final baseChannel = listedChannel ?? channel;
     final resolvedChannel =
         detailsAsync.whenData(baseChannel.mergeDetails).value ?? baseChannel;
-    // A forum shows its posts, not a timeline, so it places no target.
-    if (resolvedChannel.isForum) pendingTarget?.placed = true;
     final participantCount = resolvedChannel.participantPubkeys
         .map((pubkey) => pubkey.trim().toLowerCase())
         .where((pubkey) => pubkey.isNotEmpty)

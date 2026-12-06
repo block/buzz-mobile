@@ -44,6 +44,8 @@ class ChannelDetailPage extends HookConsumerWidget {
     final groups = ref.watch(meGroupsProvider).value;
     final details = ref.watch(channelDetailsProvider(channel.id)).value;
     final current = details == null ? channel : channel.mergeDetails(details);
+    // A forum shows its posts, not a timeline, so it places no target.
+    if (current.isForum) pendingTarget?.placed = true;
     final placed =
         current.isPersonalChat(
           ref.watch(myPubkeyProvider),

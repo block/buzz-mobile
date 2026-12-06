@@ -712,18 +712,18 @@ void main() {
   testWidgets('a live post keeps a message link waiting on history', (
     tester,
   ) async {
-    final (open, _) = await _pumpChannelLinks(tester);
+    final relay = _TargetRelay();
+    final (open, _) = await _pumpChannelLinks(tester, relay: relay);
     open(_channelLink);
     await tester.pumpAndSettle();
-    final messages = _linkMessagesOf(tester);
     final oldId = 'c' * 64;
 
     open('$_messageLink&id=$oldId');
     await tester.pumpAndSettle();
-    expect(messages.loads, contains(oldId));
-    messages.insert('live', 1400, 'Live post');
+    expect(relay.requested, contains(oldId));
+    _linkMessagesOf(tester).insert('live', 1400, 'Live post');
     await tester.pumpAndSettle();
-    messages.insert(oldId, 950, 'Older linked post');
+    relay.deliver(oldId, 950, 'Older linked post');
     await tester.pumpAndSettle();
 
     expect(find.text('Older linked post').hitTestable(), findsOneWidget);
@@ -750,19 +750,19 @@ void main() {
   testWidgets('a message link keeps a thread whose root is still loading', (
     tester,
   ) async {
-    final (open, navigator) = await _pumpChannelLinks(tester);
+    final relay = _TargetRelay();
+    final (open, navigator) = await _pumpChannelLinks(tester, relay: relay);
     open(_channelLink);
     await tester.pumpAndSettle();
-    final messages = _linkMessagesOf(tester);
     final loadingRoot = 'd' * 64;
 
     open('$_messageLink&id=$loadingRoot&thread=$loadingRoot');
     await tester.pumpAndSettle();
-    expect(messages.loads, contains(loadingRoot));
+    expect(relay.requested, contains(loadingRoot));
     open('$_messageLink&id=$_rootId');
     await tester.pumpAndSettle();
     expect(find.text('Post 0').hitTestable(), findsOneWidget);
-    messages.insert(loadingRoot, 940, 'Loading root');
+    relay.deliver(loadingRoot, 940, 'Loading root');
     await tester.pumpAndSettle();
 
     navigator.pop();
@@ -773,17 +773,17 @@ void main() {
   testWidgets('a message link keeps the thread a link opened the chat for', (
     tester,
   ) async {
-    final (open, navigator) = await _pumpChannelLinks(tester);
+    final relay = _TargetRelay();
+    final (open, navigator) = await _pumpChannelLinks(tester, relay: relay);
     final loadingRoot = 'd' * 64;
     open('$_messageLink&id=$loadingRoot&thread=$loadingRoot');
     await tester.pumpAndSettle();
-    final messages = _linkMessagesOf(tester);
-    expect(messages.loads, contains(loadingRoot));
+    expect(relay.requested, contains(loadingRoot));
 
     open('$_messageLink&id=$_rootId');
     await tester.pumpAndSettle();
     expect(find.text('Post 0').hitTestable(), findsOneWidget);
-    messages.insert(loadingRoot, 940, 'Loading root');
+    relay.deliver(loadingRoot, 940, 'Loading root');
     await tester.pumpAndSettle();
 
     navigator.pop();
@@ -794,7 +794,8 @@ void main() {
   testWidgets('a thread root that never arrives does not hold later links', (
     tester,
   ) async {
-    final (open, navigator) = await _pumpChannelLinks(tester);
+    final relay = _TargetRelay();
+    final (open, navigator) = await _pumpChannelLinks(tester, relay: relay);
     final missingRoot = 'e' * 64;
     open('$_messageLink&id=$missingRoot&thread=$missingRoot');
     await tester.pumpAndSettle();
@@ -1346,6 +1347,7 @@ final _replyId = 'b' * 64;
 Future<(void Function(String), NavigatorState)> _pumpChannelLinks(
   WidgetTester tester, {
   Widget Function(Channel)? home,
+  _TargetRelay? relay,
 }) async {
   final incoming = StreamController<Uri>.broadcast();
   PendingDeepLinkNotifier.debugUriStreamOverride = incoming.stream;
@@ -1381,6 +1383,7 @@ Future<(void Function(String), NavigatorState)> _pumpChannelLinks(
     WidgetHelpers.testable(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
+        if (relay != null) relaySessionProvider.overrideWith(() => relay),
         channelsProvider.overrideWith(
           () => _FakeChannelsNotifier(Future.value([channel])),
         ),
@@ -1434,17 +1437,7 @@ class _LinkMessages extends ChannelMessagesNotifier {
   @override
   AsyncValue<List<NostrEvent>> build() => AsyncData(messages);
 
-  /// Ids the page asked to load; they arrive only through [insert].
-  final loads = <String>[];
-
-  @override
-  Future<void> loadEventsById(Iterable<String> eventIds) async {
-    loads.addAll(eventIds);
-  }
-
-  @override
-  void releaseDeepLinkEvents(Iterable<String> eventIds) {}
-
+  /// A live post, as the channel subscription delivers it.
   void insert(String id, int createdAt, String content) {
     state = AsyncData(
       [
@@ -1461,6 +1454,46 @@ class _LinkMessages extends ChannelMessagesNotifier {
       ]..sort((a, b) => a.createdAt.compareTo(b.createdAt)),
     );
   }
+}
+
+NostrEvent _linkedPost(String id, int createdAt, String content) => NostrEvent(
+  id: id,
+  pubkey: 'author',
+  createdAt: createdAt,
+  kind: EventKind.streamMessage,
+  tags: const [
+    ['h', _linkedChannelId],
+  ],
+  content: content,
+  sig: 'sig',
+);
+
+/// A relay that answers each by-id read only when the test delivers it.
+class _TargetRelay extends RelaySessionNotifier {
+  final requested = <String>[];
+  final _reads = <String, Completer<List<NostrEvent>>>{};
+
+  @override
+  SessionState build() =>
+      const SessionState(status: SessionStatus.disconnected);
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    final ids = filter.ids;
+    if (ids == null || ids.isEmpty) return Future.value(const []);
+    requested.addAll(ids);
+    final read = Completer<List<NostrEvent>>();
+    for (final id in ids) {
+      _reads[id] = read;
+    }
+    return read.future;
+  }
+
+  void deliver(String id, int createdAt, String content) =>
+      _reads.remove(id)!.complete([_linkedPost(id, createdAt, content)]);
 }
 
 _LinkMessages _linkMessagesOf(WidgetTester tester) =>
