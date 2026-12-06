@@ -709,6 +709,106 @@ void main() {
     expect(find.text('Start'), findsOneWidget);
   });
 
+  testWidgets('a live post keeps a message link waiting on history', (
+    tester,
+  ) async {
+    final (open, _) = await _pumpChannelLinks(tester);
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    final messages = _linkMessagesOf(tester);
+    final oldId = 'c' * 64;
+
+    open('$_messageLink&id=$oldId');
+    await tester.pumpAndSettle();
+    expect(messages.loads, contains(oldId));
+    messages.insert('live', 1400, 'Live post');
+    await tester.pumpAndSettle();
+    messages.insert(oldId, 950, 'Older linked post');
+    await tester.pumpAndSettle();
+
+    expect(find.text('Older linked post').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('a message link right after a thread link keeps the thread', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    open(_channelLink);
+    await tester.pumpAndSettle();
+
+    open('$_messageLink&id=$_replyId&thread=$_rootId');
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.text('Post 0').hitTestable(), findsOneWidget);
+    expect(find.byType(ThreadDetailPage), findsNothing);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+  });
+
+  testWidgets('a message link keeps a thread whose root is still loading', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    final messages = _linkMessagesOf(tester);
+    final loadingRoot = 'd' * 64;
+
+    open('$_messageLink&id=$loadingRoot&thread=$loadingRoot');
+    await tester.pumpAndSettle();
+    expect(messages.loads, contains(loadingRoot));
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.text('Post 0').hitTestable(), findsOneWidget);
+    messages.insert(loadingRoot, 940, 'Loading root');
+    await tester.pumpAndSettle();
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+  });
+
+  testWidgets('a message link keeps the thread a link opened the chat for', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    final loadingRoot = 'd' * 64;
+    open('$_messageLink&id=$loadingRoot&thread=$loadingRoot');
+    await tester.pumpAndSettle();
+    final messages = _linkMessagesOf(tester);
+    expect(messages.loads, contains(loadingRoot));
+
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.text('Post 0').hitTestable(), findsOneWidget);
+    messages.insert(loadingRoot, 940, 'Loading root');
+    await tester.pumpAndSettle();
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+  });
+
+  testWidgets('a thread root that never arrives does not hold later links', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    final missingRoot = 'e' * 64;
+    open('$_messageLink&id=$missingRoot&thread=$missingRoot');
+    await tester.pumpAndSettle();
+
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.text('Post 0').hitTestable(), findsOneWidget);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelDetailPage), findsOneWidget);
+    expect(find.byType(ThreadDetailPage), findsNothing);
+  });
+
   testWidgets('switches to the notification community before dispatch', (
     tester,
   ) async {
@@ -1333,7 +1433,41 @@ class _LinkMessages extends ChannelMessagesNotifier {
 
   @override
   AsyncValue<List<NostrEvent>> build() => AsyncData(messages);
+
+  /// Ids the page asked to load; they arrive only through [insert].
+  final loads = <String>[];
+
+  @override
+  Future<void> loadEventsById(Iterable<String> eventIds) async {
+    loads.addAll(eventIds);
+  }
+
+  @override
+  void releaseDeepLinkEvents(Iterable<String> eventIds) {}
+
+  void insert(String id, int createdAt, String content) {
+    state = AsyncData(
+      [
+        ...state.requireValue,
+        NostrEvent(
+          id: id,
+          pubkey: 'author',
+          createdAt: createdAt,
+          kind: EventKind.streamMessage,
+          tags: const [],
+          content: content,
+          sig: 'sig',
+        ),
+      ]..sort((a, b) => a.createdAt.compareTo(b.createdAt)),
+    );
+  }
 }
+
+_LinkMessages _linkMessagesOf(WidgetTester tester) =>
+    ProviderScope.containerOf(
+          tester.element(find.byType(ChannelDetailPage).first),
+        ).read(channelMessagesProvider(_linkedChannelId).notifier)
+        as _LinkMessages;
 
 final _firstCommunity = Community(
   id: 'community-1',

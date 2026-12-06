@@ -98,6 +98,7 @@ extension on _MessageList {
         switch (initialThreadRouteBehavior) {
           case InitialThreadRouteBehavior.push:
             navigator.push(route);
+            pendingTarget?.placed = true;
           case InitialThreadRouteBehavior.replaceCurrentRoute:
             navigator.pushReplacement(route);
         }

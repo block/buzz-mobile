@@ -12,6 +12,7 @@ class _MessageList extends HookConsumerWidget {
   final String? initialMessageId;
   final String? initialThreadRootId;
   final ChannelMessageTarget? messageTarget;
+  final ChannelMessageTarget? pendingTarget;
   final bool focusComposer;
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
   final Set<String> initialOrdinaryUnreadMessageIds;
@@ -43,6 +44,7 @@ class _MessageList extends HookConsumerWidget {
     this.focusComposer = false,
     required this.initialThreadRootId,
     this.messageTarget,
+    this.pendingTarget,
     required this.initialThreadRouteBehavior,
     required this.initialOrdinaryUnreadMessageIds,
     required this.initialOldestOrdinaryUnreadMessageId,
@@ -426,9 +428,19 @@ class _MessageList extends HookConsumerWidget {
       }
     }
 
+    // A thread target is placed by its thread push, even when the list
+    // also positions on its root.
+    void markTargetPlaced() {
+      final pending = pendingTarget;
+      if (pending != null && (pending.threadRootId == null || flat)) {
+        pending.placed = true;
+      }
+    }
+
     void releaseInitialMessage() {
       didJumpToInitialMessage.value = true;
       initialMessageAnchor.value = null;
+      markTargetPlaced();
     }
 
     void scrollToLatest({String? targetMessageId}) {
@@ -785,6 +797,7 @@ class _MessageList extends HookConsumerWidget {
         hasUserScrolled.value = false;
         isAtLatest.value = false;
         itemScrollController.jumpTo(index: initialTargetIndex, alignment: 0.35);
+        markTargetPlaced();
       });
       return null;
     }, [target, initialTargetIndex]);
@@ -821,7 +834,11 @@ class _MessageList extends HookConsumerWidget {
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
-        if (followsLatest.value && !hasUserScrolled.value) {
+        final awaitingTarget =
+            pendingTarget?.placed == false &&
+            initialThreadRootId == null &&
+            localSendId == null;
+        if (followsLatest.value && !hasUserScrolled.value && !awaitingTarget) {
           scrollToLatest(targetMessageId: localSendId);
           return;
         }

@@ -412,6 +412,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         .latest(channelId, shownOn: Navigator.of(context));
     if (open == null) return false;
     if (link is MessageDeepLink) {
+      // An earlier target still being placed keeps this page; the new one
+      // gets its own, as before reuse.
+      if (open.pendingTarget?.placed == false) return false;
       open.messageTarget.value = ChannelMessageTarget(
         link.messageId,
         link.threadRootId,

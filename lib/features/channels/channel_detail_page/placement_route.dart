@@ -35,7 +35,12 @@ class ChannelDetailPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final messageTarget = useOpenChannelRoute(ref, channel.id);
+    final (:messageTarget, :pendingTarget) = useOpenChannelRoute(
+      ref,
+      channel.id,
+      initialMessageId: initialMessageId,
+      initialThreadRootId: initialThreadRootId,
+    );
     final groups = ref.watch(meGroupsProvider).value;
     final details = ref.watch(channelDetailsProvider(channel.id)).value;
     final current = details == null ? channel : channel.mergeDetails(details);
@@ -72,6 +77,7 @@ class ChannelDetailPage extends HookConsumerWidget {
         initialMessageId: initialMessageId,
         initialThreadRootId: initialThreadRootId,
         messageTarget: messageTarget,
+        pendingTarget: pendingTarget,
         targetsAwaitWindow: targetsAwaitWindow,
         initialThreadRouteBehavior: initialThreadRouteBehavior,
         focusComposer: focusComposer,

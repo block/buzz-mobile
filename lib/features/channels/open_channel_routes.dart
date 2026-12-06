@@ -9,13 +9,23 @@ class ChannelMessageTarget {
 
   final String messageId;
   final String? threadRootId;
+
+  /// Whether the page has jumped to the message or pushed its thread.
+  bool placed = false;
 }
 
 class OpenChannelRoute {
-  const OpenChannelRoute(this.route, this.messageTarget);
+  const OpenChannelRoute(this.route, this.messageTarget, this.initialTarget);
 
   final Route<Object?> route;
   final ValueNotifier<ChannelMessageTarget?> messageTarget;
+
+  /// The target the route was opened with, if any.
+  final ChannelMessageTarget? initialTarget;
+
+  /// The newest target this page was asked to place.
+  ChannelMessageTarget? get pendingTarget =>
+      messageTarget.value ?? initialTarget;
 }
 
 /// The routes currently showing each channel's page, newest last.
@@ -67,17 +77,39 @@ final openChannelRoutesProvider = Provider<OpenChannelRoutes>(
 );
 
 /// Records that this page's route shows [channelId] while it is mounted.
-ChannelMessageTarget? useOpenChannelRoute(WidgetRef ref, String channelId) {
+///
+/// Returns the target delivered to the mounted page, and the target still to
+/// be placed: that one, or else the route's own initial target.
+({ChannelMessageTarget? messageTarget, ChannelMessageTarget? pendingTarget})
+useOpenChannelRoute(
+  WidgetRef ref,
+  String channelId, {
+  String? initialMessageId,
+  String? initialThreadRootId,
+}) {
   final route = ModalRoute.of(useContext());
   final messageTarget = useValueNotifier<ChannelMessageTarget?>(null, [
     channelId,
     route,
   ]);
+  final initialTarget = useMemoized(
+    () => initialMessageId == null && initialThreadRootId == null
+        ? null
+        : ChannelMessageTarget(
+            initialMessageId ?? initialThreadRootId!,
+            initialThreadRootId,
+          ),
+    [channelId, route, initialMessageId, initialThreadRootId],
+  );
   useEffect(() {
     if (route == null) return null;
     return ref
         .read(openChannelRoutesProvider)
-        ._register(channelId, OpenChannelRoute(route, messageTarget));
-  }, [channelId, route]);
-  return useValueListenable(messageTarget);
+        ._register(
+          channelId,
+          OpenChannelRoute(route, messageTarget, initialTarget),
+        );
+  }, [channelId, route, initialTarget]);
+  final delivered = useValueListenable(messageTarget);
+  return (messageTarget: delivered, pendingTarget: delivered ?? initialTarget);
 }
