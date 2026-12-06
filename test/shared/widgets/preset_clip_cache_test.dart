@@ -59,12 +59,16 @@ void main() {
       final other = clipUrl.replace(
         path: clipUrl.path.replaceFirst('gloopies-13', 'gloopies-2'),
       );
+      final sent = Completer<void>();
       final first = Completer<void>();
       final cache = PresetClipCache(
         disk,
         MockClient((request) async {
           requests.add(request.url);
-          if (request.url == clipUrl) await first.future;
+          if (request.url == clipUrl) {
+            sent.complete();
+            await first.future;
+          }
           return http.Response.bytes(
             clip,
             200,
@@ -73,6 +77,8 @@ void main() {
         }),
       );
       final both = Future.wait([cache.fill(clipUrl), cache.fill(other)]);
+      await sent.future;
+      // Gives the second fill time to send, which it must not.
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(requests, [clipUrl]);
       first.complete();

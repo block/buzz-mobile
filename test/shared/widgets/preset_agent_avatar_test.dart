@@ -108,24 +108,38 @@ class _ClipHarness {
   Future<bool> saved(String clip) async =>
       (await tester.runAsync(() => disk.contains(clip)))!;
 
-  /// Real disk I/O runs only in runAsync. Each round lets it finish, then
-  /// runs microtasks without advancing fake time past the lookup timeout.
-  Future<void> settle() async {
-    for (var i = 0; i < 5; i++) {
+  /// Real disk I/O runs only in runAsync. Each round gives it a moment,
+  /// then runs microtasks without advancing fake time past the lookup
+  /// timeout, until [done] holds.
+  Future<void> settleUntil(FutureOr<bool> Function() done) async {
+    for (var i = 0; i < 2000; i++) {
+      if (await done()) return;
+      await rounds(1);
+    }
+    fail('the avatar never reached the expected state');
+  }
+
+  /// A few rounds, for what should not happen once the avatar has settled.
+  Future<void> rounds([int count = 20]) async {
+    for (var i = 0; i < count; i++) {
       await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        () => Future<void>.delayed(const Duration(milliseconds: 1)),
       );
       await tester.pump();
     }
   }
 
-  /// Shows [poster]'s avatar until its I/O settles, then removes it.
-  Future<void> open(String poster) async {
+  /// Shows [poster]'s avatar until it creates a native view and [until]
+  /// holds, then removes it.
+  Future<void> open(String poster, {FutureOr<bool> Function()? until}) async {
+    final views = urls.length;
     await tester.pumpWidget(avatar(poster));
-    await settle();
-    await settle();
+    await settleUntil(
+      () async => urls.length > views && (until == null || await until()),
+    );
+    await rounds();
     await tester.pumpWidget(const SizedBox.shrink());
-    await settle();
+    await rounds();
   }
 
   /// Closes the cache. Closing waits on index work the widget started in
@@ -404,7 +418,7 @@ void main() {
     final clips = await _ClipHarness.start(tester);
 
     // A miss streams the clip, and one download saves it.
-    await clips.open(_posterA);
+    await clips.open(_posterA, until: () => clips.saved(_clipA));
     expect(clips.urls, [_clipA]);
     expect(clips.clipRequests, [Uri.parse(_clipA)]);
     expect(await clips.saved(_clipA), isTrue);
@@ -421,7 +435,7 @@ void main() {
     // A saved file the player can't open is removed, so the next open
     // streams again.
     clips.state = 'failed';
-    await clips.open(_posterA);
+    await clips.open(_posterA, until: () async => !await clips.saved(_clipA));
     expect(clips.urls.last, startsWith('file://'));
     expect(await clips.saved(_clipA), isFalse);
     clips.state = 'ready';
@@ -432,7 +446,13 @@ void main() {
 
   testWidgets('iOS neither plays nor saves a clip over http', (tester) async {
     final clips = await _ClipHarness.start(tester);
-    await clips.open(_posterA.replaceFirst('https:', 'http:'));
+    await tester.pumpWidget(
+      clips.avatar(_posterA.replaceFirst('https:', 'http:')),
+    );
+    await clips.settleUntil(
+      () => find.byType(AvatarImageContent).evaluate().isNotEmpty,
+    );
+    await clips.rounds();
     expect(clips.urls, isEmpty);
     expect(clips.clipRequests, isEmpty);
     expect(await clips.saved(_clipA.replaceFirst('https:', 'http:')), isFalse);
@@ -452,13 +472,11 @@ void main() {
       ),
     );
     await tester.pumpWidget(clips.avatar(_posterA));
-    await clips.settle();
-    await clips.settle();
+    await clips.settleUntil(() => clips.urls.isNotEmpty);
     expect(clips.urls.last, startsWith('file://'));
     // No community cache now, and another character.
     await tester.pumpWidget(clips.avatar(_posterB, cache: false));
-    await clips.settle();
-    await clips.settle();
+    await clips.settleUntil(() => clips.urls.last != clips.urls.first);
     expect(clips.urls.last, _clipB);
     await clips.close();
   });

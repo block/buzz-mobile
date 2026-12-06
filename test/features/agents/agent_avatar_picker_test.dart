@@ -25,6 +25,7 @@ void main() {
     // Native views answer nothing: avatar video stays loading, and native
     // chrome ignores its calls.
     final views = <MethodChannel>[];
+    final clipViews = <String>[];
     messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
       call,
     ) async {
@@ -32,6 +33,14 @@ void main() {
         final args = call.arguments as Map;
         final view = MethodChannel('${args['viewType']}/${args['id']}');
         views.add(view);
+        if (args['viewType'] == 'buzz/avatar-video') {
+          final params =
+              const StandardMessageCodec().decodeMessage(
+                    ByteData.sublistView(args['params'] as Uint8List),
+                  )
+                  as Map;
+          clipViews.add(params['url'] as String);
+        }
         messenger.setMockMethodCallHandler(view, (call) async => null);
       }
       return null;
@@ -59,14 +68,27 @@ void main() {
       () async => MediaDiskCache.open(directory),
     ))!;
     addTearDown(() => tester.runAsync(() => directory.delete(recursive: true)));
-    // Real disk I/O runs only in runAsync; each round then runs microtasks
-    // without advancing fake time past the lookup timeout.
-    Future<void> settleIo() async {
-      for (var i = 0; i < 5; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 100)),
-        );
-        await tester.pump();
+    String clipOf(String poster) => poster
+        .replaceFirst('/poster/', '/hevc/')
+        .replaceFirst(RegExp(r'\.png$'), '.mp4');
+    // Real disk I/O runs only in runAsync; each round gives it a moment, then
+    // runs microtasks without advancing fake time past the lookup timeout.
+    Future<void> round() async {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1)),
+      );
+      await tester.pump();
+    }
+
+    // Waits for the preview to play [poster]'s clip, then gives a download
+    // a few rounds to start, which it must not.
+    Future<void> previewPlays(String poster) async {
+      for (var i = 0; i < 2000 && !clipViews.contains(clipOf(poster)); i++) {
+        await round();
+      }
+      expect(clipViews, contains(clipOf(poster)));
+      for (var i = 0; i < 20; i++) {
+        await round();
       }
     }
 
@@ -93,18 +115,15 @@ void main() {
         ),
       ),
     );
-    await settleIo();
+    await previewPlays(agentAvatarCatalog.first.url);
     await tester.ensureVisible(find.byKey(const ValueKey('agent-avatar-1')));
     await tester.tap(find.byKey(const ValueKey('agent-avatar-1')));
     await tester.pump();
-    await settleIo();
+    await previewPlays(selection.url!);
     expect(selection.url, isNot(agentAvatarCatalog.first.url));
     expect(clipRequests, isEmpty);
     for (final url in [agentAvatarCatalog.first.url, selection.url!]) {
-      final clip = url
-          .replaceFirst('/poster/', '/hevc/')
-          .replaceFirst(RegExp(r'\.png$'), '.mp4');
-      expect(await tester.runAsync(() => disk.contains(clip)), isFalse);
+      expect(await tester.runAsync(() => disk.contains(clipOf(url))), isFalse);
     }
     await tester.pumpWidget(const SizedBox.shrink());
     // Closing waits on index work started in fake time, so it needs both
