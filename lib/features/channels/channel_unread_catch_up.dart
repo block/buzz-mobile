@@ -476,7 +476,10 @@ extension _UnreadCatchUp on ChannelsNotifier {
           session,
           const [],
           channelById,
-          {for (final id in channelById.keys) id: reads.effectiveTimestamp(id)},
+          {
+            for (final id in channelById.keys)
+              id: reads.effectiveTimestamp(id, now: currentUnixSeconds()),
+          },
           myPk,
           fence,
           subscriptionGeneration,
@@ -583,7 +586,10 @@ extension _UnreadCatchUp on ChannelsNotifier {
             event.createdAt <=
                 (_lifecycleRef
                         .read(readStateProvider)
-                        .effectiveTimestamp(channel.id) ??
+                        .effectiveTimestamp(
+                          channel.id,
+                          now: currentUnixSeconds(),
+                        ) ??
                     0) ||
             _unscopedUnreadDeletedIds.contains(event.id) ||
             _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) ==
