@@ -1878,6 +1878,50 @@ void main() {
       expect(find.byTooltip('Start Huddle'), findsOneWidget);
     });
 
+    testWidgets('an idle DM header turns Open Huddle back at expiry', (
+      tester,
+    ) async {
+      final start = tester.binding.clock.now();
+      final base = DateTime(2026, 6, 1, 12);
+      await withClock(
+        Clock(() => base.add(tester.binding.clock.now().difference(start))),
+        () async {
+          final started = clock.now().millisecondsSinceEpoch ~/ 1000 - 3590;
+          final huddle = _huddleMsg(
+            id: 'expiring-huddle',
+            kind: EventKind.huddleStarted,
+            createdAt: started,
+          );
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              huddleLifecycle: [huddle],
+              channel: Channel(
+                id: _channelId,
+                name: 'DM',
+                channelType: 'dm',
+                visibility: 'private',
+                description: '',
+                createdBy: 'self',
+                createdAt: DateTime(2025),
+                memberCount: 2,
+                participants: const ['Self', 'Alice'],
+                participantPubkeys: const ['self', 'alice'],
+                isMember: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+          await tester.pump(const Duration(seconds: 11));
+          expect(find.byTooltip('Open Huddle'), findsNothing);
+          expect(find.byTooltip('Start Huddle'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    });
+
     testWidgets('a DM member can add people from its details', (tester) async {
       final dmChannel = Channel(
         id: _channelId,

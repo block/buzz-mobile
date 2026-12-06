@@ -33,6 +33,7 @@ import 'dart:convert';
 import 'dart:math' show cos, max, min, pi;
 import 'dart:ui' show FontFeature, ImageFilter, lerpDouble;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent, ScrollDirection;
@@ -521,6 +522,11 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       )),
     );
     final messagesState = timeline.messages;
+    _useHuddleExpiry(
+      resolvedChannel.isDm
+          ? [...messagesState.value ?? const [], ...huddleLifecycle]
+          : const [],
+    );
     final refreshNotice = timeline.isShowingPreview
         ? _PreviewRefreshNotice(
             onRetry:

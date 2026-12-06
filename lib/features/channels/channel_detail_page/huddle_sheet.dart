@@ -1011,7 +1011,7 @@ _HuddleInvite? _activeHuddleStart(List<NostrEvent> events) {
   final starts =
       events.where((event) => event.kind == EventKind.huddleStarted).toList()
         ..sort((left, right) => right.createdAt.compareTo(left.createdAt));
-  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  final now = clock.now().millisecondsSinceEpoch ~/ 1000;
   for (final event in starts) {
     if (now - event.createdAt > _huddleLifetime.inSeconds) continue;
     final parsed = SystemEvent.fromHuddleEvent(event);
@@ -1027,6 +1027,35 @@ _HuddleInvite? _activeHuddleStart(List<NostrEvent> events) {
     );
   }
   return null;
+}
+
+/// Rebuilds when the active Huddle in [events] expires, since
+/// [_activeHuddleStart] reads the clock at build. Checks again on resume,
+/// because timers stop while the device sleeps.
+void _useHuddleExpiry(List<NostrEvent> events) {
+  final startId = _activeHuddleStart(events)?.startedEventId;
+  final startedAt = startId == null
+      ? null
+      : events.firstWhere((event) => event.id == startId).createdAt;
+  final ticks = useState(0);
+  useEffect(() {
+    if (startedAt == null) return null;
+    // The first whole second [_activeHuddleStart] treats as expired.
+    final expiresAt = DateTime.fromMillisecondsSinceEpoch(
+      (startedAt + _huddleLifetime.inSeconds + 1) * 1000,
+    );
+    void expire() => ticks.value++;
+    final timer = Timer(expiresAt.difference(clock.now()), expire);
+    final lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (!clock.now().isBefore(expiresAt)) expire();
+      },
+    );
+    return () {
+      timer.cancel();
+      lifecycle.dispose();
+    };
+  }, [startedAt, ticks.value]);
 }
 
 String _huddleActionError(Object error) {
