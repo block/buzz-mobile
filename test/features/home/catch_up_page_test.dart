@@ -307,6 +307,17 @@ void main() {
       ]);
       bool? goToChannel;
       final relay = _ReactionRelay();
+      final staleParent = NostrEvent(
+        id: root,
+        pubkey: author,
+        createdAt: 40,
+        kind: 9,
+        tags: const [
+          ['h', 'mobile'],
+        ],
+        content: 'Deleted parent',
+        sig: '',
+      );
       await _openHome(
         tester,
         inbox: inbox,
@@ -349,8 +360,17 @@ void main() {
               onPressed: () async {
                 goToChannel = await Navigator.of(context).push<bool>(
                   MaterialPageRoute(
-                    builder: (_) =>
-                        const ChannelThreadsPage(channelId: 'mobile'),
+                    builder: (_) => ProviderScope(
+                      // The directory can still supply the parent while its
+                      // message preview already sees the deletion.
+                      overrides: [
+                        channelThreadPreviewParentProvider((
+                          channelId: 'mobile',
+                          messageId: root,
+                        )).overrideWithValue(staleParent),
+                      ],
+                      child: const ChannelThreadsPage(channelId: 'mobile'),
+                    ),
                   ),
                 );
                 if (goToChannel == true && context.mounted) {
@@ -423,6 +443,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(notifier.resumes, resumes);
       expect(find.text('Deleted parent'), findsNothing);
+      expect(find.text('View thread'), findsNWidgets(2));
       expect(find.text('Original parent'), findsOneWidget);
       expect(find.text('Corrected parent'), findsOneWidget);
       expect(find.text('Corrected reply'), findsOneWidget);

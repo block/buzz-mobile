@@ -132,7 +132,6 @@ class _FeedCard extends HookConsumerWidget {
       Widget Function(Widget)? wrapMessage,
       Widget? trailing,
       double avatarGutter = 0,
-      bool hasReplyLink = false,
     }) => _VisibleHomeValue<List<NostrEvent>>(
       key: ValueKey((channelId, event.id)),
       initial: const [],
@@ -167,7 +166,6 @@ class _FeedCard extends HookConsumerWidget {
             live: catchUpMessageReactions(aux, event.id, viewer),
             wrapMessage: wrapMessage,
             avatarGutter: avatarGutter,
-            hasReplyLink: hasReplyLink,
             trailing: trailing,
             strokeColor: strokeColor,
             channelId: channelId,

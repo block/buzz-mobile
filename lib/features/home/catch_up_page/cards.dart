@@ -365,7 +365,6 @@ typedef _BubbleBuilder =
       Widget Function(Widget)? wrapMessage,
       Widget? trailing,
       double avatarGutter,
-      bool hasReplyLink,
     });
 
 class _ReactionBubble extends HookConsumerWidget {
@@ -373,14 +372,12 @@ class _ReactionBubble extends HookConsumerWidget {
   final Widget Function(Widget)? wrapMessage;
   final Widget? trailing;
   final double avatarGutter;
-  final bool hasReplyLink;
 
   const _ReactionBubble({
     required this.strokeColor,
     required this.live,
     required this.wrapMessage,
     required this.avatarGutter,
-    required this.hasReplyLink,
     this.trailing,
     required this.channelId,
     required this.message,
@@ -455,8 +452,8 @@ class _ReactionBubble extends HookConsumerWidget {
         ),
       ),
     );
-    return MessageFooterLayout(
-      trailing: trailing,
+    final footer = MessageFooterLayout(
+      trailing: own ? trailing : null,
       footerEndPadding: own ? avatarGutter + Grid.xxs : 0,
       animateSize: entrance == null,
       overlap: Grid.xs * space,
@@ -473,7 +470,7 @@ class _ReactionBubble extends HookConsumerWidget {
                 ),
                 child: ReactionRow(
                   combined: true,
-                  combinedBottomSpacing: hasReplyLink ? 0 : Grid.xxs,
+                  combinedBottomSpacing: trailing != null ? 0 : Grid.xxs,
                   enteringEmoji: entrance?.emoji,
                   strokeColor: strokeColor,
                   enteringCapsule: entrance?.previous.isEmpty ?? false,
@@ -499,6 +496,12 @@ class _ReactionBubble extends HookConsumerWidget {
               ),
             ),
       child: wrapMessage?.call(bubble) ?? bubble,
+    );
+    if (own || trailing == null) return footer;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [footer, trailing!],
     );
   }
 }
@@ -724,8 +727,7 @@ class _ThreadExchange extends HookConsumerWidget {
             ),
           ),
         ),
-        trailing: own ? link : null,
-        hasReplyLink: link != null,
+        trailing: link,
         avatarGutter: avatarSize + Grid.xxs,
         wrapMessage: (bubble) => Row(
           mainAxisSize: opener || connect ? MainAxisSize.min : MainAxisSize.max,
@@ -757,13 +759,7 @@ class _ThreadExchange extends HookConsumerWidget {
         alignment: own ? Alignment.centerRight : Alignment.centerLeft,
         child: Stack(
           children: [
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: own
-                  ? CrossAxisAlignment.end
-                  : CrossAxisAlignment.start,
-              children: [card, if (!own) link!],
-            ),
+            card,
             Positioned(
               bottom: 0,
               left: own ? null : loopInset,
