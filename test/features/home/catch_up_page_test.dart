@@ -462,6 +462,12 @@ void main() {
       expect(find.text('Hey'), findsNothing);
       expect(find.byType(Divider), findsNothing);
       expect(find.byType(FlappingBee), findsNothing);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        find.byKey(const ValueKey('Checking your mentions')),
+        findsOneWidget,
+      );
       ready.value = true;
       await tester.pump();
 
@@ -470,7 +476,7 @@ void main() {
       expect(find.text('You have 4 updates.'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 120));
       expect(
-        find.byKey(const ValueKey('Collecting your updates')),
+        find.byKey(const ValueKey('Checking your mentions')),
         findsOneWidget,
       );
       final reveal = tester.widget<FadeTransition>(
@@ -484,23 +490,10 @@ void main() {
       expect(reveal.opacity.value, inExclusiveRange(0, 1));
       await tester.pump(const Duration(milliseconds: 360));
       expect(
-        find.byKey(const ValueKey('Collecting your updates')),
+        find.byKey(const ValueKey('Checking your mentions')),
         findsNothing,
       );
       expect(find.text('Hey'), findsOneWidget);
-      expect(find.byType(FlappingBee), findsNothing);
-
-      ready.value = false;
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pump(const Duration(seconds: 3));
-      expect(
-        find.byKey(const ValueKey('Checking your mentions')),
-        findsOneWidget,
-      );
-      expect(find.byType(FlappingBee), findsNothing);
-      ready.value = true;
-      await tester.pump();
       expect(find.byType(FlappingBee), findsNothing);
     },
   );
