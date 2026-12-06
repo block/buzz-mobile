@@ -106,7 +106,10 @@ class _FeedCard extends HookConsumerWidget {
         channel: item.channel,
         initialMessageId: messageId,
         focusComposer: focusComposer || thread != null,
-        initialThreadRootId: thread,
+        initialThreadRootId:
+            item.channel.isForum && (focusComposer || thread != null)
+            ? threadRootId ?? item.replyRootId
+            : thread,
         initialThreadRouteBehavior: compactThread || duoRoute || pane == null
             ? InitialThreadRouteBehavior.replaceCurrentRoute
             : InitialThreadRouteBehavior.push,
@@ -208,6 +211,9 @@ class _FeedCard extends HookConsumerWidget {
                   item,
                   focusComposer: true,
                   selectedId: message.id,
+                  threadRootId: item.channel.isForum
+                      ? parseThreadReference(event.tags).rootId ?? event.id
+                      : null,
                 ),
                 channelId: channelId,
                 canManageMessage: readCanManageMessage(
