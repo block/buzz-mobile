@@ -6,6 +6,7 @@ import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
+import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/invites/invite_join_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -810,6 +811,39 @@ void main() {
     expect(find.byType(ThreadDetailPage), findsNothing);
   });
 
+  testWidgets('a channel link opens a forum over a reply opened from Home', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(
+      tester,
+      channelType: 'forum',
+    );
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChannelDetailPage(
+            channel: _linkedForum,
+            focusComposer: true,
+            initialThreadRootId: _rootId,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ForumThreadPage), findsOneWidget);
+
+    open(_channelLink);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.byType(ForumThreadPage), findsNothing);
+    expect(
+      find.byType(ChannelDetailPage, skipOffstage: false),
+      findsNWidgets(2),
+    );
+  });
+
   testWidgets('switches to the notification community before dispatch', (
     tester,
   ) async {
@@ -1344,10 +1378,23 @@ const _messageLink = 'buzz://message?channel=$_linkedChannelId';
 final _rootId = 'a' * 64;
 final _replyId = 'b' * 64;
 
+final _linkedForum = Channel(
+  id: _linkedChannelId,
+  name: 'linked',
+  channelType: 'forum',
+  visibility: 'open',
+  description: 'Example conversation',
+  createdBy: 'creator',
+  createdAt: DateTime(2026),
+  memberCount: 2,
+  isMember: true,
+);
+
 Future<(void Function(String), NavigatorState)> _pumpChannelLinks(
   WidgetTester tester, {
   Widget Function(Channel)? home,
   _TargetRelay? relay,
+  String channelType = 'stream',
 }) async {
   final incoming = StreamController<Uri>.broadcast();
   PendingDeepLinkNotifier.debugUriStreamOverride = incoming.stream;
@@ -1360,7 +1407,7 @@ Future<(void Function(String), NavigatorState)> _pumpChannelLinks(
   final channel = Channel(
     id: _linkedChannelId,
     name: 'linked',
-    channelType: 'stream',
+    channelType: channelType,
     visibility: 'open',
     description: 'Example conversation',
     createdBy: 'creator',

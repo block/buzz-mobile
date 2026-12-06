@@ -35,16 +35,19 @@ class ChannelDetailPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final details = ref.watch(channelDetailsProvider(channel.id)).value;
+    final current = details == null ? channel : channel.mergeDetails(details);
+    // A forum reply opened from Home shows the post's thread, not the channel.
+    final forumThread =
+        current.isForum && focusComposer && initialThreadRootId != null;
     final (:messageTarget, :pendingTarget) = useOpenChannelRoute(
       ref,
       channel.id,
+      registers: !forumThread,
       initialMessageId: initialMessageId,
       initialThreadRootId: initialThreadRootId,
     );
-    final groups = ref.watch(meGroupsProvider).value;
-    final details = ref.watch(channelDetailsProvider(channel.id)).value;
-    final current = details == null ? channel : channel.mergeDetails(details);
-    if (current.isForum && focusComposer && initialThreadRootId != null) {
+    if (forumThread) {
       return CoveredRouteKeyboardInsets(
         child: ForumThreadPage(
           channelId: current.id,
@@ -56,6 +59,7 @@ class ChannelDetailPage extends HookConsumerWidget {
         ),
       );
     }
+    final groups = ref.watch(meGroupsProvider).value;
     // A forum shows its posts, not a timeline, so it places no target.
     if (current.isForum) pendingTarget?.placed = true;
     final placed =

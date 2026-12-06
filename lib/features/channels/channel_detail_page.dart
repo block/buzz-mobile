@@ -168,18 +168,7 @@ part 'channel_detail_page/message_bubble.dart';
 part 'channel_detail_page/banners.dart';
 part 'channel_detail_page/app_bar.dart';
 part 'channel_detail_page/dm_identity.dart';
-
-/// Fetch deep-link targets that may be outside the loaded channel window.
-Future<void> _loadDeepLinkEvents(
-  ChannelMessagesNotifier notifier,
-  Set<String> eventIds,
-) async {
-  try {
-    await notifier.loadEventsById(eventIds);
-  } catch (error) {
-    debugPrint('deep-link: failed to load target messages: $error');
-  }
-}
+part 'channel_detail_page/deep_link_targets.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
@@ -612,34 +601,16 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return null;
     }, [channel.id]);
 
-    // Rebuilds follow the window's load, so this latches once it is current.
-    final targetsDue = useRef(!targetsAwaitWindow);
-    targetsDue.value |= !ref.read(messagesProvider.notifier).windowRefreshDue;
-    useEffect(
-      () {
-        if (channel.isForum || (!targetsDue.value && messageTarget == null)) {
-          return null;
-        }
-        final eventIds = {
-          ?initialMessageId,
-          ?initialThreadRootId,
-          ?initialOldestOrdinaryUnreadMessageId,
-          ...initialForcedUnreadMessageIds,
-        };
-        if (eventIds.isEmpty) return null;
-        final notifier = ref.read(messagesProvider.notifier);
-        unawaited(_loadDeepLinkEvents(notifier, eventIds));
-        return () => notifier.releaseDeepLinkEvents(eventIds);
-      },
-      [
-        channel.id,
-        targetsDue.value,
-        messageTarget,
-        initialMessageId,
-        initialThreadRootId,
-        initialOldestOrdinaryUnreadMessageId,
-        initialForcedUnreadMessageIds,
-      ],
+    _useDeepLinkTargets(
+      channel: channel,
+      notifier: ref.read(messagesProvider.notifier),
+      targetsAwaitWindow: targetsAwaitWindow,
+      messageTarget: messageTarget,
+      initialMessageId: initialMessageId,
+      initialThreadRootId: initialThreadRootId,
+      initialOldestOrdinaryUnreadMessageId:
+          initialOldestOrdinaryUnreadMessageId,
+      initialForcedUnreadMessageIds: initialForcedUnreadMessageIds,
     );
 
     // Opening reads only while this page is in front and the app is in use.
