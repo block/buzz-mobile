@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,10 +11,14 @@ class AndroidTransparentAvatar extends HookWidget {
     required this.url,
     required this.playing,
     required this.fallback,
+    this.file,
     super.key,
   });
 
   final Uri url;
+
+  /// [url]'s clip saved in the app cache, served in its place when set.
+  final File? file;
   final bool playing;
   final Widget fallback;
 
@@ -79,7 +84,10 @@ class AndroidTransparentAvatar extends HookWidget {
               opacity: ready.value ? 1 : 0,
               child: AndroidView(
                 viewType: 'buzz/transparent-avatar',
-                creationParams: {'url': url.toString()},
+                creationParams: {
+                  'url': url.toString(),
+                  if (file case final file?) 'file': file.path,
+                },
                 creationParamsCodec: const StandardMessageCodec(),
                 onPlatformViewCreated: (id) {
                   if (context.mounted) {

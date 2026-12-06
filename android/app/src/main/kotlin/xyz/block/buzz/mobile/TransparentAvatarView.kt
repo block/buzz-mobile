@@ -14,6 +14,11 @@ import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
 
 // Only bundled avatar assets may enter the local HTML document.
 internal fun isTransparentAvatarVideo(url: String): Boolean = Regex(
@@ -24,7 +29,72 @@ internal class TransparentAvatarViewFactory(private val messenger: BinaryMesseng
     PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         val parameters = args as? Map<*, *>
-        return TransparentAvatarView(context, viewId, messenger, parameters?.get("url") as? String ?: "")
+        return TransparentAvatarView(
+            context,
+            viewId,
+            messenger,
+            parameters?.get("url") as? String ?: "",
+            cachedClip(context, parameters?.get("file") as? String),
+        )
+    }
+}
+
+// A saved clip is read only from a regular file inside the app's cache directory.
+internal fun cachedClip(context: Context, path: String?): File? {
+    if (path == null) return null
+    return try {
+        val root = context.cacheDir.canonicalPath + File.separator
+        File(path).canonicalFile.takeIf { it.path.startsWith(root) && it.isFile }
+    } catch (_: IOException) {
+        null
+    }
+}
+
+/**
+ * Serves [file] in place of the clip's URL, honoring a `bytes=` range request so
+ * Chromium can seek and loop it. Null (the network) when the file is gone, for
+ * example evicted since the view opened.
+ */
+internal fun cachedClipResponse(file: File, headers: Map<String, String>): WebResourceResponse? {
+    val length = file.length()
+    if (length <= 0L) return null
+    val range = headers.entries.firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value
+    val match = range?.let { Regex("bytes=(\\d+)-(\\d*)").matchEntire(it.trim()) }
+    val start = match?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+    val end = match?.groupValues?.get(2)?.toLongOrNull()?.coerceAtMost(length - 1) ?: (length - 1)
+    if (start > end) {
+        return WebResourceResponse(
+            "video/webm", null, 416, "Range Not Satisfiable",
+            mapOf("Content-Range" to "bytes */$length"), ByteArrayInputStream(ByteArray(0)),
+        )
+    }
+    val stream = try {
+        FileInputStream(file).also { it.channel.position(start) }
+    } catch (_: IOException) {
+        return null
+    }
+    val count = end - start + 1
+    val responseHeaders = mutableMapOf("Accept-Ranges" to "bytes", "Content-Length" to "$count")
+    if (match != null) responseHeaders["Content-Range"] = "bytes $start-$end/$length"
+    return WebResourceResponse(
+        "video/webm", null,
+        if (match != null) 206 else 200,
+        if (match != null) "Partial Content" else "OK",
+        responseHeaders, LimitedInputStream(stream, count),
+    )
+}
+
+private class LimitedInputStream(input: InputStream, private var remaining: Long) : FilterInputStream(input) {
+    override fun read(): Int {
+        if (remaining <= 0L) return -1
+        return super.read().also { if (it >= 0) remaining-- }
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (remaining <= 0L) return -1
+        val read = super.read(buffer, offset, minOf(length.toLong(), remaining).toInt())
+        if (read > 0) remaining -= read
+        return read
     }
 }
 
@@ -35,6 +105,7 @@ private class TransparentAvatarView(
     id: Int,
     messenger: BinaryMessenger,
     url: String,
+    private val clip: File?,
 ) : PlatformView {
     private val webView = WebView(context)
     private val channel = MethodChannel(messenger, "buzz/transparent-avatar/$id")
@@ -60,6 +131,9 @@ private class TransparentAvatarView(
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val target = request.url.toString()
+                if (valid && target == url && clip != null) {
+                    cachedClipResponse(clip, request.requestHeaders)?.let { return it }
+                }
                 return if (valid && (target == url || target == poster)) null else
                     WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
             }

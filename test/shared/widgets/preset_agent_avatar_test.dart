@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:buzz/shared/widgets/dm_header_portrait.dart';
 import 'package:buzz/shared/widgets/preset_agent_avatar.dart';
+import 'package:buzz/shared/widgets/preset_clip_cache.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -16,8 +18,14 @@ class _Player extends VideoPlayerPlatform {
   Duration position = Duration.zero;
   @override
   Future<void> init() async {}
+
+  /// Each player's data source, oldest first.
+  final sources = <DataSource>[];
   @override
-  Future<int?> createWithOptions(VideoCreationOptions options) async => 1;
+  Future<int?> createWithOptions(VideoCreationOptions options) async {
+    sources.add(options.dataSource);
+    return 1;
+  }
 
   /// The newest player's events, for injecting playback errors.
   StreamController<VideoEvent>? events;
@@ -68,6 +76,14 @@ class _Player extends VideoPlayerPlatform {
   Future<Duration> getPosition(int id) async => position;
   @override
   Future<void> dispose(int id) async {}
+}
+
+class _SavedClips implements PresetClipCache {
+  File? saved;
+  @override
+  Future<File?> fileOrFill(Uri url) async => saved;
+  @override
+  Future<void> fill(Uri url) async {}
 }
 
 void main() {
@@ -507,4 +523,79 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     debugDefaultTargetPlatformOverride = null;
   });
+
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    testWidgets('${platform.name} plays a saved clip from its file', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final original = VideoPlayerPlatform.instance;
+      final player = _Player();
+      VideoPlayerPlatform.instance = player;
+      addTearDown(() => VideoPlayerPlatform.instance = original);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      // The clip each Android view was created with, null when streamed.
+      final androidFiles = <String?>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final args = call.arguments as Map;
+          final params = const StandardMessageCodec().decodeMessage(
+            ByteData.sublistView(args['params'] as Uint8List),
+          );
+          androidFiles.add((params as Map)['file'] as String?);
+          return 1;
+        }
+        if (call.method == 'resize') {
+          final args = call.arguments as Map;
+          return {'width': args['width'], 'height': args['height']};
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
+      final clips = _SavedClips();
+      Future<void> open() async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [presetClipCacheProvider.overrideWithValue(clips)],
+            child: const MaterialApp(
+              home: PresetAgentAvatar(
+                imageUrl:
+                    'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-13.png',
+                size: 64,
+                fallback: Text('A'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      List<String?> played() => platform == TargetPlatform.iOS
+          ? [
+              for (final source in player.sources)
+                source.sourceType == DataSourceType.file
+                    ? Uri.parse(source.uri!).toFilePath()
+                    : null,
+            ]
+          : androidFiles;
+
+      // A miss streams the clip.
+      await open();
+      expect(played(), [null]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      clips.saved = File('/cache/gloopies-13');
+      await open();
+      expect(played(), [null, '/cache/gloopies-13']);
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    });
+  }
 }

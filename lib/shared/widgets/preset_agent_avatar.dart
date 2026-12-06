@@ -3,15 +3,17 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
 import '../animated_avatar.dart';
 import 'avatar_image.dart';
 import 'avatar_shape.dart';
 import 'android_transparent_avatar.dart';
+import 'preset_clip_cache.dart';
 
 /// Plays the transparent video paired with a bundled character poster.
-class PresetAgentAvatar extends HookWidget {
+class PresetAgentAvatar extends HookConsumerWidget {
   const PresetAgentAvatar({
     super.key,
     required this.imageUrl,
@@ -30,7 +32,7 @@ class PresetAgentAvatar extends HookWidget {
   final Widget? posterPlaceholder;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final poster = parseAnimatedAvatarUrl(imageUrl)?.posterUrl ?? imageUrl;
     final uri = Uri.tryParse(poster);
     final canPlay =
@@ -63,19 +65,38 @@ class PresetAgentAvatar extends HookWidget {
                 .replaceFirst(RegExp(r'\.png$'), isIos ? '.mp4' : '.webm'),
           )
         : null;
-    final controller = useMemoized(
-      () => videoUrl == null || isAndroid
-          ? null
+    // A clip saved by an earlier play is read from disk. Otherwise it streams
+    // while a background download saves it; only the index lookup is waited
+    // for, never the download.
+    final clips = ref.watch(presetClipCacheProvider);
+    final lookup = useMemoized(
+      () =>
+          videoUrl == null || clips == null ? null : clips.fileOrFill(videoUrl),
+      [videoUrl, clips],
+    );
+    final cached = useFuture(lookup, preserveState: false);
+    final sourceKnown =
+        lookup == null || cached.connectionState == ConnectionState.done;
+    final clipFile = sourceKnown ? cached.data : null;
+    final controller = useMemoized(() {
+      if (videoUrl == null || isAndroid || !sourceKnown) return null;
+      // Let AVPlayerLayer composite HEVC alpha directly on iOS.
+      final viewType = isIos
+          ? VideoViewType.platformView
+          : VideoViewType.textureView;
+      final options = VideoPlayerOptions(mixWithOthers: true);
+      return clipFile != null
+          ? VideoPlayerController.file(
+              clipFile,
+              viewType: viewType,
+              videoPlayerOptions: options,
+            )
           : VideoPlayerController.networkUrl(
               videoUrl,
-              // Let AVPlayerLayer composite HEVC alpha directly on iOS.
-              viewType: isIos
-                  ? VideoViewType.platformView
-                  : VideoViewType.textureView,
-              videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
-            ),
-      [videoUrl, isAndroid],
-    );
+              viewType: viewType,
+              videoPlayerOptions: options,
+            );
+    }, [videoUrl, isAndroid, sourceKnown, clipFile?.path]);
     final ready = useState<VideoPlayerController?>(null);
     // A player error is terminal, and can arrive after the video is showing.
     // Rebuild only when it does, not on every position poll.
@@ -197,12 +218,15 @@ class PresetAgentAvatar extends HookWidget {
         Transform.scale(
           scale: artworkScale,
           child: isAndroid && videoUrl != null
-              ? AndroidTransparentAvatar(
-                  key: ValueKey(videoUrl),
-                  url: videoUrl,
-                  playing: playing,
-                  fallback: posterImage,
-                )
+              ? sourceKnown
+                    ? AndroidTransparentAvatar(
+                        key: ValueKey(videoUrl),
+                        url: videoUrl,
+                        file: clipFile,
+                        playing: playing,
+                        fallback: posterImage,
+                      )
+                    : posterImage
               : !isIos
               ? videoShown
                     ? VideoPlayer(controller)
