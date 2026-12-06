@@ -1240,39 +1240,47 @@ void main() {
   testWidgets('an idle inbox row turns its time into Yesterday at midnight', (
     tester,
   ) async {
-    final now = clock.now();
-    await tester.pumpWidget(
-      await buildTestable(
-        feed: HomeFeedResponse(
-          mentions: [
-            FeedItem(
-              id: 'm1',
-              kind: 9,
-              pubkey: testMention.pubkey,
-              content: 'Late question',
-              createdAt: now.millisecondsSinceEpoch ~/ 1000 - 60,
-              channelId: 'ch1',
-              channelName: 'general',
-              tags: const [],
-              category: 'mention',
-            ),
-          ],
-          needsAction: const [],
-          activity: const [],
-          agentActivity: const [],
-        ),
-      ),
+    // A fixed local evening, so the run never starts just after midnight.
+    final start = tester.binding.clock.now();
+    final evening = DateTime(2026, 6, 1, 23, 58);
+    final pinned = Clock(
+      () => evening.add(tester.binding.clock.now().difference(start)),
     );
-    await tester.pumpAndSettle();
-    String timestamp() => tester
-        .widget<Text>(find.byKey(const ValueKey('activity-timestamp-m1')))
-        .data!;
-    expect(timestamp(), isNot('Yesterday'));
+    await withClock(pinned, () async {
+      final now = clock.now();
+      await tester.pumpWidget(
+        await buildTestable(
+          feed: HomeFeedResponse(
+            mentions: [
+              FeedItem(
+                id: 'm1',
+                kind: 9,
+                pubkey: testMention.pubkey,
+                content: 'Late question',
+                createdAt: now.millisecondsSinceEpoch ~/ 1000 - 60,
+                channelId: 'ch1',
+                channelName: 'general',
+                tags: const [],
+                category: 'mention',
+              ),
+            ],
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      String timestamp() => tester
+          .widget<Text>(find.byKey(const ValueKey('activity-timestamp-m1')))
+          .data!;
+      expect(timestamp(), isNot('Yesterday'));
 
-    final midnight = DateTime(now.year, now.month, now.day + 1);
-    await tester.pump(midnight.difference(clock.now()));
-    await tester.pump();
-    expect(timestamp(), 'Yesterday');
+      final midnight = DateTime(now.year, now.month, now.day + 1);
+      await tester.pump(midnight.difference(clock.now()));
+      await tester.pump();
+      expect(timestamp(), 'Yesterday');
+    });
   });
 
   testWidgets('sender menu supports accessibility text scaling', (

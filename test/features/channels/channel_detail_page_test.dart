@@ -4812,51 +4812,59 @@ void main() {
     testWidgets('an open thread turns Today into Yesterday at midnight', (
       tester,
     ) async {
-      final now = clock.now();
-      final sent = now.millisecondsSinceEpoch ~/ 1000 - 120;
-      final root = _textMsg(
-        id: threadIdRoot,
-        pubkey: 'alice',
-        content: 'Late question',
-        createdAt: sent,
+      // A fixed local evening, so the run never starts just after midnight.
+      final start = tester.binding.clock.now();
+      final evening = DateTime(2026, 6, 1, 23, 58);
+      final pinned = Clock(
+        () => evening.add(tester.binding.clock.now().difference(start)),
       );
-      final reply = _textMsg(
-        id: threadIdReplyZero,
-        pubkey: 'bob',
-        content: 'Late answer',
-        createdAt: sent + 60,
-        extraTags: const [
-          ['e', threadIdRoot, '', 'reply'],
-        ],
-      );
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [root, reply],
-          threadReplies: {
-            threadIdRoot: [reply],
-          },
-          home: ThreadDetailPage(
-            threadHead: formatTimeline([root]).single,
-            allMessages: formatTimeline([root, reply]),
-            channelId: _channelId,
-            currentPubkey: 'self',
-            isMember: true,
-            isArchived: false,
+      await withClock(pinned, () async {
+        final now = clock.now();
+        final sent = now.millisecondsSinceEpoch ~/ 1000 - 120;
+        final root = _textMsg(
+          id: threadIdRoot,
+          pubkey: 'alice',
+          content: 'Late question',
+          createdAt: sent,
+        );
+        final reply = _textMsg(
+          id: threadIdReplyZero,
+          pubkey: 'bob',
+          content: 'Late answer',
+          createdAt: sent + 60,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [root, reply],
+            threadReplies: {
+              threadIdRoot: [reply],
+            },
+            home: ThreadDetailPage(
+              threadHead: formatTimeline([root]).single,
+              allMessages: formatTimeline([root, reply]),
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      Finder divider(String label) => find.descendant(
-        of: find.byType(DayDivider),
-        matching: find.text(label),
-      );
-      expect(divider('Today'), findsOneWidget);
+        );
+        await tester.pumpAndSettle();
+        Finder divider(String label) => find.descendant(
+          of: find.byType(DayDivider),
+          matching: find.text(label),
+        );
+        expect(divider('Today'), findsOneWidget);
 
-      final midnight = DateTime(now.year, now.month, now.day + 1);
-      await tester.pump(midnight.difference(clock.now()));
-      await tester.pump();
-      expect(divider('Yesterday'), findsOneWidget);
-      expect(divider('Today'), findsNothing);
+        final midnight = DateTime(now.year, now.month, now.day + 1);
+        await tester.pump(midnight.difference(clock.now()));
+        await tester.pump();
+        expect(divider('Yesterday'), findsOneWidget);
+        expect(divider('Today'), findsNothing);
+      });
     });
 
     testWidgets('a thread with no replies reads its head', (tester) async {
@@ -15523,32 +15531,40 @@ void main() {
     testWidgets('an open chat turns Today into Yesterday at midnight', (
       tester,
     ) async {
-      final now = clock.now();
-      final sent = now.millisecondsSinceEpoch ~/ 1000 - 60;
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [
-            _textMsg(
-              id: 'msg1',
-              pubkey: 'alice',
-              content: 'Evening',
-              createdAt: sent,
-            ),
-          ],
-        ),
+      // A fixed local evening, so the run never starts just after midnight.
+      final start = tester.binding.clock.now();
+      final evening = DateTime(2026, 6, 1, 23, 58);
+      final pinned = Clock(
+        () => evening.add(tester.binding.clock.now().difference(start)),
       );
-      await tester.pumpAndSettle();
-      Finder divider(String label) => find.descendant(
-        of: find.byType(DayDivider),
-        matching: find.text(label),
-      );
-      expect(divider('Today'), findsOneWidget);
+      await withClock(pinned, () async {
+        final now = clock.now();
+        final sent = now.millisecondsSinceEpoch ~/ 1000 - 60;
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: 'msg1',
+                pubkey: 'alice',
+                content: 'Evening',
+                createdAt: sent,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        Finder divider(String label) => find.descendant(
+          of: find.byType(DayDivider),
+          matching: find.text(label),
+        );
+        expect(divider('Today'), findsOneWidget);
 
-      final midnight = DateTime(now.year, now.month, now.day + 1);
-      await tester.pump(midnight.difference(clock.now()));
-      await tester.pump();
-      expect(divider('Yesterday'), findsOneWidget);
-      expect(divider('Today'), findsNothing);
+        final midnight = DateTime(now.year, now.month, now.day + 1);
+        await tester.pump(midnight.difference(clock.now()));
+        await tester.pump();
+        expect(divider('Yesterday'), findsOneWidget);
+        expect(divider('Today'), findsNothing);
+      });
     });
 
     testWidgets('a run across midnight leaves the next day its divider', (
