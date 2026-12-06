@@ -66,6 +66,7 @@ final messagesUnreadGroupsProvider = Provider.autoDispose((ref) {
       row,
       markerOf: (id) => read.contexts[id],
     );
+    final unread = <FeedItem>[];
     // The inbox includes its representative event in groupItems.
     for (final event in row.groupItems) {
       final channelId = event.channelId;
@@ -85,8 +86,18 @@ final messagesUnreadGroupsProvider = Provider.autoDispose((ref) {
           (baseline == null || rawReadAt > baseline)) {
         continue;
       }
-      final key = row.conversationId;
-      ((groups[channelId] ??= {})[key] ??= {})[event.id] = event;
+      unread.add(event);
+    }
+    // Ordinary DM messages share a recipient mention. When only thread
+    // activity remains, each thread needs its own destination in Unreads.
+    final splitThreads =
+        row.conversationId.startsWith('dm:') &&
+        !unread.any((event) => event.category == 'mention');
+    for (final event in unread) {
+      final key = splitThreads
+          ? inboxConversationId(event.tags, event.id)
+          : row.conversationId;
+      ((groups[event.channelId!] ??= {})[key] ??= {})[event.id] = event;
     }
   }
   int newest(FeedItem a, FeedItem b) {

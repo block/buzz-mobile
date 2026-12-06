@@ -92,6 +92,17 @@ void _messagesActivityJourney(
           ],
         ),
     ];
+    final dmReplies = [
+      for (final root in [threadIdRoot, threadIdRoot1])
+        event(
+          id: 'dm-reply-$root',
+          channel: dm,
+          secondsAgo: 14,
+          tags: [
+            ['e', root, '', 'reply'],
+          ],
+        ),
+    ];
     final olderMention = event(
       id: threadIdOldDashRoot,
       channel: general,
@@ -153,7 +164,7 @@ void _messagesActivityJourney(
               HomeFeedResponse(
                 mentions: [olderMention, latestMention, ...dmMessages],
                 needsAction: const [],
-                activity: [generalReply, otherReply],
+                activity: [generalReply, otherReply, ...dmReplies],
                 agentActivity: const [],
               ),
             ),
@@ -273,6 +284,28 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey(dm.id)));
     expectDestination(dm, dmMessages.last.id, null);
+    for (final message in dmMessages) {
+      read.markContextRead(msgContextKey(message.id), now);
+    }
+    await tester.pumpAndSettle();
+    final dmRow = find.byKey(ValueKey(dm.id));
+    expect(
+      find.descendant(of: dmRow, matching: find.text('2')),
+      findsOneWidget,
+    );
+    await tester.tap(dmRow);
+    final dmContext = tester.element(find.byType(ChannelsPage));
+    final dmPage = pane.detailBuilder!(dmContext);
+    Navigator.of(
+      dmContext,
+    ).push(MaterialPageRoute<void>(builder: (_) => dmPage));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelUnreadsPage), findsOneWidget);
+    for (final reply in dmReplies) {
+      expect(find.byKey(ValueKey(('unread-reply', reply.id))), findsOneWidget);
+    }
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await tester.tap(find.text(threadOnly.name));
     expectDestination(threadOnly, otherReply.id, null);
     await tester.tap(find.text('general'));
