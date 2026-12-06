@@ -299,8 +299,7 @@ class ThreadDetailPage extends HookConsumerWidget {
     final keepLinkedReplyVisible =
         focusComposer &&
         initialMessageId != null &&
-        usesFixedAndroidImeViewport &&
-        MediaQuery.orientationOf(context) == Orientation.landscape;
+        usesFixedAndroidImeViewport;
     final timelineBottomInset =
         composerDockHeight.value +
         (keepLinkedReplyVisible ||
@@ -600,9 +599,25 @@ class ThreadDetailPage extends HookConsumerWidget {
       initialTargetReadyForHighlight,
       initialViewportReady,
     );
+    // The saved index goes stale when a reply before the target is deleted or
+    // arrives late, so find the linked reply again.
+    int? linkedReplyIndex() {
+      if (initialMessageId == threadHead.id) return headIndex;
+      final index = replies.indexWhere((r) => r.id == initialMessageId);
+      return index < 0 ? null : indexForReply(index);
+    }
+
     _useKeepLinkedReplyVisible(
-      enabled: keepLinkedReplyVisible && composerHasFocus && settledImeLift > 0,
-      target: initialHighlightTargetIndex.value,
+      // Wait for the 0.35 jump to lay the target out, so its height is known.
+      enabled:
+          keepLinkedReplyVisible &&
+          composerHasFocus &&
+          settledImeLift > 0 &&
+          initialTargetReadyForHighlight.value,
+      target:
+          keepLinkedReplyVisible && initialHighlightTargetIndex.value != null
+          ? linkedReplyIndex()
+          : null,
       height: viewportHeight,
       bottomInset: navigationBottomInset,
       controller: itemScrollController,
