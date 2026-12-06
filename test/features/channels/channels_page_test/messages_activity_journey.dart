@@ -78,6 +78,18 @@ void _messagesActivityJourney(
       tags: tags,
       category: category,
     );
+    final dmMessages = [
+      for (final age in [12, 8])
+        event(
+          id: 'dm-message-$age',
+          channel: dm,
+          secondsAgo: age,
+          category: 'mention',
+          tags: const [
+            ['p', 'aabb'],
+          ],
+        ),
+    ];
     final olderMention = event(
       id: threadIdOldDashRoot,
       channel: general,
@@ -135,7 +147,7 @@ void _messagesActivityJourney(
           activityProvider.overrideWith(
             () => _MessagesActivityTestFeed(
               HomeFeedResponse(
-                mentions: [olderMention, latestMention],
+                mentions: [olderMention, latestMention, ...dmMessages],
                 needsAction: const [],
                 activity: [generalReply, otherReply],
                 agentActivity: const [],
@@ -205,7 +217,7 @@ void _messagesActivityJourney(
     }
 
     await tester.tap(find.byKey(ValueKey(dm.id)));
-    expect(pane.selectedId, dm.id);
+    expectDestination(dm, dmMessages.last.id, null);
     await tester.tap(find.text(threadOnly.name));
     expectDestination(threadOnly, otherReply.id, null);
     await tester.tap(find.text('general'));

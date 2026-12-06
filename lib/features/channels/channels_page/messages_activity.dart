@@ -85,7 +85,7 @@ final messagesUnreadGroupsProvider = Provider.autoDispose((ref) {
           (baseline == null || rawReadAt > baseline)) {
         continue;
       }
-      final key = inboxConversationId(event.tags, event.id);
+      final key = row.conversationId;
       ((groups[channelId] ??= {})[key] ??= {})[event.id] = event;
     }
   }
