@@ -25,17 +25,24 @@ part of '../compose_bar.dart';
   return (messageId: latest.id, pubkeys: pubkeys);
 }
 
+/// Messages [latestOwnTimelineMessage] has checked, counted in debug builds
+/// only, so tests can confirm when the scan runs.
+@visibleForTesting
+int debugLatestOwnMessageChecks = 0;
+
 TimelineMessage? latestOwnTimelineMessage(
   Iterable<TimelineMessage> newestFirst, {
   required String? viewer,
 }) {
   final me = viewer?.toLowerCase();
   if (me == null || me.isEmpty) return null;
-  return newestFirst
-      .where(
-        (message) => !message.isSystem && message.pubkey.toLowerCase() == me,
-      )
-      .firstOrNull;
+  return newestFirst.where((message) {
+    assert(() {
+      debugLatestOwnMessageChecks++;
+      return true;
+    }());
+    return !message.isSystem && message.pubkey.toLowerCase() == me;
+  }).firstOrNull;
 }
 
 /// Prefills an empty composer with the agents the viewer's latest message in

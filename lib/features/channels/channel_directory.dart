@@ -1124,8 +1124,9 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     }
   }
 
-  /// Invalidates cached details when a channel's name, identity, or archive
-  /// state changed from [previous]. Returns [previous] by id.
+  /// Invalidates the details of channels whose identity or archive state
+  /// changed from [previous], so opening one does not show stale Solo or
+  /// archive state. Returns [previous] by id.
   Map<String, Channel> _invalidateChangedDetails(
     List<Channel> channels,
     List<Channel>? previous,
@@ -1136,7 +1137,6 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     for (final channel in channels) {
       final prev = prevById[channel.id];
       if (prev == null ||
-          prev.name != channel.name ||
           prev.isArchived != channel.isArchived ||
           prev.channelType != channel.channelType ||
           prev.visibility != channel.visibility ||

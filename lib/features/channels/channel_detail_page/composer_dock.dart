@@ -122,13 +122,13 @@ extension on _ResolvedChannelDetailPage {
     final queueAction = useRef<ComposeBarOnQueueText>(queueOffline);
     queueAction.value = queueOffline;
     final latestOwnMessage = useMemoized(
-      () => stableStreamChrome
+      () => stableStreamChrome && showsComposer
           ? latestOwnTimelineMessage(
               timelineEntries.reversed.map((entry) => entry.message),
               viewer: currentPubkey,
             )
           : null,
-      [stableStreamChrome, timelineEntries, currentPubkey],
+      [stableStreamChrome, showsComposer, timelineEntries, currentPubkey],
     );
     final ownMessageScope = useMemoized(
       () => latestOwnMessage == null

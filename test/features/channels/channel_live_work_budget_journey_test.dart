@@ -1038,10 +1038,6 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await refreshChannelMetadata();
-    expect(tester.widget<Text>(header).data, 'renamed');
-    expect(tester.widget<ComposeBar>(composer).channelName, 'renamed');
-
     await refreshChannelMetadata(archived: true);
     expect(tester.widget<Text>(header).data, 'renamed');
     expect(composer, findsNothing);
