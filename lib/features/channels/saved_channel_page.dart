@@ -7,8 +7,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/relay_author_provider.dart';
-import 'channel_event_order.dart';
-import 'channel_window.dart';
+import '../../shared/relay/channel_event_order.dart';
+import '../../shared/relay/channel_window.dart';
 
 typedef SavedChannelPreview = ({
   List<NostrEvent> events,

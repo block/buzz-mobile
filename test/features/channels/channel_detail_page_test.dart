@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/buzz_toast_host.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
@@ -40,6 +41,8 @@ import 'package:buzz/features/channels/saved_channel_page.dart';
 
 import 'dart:async';
 
+import 'package:clock/clock.dart';
+
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 
@@ -50,8 +53,6 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
-
-import 'package:clock/clock.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
@@ -78,7 +79,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
-import 'package:buzz/features/channels/channel_window.dart';
+import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
@@ -7182,16 +7183,15 @@ void main() {
 
       // A relay recount changes only the summary, so the next list rebuild
       // must refresh that row while leaving the others alone.
-      summaries['msg1'] = const ChannelWindowThreadSummary(
-        replyCount: 3,
-        descendantCount: 3,
-        lastReplyAt: 1000,
-        participantPubkeys: ['bob'],
-      );
-      await tester.enterText(
-        find.byType(TextField),
-        'one\ntwo\nthree\nfour\nfive',
-      );
+      notifier.setSummaries({
+        ...summaries,
+        'msg1': const ChannelWindowThreadSummary(
+          replyCount: 3,
+          descendantCount: 3,
+          lastReplyAt: 1000,
+          participantPubkeys: ['bob'],
+        ),
+      });
       await tester.pumpAndSettle();
       expect(findRichText('3 replies'), findsOneWidget);
       expect(row('msg2'), same(rowsBefore[1]));
@@ -17338,8 +17338,7 @@ void main() {
         of: row,
         matching: find.byWidgetPredicate(
           (widget) =>
-              widget is CustomPaint &&
-              widget.painter.runtimeType.toString() == '_ReplyConnector',
+              widget is CustomPaint && widget.painter is ReplyConnectorPainter,
         ),
       );
       // The channel's typing row, by its line of the spoken status. The
@@ -24074,8 +24073,23 @@ class _FakeMessagesNotifier extends ChannelMessagesNotifier {
 
   /// Makes [fetchOlder] throw, as a legacy history request can.
   bool throwOlderFetch = false;
-  final Map<String, ChannelWindowThreadSummary> summaries;
+  Map<String, ChannelWindowThreadSummary> summaries;
+  final _fakeSummaryListeners = <void Function()>[];
   final loadedEventIds = <String>{};
+
+  @override
+  void Function() addSummaryListener(void Function() listener) {
+    _fakeSummaryListeners.add(listener);
+    return () => _fakeSummaryListeners.remove(listener);
+  }
+
+  void setSummaries(Map<String, ChannelWindowThreadSummary> next) {
+    summaries = Map<String, ChannelWindowThreadSummary>.of(next);
+    for (final listener in List<void Function()>.of(_fakeSummaryListeners)) {
+      listener();
+    }
+  }
+
   @override
   Future<void> loadEventsById(Iterable<String> eventIds) async {
     loadedEventIds.addAll(eventIds);

@@ -389,7 +389,7 @@ class FrostedAppBar extends StatelessWidget {
           : null;
       final splitMessages =
           nativeLargeTitleWithActions &&
-          nativeLargeTitle &&
+          (nativeLargeTitle || nativeTitle == '') &&
           strip != null &&
           usesConversationPanes(
             context,

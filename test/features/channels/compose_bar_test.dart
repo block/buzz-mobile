@@ -26,6 +26,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -1136,7 +1137,7 @@ void main() {
         const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       );
       final preview = tester.widget<Text>(find.text(draft));
-      expect(preview.maxLines, isNull);
+      expect(preview.maxLines, greaterThan(1));
       expect(tester.getSize(find.text(draft)).height, greaterThan(40));
 
       restoreFocus!();
@@ -1146,6 +1147,77 @@ void main() {
       expect(find.byType(TextField), findsOneWidget);
       expect(focusNode.hasFocus, isTrue);
     });
+
+    testWidgets(
+      'previews a saved draft without a nested scroll view',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+        final signer = nostr.Keys.generate();
+        Widget composeBar() => _buildComposeBar(
+          uploadService: _testUploadService(signer.nsec),
+          currentPubkey: signer.public,
+          relayConfig: () => _SwitchableRelayConfigNotifier(
+            RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+          ),
+          onSend: (content, mentionPubkeys, {mediaTags = const []}) async {},
+        );
+        await tester.pumpWidget(composeBar());
+        await _expandComposer(tester);
+        final draft = List.generate(60, (i) => 'Draft line $i').join('\n');
+        await tester.enterText(find.byType(TextField), draft);
+        await tester.pumpAndSettle();
+
+        // Reopen the conversation so the composer starts from the saved draft.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(composeBar());
+        await tester.pumpAndSettle();
+
+        expect(find.byType(TextField), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(ComposeBar),
+            matching: find.byType(Scrollable),
+          ),
+          findsNothing,
+        );
+        final preview = find.text(draft);
+        expect(tester.widget<Text>(preview).overflow, TextOverflow.fade);
+        RenderParagraph paragraph(Finder text) => tester.renderObject(
+          find.descendant(of: text, matching: find.byType(RichText)),
+        );
+        // The draft is cut at a line break, where no ellipsis would show.
+        expect(paragraph(preview).debugHasOverflowShader, isTrue);
+        final screenHeight =
+            tester.view.physicalSize.height / tester.view.devicePixelRatio;
+        expect(
+          tester.getSize(preview).height,
+          lessThanOrEqualTo(screenHeight / 2),
+        );
+        expect(tester.getSize(preview).height, greaterThan(screenHeight / 3));
+        expect(
+          tester.getSemantics(preview),
+          isSemantics(label: 'Message\n$draft', isButton: true),
+        );
+
+        await tester.tap(preview);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Short draft');
+        await tester.pumpAndSettle();
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        expect(find.byType(TextField), findsNothing);
+        expect(
+          paragraph(find.text('Short draft')).debugHasOverflowShader,
+          isFalse,
+        );
+        semantics.dispose();
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+    );
 
     testWidgets('keeps hook order when the parent focus node changes', (
       tester,
