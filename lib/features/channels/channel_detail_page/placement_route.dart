@@ -44,6 +44,18 @@ class ChannelDetailPage extends HookConsumerWidget {
     final groups = ref.watch(meGroupsProvider).value;
     final details = ref.watch(channelDetailsProvider(channel.id)).value;
     final current = details == null ? channel : channel.mergeDetails(details);
+    if (current.isForum && focusComposer && initialThreadRootId != null) {
+      return CoveredRouteKeyboardInsets(
+        child: ForumThreadPage(
+          channelId: current.id,
+          postEventId: initialThreadRootId!,
+          currentPubkey: ref.watch(myPubkeyProvider),
+          isMember: current.isMember,
+          isArchived: current.isArchived,
+          focusComposer: true,
+        ),
+      );
+    }
     // A forum shows its posts, not a timeline, so it places no target.
     if (current.isForum) pendingTarget?.placed = true;
     final placed =

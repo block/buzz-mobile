@@ -175,6 +175,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     return const SessionState(status: SessionStatus.disconnected);
   }
 
+  /// Optional link previews can wait until foreground delivery is idle.
+  bool get canReadLinkPreviews =>
+      !_rateLimitGate.isActive && _pendingEvents.isEmpty && !backgrounded;
+
   /// Execute a one-shot query via the relay's HTTP bridge (`POST /query`).
   Future<List<NostrEvent>> queryRelay(
     List<NostrFilter> filters, {

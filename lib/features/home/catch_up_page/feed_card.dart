@@ -4,16 +4,18 @@ class _FeedCard extends HookConsumerWidget {
   const _FeedCard({
     required super.key,
     required this.item,
-    required this.anchor,
+    this.anchor,
     required this.strokeColor,
     required this.cardColor,
+    this.openOnStack = false,
   });
 
   /// Held by the [_VisibleHomeValue] above while Home is hidden, so a post
   /// that arrives meanwhile neither rebuilds nor animates this card.
   final CatchUpEntry? item;
   final Color strokeColor, cardColor;
-  final GlobalKey anchor;
+  final GlobalKey? anchor;
+  final bool openOnStack;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final duoRoute =
@@ -87,6 +89,71 @@ class _FeedCard extends HookConsumerWidget {
         },
       )();
     };
+    void markRead(CatchUpEntry item) {
+      if (!context.mounted ||
+          ref.read(myPubkeyProvider) != viewer ||
+          ref.read(relayConfigProvider).baseUrl != community.baseUrl) {
+        return;
+      }
+      ref.read(inboxLocalStateProvider.notifier).clearUnread([
+        item.id,
+        ...item.marks.keys,
+      ]);
+      final source = item.id == 'source:${item.channel.id}';
+      final ordinaryRecap = source && !item.channel.isDm;
+      String? frontier;
+      if (ordinaryRecap) {
+        final observed = ref
+            .read(channelsProvider.notifier)
+            .observedUnreadEventsByChannel[item.channel.id];
+        // This marker covers ordinary posts only. Broadcast replies require
+        // individual message marks even when shown in a channel recap.
+        if (item.marks.keys.every(
+          (id) => observed?[id]?.channelCatchUp == true,
+        )) {
+          frontier = activityContextKey(item.channel.id);
+        }
+      } else if (source) {
+        frontier = item.channel.id;
+      }
+      final current = ref.read(catchUpFeedProvider);
+      final overlapping = current
+          .where(
+            (entry) =>
+                entry.channel.id == item.channel.id &&
+                (ordinaryRecap
+                    ? entry.id == item.id
+                    : source ||
+                          entry.replyRootId == item.replyRootId ||
+                          entry.id == 'source:${entry.channel.id}'),
+          )
+          .expand((entry) => entry.marks.entries)
+          .any(
+            (mark) =>
+                mark.value <= item.at && !item.marks.containsKey(mark.key),
+          );
+      if (frontier != null &&
+          !overlapping &&
+          ref
+              .read(channelsProvider.notifier)
+              .hasCompleteUnreadWindow(item.channel.id) &&
+          ref.read(catchUpCountReadyProvider)) {
+        ref
+            .read(readStateProvider.notifier)
+            .markContextRead(frontier, item.at, explicit: true);
+        return;
+      }
+      for (final entry in item.marks.entries) {
+        ref
+            .read(readStateProvider.notifier)
+            .markContextRead(
+              msgContextKey(entry.key),
+              entry.value,
+              explicit: true,
+            );
+      }
+    }
+
     void openMessage(
       CatchUpEntry item, {
       bool focusComposer = false,
@@ -102,18 +169,36 @@ class _FeedCard extends HookConsumerWidget {
             context,
             windowSize: MediaQuery.sizeOf(context),
           );
+      // Only an explicit Reply opens a forum thread directly. That page has
+      // no open-read, so read the card here.
+      final forumReply = item.channel.isForum && focusComposer;
+      if (forumReply) markRead(item);
+      // A plain tap focuses the reply field only on phones. Home's column
+      // reports its own narrow MediaQuery, so check the whole window.
+      final phoneThread =
+          thread != null &&
+          !item.channel.isForum &&
+          !usesConversationPanes(
+            context,
+            windowSize:
+                View.of(context).physicalSize /
+                View.of(context).devicePixelRatio,
+          );
       Widget destination(BuildContext _) => ChannelDetailPage(
         channel: item.channel,
         initialMessageId: messageId,
-        focusComposer: focusComposer,
-        initialThreadRootId: thread,
-        initialThreadRouteBehavior: compactThread || duoRoute || pane == null
+        focusComposer: focusComposer || phoneThread,
+        initialThreadRootId: forumReply
+            ? threadRootId ?? item.replyRootId
+            : thread ?? (openOnStack ? item.replyHeadId : null),
+        initialThreadRouteBehavior:
+            openOnStack || compactThread || duoRoute || pane == null
             ? InitialThreadRouteBehavior.replaceCurrentRoute
             : InitialThreadRouteBehavior.push,
       );
-      if (duoRoute) {
+      if (duoRoute && !openOnStack) {
         openDuoRoute(destination);
-      } else if (compactThread) {
+      } else if (openOnStack || compactThread) {
         Navigator.of(
           context,
         ).push(MaterialPageRoute<void>(builder: destination));
@@ -127,32 +212,43 @@ class _FeedCard extends HookConsumerWidget {
       NostrEvent event,
       Widget Function(double, TimelineMessage) child, {
       Widget Function(Widget)? wrapMessage,
+      Widget? trailing,
       double avatarGutter = 0,
     }) => _VisibleHomeValue<List<NostrEvent>>(
       key: ValueKey((channelId, event.id)),
       initial: const [],
       equals: listEquals,
       read: (ref) => ref.watch(
-        catchUpMessageAuxProvider((channelId: channelId, messageId: event.id)),
+        (openOnStack
+            ? channelThreadPreviewAuxProvider
+            : catchUpMessageAuxProvider)((
+          channelId: channelId,
+          messageId: event.id,
+        )),
       ),
       builder: (aux) => HookConsumer(
         builder: (context, ref, _) {
           final hasEdit = aux.any((e) => e.kind == EventKind.streamMessageEdit);
-          final events = hasEdit ? [event, ...aux] : const <NostrEvent>[];
+          final formatPreview = openOnStack || hasEdit;
+          final events = formatPreview
+              ? mergeThreadEvents([event], aux)
+              : const <NostrEvent>[];
           final authority = useEditAuthority(ref, events);
-          final message =
-              (hasEdit
-                  ? formatTimeline(
-                      events,
-                      agentOwners: authority.owners,
-                      relayPubkey: authority.relayKey,
-                    ).where((m) => m.id == event.id).firstOrNull
-                  : null) ??
-              _originalMessage(event);
+          final formatted = formatPreview
+              ? formatTimeline(
+                  events,
+                  currentPubkey: viewer,
+                  agentOwners: authority.owners,
+                  relayPubkey: authority.relayKey,
+                ).where((m) => m.id == event.id).firstOrNull
+              : null;
+          if (openOnStack && formatted == null) return const SizedBox.shrink();
+          final message = formatted ?? _originalMessage(event);
           return _ReactionBubble(
             live: catchUpMessageReactions(aux, event.id, viewer),
             wrapMessage: wrapMessage,
             avatarGutter: avatarGutter,
+            trailing: trailing,
             strokeColor: strokeColor,
             channelId: channelId,
             message: message,
@@ -208,6 +304,9 @@ class _FeedCard extends HookConsumerWidget {
                   item,
                   focusComposer: true,
                   selectedId: message.id,
+                  threadRootId: item.channel.isForum
+                      ? parseThreadReference(event.tags).rootId ?? event.id
+                      : null,
                 ),
                 channelId: channelId,
                 canManageMessage: readCanManageMessage(
@@ -296,71 +395,6 @@ class _FeedCard extends HookConsumerWidget {
       );
     }
 
-    void markRead(CatchUpEntry item) {
-      if (!context.mounted ||
-          ref.read(myPubkeyProvider) != viewer ||
-          ref.read(relayConfigProvider).baseUrl != community.baseUrl) {
-        return;
-      }
-      ref.read(inboxLocalStateProvider.notifier).clearUnread([
-        item.id,
-        ...item.marks.keys,
-      ]);
-      final source = item.id == 'source:${item.channel.id}';
-      final ordinaryRecap = source && !item.channel.isDm;
-      String? frontier;
-      if (ordinaryRecap) {
-        final observed = ref
-            .read(channelsProvider.notifier)
-            .observedUnreadEventsByChannel[item.channel.id];
-        // This marker covers ordinary posts only. Broadcast replies require
-        // individual message marks even when shown in a channel recap.
-        if (item.marks.keys.every(
-          (id) => observed?[id]?.channelCatchUp == true,
-        )) {
-          frontier = activityContextKey(item.channel.id);
-        }
-      } else if (source) {
-        frontier = item.channel.id;
-      }
-      final current = ref.read(catchUpFeedProvider);
-      final overlapping = current
-          .where(
-            (entry) =>
-                entry.channel.id == item.channel.id &&
-                (ordinaryRecap
-                    ? entry.id == item.id
-                    : source ||
-                          entry.replyRootId == item.replyRootId ||
-                          entry.id == 'source:${entry.channel.id}'),
-          )
-          .expand((entry) => entry.marks.entries)
-          .any(
-            (mark) =>
-                mark.value <= item.at && !item.marks.containsKey(mark.key),
-          );
-      if (frontier != null &&
-          !overlapping &&
-          ref
-              .read(channelsProvider.notifier)
-              .hasCompleteUnreadWindow(item.channel.id) &&
-          ref.read(catchUpCountReadyProvider)) {
-        ref
-            .read(readStateProvider.notifier)
-            .markContextRead(frontier, item.at, explicit: true);
-        return;
-      }
-      for (final entry in item.marks.entries) {
-        ref
-            .read(readStateProvider.notifier)
-            .markContextRead(
-              msgContextKey(entry.key),
-              entry.value,
-              explicit: true,
-            );
-      }
-    }
-
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(40),
     );
@@ -416,6 +450,7 @@ class _FeedCard extends HookConsumerWidget {
                           item.section == 'Channels' ||
                           (item.section == 'DMs' && item.threadId != null))
                       ? _ThreadExchange(
+                          cachedPreview: openOnStack,
                           item: item,
                           avatar: senderAvatar,
                           openThread: (id) => openMessage(

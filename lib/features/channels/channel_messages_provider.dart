@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/saved_message_store.dart';
+import '../../shared/community/community_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_event_order.dart';
 import 'channel_open_timing.dart';
@@ -18,6 +19,7 @@ import 'timeline_message.dart';
 
 part 'channel_messages_provider/thread_summaries.dart';
 part 'channel_messages_provider/pagination.dart';
+part 'channel_messages_provider/timeline_snapshot.dart';
 part 'channel_messages_provider/notices.dart';
 part 'channel_messages_provider/live_delivery.dart';
 
@@ -259,6 +261,28 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     ..._queryThreadSummaries,
     ..._overflowFloors,
   };
+
+  ValueNotifier<List<NostrEvent>?>? _previewSnapshot;
+
+  @override
+  void runBuild() {
+    if (!flatTimeline) {
+      final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
+      if (_previewSnapshot != null && _previewSnapshot != snapshot) {
+        _clearRetainedHistory();
+        _accessDenial = null;
+      }
+      _previewSnapshot = snapshot;
+      listenSelf((_, next) {
+        if (isAccessDenied) {
+          snapshot.value = null;
+        } else if (next.asData case final data?) {
+          snapshot.value = data.value;
+        }
+      });
+    }
+    super.runBuild();
+  }
 
   @override
   AsyncValue<List<NostrEvent>> build() {
@@ -503,16 +527,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _openTimer,
   );
 
-  void _denyAccess(
-    Object error,
-    StackTrace stackTrace,
-    SavedMessageStore cache,
-    SavedMessageScope? scope, [
-    ChannelOpenTimer? openTimer,
-  ]) {
-    _detachLive();
-    _openTimer = null;
-    openTimer?.finish(error: error);
+  void _clearRetainedHistory() {
     _lastKnownMessages = null;
     _hasLoadedHistory = false;
     _resetWindowStore();
@@ -524,6 +539,19 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _deepLinkEvents.clear();
     _notices.clear();
     _noticeAux.clear();
+  }
+
+  void _denyAccess(
+    Object error,
+    StackTrace stackTrace,
+    SavedMessageStore cache,
+    SavedMessageScope? scope, [
+    ChannelOpenTimer? openTimer,
+  ]) {
+    _detachLive();
+    _openTimer = null;
+    openTimer?.finish(error: error);
+    _clearRetainedHistory();
     if (scope != null) {
       unawaited(cache.removeChannel(scope, channelId));
       invalidateSavedMessagePreviews(ref, channelId);
@@ -532,93 +560,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _accessDenial = denial;
     state = denial;
     _notifySummaryListeners();
-  }
-
-  Future<(List<NostrEvent>, List<NostrEvent>)> _fetchNewestHistory(
-    RelaySessionNotifier session,
-    int initVersion,
-  ) async {
-    if (flatTimeline) {
-      _usingChannelWindow = false;
-      final history = await session.fetchHistory(
-        NostrFilters.messages(channelId),
-      );
-      history.sort(compareChannelTimelineEventsChronologically);
-      return (history, history.reversed.toList());
-    }
-    try {
-      _initialWindowQueryInFlight = true;
-      final pageVersion = ++_threadQuerySerial;
-      final wireEvents = await session.queryRelay([_channelWindowFilter(null)]);
-      if (!_isCurrentInit(initVersion)) {
-        return const (<NostrEvent>[], <NostrEvent>[]);
-      }
-      final page = parseChannelWindowResponse(wireEvents, channelId, null);
-      _initialWindowQueryInFlight = false;
-      _updateWindowStore(
-        (store) => replaceNewestChannelWindow(
-          store,
-          page,
-          retainLiveSummaryRootIds: _liveSummaryRootsDuringInitialWindowQuery,
-        ),
-      );
-      _reconnectSummaries = const {};
-      _liveSummaryRootsDuringInitialWindowQuery.clear();
-      bool isTimelineRow(NostrEvent event) =>
-          EventKind.channelTimelineContentKinds.contains(event.kind);
-      final buffered = [
-        for (final event in _liveEventsDuringInitialWindowQuery)
-          if (isTimelineRow(event) ||
-              EventKind.channelAuxEventKinds.contains(event.kind))
-            event,
-      ];
-      _liveEventsDuringInitialWindowQuery.clear();
-      final knownIds = {for (final event in _windowStore.liveOverlay) event.id};
-      // The page's snapshot predates these replies, so they are no evidence
-      // against its counts. Their live summaries reconcile them instead.
-      final liveReplyIds = {
-        for (final event in buffered)
-          if (!knownIds.contains(event.id)) event.id,
-      };
-      // One merge: a burst during a slow query must not sort once per event.
-      _updateWindowStore(
-        (store) => mergeLiveChannelWindowEvents(
-          store,
-          buffered,
-          isTimelineRow: isTimelineRow,
-          retainOutsideWindow: (event) =>
-              event.threadReference.parentId != null &&
-              _retainedDeepLinkEventIds.contains(event.threadReference.rootId),
-        ),
-      );
-      _pruneOffWindowReplies();
-      _usingChannelWindow = true;
-      _reconcilePageSummaries(page, pageVersion, liveReplyIds: liveReplyIds);
-      // After the page's counts, so the floors of evicted threads survive.
-      _trimReplyOverlay();
-      _reachedOldest = !channelWindowHasMore(_windowStore);
-      return (_windowEvents(), wireEvents);
-    } catch (error) {
-      if (!_isCurrentInit(initVersion)) rethrow;
-      _initialWindowQueryInFlight = false;
-      _liveSummaryRootsDuringInitialWindowQuery.clear();
-      _liveEventsDuringInitialWindowQuery.clear();
-      // Legacy history would re-run the timed-out work another way.
-      // An access refusal must reach the outer cache-clearing handler. A
-      // second transport cannot turn that refusal into a transient failure.
-      if (isRelayDeadlineError(error) || isRelayChannelAccessDenied(error)) {
-        rethrow;
-      }
-      debugPrint(
-        '[ChannelMessagesNotifier] channel window unavailable for $channelId, falling back to WS history: $error',
-      );
-      _usingChannelWindow = false;
-      final history = await session.fetchHistory(
-        NostrFilters.messages(channelId),
-      );
-      history.sort(compareChannelTimelineEventsChronologically);
-      return (history, history.reversed.toList());
-    }
   }
 
   void _handleLiveEvent(

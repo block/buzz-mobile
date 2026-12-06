@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/covered_route_keyboard_insets.dart';
+import 'package:buzz/features/home/catch_up_page.dart';
 import '../../helpers/widget_helpers.dart';
 
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
@@ -17,7 +19,7 @@ import 'package:buzz/shared/hosted/known_communities_provider.dart';
 import 'package:buzz/shared/hosted/organization_sign_in.dart';
 import 'package:buzz/features/agents/agents_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/features/activity/feed_item.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
 import 'package:buzz/features/channels/conversation_row_icon.dart';
@@ -164,6 +166,7 @@ void main() {
     SharedPreferences? prefs,
   }) {
     final channelsPage = ChannelsPage(
+      threadsPageBuilder: ChannelThreadsPage.new,
       settingsPageBuilder: _buildSettingsPage,
       communityInvitePageBuilder: (_) =>
           const Scaffold(body: Text('Invite destination')),
@@ -641,6 +644,45 @@ void main() {
     (overrides) => buildTestable(overrides: overrides),
     testChannels,
   );
+
+  testWidgets('a filter refresh that reads the same store keeps the list', (
+    tester,
+  ) async {
+    final manager = _filterTestManager(cached: ChannelFilterStore.empty())
+      ..ready = true;
+    await tester.pumpWidget(
+      buildTestable(
+        overrides: [
+          channelsProvider.overrideWith(() => _FakeNotifier(testChannels)),
+          channelFilterProvider.overrideWithValue(manager),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    var listBuilds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget.runtimeType.toString() == '_SliverChannelsList') {
+        listBuilds++;
+      }
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+
+    // A resume refresh notifies busy, then settles on an equal store.
+    await manager.refresh();
+    await tester.pumpAndSettle();
+    expect(listBuilds, 0);
+
+    await manager.save('channels', ChannelFilterMode.unreads);
+    await tester.pumpAndSettle();
+    expect(listBuilds, greaterThan(0));
+    expect(find.text('general'), findsNothing);
+
+    debugOnRebuildDirtyWidget = previous;
+    await tester.pumpWidget(const SizedBox());
+    manager.dispose();
+  });
 
   testWidgets('read-only filter retains an empty header when no chats match', (
     tester,

@@ -1,5 +1,10 @@
-import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:flutter/semantics.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
+import 'package:buzz/features/forum/forum_models.dart';
+import 'package:buzz/features/forum/forum_provider.dart';
+import 'package:buzz/features/forum/forum_posts_view.dart';
+import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
@@ -10,7 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/emoji/emoji_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/features/activity/feed_item.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/shared/widgets/message_author_meta.dart';
@@ -93,6 +98,7 @@ Future<void> _openHome(
   ValueNotifier<List<CatchUpEntry>>? liveFeed,
   Widget page = const CatchUpPage(),
   bool extraChannel = false,
+  bool forum = false,
   bool includeDm = false,
   bool groupDm = false,
   List<InboxItem>? inbox,
@@ -103,6 +109,7 @@ Future<void> _openHome(
   String mentionBody = 'Which frame?',
   int openerKind = 9,
   bool relayParents = false,
+  bool iosMetricsHost = false,
 }) async {
   final rows = [
     ...?inbox,
@@ -158,6 +165,25 @@ Future<void> _openHome(
                     ),
             ],
           ),
+        if (forum)
+          forumThreadProvider((
+            channelId: 'mobile',
+            eventId: root,
+          )).overrideWith(
+            (ref) async => const ForumThreadResponse(
+              post: ForumPost(
+                eventId: root,
+                pubkey: author,
+                content: 'Forum opener',
+                kind: EventKind.forumPost,
+                createdAt: 50,
+                channelId: 'mobile',
+                tags: [],
+              ),
+              replies: [],
+              totalReplies: 0,
+            ),
+          ),
         if (timeline != null)
           channelMessagesProvider(
             'mobile',
@@ -197,6 +223,7 @@ Future<void> _openHome(
         channelsProvider.overrideWith(
           () => _Channels(
             extraChannel: extraChannel,
+            forum: forum,
             includeDm: includeDm,
             groupDm: groupDm,
             completeWindow: completeWindow,
@@ -209,6 +236,9 @@ Future<void> _openHome(
       ],
       child: MaterialApp(
         theme: dark ? AppTheme.dark() : AppTheme.light(),
+        builder: iosMetricsHost
+            ? (context, child) => IosNavigationMetricsHost(child: child!)
+            : null,
         home: pane == null
             ? page
             : ConversationPaneScope(
@@ -221,7 +251,260 @@ Future<void> _openHome(
   if (settle) await tester.pumpAndSettle();
 }
 
+void _expectThreadClearance(
+  WidgetTester tester,
+  Finder card,
+  Finder nextBody, {
+  required bool endsAtAvatar,
+}) {
+  final avatars = find.descendant(of: card, matching: find.byType(AvatarImage));
+  final exchange = find
+      .ancestor(
+        of: avatars.first,
+        matching: find.byWidgetPredicate(
+          (w) => w is CustomPaint && w.key is GlobalKey && w.painter != null,
+        ),
+      )
+      .first;
+  final canvas = TestRecordingCanvas();
+  tester
+      .widget<CustomPaint>(exchange)
+      .painter!
+      .paint(canvas, tester.getSize(exchange));
+  final calls = canvas.invocations.map((call) => call.invocation);
+  final origin =
+      tester.getTopLeft(exchange).dy +
+      (calls
+              .firstWhere((call) => call.memberName == #translate)
+              .positionalArguments[1]
+          as double);
+  final args = calls
+      .singleWhere((call) => call.memberName == #drawPath)
+      .positionalArguments;
+  final bounds = (args[0] as Path).getBounds().inflate(
+    (args[1] as Paint).strokeWidth / 2,
+  );
+  final target = endsAtAvatar
+      ? avatars.at(1)
+      : find
+            .ancestor(
+              of: nextBody,
+              matching: find.byWidgetPredicate(
+                (w) => w is Container && w.decoration is BoxDecoration,
+              ),
+            )
+            .first;
+  expect(
+    origin + bounds.top - tester.getBottomLeft(avatars.first).dy,
+    closeTo(8, 0.01),
+  );
+  expect(
+    tester.getTopLeft(target).dy - origin - bounds.bottom,
+    closeTo(8, 0.01),
+  );
+}
+
 void main() {
+  testWidgets(
+    'channel Threads lists conversations and offers the channel when cleared',
+    (tester) async {
+      const replyId =
+          'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+      const retainedId =
+          'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+      await tester.binding.setSurfaceSize(const Size(440, 1500));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final inbox = buildInboxItems([
+        for (final (id, head, time) in [
+          ('older', root, 90),
+          (replyId, root, 100),
+          ('other', author, 95),
+          ('removed-reply', retainedId, 90),
+        ])
+          FeedItem(
+            id: id,
+            kind: 9,
+            pubkey: author,
+            content: id,
+            createdAt: time,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: [
+              ['e', head, '', 'reply'],
+            ],
+            category: 'activity',
+          ),
+      ]);
+      bool? goToChannel;
+      final relay = _ReactionRelay();
+      final staleParent = NostrEvent(
+        id: root,
+        pubkey: author,
+        createdAt: 40,
+        kind: 9,
+        tags: const [
+          ['h', 'mobile'],
+        ],
+        content: 'Deleted parent',
+        sig: '',
+      );
+      await _openHome(
+        tester,
+        inbox: inbox,
+        relay: relay,
+        timeline: [
+          for (final head in [root, author, retainedId])
+            NostrEvent(
+              id: head,
+              pubkey: author,
+              createdAt: 40,
+              kind: 9,
+              tags: const [
+                ['h', 'mobile'],
+              ],
+              content: head == root ? 'Deleted parent' : 'Original parent',
+              sig: '',
+            ),
+          for (final (target, kind, content) in [
+            (root, EventKind.deletion, ''),
+            ('removed-reply', EventKind.deletion, ''),
+            (author, EventKind.streamMessageEdit, 'Corrected parent'),
+            (replyId, EventKind.streamMessageEdit, 'Corrected reply'),
+          ])
+            NostrEvent(
+              id: 'change-$target',
+              pubkey: author,
+              createdAt: 110,
+              kind: kind,
+              tags: [
+                ['e', target],
+                ['h', 'mobile'],
+              ],
+              content: content,
+              sig: '',
+            ),
+        ],
+        page: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                goToChannel = await Navigator.of(context).push<bool>(
+                  MaterialPageRoute(
+                    builder: (_) => ProviderScope(
+                      // The directory can still supply the parent while its
+                      // message preview already sees the deletion.
+                      overrides: [
+                        channelThreadPreviewParentProvider((
+                          channelId: 'mobile',
+                          messageId: root,
+                        )).overrideWithValue(staleParent),
+                      ],
+                      child: const ChannelThreadsPage(channelId: 'mobile'),
+                    ),
+                  ),
+                );
+                if (goToChannel == true && context.mounted) {
+                  final channel = ProviderScope.containerOf(
+                    context,
+                    listen: false,
+                  ).read(channelByIdProvider('mobile'))!;
+                  await Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ChannelDetailPage(channel: channel),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Open threads'),
+            ),
+          ),
+        ),
+      );
+      final scope = ProviderScope.containerOf(
+        tester.element(find.text('Open threads')),
+      );
+      final timeline = channelMessagesProvider('mobile');
+      final warm = scope.listen(timeline, (_, _) {});
+      final notifier = scope.read(timeline.notifier) as _LoadedTimeline;
+      warm.close();
+      await tester.pump(const Duration(seconds: 31));
+      final resumes = notifier.resumes;
+      await tester.tap(find.text('Open threads'));
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(ChannelThreadsPage));
+      final container = ProviderScope.containerOf(context);
+      final cards = container.read(channelThreadCardsProvider('mobile'));
+      for (final card in cards) {
+        expect(
+          container.exists(
+            catchUpParentProvider((
+              channelId: 'mobile',
+              messageId: card.replyHeadId,
+            )),
+          ),
+          isFalse,
+        );
+        expect(
+          container.exists(
+            catchUpReactionHistoryProvider((
+              channelId: 'mobile',
+              messageId: card.messageId,
+            )),
+          ),
+          isFalse,
+        );
+      }
+      expect(cards.map((c) => c.messageId), [
+        replyId,
+        'other',
+        'removed-reply',
+      ]);
+      expect(tester.takeException(), isNull);
+      expect(find.text('removed-reply'), findsNothing);
+      expect(
+        relay.queries
+            .expand((q) => q)
+            .where((f) => f.extensions['include_summaries'] == true),
+        isEmpty,
+      );
+      relay.setStatus(SessionStatus.reconnecting);
+      await tester.pumpAndSettle();
+      relay.setStatus(SessionStatus.connected);
+      await tester.pumpAndSettle();
+      expect(notifier.resumes, resumes);
+      expect(find.text('Deleted parent'), findsNothing);
+      expect(find.text('View thread'), findsNWidgets(2));
+      expect(find.text('Original parent'), findsOneWidget);
+      expect(find.text('Corrected parent'), findsOneWidget);
+      expect(find.text('Corrected reply'), findsOneWidget);
+      expect(find.text('other'), findsOneWidget);
+      await tester.tap(find.text('other'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      await tester.pump(const Duration(seconds: 31));
+      final beforeBack = notifier.resumes;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelThreadsPage), findsOneWidget);
+      expect(notifier.resumes, beforeBack);
+      for (final card in cards) {
+        for (final mark in card.marks.entries) {
+          container
+              .read(readStateProvider.notifier)
+              .markContextRead('msg:${mark.key}', mark.value);
+        }
+        await tester.pumpAndSettle();
+      }
+      expect(goToChannel, isNull);
+      expect(find.text('You’re all caught up.'), findsOneWidget);
+      expect(find.text('No unread threads'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 31));
+      await tester.tap(find.text('Go to channel'));
+      await tester.pumpAndSettle();
+      expect(goToChannel, isTrue);
+      expect(find.byType(ChannelDetailPage), findsOneWidget);
+    },
+  );
   _reviewRegressionTests();
   _wesRegressionTests();
   testWidgets(
@@ -753,7 +1036,10 @@ void main() {
         matching: find.byType(ReactionRow),
       );
       expect(tester.getSize(avatar), const Size.square(messageAvatarSize));
-      expect(tester.getBottomLeft(avatar).dy, tester.getBottomLeft(bubble).dy);
+      expect(
+        tester.getBottomLeft(avatar).dy,
+        closeTo(tester.getBottomLeft(bubble).dy, 0.001),
+      );
       expect(
         tester.getBottomLeft(reactions).dy,
         greaterThan(tester.getBottomLeft(avatar).dy),
@@ -908,12 +1194,22 @@ void main() {
       null,
     ),
     ('Keep the wide shot.', 'reply', 'mobile', root),
+    ('Which frame?', 'mention', 'mobile', root),
+    ('Update in DM', 'DM', 'DM', null),
+    ('Here is my reply', 'dm-reply', 'DM', root),
+    ('Update in design', 'design', 'design', null),
   ]) {
     testWidgets('Reply opens the conversation at $id with composer focus', (
       tester,
     ) async {
       final pane = ConversationPaneController();
-      await _openHome(tester, pane: pane);
+      await _openHome(
+        tester,
+        pane: pane,
+        includeDm: channel == 'DM',
+        viewer: channel == 'DM' ? root : 'reader',
+        extraChannel: channel == 'design',
+      );
       final card = find.ancestor(
         of: find.text(message),
         matching: find.byType(Card),
@@ -937,6 +1233,203 @@ void main() {
       expect(page.focusComposer, isTrue);
     });
   }
+
+  for (final forum in [false, true]) {
+    testWidgets(
+      'Home ${forum ? 'forum reply' : 'thread'} opens with the keyboard on phones',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.reset);
+        await _openHome(
+          tester,
+          forum: forum,
+          timeline: [
+            NostrEvent(
+              id: root,
+              pubkey: author,
+              createdAt: 50,
+              kind: 9,
+              tags: const [
+                ['h', 'mobile'],
+              ],
+              content: 'Thread head',
+              sig: '',
+            ),
+          ],
+        );
+        final message = find.text('Keep the wide shot.');
+        await tester.scrollUntilVisible(
+          message,
+          260,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+        await tester.pumpAndSettle();
+        final target = forum
+            ? find.descendant(
+                of: find.ancestor(of: message, matching: find.byType(Card)),
+                matching: find.text('Reply'),
+              )
+            : message;
+        await tester.ensureVisible(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        expect(
+          find.byType(forum ? ForumThreadPage : ThreadDetailPage),
+          findsOneWidget,
+        );
+        expect(tester.testTextInput.isVisible, isTrue);
+      },
+      variant: TargetPlatformVariant(<TargetPlatform>{
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+    );
+  }
+
+  for (final (name, size, inset) in [
+    ('a tablet', const Size(1024, 768), 0.0),
+    ('the unfolded Duo', const Size(951, 669), 76.0),
+  ]) {
+    testWidgets('a plain Home thread tap keeps the keyboard hidden on $name', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      tester.view.viewPadding = FakeViewPadding(right: inset);
+      tester.view.padding = FakeViewPadding(right: inset);
+      addTearDown(tester.view.reset);
+      await _openHome(
+        tester,
+        page: CatchUpPage(fullWidth: inset > 0),
+        timeline: [
+          NostrEvent(
+            id: root,
+            pubkey: author,
+            createdAt: 50,
+            kind: 9,
+            tags: const [
+              ['h', 'mobile'],
+            ],
+            content: 'Thread head',
+            sig: '',
+          ),
+        ],
+      );
+      final message = find.text('Keep the wide shot.');
+      await tester.scrollUntilVisible(
+        message,
+        260,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(message);
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isFalse);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets('a plain Home forum reply tap opens the forum', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await _openHome(tester, forum: true);
+    final message = find.text('Keep the wide shot.');
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(message);
+    await tester.pumpAndSettle();
+    expect(find.byType(ForumThreadPage), findsNothing);
+    expect(find.byType(ForumPostsView), findsOneWidget);
+  });
+
+  testWidgets('Reply on a Home forum card reads it', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await _openHome(tester, forum: true);
+    final message = find.text('Keep the wide shot.');
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    final reply = find.descendant(
+      of: find.ancestor(of: message, matching: find.byType(Card)),
+      matching: find.text('Reply'),
+    );
+    await tester.ensureVisible(reply);
+    await tester.tap(reply);
+    await tester.pumpAndSettle();
+    final thread = find.byType(ForumThreadPage);
+    expect(thread, findsOneWidget);
+    await Navigator.of(tester.element(thread)).maybePop();
+    await tester.pumpAndSettle();
+    expect(find.byType(CatchUpPage), findsOneWidget);
+    expect(find.text('Keep the wide shot.'), findsNothing);
+  });
+
+  testWidgets('a portrait Duo thread list starts under its aligned header', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.padding = const FakeViewPadding(top: 82);
+    tester.view.viewPadding = const FakeViewPadding(top: 82);
+    addTearDown(tester.view.reset);
+    await _openHome(
+      tester,
+      iosMetricsHost: true,
+      timeline: [
+        NostrEvent(
+          id: root,
+          pubkey: author,
+          createdAt: 50,
+          kind: 9,
+          tags: const [
+            ['h', 'mobile'],
+          ],
+          content: 'Thread head',
+          sig: '',
+        ),
+      ],
+    );
+    IosNavigationMetrics.updatePortraitHeader(
+      tester.element(find.byType(CatchUpPage)),
+      [669, 951, 0, 20, 535, 56],
+    );
+    await tester.pumpAndSettle();
+    final message = find.text('Keep the wide shot.');
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(message);
+    await tester.pumpAndSettle();
+    final thread = find.byType(ThreadDetailPage);
+    final list = find.byKey(const ValueKey('thread-message-list'));
+    final header = find.descendant(
+      of: thread,
+      matching: find.byType(FrostedAppBar),
+    );
+    expect(
+      tester.widget<ScrollablePositionedList>(list).padding!.top,
+      tester.getSize(header).height,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('rotating the open Duo keeps Home scrolled', (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -1016,7 +1509,17 @@ void main() {
     expect(opacity(), allOf(greaterThan(0), lessThan(1)));
     await tester.pump(const Duration(milliseconds: 500));
     final chatPage = find.byType(ChannelDetailPage);
-    final chat = tester.getRect(chatPage);
+    final chat = tester.getRect(
+      find.descendant(of: chatPage, matching: find.byType(ComposeBar)).first,
+    );
+    expect(
+      tester
+          .getSize(
+            find.descendant(of: chatPage, matching: find.byType(FrostedAppBar)),
+          )
+          .width,
+      951,
+    );
     expect(feed.width, 499);
     expect(chat.width, feed.width);
     expect(chat.center.dx, feed.center.dx);
@@ -1049,7 +1552,7 @@ void main() {
             find.ancestor(of: followUp, matching: find.byType(Navigator)).first,
           )
           .width,
-      feed.width,
+      951,
     );
     // System Back closes the column's top page first, and the swipe waits.
     expect(column.popGestureEnabled, isFalse);
@@ -1127,6 +1630,19 @@ void main() {
     await tester.pumpAndSettle();
     final thread = find.byType(ThreadDetailPage);
     expect(thread, findsOneWidget);
+    final header = find.descendant(
+      of: thread,
+      matching: find.byType(FrostedAppBar),
+    );
+    expect(tester.getSize(header).width, 951);
+    expect(tester.widget<FrostedAppBar>(header).nativePaneSoftEdge, isTrue);
+    final editor = find.descendant(
+      of: thread,
+      matching: find.byType(ComposeBar),
+    );
+    expect(tester.getSize(editor).width, feed.width);
+    expect(tester.getCenter(editor).dx, feed.center.dx);
+    expect(tester.testTextInput.isVisible, isTrue);
     expect(chatPage, findsNothing);
     await Navigator.of(tester.element(thread)).maybePop();
     await tester.pumpAndSettle();
@@ -1252,6 +1768,60 @@ void main() {
       }
     },
   );
+
+  testWidgets('Threads uses native Back to return to its originating page', (
+    tester,
+  ) async {
+    await _openHome(tester);
+    final nav = Navigator.of(tester.element(find.byType(CatchUpPage)));
+    nav.push<bool>(
+      MaterialPageRoute(
+        builder: (_) => const ChannelThreadsPage(channelId: 'mobile'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final header = tester.widget<IosNavigationBar>(
+      find.descendant(
+        of: find.byType(ChannelThreadsPage),
+        matching: find.byType(IosNavigationBar),
+      ),
+    );
+    expect(header.leading, isNull);
+    expect(header.onBack, isNotNull);
+    header.onBack!();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelThreadsPage), findsNothing);
+    expect(find.byType(CatchUpPage), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final dark in [false, true]) {
+    testWidgets(
+      'Threads matches Home surfaces in ${dark ? 'dark' : 'light'} mode',
+      (tester) async {
+        await _openHome(tester, dark: dark);
+        final background = tester
+            .widget<Scaffold>(find.byType(Scaffold).first)
+            .backgroundColor;
+        final cardColor = tester.widget<Card>(find.byType(Card).first).color;
+        Navigator.of(tester.element(find.byType(CatchUpPage))).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => const ChannelThreadsPage(channelId: 'mobile'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final threads = find.byType(ChannelThreadsPage);
+        final scaffold = find.descendant(
+          of: threads,
+          matching: find.byType(Scaffold),
+        );
+        final cards = find.descendant(of: threads, matching: find.byType(Card));
+        expect(tester.widget<Scaffold>(scaffold).backgroundColor, background);
+        expect(cards, findsOneWidget);
+        expect(tester.widget<Card>(cards).color, cardColor);
+        expect(cardColor, isNot(background));
+      },
+    );
+  }
 
   testWidgets(
     'first reaction opens bubble padding and the emoji peaks before the capsule appears',
@@ -1520,34 +2090,77 @@ void main() {
     });
   }
 
-  for (final (viewer, size) in [
-    ('reader', 64.0),
-    ('later-participant', messageAvatarSize),
+  for (final viewer in [
+    'reader',
+    'later-participant',
+    'reply-author',
+    'both',
   ]) {
     testWidgets('thread exchange avatar size for $viewer', (tester) async {
-      await _openHome(tester, viewer: viewer);
+      await _openHome(
+        tester,
+        viewer: viewer == 'both' ? 'reader' : viewer,
+        inbox: viewer == 'both'
+            ? buildInboxItems([
+                const FeedItem(
+                  id: 'reply',
+                  kind: 9,
+                  pubkey: 'reader',
+                  content: 'Keep the wide shot.',
+                  createdAt: 100,
+                  channelId: 'mobile',
+                  channelName: 'mobile',
+                  tags: [
+                    ['e', root, '', 'reply'],
+                  ],
+                  category: 'activity',
+                ),
+              ])
+            : null,
+      );
       await tester.tap(find.text('1 thread reply'));
       await tester.pumpAndSettle();
       final card = find.ancestor(
         of: find.text('Keep the wide shot.'),
         matching: find.byType(Card),
       );
+      expect(
+        find.descendant(of: card, matching: find.text('View thread')),
+        findsOneWidget,
+      );
       final avatars = find.descendant(
         of: card,
         matching: find.byType(AvatarImage),
       );
-      expect(avatars, findsNWidgets(viewer == 'reader' ? 2 : 1));
+      expect(avatars, findsNWidgets(2));
+      _expectThreadClearance(
+        tester,
+        card,
+        find.text('Keep the wide shot.'),
+        endsAtAvatar: viewer == 'later-participant',
+      );
       for (final avatar in avatars.evaluate()) {
         expect(
           tester.getSize(find.byElementPredicate((e) => e == avatar)),
-          Size.square(size),
+          const Size.square(messageAvatarSize),
         );
       }
     });
   }
 
-  for (final viewer in ['reader', 'observer']) {
-    testWidgets('compact nested thread starts with its opener for $viewer', (
+  for (final scenario in [
+    'reader',
+    'crowded',
+    'observer',
+    'reacted observer',
+  ]) {
+    final crowded = scenario == 'crowded';
+    final viewer = crowded
+        ? 'reader'
+        : scenario == 'reacted observer'
+        ? 'observer'
+        : scenario;
+    testWidgets('compact nested thread starts with its opener for $scenario', (
       tester,
     ) async {
       final long = viewer == 'observer';
@@ -1558,6 +2171,34 @@ void main() {
       await _openHome(
         tester,
         viewer: viewer,
+        history: [
+          if (viewer == 'reader' || scenario == 'reacted observer')
+            for (final emoji in [
+              '🌱',
+              if (crowded) ...[
+                '🥳',
+                '🎉',
+                '✅',
+                '👏',
+                '✨',
+                '👍',
+                '🔥',
+                '👋',
+                '🎶',
+              ],
+            ])
+              NostrEvent(
+                id: 'root-reaction-$emoji',
+                pubkey: author,
+                createdAt: 101,
+                kind: EventKind.reaction,
+                tags: const [
+                  ['e', root],
+                ],
+                content: emoji,
+                sig: '',
+              ),
+        ],
         pane: pane,
         openerBody: body,
         relay: _ReactionRelay(serveThreadWindow: !long),
@@ -1589,7 +2230,7 @@ void main() {
       final row = find.ancestor(of: opener, matching: find.byType(Row)).first;
       expect(
         find.descendant(of: row, matching: find.byType(AvatarImage)),
-        findsNothing,
+        findsOneWidget,
       );
       final bubble = find
           .ancestor(
@@ -1605,23 +2246,19 @@ void main() {
       expect(
         decoration.color,
         viewer == 'reader'
-            ? ChatColors.of(context).subtle ??
-                  Theme.of(context).colorScheme.surface
+            ? ChatColors.of(context).outgoing
             : Theme.of(context).colorScheme.surface,
       );
       final card = find.ancestor(of: opener, matching: find.byType(Card));
       expect(
-        find.descendant(
-          of: card,
-          matching: find.byWidgetPredicate(
-            (w) => w is CustomPaint && w.painter is ReplyConnectorPainter,
-          ),
-        ),
-        findsOneWidget,
-      );
-      expect(
         tester.widget<Row>(row).textDirection,
         viewer == 'reader' ? TextDirection.rtl : TextDirection.ltr,
+      );
+      _expectThreadClearance(
+        tester,
+        card,
+        find.text('The wide one?'),
+        endsAtAvatar: viewer == 'observer',
       );
       final more = find.descendant(of: card, matching: find.text('See more'));
       if (long) {
@@ -1639,8 +2276,52 @@ void main() {
       }
       final countLink = find.descendant(
         of: card,
-        matching: find.text(long ? 'View thread' : '3 older replies'),
+        matching: find.text(long ? 'View thread' : '5 replies'),
       );
+      if (viewer == 'reader') {
+        expect(
+          find.descendant(of: card, matching: find.byType(ReactionRow)),
+          findsWidgets,
+        );
+      }
+      final bubbleBounds = tester.getRect(bubble);
+      final linkBounds = tester.getRect(countLink);
+      final footer = find.descendant(
+        of: card,
+        matching: find.byType(ReactionRow),
+      );
+      final messageBottom = crowded || scenario == 'reacted observer'
+          ? tester
+                .getBottomLeft(
+                  find.descendant(
+                    of: footer.first,
+                    matching: find.byKey(
+                      const ValueKey('combined-reaction-tray'),
+                    ),
+                  ),
+                )
+                .dy
+          : bubbleBounds.bottom;
+      expect(linkBounds.top - messageBottom, closeTo(8, 0.001));
+      expect(
+        viewer == 'reader'
+            ? tester.getRect(opener).right - linkBounds.right
+            : linkBounds.left - tester.getRect(opener).left,
+        closeTo(0, 0.01),
+      );
+      if (viewer == 'reader') {
+        final capsule = find.descendant(
+          of: footer.first,
+          matching: find.byKey(const ValueKey('combined-reaction-tray')),
+        );
+        await tester.ensureVisible(capsule);
+        final rect = tester.getRect(capsule);
+        await tester.tapAt(rect.bottomCenter - const Offset(0, 2));
+        await tester.pumpAndSettle();
+        expect(find.text('Reactions'), findsWidgets);
+        Navigator.of(tester.element(find.text('Reactions').last)).pop();
+        await tester.pumpAndSettle();
+      }
       await tester.ensureVisible(countLink);
       await tester.tap(countLink);
       await tester.pumpAndSettle();
@@ -1669,6 +2350,54 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Keep the wide shot.').hitTestable(), findsOneWidget);
     expect(find.byType(AndroidExpandingMenuButton), findsNothing);
+  });
+
+  testWidgets('a nested parent cannot request a root summary', (tester) async {
+    final relay = _ReactionRelay();
+    relay.parentEvents.add(
+      NostrEvent(
+        id: nestedParentId,
+        pubkey: author,
+        createdAt: 50,
+        kind: 9,
+        tags: [
+          ['h', 'mobile'],
+        ],
+        content: 'Parent only',
+        sig: '',
+      ),
+    );
+    await _openHome(
+      tester,
+      relay: relay,
+      relayParents: true,
+      inbox: buildInboxItems([
+        const FeedItem(
+          id: 'reply',
+          kind: 9,
+          pubkey: 'reply-author',
+          content: 'Nested reply',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: [
+            ['e', root, '', 'root'],
+            ['e', nestedParentId, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    await tester.tap(find.text('1 thread reply'));
+    await tester.pumpAndSettle();
+    expect(find.text('Parent only'), findsOneWidget);
+    expect(find.text('View thread'), findsOneWidget);
+    expect(
+      relay.queries
+          .expand((q) => q)
+          .where((f) => f.extensions['include_summaries'] == true),
+      isEmpty,
+    );
   });
 
   testWidgets('a forum opener shows View thread without a count lookup', (

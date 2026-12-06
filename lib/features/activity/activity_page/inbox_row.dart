@@ -35,6 +35,8 @@ class _InboxRow extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     const restingRevealWidth = 132.0;
     const commitThreshold = 0.58;
+    // Today's rows read Yesterday after midnight, with nothing else changed.
+    final today = useToday();
     final revealAmount = useState(0.0);
     final isDragging = useState(false);
     final labelHapticFired = useRef(false);
@@ -238,6 +240,7 @@ class _InboxRow extends HookConsumerWidget {
                                           ),
                                           timestamp: _inboxTimestamp(
                                             item.latestActivityAt,
+                                            today,
                                           ),
                                           nameColor: context.colors.onSurface,
                                           metadataColor: mutedColor,

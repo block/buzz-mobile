@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:buzz/features/channels/media_viewer_page.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -132,6 +134,7 @@ Future<_Player> _pumpVideo(
   bool reduceMotion = false,
   bool accessible = false,
   bool pushRoute = false,
+  bool centered = false,
   double textScale = 1,
   VoidCallback? onReply,
   Size videoSize = const Size(1920, 1080),
@@ -176,7 +179,7 @@ Future<_Player> _pumpVideo(
             ),
             child: child!,
           ),
-          home: pushRoute
+          home: pushRoute || centered
               ? const Scaffold(body: Text('Viewer closed'))
               : MediaVideoViewerPage(
                   videoUrl: 'https://relay.test/video.mp4',
@@ -185,15 +188,16 @@ Future<_Player> _pumpVideo(
         ),
       ),
     );
-    if (pushRoute) {
+    if (pushRoute || centered) {
+      Widget viewer(BuildContext context) => MediaVideoViewerPage(
+        videoUrl: 'https://relay.test/video.mp4',
+        onReply: onReply,
+      );
       unawaited(
         navigatorKey.currentState!.push(
-          MaterialPageRoute<void>(
-            builder: (_) => MediaVideoViewerPage(
-              videoUrl: 'https://relay.test/video.mp4',
-              onReply: onReply,
-            ),
-          ),
+          centered
+              ? CenteredConversationRoute(builder: viewer)
+              : MaterialPageRoute<void>(builder: viewer),
         ),
       );
       await tester.pump();
@@ -557,8 +561,27 @@ void main() {
           null,
         );
       });
-      await _pumpVideo(tester);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(951, 669);
+      tester.view.viewPadding = const FakeViewPadding(right: 76);
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
+      await _pumpVideo(tester, centered: true);
       await tester.pumpAndSettle();
+      for (final leftRail in [false, true]) {
+        tester.view.viewPadding = leftRail
+            ? const FakeViewPadding(left: 76)
+            : const FakeViewPadding(right: 76);
+        tester.view.padding = tester.view.viewPadding;
+        await tester.pumpAndSettle();
+        final header = tester.getRect(find.byType(IosNavigationBar));
+        final controls = tester.getRect(_timeline);
+        for (final rect in [header, controls]) {
+          expect(rect.left, greaterThanOrEqualTo(leftRail ? 76 : 0));
+          expect(rect.right, lessThanOrEqualTo(leftRail ? 951 : 875));
+        }
+        expect(tester.getSize(_surface).width, 951);
+      }
       final native = tester.widgetList<UiKitView>(
         find.byWidgetPredicate(
           (widget) =>

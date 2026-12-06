@@ -60,6 +60,7 @@
 		7B81D0192F40D00100A17E91 /* NativeProfileSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B81D01A2F40D00100A17E91 /* NativeProfileSetup.swift */; };
 		4A71C01D2F40F00100A17E01 /* ThemePaginationGlassControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A71C01E2F40F00100A17E01 /* ThemePaginationGlassControl.swift */; };
 		CA8300012F50000100A17E01 /* IosMediaCarousel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA8300022F50000100A17E01 /* IosMediaCarousel.swift */; };
+		CA8900012F50000100A17E01 /* AvatarVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA8900022F50000100A17E01 /* AvatarVideoView.swift */; };
 		AC7400012F50000100A17E01 /* ThemePaginationGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC7400022F50000100A17E01 /* ThemePaginationGeometry.swift */; };
 		4A71C01F2F4100100A17E01 /* VoiceNotePackager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A71C0202F4100100A17E01 /* VoiceNotePackager.swift */; };
 		4A71C0212F4110100A17E01 /* MP4Canonicalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A71C0222F4110100A17E01 /* MP4Canonicalizer.swift */; };
@@ -180,6 +181,7 @@
 		7B81D01A2F40D00100A17E91 /* NativeProfileSetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeProfileSetup.swift; sourceTree = "<group>"; };
 		4A71C01E2F40F00100A17E01 /* ThemePaginationGlassControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemePaginationGlassControl.swift; sourceTree = "<group>"; };
 		CA8300022F50000100A17E01 /* IosMediaCarousel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IosMediaCarousel.swift; sourceTree = "<group>"; };
+		CA8900022F50000100A17E01 /* AvatarVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvatarVideoView.swift; sourceTree = "<group>"; };
 		AC7400022F50000100A17E01 /* ThemePaginationGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemePaginationGeometry.swift; sourceTree = "<group>"; };
 		4A71C0202F4100100A17E01 /* VoiceNotePackager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNotePackager.swift; sourceTree = "<group>"; };
 		4A71C0222F4110100A17E01 /* MP4Canonicalizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MP4Canonicalizer.swift; sourceTree = "<group>"; };
@@ -388,6 +390,7 @@
 				7B81D01A2F40D00100A17E91 /* NativeProfileSetup.swift */,
 				4A71C01E2F40F00100A17E01 /* ThemePaginationGlassControl.swift */,
 				CA8300022F50000100A17E01 /* IosMediaCarousel.swift */,
+				CA8900022F50000100A17E01 /* AvatarVideoView.swift */,
 				AC7400022F50000100A17E01 /* ThemePaginationGeometry.swift */,
 				4A71C0202F4100100A17E01 /* VoiceNotePackager.swift */,
 				A17100022F4100100A17E001 /* DeviceTranscriptionPlugin.swift */,
@@ -800,6 +803,7 @@
 				7B81D0192F40D00100A17E91 /* NativeProfileSetup.swift in Sources */,
 				4A71C01D2F40F00100A17E01 /* ThemePaginationGlassControl.swift in Sources */,
 				CA8300012F50000100A17E01 /* IosMediaCarousel.swift in Sources */,
+				CA8900012F50000100A17E01 /* AvatarVideoView.swift in Sources */,
 				AC7400012F50000100A17E01 /* ThemePaginationGeometry.swift in Sources */,
 				4A71C01F2F4100100A17E01 /* VoiceNotePackager.swift in Sources */,
 				A17100012F4100100A17E001 /* DeviceTranscriptionPlugin.swift in Sources */,

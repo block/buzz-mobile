@@ -112,6 +112,14 @@ void _messagesActivityJourney(
         ['broadcast', '1'],
       ],
     );
+    final secondThread = event(
+      id: 'second-reply',
+      channel: threadOnly,
+      secondsAgo: 15,
+      tags: const [
+        ['e', threadIdOldDashRoot, '', 'reply'],
+      ],
+    );
     await prefs().setString('messages-display.v1:test', '{"mode":"all"}');
     await tester.pumpWidget(
       buildTestable(
@@ -137,7 +145,7 @@ void _messagesActivityJourney(
               HomeFeedResponse(
                 mentions: [olderMention, latestMention],
                 needsAction: const [],
-                activity: [generalReply, otherReply],
+                activity: [generalReply, otherReply, secondThread],
                 agentActivity: const [],
               ),
             ),
@@ -159,6 +167,13 @@ void _messagesActivityJourney(
     expect(
       tester.widget<Text>(find.text(threadOnly.name)).style?.fontWeight,
       FontWeight.w600,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey(threadOnly.id)),
+        matching: find.text('2'),
+      ),
+      findsOneWidget,
     );
     final title = tester.widget<Text>(find.text('general'));
     expect(title.style?.fontWeight, FontWeight.w400);
@@ -189,7 +204,7 @@ void _messagesActivityJourney(
       isTrue,
     );
 
-    void expectDestination(Channel channel, String eventId, String? parent) {
+    void expectDestination(Channel channel, String? eventId, String? parent) {
       expect(pane.selectedId, channel.id);
       final detail =
           pane.detailBuilder!(tester.element(find.byType(ChannelsPage)))
@@ -202,7 +217,24 @@ void _messagesActivityJourney(
     expectDestination(general, latestMention.id, threadIdParent);
     await tester.pump();
     expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
+    await tester.pumpAndSettle();
+    expect(pane.selectedId, threadOnly.id);
+    final wrapper =
+        pane.detailBuilder!(tester.element(find.byType(ChannelsPage)))
+            as CoveredRouteKeyboardInsets;
+    final threads = wrapper.child as ChannelThreadsPage;
+    expect(threads.channelId, threadOnly.id);
+    read.markContextRead(msgContextKey(secondThread.id), now);
+    threads.onGoToChannel!();
+    await tester.pumpAndSettle();
+    expectDestination(threadOnly, null, null);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text(threadOnly.name));
+    await tester.pumpAndSettle();
     expectDestination(threadOnly, otherReply.id, null);
+    read.markContextRead(msgContextKey(otherReply.id), now);
+    await tester.pumpAndSettle();
 
     mutes.setMute(muted: true, relayMuted: true);
     await tester.pumpAndSettle();
@@ -215,8 +247,17 @@ void _messagesActivityJourney(
     read.markContextRead(msgContextKey(olderMention.id), now);
     await tester.pumpAndSettle();
     expect(find.text('Mentions'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey(general.id)),
+        matching: find.text('1'),
+      ),
+      findsNothing,
+    );
     await tester.tap(find.text('general'));
+    await tester.pumpAndSettle();
     expectDestination(general, generalReply.id, threadIdParent);
+    await tester.pumpAndSettle();
 
     await tester.longPress(find.text('general'));
     await tester.pumpAndSettle();
