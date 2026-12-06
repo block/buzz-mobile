@@ -169,14 +169,11 @@ class _LandingSort extends ChannelSortNotifier {
 }
 
 class _StalledProfileNotifier extends _FakeProfileNotifier {
-  int _builds = 0;
-
   @override
   Future<UserProfile?> build() {
-    // Rebuild on the community switch, as the real profile does per relay.
-    ref.watch(activeCommunityProvider);
-    // Origin Home loads normally; every later rebuild hangs forever.
-    if (_builds++ == 0) return super.build();
+    // Origin Home loads normally; the destination's profile never arrives.
+    final active = ref.watch(activeCommunityProvider).value;
+    if (active?.id != 'bravo') return super.build();
     return Completer<UserProfile?>().future;
   }
 }
