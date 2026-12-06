@@ -269,6 +269,8 @@ void main() {
       ];
       settle();
       expect(timeline(), ['before']);
+      // The chat page is on screen for the rest of the journey.
+      addTearDown(relay.session.registerVisibleChannel(_channel));
 
       remove();
       expect(refused(), isTrue);
@@ -297,4 +299,99 @@ void main() {
       expect(timeline(), ['before', 'while away']);
     });
   });
+
+  for (final reconnect in [true, false]) {
+    test('a member-added notice for a chat the reader left reads nothing '
+        '(${reconnect ? 'after a reconnect' : 'second notice'})', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        NostrEvent notice() => relay.sign(
+          kind: EventKind.memberAddedNotification,
+          tags: [
+            ['p', relay.pubkey],
+            ['h', _channel],
+          ],
+        );
+        bool forChannel(Map<String, dynamic> filter) =>
+            (filter['#h'] as List?)?.contains(_channel) ?? false;
+        relay.seed([
+          relay.sign(
+            kind: 39002,
+            createdAt: 1700000001,
+            tags: [
+              ['d', _channel],
+              ['p', relay.pubkey],
+            ],
+          ),
+          relay.sign(
+            kind: 39000,
+            createdAt: 1700000000,
+            tags: [
+              ['d', _channel],
+              ['name', 'secret'],
+              ['t', 'stream'],
+              ['private'],
+            ],
+          ),
+          relay.sign(
+            kind: EventKind.streamMessage,
+            content: 'before',
+            createdAt: now - 20,
+            tags: [
+              ['h', _channel],
+            ],
+          ),
+        ]);
+        final container = ProviderContainer(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.listen(channelsProvider, (_, _) {});
+        final messages = container.listen(
+          channelMessagesProvider(_channel),
+          (_, _) {},
+        );
+        async.elapse(const Duration(milliseconds: 50));
+        expect(messages.read().requireValue, hasLength(1));
+        final release = relay.session.registerVisibleChannel(_channel);
+        expect(relay.session.showsChannel(_channel), isTrue);
+
+        // The reader leaves the chat; its live subscription detaches.
+        messages.close();
+        release();
+        async.elapse(const Duration(seconds: 31));
+        if (reconnect) {
+          relay.drop();
+          async.elapse(const Duration(seconds: 2));
+        }
+        int reqs() => relay.reqs
+            .where(
+              (r) => r
+                  .skip(2)
+                  .cast<Map<String, dynamic>>()
+                  .any(
+                    (f) =>
+                        forChannel(f) &&
+                        (f['kinds'] as List).contains(EventKind.streamMessage),
+                  ),
+            )
+            .length;
+        int queries() =>
+            relay.queries.where((filters) => filters.any(forChannel)).length;
+        final reqsBefore = reqs();
+        final queriesBefore = queries();
+        for (var i = 0; i < 2; i++) {
+          relay.deliver(notice());
+          async.elapse(const Duration(seconds: 1));
+        }
+        expect((reqs() - reqsBefore, queries() - queriesBefore), (0, 0));
+      });
+    });
+  }
 }
