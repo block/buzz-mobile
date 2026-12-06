@@ -678,6 +678,7 @@ class ChannelsPage extends HookConsumerWidget {
             cachedChannels.value = data;
           }
           return _ChannelsBody(
+            duoPins: largeMessagesTitle && strip != null && soloSliver != null,
             optionsKey: messages ? optionsKey : null,
             soloSliver: soloSliver,
             onInbox: onInbox,
@@ -711,6 +712,12 @@ class ChannelsPage extends HookConsumerWidget {
         },
       ),
       builder: (context, frostProgress, child) => FrostedScaffold(
+        extendBodyUnderRail:
+            largeMessagesTitle &&
+            strip != null &&
+            soloSliver != null &&
+            channels != null &&
+            !(showError.value && channelsAsync.hasError),
         navigationScrollOffset: largeMessagesTitle ? listDepth : null,
         backgroundColor: usesPinnedGradient
             ? Colors.transparent

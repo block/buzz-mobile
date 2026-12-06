@@ -196,6 +196,8 @@ void main() {
   testWidgets('keyboard in a phone conversation does not rebuild Home', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     tester.view.physicalSize = const Size(402, 874);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -215,13 +217,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Conversation content'), findsOneWidget);
     homeBuilds = 0;
+    var listBuilds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget.runtimeType.toString() == '_SliverChannelsList') {
+        listBuilds++;
+      }
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
 
     for (var frame = 1; frame <= 20; frame++) {
       tester.view.viewInsets = FakeViewPadding(bottom: frame * 15.0);
       await tester.pump(const Duration(milliseconds: 16));
     }
 
+    debugOnRebuildDirtyWidget = null;
+    debugDefaultTargetPlatformOverride = null;
     expect(homeBuilds, 0);
+    expect(listBuilds, 0);
   });
 
   testWidgets('a phone conversation leaves the hidden tab alone', (
@@ -452,7 +464,9 @@ void main() {
       final closedHeaderRect = tester.getRect(bar);
       expect(closedHeaderRect.left, 0);
       expect(closedHeaderRect.right, 466);
-      expect(tester.getRect(scrollable).right, lessThanOrEqualTo(390));
+      expect(tester.getRect(nativeTitle).left, 0);
+      expect(tester.getRect(nativeTitle).right, 466);
+      expect(tester.getRect(scrollable).right, closedHeaderRect.right);
       expect(tester.getCenter(options).dy, closeTo(47.8, .01));
       expect(tester.getCenter(menu).dx, greaterThan(390));
       expect(

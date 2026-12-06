@@ -49,6 +49,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final relay = SidebarRelay();
     final soloUnread = _SoloUnread();
+    final pins = _Stars(id: 'pinned');
     // The relay this Home's config names; its store holds the heads below.
     relay.session.debugRelayUrl = 'https://relay.example';
     _viewer = relay.pubkey;
@@ -99,7 +100,7 @@ void main() {
           defaultAgentProvider.overrideWith((ref) => Stream.value(null)),
           meAssistantsProvider.overrideWith((ref) async => []),
           channelStarsProvider.overrideWith(_Stars.new),
-          channelPinsProvider.overrideWith(() => _Stars(id: 'pinned')),
+          channelPinsProvider.overrideWith(() => pins),
           meUnreadChannelIdsProvider.overrideWith(() => soloUnread),
         ],
         child: MaterialApp(
@@ -295,10 +296,11 @@ void main() {
     expect(inList('Focus'), findsNothing);
 
     expect(find.byTooltip('pinned'), findsOneWidget);
+    expect(inList('pinned'), findsOneWidget);
     expect(inList('Pins'), findsNothing);
     expect(
       tester.getCenter(find.byTooltip('pinned')).dy,
-      lessThan(top('Launch')),
+      lessThan(top('Unread')),
     );
     final order = [
       'Launch',
@@ -345,6 +347,14 @@ void main() {
     expect(inList('solo-plan'), findsOneWidget);
     expect(top('solo-plan'), greaterThan(top('Unread')));
     expect(top('solo-plan'), lessThan(top('Launch')));
+    pins.setOnly('solo-plan');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('solo-plan'), findsOneWidget);
+    expect(inList('solo-plan'), findsNWidgets(2));
+    pins.setOnly('pinned');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('solo-plan'), findsNothing);
+    expect(top('solo-plan'), greaterThan(top('Unread')));
     soloUnread.setUnread(false);
     await tester.pumpAndSettle();
     // A workspace holds team and Solo rows alike, in desktop's sort.
@@ -684,7 +694,11 @@ class _Stars extends ChannelStarsNotifier {
   final String id;
 
   @override
-  ChannelStarsState build() => ChannelStarsState(
+  ChannelStarsState build() => _withId(id);
+
+  void setOnly(String id) => state = _withId(id);
+
+  ChannelStarsState _withId(String id) => ChannelStarsState(
     isReady: true,
     store: ChannelStarStore(
       channels: {id: const ChannelStarEntry(starred: true, updatedAt: 1)},
