@@ -360,6 +360,58 @@ ChannelWindowStore mergeLiveChannelWindowEvent(
   );
 }
 
+/// Merges [events] as [mergeLiveChannelWindowEvent] would one at a time, in
+/// order, but indexes the store once and sorts the overlay once, so a large
+/// batch costs one sort rather than one per event. Thread summaries are not
+/// merged here.
+ChannelWindowStore mergeLiveChannelWindowEvents(
+  ChannelWindowStore current,
+  Iterable<NostrEvent> events, {
+  required bool Function(NostrEvent event) isTimelineRow,
+  bool Function(NostrEvent event)? retainOutsideWindow,
+}) {
+  final rowIds = {
+    for (final page in current.pages)
+      for (final row in page.rows) row.event.id,
+  };
+  final auxIds = {
+    for (final page in current.pages) ...page.aux.map((event) => event.id),
+    ...current.liveAux.map((event) => event.id),
+  };
+  final oldestPage = current.pages.isEmpty ? null : current.pages.last;
+  final oldest = oldestPage?.rows.isEmpty ?? true
+      ? null
+      : oldestPage!.rows.last.event;
+  final overlay = {for (final event in current.liveOverlay) event.id: event};
+  final aux = <NostrEvent>[];
+  var overlayChanged = false;
+  for (final event in events) {
+    if (event.kind == EventKind.channelThreadSummary) continue;
+    if (!isTimelineRow(event)) {
+      if (auxIds.add(event.id)) aux.add(event);
+      continue;
+    }
+    if (rowIds.contains(event.id)) continue;
+    if (!(retainOutsideWindow?.call(event) ?? false) &&
+        oldest != null &&
+        (event.createdAt < oldest.createdAt ||
+            (oldestPage!.hasMore && _compareRelayOrder(event, oldest) >= 0))) {
+      continue;
+    }
+    overlay[event.id] = event;
+    overlayChanged = true;
+  }
+  if (!overlayChanged && aux.isEmpty) return current;
+  return ChannelWindowStore(
+    pages: current.pages,
+    liveOverlay: overlayChanged
+        ? (overlay.values.toList()..sort(_compareRelayOrder))
+        : current.liveOverlay,
+    liveAux: aux.isEmpty ? current.liveAux : [...current.liveAux, ...aux],
+    liveThreadSummaries: current.liveThreadSummaries,
+  );
+}
+
 /// Flattens a window into timeline order. [notices] are system notices
 /// read apart from the pages (see [channelWindowVisibleNotices]), and
 /// [noticeAux] their reactions and deletions. Like a page's aux, those show

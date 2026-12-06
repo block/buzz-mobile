@@ -41,6 +41,8 @@ import 'package:buzz/features/channels/saved_channel_page.dart';
 
 import 'dart:async';
 
+import 'package:clock/clock.dart';
+
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 
@@ -748,6 +750,7 @@ Future<void> _scrollDetailsTo(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  _ephemeralCountdownTests();
   _savedChannelPreviewTests();
   testWidgets('chat Back follows visibility of the conversation list', (
     tester,
@@ -6957,16 +6960,15 @@ void main() {
 
       // A relay recount changes only the summary, so the next list rebuild
       // must refresh that row while leaving the others alone.
-      summaries['msg1'] = const ChannelWindowThreadSummary(
-        replyCount: 3,
-        descendantCount: 3,
-        lastReplyAt: 1000,
-        participantPubkeys: ['bob'],
-      );
-      await tester.enterText(
-        find.byType(TextField),
-        'one\ntwo\nthree\nfour\nfive',
-      );
+      notifier.setSummaries({
+        ...summaries,
+        'msg1': const ChannelWindowThreadSummary(
+          replyCount: 3,
+          descendantCount: 3,
+          lastReplyAt: 1000,
+          participantPubkeys: ['bob'],
+        ),
+      });
       await tester.pumpAndSettle();
       expect(findRichText('3 replies'), findsOneWidget);
       expect(row('msg2'), same(rowsBefore[1]));
@@ -23774,8 +23776,23 @@ class _FakeMessagesNotifier extends ChannelMessagesNotifier {
 
   /// Makes [fetchOlder] throw, as a legacy history request can.
   bool throwOlderFetch = false;
-  final Map<String, ChannelWindowThreadSummary> summaries;
+  Map<String, ChannelWindowThreadSummary> summaries;
+  final _fakeSummaryListeners = <void Function()>[];
   final loadedEventIds = <String>{};
+
+  @override
+  void Function() addSummaryListener(void Function() listener) {
+    _fakeSummaryListeners.add(listener);
+    return () => _fakeSummaryListeners.remove(listener);
+  }
+
+  void setSummaries(Map<String, ChannelWindowThreadSummary> next) {
+    summaries = Map<String, ChannelWindowThreadSummary>.of(next);
+    for (final listener in List<void Function()>.of(_fakeSummaryListeners)) {
+      listener();
+    }
+  }
+
   @override
   Future<void> loadEventsById(Iterable<String> eventIds) async {
     loadedEventIds.addAll(eventIds);
@@ -25168,3 +25185,59 @@ class _SoloMetadataRelaySession extends RelaySessionNotifier {
 }
 
 void _noAgentChoice() {}
+
+void _ephemeralCountdownTests() {
+  testWidgets('a cleanup countdown does not rebuild the conversation', (
+    tester,
+  ) async {
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    final start = tester.binding.clock.now();
+    final base = DateTime.now();
+    final testClock = Clock(
+      () => base.add(tester.binding.clock.now().difference(start)),
+    );
+    await withClock(testClock, () async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'temporary general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: clock.now(),
+        memberCount: 2,
+        isMember: true,
+        // Under an hour, so the countdown label changes every minute.
+        ttlDeadline: clock.now().add(const Duration(minutes: 30)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          channel: channel,
+          messages: [
+            for (var i = 0; i < 5; i++)
+              _textMsg(
+                id: 'm$i',
+                pubkey: 'someone',
+                content: 'Event $i',
+                createdAt: 1000 + i,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      var pageBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget.runtimeType.toString() ==
+            '_ResolvedChannelDetailPage') {
+          pageBuilds++;
+        }
+      };
+      await tester.pump(const Duration(seconds: 61));
+      await tester.pump();
+      debugOnRebuildDirtyWidget = previous;
+      expect(pageBuilds, 0);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+}
