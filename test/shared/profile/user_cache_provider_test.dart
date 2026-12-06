@@ -459,9 +459,11 @@ void main() {
 
   test('a link joining a pending preload is retried after reconnect', () async {
     final firstBatch = Completer<List<NostrEvent>>();
+    final liveRetry = Completer<List<NostrEvent>>();
     final session = _RecordingProfileSession(
       results: [
         firstBatch.future,
+        liveRetry.future,
         Future.value([
           _profileEvent(id: 'a', pubkey: 'a', createdAt: 1, name: 'A'),
         ]),
@@ -483,20 +485,60 @@ void main() {
 
     firstBatch.completeError('offline');
     expect(await preload, isFalse);
-    // Rebuilds on the same connection don't resend the failed lookup.
+    // The failed lookup is asked once more on the live connection.
+    await session.secondRequest.future;
+    liveRetry.completeError('offline');
+    await pumpEventQueue();
+    // Rebuilds on the same connection don't resend it again.
     expect(cache.needsLinkedLookup('a'), isFalse);
     cache.requestLinked(['a']);
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(session.requestCount, 1);
+    expect(session.requestCount, 2);
     session.setStatus(SessionStatus.disconnected);
     session.setStatus(SessionStatus.connected);
     // The retry rides the next coalesced batch.
-    await session.secondRequest.future;
-    expect(session.requestCount, 2);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 3);
     expect(session.requestedFilter?.authors, ['a']);
 
     expect(await cache.preload(['a']), isTrue);
+    expect(session.requestCount, 3);
+    expect(cache.state.keys, contains('a'));
+  });
+
+  test('a failed link lookup is asked once more while connected', () async {
+    final first = Completer<List<NostrEvent>>();
+    final retry = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(
+      results: [
+        first.future,
+        retry.future,
+        Future.value([
+          _profileEvent(id: 'a', pubkey: 'a', createdAt: 1, name: 'A'),
+        ]),
+      ],
+    );
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestLinked(['a']);
+    await session.firstRequest.future;
+    first.completeError('timeout');
+    await session.secondRequest.future;
+    expect(session.requestedFilter?.authors, ['a']);
+
+    // The retry failed too, so nothing more is sent until a reconnect.
+    retry.completeError('timeout');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    cache.requestLinked(['a']);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(session.requestCount, 2);
+    session.setStatus(SessionStatus.disconnected);
+    session.setStatus(SessionStatus.connected);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 3);
     expect(cache.state.keys, contains('a'));
   });
 

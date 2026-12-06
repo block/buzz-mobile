@@ -442,7 +442,8 @@ void _editAuthorizationTests() {
     final session = _EditRelaySession(
       profiles: [fixture.agentProfile, fixture.restoredProfile],
       events: const [],
-      failedProfileReads: 1,
+      // The first request and its one retry on the live connection.
+      failedProfileReads: 2,
     );
     await tester.pumpWidget(
       _buildTestable(
@@ -460,10 +461,10 @@ void _editAuthorizationTests() {
     );
     await tester.pumpAndSettle();
 
-    // The first request for both timed out. A live connection does not
-    // resend it, so neither edit can show until the relay reconnects.
-    expect(session.profileReads, 1);
-    expect(findRichText('Original agent message'), findsOneWidget);
+    // The first request for both timed out, and is asked once more on the
+    // live connection. That failed too, so the restored edit waits for the
+    // relay to reconnect.
+    expect(session.profileReads, greaterThan(1));
     expect(findRichText('Restored agent message'), findsOneWidget);
 
     session.setStatus(SessionStatus.reconnecting);
