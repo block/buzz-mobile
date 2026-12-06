@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
@@ -91,11 +92,16 @@ class ReadStateState {
   bool isForcedUnread(String contextId) =>
       forcedUnreadContexts.containsKey(contextId);
 
-  int? effectiveTimestamp(String contextId) {
+  /// The read time for [contextId], at least the retention floor. The
+  /// published floor can lag up to an hour, so a caller that must not reach
+  /// past the cutoff passes [now], in Unix seconds, to floor it at that time.
+  int? effectiveTimestamp(String contextId, {int? now}) {
     if (pubkey == null || retentionFloor == 0 || isOverrideContext(contextId)) {
       return contexts[contextId];
     }
-    final floor = retentionFloor;
+    final floor = now == null
+        ? retentionFloor
+        : max(retentionFloor, readStateFloor(now));
     final stored = contexts[contextId];
     return stored == null || stored < floor ? floor : stored;
   }

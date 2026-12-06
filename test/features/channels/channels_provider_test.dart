@@ -3844,6 +3844,41 @@ void main() {
       },
     );
 
+    test('a catch-up never asks past the cutoff of a stale floor', () async {
+      int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+      );
+      // An idle screen publishes the floor once an hour, so it can be an
+      // hour behind the cutoff.
+      final staleFloor = readStateFloor(now()) - 3600;
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          readStateProvider.overrideWith(
+            () => _FixedReadState(
+              ReadStateState(
+                isReady: true,
+                pubkey: myPk,
+                contexts: const {},
+                version: 1,
+                retentionFloor: staleFloor,
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final from = now();
+      await container.read(channelsProvider.future);
+      await _waitUntil(() => session.queryBatches.any(isUnread));
+      await _settle();
+      for (final filter in session.queryBatches.firstWhere(isUnread)) {
+        expect(filter.since, greaterThan(readStateFloor(from)));
+      }
+    });
+
     test('a channel whose fallback failed catches up over its whole window '
         'again', () async {
       int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -5709,6 +5744,15 @@ class _BridgeDownRelaySession extends _FakeRelaySession {
     _batchOf([filter]),
     () => super.fetchHistory(filter, timeout: timeout),
   );
+}
+
+class _FixedReadState extends ReadStateNotifier {
+  _FixedReadState(this.fixed);
+
+  final ReadStateState fixed;
+
+  @override
+  ReadStateState build() => fixed;
 }
 
 class _ActivityReadState extends ReadStateNotifier {

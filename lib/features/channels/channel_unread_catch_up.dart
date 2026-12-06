@@ -72,7 +72,9 @@ extension _UnreadCatchUp on ChannelsNotifier {
         window.muted != _mutedChannelIds().contains(id)) {
       return false;
     }
-    final readAt = _lifecycleRef.read(readStateProvider).effectiveTimestamp(id);
+    final readAt = _lifecycleRef
+        .read(readStateProvider)
+        .effectiveTimestamp(id, now: currentUnixSeconds());
     return window.baseline <= (readAt ?? -1) + 1;
   }
 
@@ -124,11 +126,16 @@ extension _UnreadCatchUp on ChannelsNotifier {
       final mutedChannelIds = _mutedChannelIds();
       final mutedSkipsAtStart = Map.of(_mutedSkips);
       final readState = _lifecycleRef.read(readStateProvider);
+      final requestedAt = currentUnixSeconds();
+      // Floored at the cutoff for now, not the published floor, so the
+      // catch-up never asks for posts past the retention horizon.
       final readAtByChannel = {
         for (final channel in activeChannels)
-          channel.id: readState.effectiveTimestamp(channel.id),
+          channel.id: readState.effectiveTimestamp(
+            channel.id,
+            now: requestedAt,
+          ),
       };
-      final requestedAt = currentUnixSeconds();
       final cursorsAtStart = {
         for (final channel in activeChannels)
           channel.id: _unreadCaughtUpByChannel[channel.id],
