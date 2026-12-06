@@ -1247,6 +1247,7 @@ void main() {
       expect(pane.selectedId, isNull);
       expect(find.text('Update in mobile'), findsNothing);
       expect(find.text('Update in Walkthrough prep'), findsNothing);
+      expect(find.text('Earlier Walkthrough prep message'), findsOneWidget);
     },
   );
 
@@ -1800,6 +1801,15 @@ void main() {
       card,
       250,
       scrollable: find.byType(Scrollable).first,
+    );
+    final avatar = find
+        .descendant(of: card, matching: find.byType(AvatarImage))
+        .first;
+    expect(tester.getSize(avatar), const Size.square(64));
+    final fallback = tester.widget<AvatarImage>(avatar).fallback;
+    expect(
+      ((fallback as Center).child! as Text).textScaler,
+      TextScaler.noScaling,
     );
     final button = find.descendant(
       of: card,

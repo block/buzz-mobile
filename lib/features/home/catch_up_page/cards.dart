@@ -654,10 +654,14 @@ class _ThreadExchange extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final me = ref.watch(myPubkeyProvider);
-    final avatarSize =
-        2 * Grid.twelve +
-        MediaQuery.textScalerOf(context).scale(messageBodyTextStyle.fontSize!) *
-            messageBodyTextStyle.height!;
+    final avatarSize = math.min(
+      64.0,
+      2 * Grid.twelve +
+          MediaQuery.textScalerOf(
+                context,
+              ).scale(messageBodyTextStyle.fontSize!) *
+              messageBodyTextStyle.height!,
+    );
     final palette = ChatColors.of(context);
     Color bubbleFill(String author) =>
         author == me ? palette.outgoing : context.colors.surface;

@@ -99,7 +99,9 @@ class _FeedCard extends HookConsumerWidget {
         item.id,
         ...item.marks.keys,
       ]);
-      final source = item.id == 'source:${item.channel.id}';
+      // Solo shows one message, so it must never advance a channel frontier.
+      final source =
+          item.section != 'Solo' && item.id == 'source:${item.channel.id}';
       final ordinaryRecap = source && !item.channel.isDm;
       String? frontier;
       if (ordinaryRecap) {
@@ -349,6 +351,7 @@ class _FeedCard extends HookConsumerWidget {
             final fallback = Center(
               child: Text(
                 (profile?.label ?? shortPubkey(author)).characters.first,
+                textScaler: TextScaler.noScaling,
                 style: _recapSpacing.copyWith(fontSize: size * .4),
               ),
             );

@@ -695,7 +695,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       author: latest.pubkey,
       kind: 'Source',
       at: latest.createdAt,
-      marks: window.marks,
+      marks: solo ? {latest.id: latest.createdAt} : window.marks,
     ));
   }
   result.addAll(
