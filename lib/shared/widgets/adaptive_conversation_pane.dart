@@ -937,6 +937,21 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
   );
 }
 
+final _pinPopGuards = Expando<Set<bool Function()>>();
+
+/// Keeps pin navigation from discarding transient composer state on this route.
+void usePinPopGuard(BuildContext context, bool Function() shouldKeepRoute) {
+  final route = ModalRoute.of(context);
+  final current = useRef(shouldKeepRoute)..value = shouldKeepRoute;
+  useEffect(() {
+    if (route == null) return null;
+    final guards = _pinPopGuards[route] ??= {};
+    bool guard() => current.value();
+    guards.add(guard);
+    return () => guards.remove(guard);
+  }, [route]);
+}
+
 /// A pin returns to the existing chat page, preserving its composer and history.
 void openPinnedConversation(
   BuildContext context,
@@ -951,6 +966,7 @@ void openPinnedConversation(
             route.settings is Page ||
             route.isFirst ||
             route is! PageRoute ||
+            (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
             route.popDisposition == RoutePopDisposition.doNotPop,
       );
     }

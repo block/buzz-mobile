@@ -46,19 +46,13 @@ class HomePins extends StatelessWidget {
     label: label,
     onOpen: onOpen,
     onLongPress: onLongPress,
-    artwork: (channel, animate) =>
-        _PinArtwork(channel: channel, viewer: viewer, animate: animate),
+    artwork: (channel) => _PinArtwork(channel: channel, viewer: viewer),
     decorate: markMessagesRow,
   );
 }
 
 class _PinArtwork extends HookConsumerWidget {
-  const _PinArtwork({
-    required this.channel,
-    required this.viewer,
-    required this.animate,
-  });
-  final bool animate;
+  const _PinArtwork({required this.channel, required this.viewer});
   final Channel channel;
   final String? viewer;
 
@@ -155,7 +149,7 @@ class _PinArtwork extends HookConsumerWidget {
     final agent = profile?.isAgent == true;
     final selected =
         ConversationPaneScope.maybeOf(context)?.lastOpenedId == channel.id;
-    Widget artwork = buildPortrait(animate: animate);
+    Widget artwork = buildPortrait();
     if (status != null) {
       final contour = _PinStatusClipper(agent);
       artwork = CustomPaint(

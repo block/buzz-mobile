@@ -30,7 +30,7 @@ class PinShortcutGrid<T> extends HookWidget {
   final ValueChanged<T> onOpen;
   final ValueChanged<T> onLongPress;
   final String Function(T) idOf;
-  final Widget Function(T, bool animate) artwork;
+  final Widget Function(T) artwork;
   final Widget Function(BuildContext, Widget) decorate;
 
   static const _duration = Duration(milliseconds: 280);
@@ -127,6 +127,13 @@ class PinShortcutGrid<T> extends HookWidget {
                     : columns == 1
                     ? 0.0
                     : (available - slotSize) / (columns - 1);
+                final stripWidth = overflow
+                    ? (count - 1) * step + slotSize
+                    : available;
+                final maxOffset = math.max(
+                  0.0,
+                  stripWidth + scrollInsets.horizontal - constraints.maxWidth,
+                );
                 const captionSize = 12.0;
                 const captionLineHeight = 1.25;
                 final captionColor =
@@ -151,11 +158,13 @@ class PinShortcutGrid<T> extends HookWidget {
                           entering.value.contains(idOf(item)));
                   Widget buildArtwork(BuildContext context) {
                     final started = useRef(false);
-                    final animate = useListenableSelector(
+                    final visibleOnce = useListenableSelector(
                       started.value ? null : scroll,
                       () {
                         if (started.value) return true;
-                        final offset = scroll.hasClients ? scroll.offset : 0.0;
+                        final offset = scroll.hasClients
+                            ? scroll.offset.clamp(0.0, maxOffset)
+                            : 0.0;
                         final left = leading + start - offset;
                         if (!hidden &&
                             left < constraints.maxWidth &&
@@ -165,7 +174,9 @@ class PinShortcutGrid<T> extends HookWidget {
                         return started.value;
                       },
                     );
-                    return artwork(item, animate);
+                    return visibleOnce
+                        ? artwork(item)
+                        : const SizedBox.expand();
                   }
 
                   void hold() => onLongPress(item);
@@ -260,7 +271,7 @@ class PinShortcutGrid<T> extends HookWidget {
                   scrollDirection: Axis.horizontal,
                   padding: scrollInsets,
                   child: SizedBox(
-                    width: overflow ? (count - 1) * step + slotSize : available,
+                    width: stripWidth,
                     child: Stack(
                       children: [for (var i = 0; i < count; i++) buildSlot(i)],
                     ),

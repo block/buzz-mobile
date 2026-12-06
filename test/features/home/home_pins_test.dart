@@ -101,7 +101,7 @@ void main() {
                 idOf: (s) => s,
                 onOpen: (_) {},
                 onLongPress: (_) {},
-                artwork: (_, _) => const Icon(Icons.chat),
+                artwork: (_) => const Icon(Icons.chat),
                 decorate: (_, child) => child,
               ),
             ),
@@ -130,6 +130,8 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(951, 669);
     addTearDown(tester.view.reset);
+    var pins = List.generate(30, (i) => 'Pin $i');
+    late StateSetter updatePins;
     await tester.pumpWidget(
       MaterialApp(
         home: Material(
@@ -146,16 +148,21 @@ void main() {
                   bottomClearance: 0,
                   isClearanceEstimated: false,
                 ),
-                child: PinShortcutGrid<String>(
-                  duoPins: true,
-                  items: List.generate(10, (i) => 'Pin $i'),
-                  label: (s) => s,
-                  idOf: (s) => s,
-                  onOpen: (_) {},
-                  onLongPress: (_) {},
-                  artwork: (id, animate) =>
-                      Icon(Icons.chat, key: ValueKey('$id-$animate')),
-                  decorate: (_, child) => child,
+                child: StatefulBuilder(
+                  builder: (_, setState) {
+                    updatePins = setState;
+                    return PinShortcutGrid<String>(
+                      duoPins: true,
+                      items: pins,
+                      label: (s) => s,
+                      idOf: (s) => s,
+                      onOpen: (_) {},
+                      onLongPress: (_) {},
+                      artwork: (id) =>
+                          Icon(Icons.chat, key: ValueKey('$id-art')),
+                      decorate: (_, child) => child,
+                    );
+                  },
                 ),
               ),
             ),
@@ -166,20 +173,33 @@ void main() {
     final viewport = find.byType(SingleChildScrollView);
     expect(tester.getRect(viewport).left, 0);
     expect(tester.getRect(viewport).right, 360);
-    expect(find.byKey(const ValueKey('Pin 9-false')), findsOneWidget);
-    expect(find.bySemanticsLabel('Open pinned Pin 9'), findsOneWidget);
-    final first = tester.element(find.byKey(const ValueKey('Pin 0-true')));
-    await tester.drag(viewport, const Offset(-800, 0));
+    expect(find.byKey(const ValueKey('Pin 29-art')), findsNothing);
+    expect(find.bySemanticsLabel('Open pinned Pin 29'), findsOneWidget);
+    final first = tester.element(find.byKey(const ValueKey('Pin 0-art')));
+    final position = tester
+        .widget<SingleChildScrollView>(viewport)
+        .controller!
+        .position;
+    position.jumpTo(position.maxScrollExtent);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('Pin 9-true')), findsOneWidget);
+    expect(find.byKey(const ValueKey('Pin 29-art')), findsOneWidget);
     expect(
-      tester.element(find.byKey(const ValueKey('Pin 0-true'))),
+      tester.element(find.byKey(const ValueKey('Pin 0-art'))),
       same(first),
     );
     expect(
-      tester.getTopRight(find.byKey(const ValueKey('Pin 9'))).dx,
+      tester.getTopRight(find.byKey(const ValueKey('Pin 29'))).dx,
       360 - Grid.gutter,
     );
+    expect(find.byKey(const ValueKey('Pin 15-art')), findsNothing);
+    updatePins(() => pins = pins.sublist(14, 17));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(position.pixels, 0);
+    for (final id in pins) {
+      expect(find.byKey(ValueKey('$id-art')), findsOneWidget);
+    }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   testWidgets(
     'pins appear only when there are conversation destinations',
