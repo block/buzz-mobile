@@ -19,11 +19,17 @@ class _Player extends VideoPlayerPlatform {
   @override
   Future<void> init() async {}
 
+  /// Whether a player fails to open a local file.
+  bool failFiles = false;
+
   /// Each player's data source, oldest first.
   final sources = <DataSource>[];
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
     sources.add(options.dataSource);
+    if (failFiles && options.dataSource.sourceType == DataSourceType.file) {
+      throw PlatformException(code: 'unsupported');
+    }
     return 1;
   }
 
@@ -84,6 +90,8 @@ class _SavedClips implements PresetClipCache {
   Future<File?> fileOrFill(Uri url) async => saved;
   @override
   Future<void> fill(Uri url) async {}
+  @override
+  Future<void> remove(Uri url) async => saved = null;
 }
 
 void main() {
@@ -595,6 +603,17 @@ void main() {
       await open();
       expect(played(), [null, '/cache/gloopies-13']);
       await tester.pumpWidget(const SizedBox.shrink());
+      if (platform == TargetPlatform.iOS) {
+        // A saved clip the player can't open is dropped, so the next open
+        // streams again.
+        player.failFiles = true;
+        await open();
+        expect(clips.saved, isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await open();
+        expect(played().last, isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
       debugDefaultTargetPlatformOverride = null;
     });
   }

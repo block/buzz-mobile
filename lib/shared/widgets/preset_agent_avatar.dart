@@ -141,7 +141,11 @@ class PresetAgentAvatar extends HookConsumerWidget {
           if (!active) return;
           ready.value = controller;
         } catch (_) {
-          // Keep the poster if the video is unavailable or unsupported.
+          // Keep the poster if the video is unavailable or unsupported. A
+          // saved clip that won't open is dropped, so the next open streams.
+          if (clipFile != null && videoUrl != null) {
+            unawaited(clips?.remove(videoUrl));
+          }
         }
       }
 

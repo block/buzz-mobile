@@ -39,6 +39,9 @@ class PresetClipCache {
     return file;
   }
 
+  /// Drops [url]'s saved clip, for example when a player can't open it.
+  Future<void> remove(Uri url) => _disk.remove(url.toString());
+
   /// Downloads [url] into the cache unless it is already saved, or joins the
   /// download already saving it. Failures are logged: the clip only streams
   /// again next time.
