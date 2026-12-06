@@ -356,6 +356,7 @@ class _DmAvatar extends HookConsumerWidget {
           AvatarImage(
             imageUrl: avatarUrl,
             radius: _kDmAvatarSize / 2,
+            notificationSender: otherPubkey,
             backgroundColor: context.controlSurface,
             fallback: Text(
               initial,

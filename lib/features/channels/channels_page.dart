@@ -212,7 +212,12 @@ class ChannelsPage extends HookConsumerWidget {
     if (communityInvitePageBuilder != null) {
       ref.watch(currentCommunityRoleProvider);
     }
-    final channelsAsync = ref.watch(channelsProvider);
+    // The page needs only the list's load and error status; the body watches
+    // the list itself, so a live message does not rebuild the page chrome.
+    ref.watch(
+      channelsProvider.select((a) => (a.asData != null, a.hasError, a.error)),
+    );
+    final channelsAsync = ref.read(channelsProvider);
     final sessionState = ref.watch(relaySessionProvider);
     final currentPubkey = ref
         .watch(profileProvider)
@@ -664,37 +669,46 @@ class ChannelsPage extends HookConsumerWidget {
         showMessagesDisplayOptions(optionsKey.currentContext ?? context);
     final page = ValueListenableBuilder(
       valueListenable: headerFrost,
-      // Retain the inventory during header animation. Provider and parent
-      // updates still construct a fresh body with current channel data.
-      child: _ChannelsBody(
-        optionsKey: messages ? optionsKey : null,
-        soloSliver: soloSliver,
-        onInbox: onInbox,
-        onSearch: messages ? onSearch : null,
-        onReadyChanged: (ready) => bodyReady.value = ready,
-        channels: channels,
-        channelsAsync: channelsAsync,
-        showError: showError.value,
-        sessionStatus: sessionState.status,
-        currentPubkey: currentPubkey,
-        // Match the visible glass-button-to-title gap below the native title.
-        topSectionHeight:
-            topSectionHeight +
-            (largeMessagesTitle ? 11.0 : 0) -
-            (coverOptions ? buzzNavigationActionSize : 0),
-        usesPinnedGradient: usesPinnedGradient,
-        scrollController: channelsScrollController,
-        onRefresh: () async {
-          // Restart the reader for Solo chat and project placement.
-          if (soloSliver != null) ref.invalidate(meGroupsProvider);
-          await Future.wait([
-            ref.read(channelsProvider.notifier).refresh(),
-            if (ref.read(channelFilterProvider) case final manager?)
-              manager.refresh(),
-          ]);
+      // Retain the inventory during header animation. List updates rebuild
+      // only this body; parent updates still construct a fresh one.
+      child: Consumer(
+        builder: (context, bodyRef, _) {
+          final live = bodyRef.watch(channelsProvider);
+          if (live.asData?.value case final data?) {
+            cachedChannels.value = data;
+          }
+          return _ChannelsBody(
+            optionsKey: messages ? optionsKey : null,
+            soloSliver: soloSliver,
+            onInbox: onInbox,
+            onSearch: messages ? onSearch : null,
+            onReadyChanged: (ready) => bodyReady.value = ready,
+            channels: cachedChannels.value,
+            channelsAsync: live,
+            showError: showError.value,
+            sessionStatus: sessionState.status,
+            currentPubkey: currentPubkey,
+            // Match the visible glass-button-to-title gap below the native
+            // title.
+            topSectionHeight:
+                topSectionHeight +
+                (largeMessagesTitle ? 11.0 : 0) -
+                (coverOptions ? buzzNavigationActionSize : 0),
+            usesPinnedGradient: usesPinnedGradient,
+            scrollController: channelsScrollController,
+            onRefresh: () async {
+              // Restart the reader for Solo chat and project placement.
+              if (soloSliver != null) ref.invalidate(meGroupsProvider);
+              await Future.wait([
+                ref.read(channelsProvider.notifier).refresh(),
+                if (ref.read(channelFilterProvider) case final manager?)
+                  manager.refresh(),
+              ]);
+            },
+            onSelectChannel: openChannel,
+            stepper: conversationStepper,
+          );
         },
-        onSelectChannel: openChannel,
-        stepper: conversationStepper,
       ),
       builder: (context, frostProgress, child) => FrostedScaffold(
         navigationScrollOffset: largeMessagesTitle ? listDepth : null,
@@ -712,13 +726,7 @@ class ChannelsPage extends HookConsumerWidget {
           alignWithStatusRegion: messages,
           nativeViewSuppressed: headerNativeSuppressed,
           alignLargeTitleWithActions: coverOptions,
-          nativeLeading: coverOptions
-              ? IosNavigationAction(
-                  label: 'Messages options',
-                  symbol: 'ellipsis',
-                  onPressed: displayOptions,
-                )
-              : messages
+          nativeLeading: messages
               ? null
               : IosNavigationAction(
                   label: 'Community settings',
@@ -782,7 +790,7 @@ class ChannelsPage extends HookConsumerWidget {
           // pinned gradient instead of turning into a white header.
           frosted: messages || !usesPinnedGradient || frostProgress > 0,
           alwaysFrosted: messages,
-          leading: coverOptions
+          leading: largeMessagesTitle && strip != null
               ? null
               : messages
               ? _MessagesOptionsButton(onPressed: displayOptions)
@@ -826,7 +834,9 @@ class ChannelsPage extends HookConsumerWidget {
                   ),
                 )
               : null,
-          actions: messages
+          actions: largeMessagesTitle && strip != null
+              ? [_MessagesOptionsButton(onPressed: displayOptions)]
+              : messages
               ? messagesActionsBuilder?.call(
                       openCommunityGrid,
                       communityAvatarKey,

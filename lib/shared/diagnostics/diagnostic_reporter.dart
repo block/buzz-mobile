@@ -89,8 +89,8 @@ enum NetworkEndpoint {
   /// the loss counts too.
   relayRecovery,
 
-  /// Opening a channel: its newest history, timed from the request to the
-  /// messages being shown.
+  /// Opening a channel: timed from subscribing to its live events to its
+  /// newest history being shown.
   channelOpen,
 
   /// The relay's HTTP query bridge: `/query`, `/count` and `/profiles/search`.
