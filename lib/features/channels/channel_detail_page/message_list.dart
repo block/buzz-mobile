@@ -11,6 +11,7 @@ class _MessageList extends HookConsumerWidget {
   final List<TimelineMessage> allMessages;
   final String? initialMessageId;
   final String? initialThreadRootId;
+  final ChannelMessageTarget? messageTarget;
   final bool focusComposer;
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
   final Set<String> initialOrdinaryUnreadMessageIds;
@@ -41,6 +42,7 @@ class _MessageList extends HookConsumerWidget {
     required this.initialMessageId,
     this.focusComposer = false,
     required this.initialThreadRootId,
+    this.messageTarget,
     required this.initialThreadRouteBehavior,
     required this.initialOrdinaryUnreadMessageIds,
     required this.initialOldestOrdinaryUnreadMessageId,
@@ -111,6 +113,12 @@ class _MessageList extends HookConsumerWidget {
     // The target's last placed index. Releasing also ends a pending jump.
     final initialMessageAnchor = useRef<int?>(null);
     final initialMessagePlacement = useRef(0);
+    useEffect(() {
+      didJumpToInitialMessage.value = false;
+      initialMessageAnchor.value = null;
+      initialMessagePlacement.value++;
+      return null;
+    }, [messageTarget]);
     final isUnreadNavigationDismissed = useState(false);
     final detachedWhileUnreadShown = useRef(false);
     final oldestUnreadMessageId = useState<String?>(null);
@@ -752,6 +760,7 @@ class _MessageList extends HookConsumerWidget {
     _useInitialThreadRoute(context, ref);
 
     // Pages and live posts move the target's index; re-place it until released.
+    final target = (messageTarget, initialMessageId, initialThreadRootId);
     final initialTargetIndex = reversedIndexOf(initialMessageId);
     useEffect(() {
       final placed = initialMessageAnchor.value;
@@ -778,7 +787,7 @@ class _MessageList extends HookConsumerWidget {
         itemScrollController.jumpTo(index: initialTargetIndex, alignment: 0.35);
       });
       return null;
-    }, [initialMessageId, initialThreadRootId, initialTargetIndex]);
+    }, [target, initialTargetIndex]);
 
     useEffect(() {
       final previous = previousLatestEntryId.value;
