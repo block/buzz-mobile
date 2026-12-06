@@ -31,6 +31,8 @@ private final class AvatarVideoView: NSObject, @preconcurrency FlutterPlatformVi
   private let channel: FlutterMethodChannel
   private var observations: [NSKeyValueObservation] = []
   private var failed = false
+  // Dart owns play intent; a load that finishes while hidden must stay paused.
+  private var wantsPlay = false
 
   init(frame: CGRect, id: Int64, url: String?, messenger: FlutterBinaryMessenger) {
     surface = AvatarLayerView(frame: frame)
@@ -43,8 +45,23 @@ private final class AvatarVideoView: NSObject, @preconcurrency FlutterPlatformVi
     player.preventsDisplaySleepDuringVideoPlayback = false
     surface.videoLayer.player = player
     channel.setMethodCallHandler { [weak self] call, result in
-      guard let self, call.method == "state" else { result(FlutterMethodNotImplemented); return }
-      result(self.state)
+      guard let self else { result(FlutterMethodNotImplemented); return }
+      switch call.method {
+      case "state":
+        result(self.state)
+      case "setPlaying":
+        guard let playing = call.arguments as? Bool else {
+          result(FlutterError(code: "bad-args", message: "setPlaying expects a Bool", details: nil))
+          return
+        }
+        self.wantsPlay = playing
+        if self.looper != nil {
+          if playing { self.player.play() } else { self.player.pause() }
+        }
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
     }
     observations.append(surface.videoLayer.observe(\.isReadyForDisplay, options: [.new]) { [weak self] _, _ in
       self?.notify()
@@ -75,7 +92,7 @@ private final class AvatarVideoView: NSObject, @preconcurrency FlutterPlatformVi
         let looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(asset: composition))
         self.looper = looper
         observations.append(looper.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in self?.notify() })
-        player.play()
+        if wantsPlay { player.play() }
       } catch {
         guard !Task.isCancelled, let self else { return }
         failed = true

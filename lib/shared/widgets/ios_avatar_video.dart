@@ -1,17 +1,25 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
-/// Removes the native layer while hidden so a returning route starts on its poster.
+/// Keeps one silent native player for the life of the portrait.
+///
+/// While [visible] is false the layer is hidden behind the poster rather than
+/// removed, so a returning route resumes the loaded video instead of fetching
+/// it again. [playing] pauses and resumes that same player.
 class IosAvatarVideo extends HookWidget {
   const IosAvatarVideo({
     super.key,
     required this.url,
+    required this.visible,
     required this.playing,
     required this.poster,
   });
 
   final Uri url;
+  final bool visible;
   final bool playing;
   final Widget poster;
 
@@ -21,7 +29,7 @@ class IosAvatarVideo extends HookWidget {
     final state = useState('loading');
     useEffect(() {
       final current = channel.value;
-      if (current == null || !playing) return null;
+      if (current == null) return null;
       var active = true;
       var receivedEvent = false;
       current.setMethodCallHandler((call) async {
@@ -46,15 +54,17 @@ class IosAvatarVideo extends HookWidget {
         active = false;
         current.setMethodCallHandler(null);
       };
+    }, [channel.value]);
+    useEffect(() {
+      unawaited(_setPlaying(channel.value, playing));
+      return null;
     }, [channel.value, playing]);
     useEffect(() {
-      if (!playing) {
-        channel.value = null;
-        state.value = 'loading';
-      }
-      return null;
-    }, [playing]);
-    final ready = playing && state.value == 'ready';
+      final current = channel.value;
+      // Flutter defers native view disposal, so stop playback explicitly.
+      return () => unawaited(_setPlaying(current, false));
+    }, [channel.value]);
+    final ready = visible && state.value == 'ready';
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -65,7 +75,7 @@ class IosAvatarVideo extends HookWidget {
             child: poster,
           ),
         ),
-        if (playing && state.value != 'failed')
+        if (state.value != 'failed')
           IgnorePointer(
             child: Opacity(
               opacity: ready ? 1 : 0,
@@ -83,5 +93,16 @@ class IosAvatarVideo extends HookWidget {
           ),
       ],
     );
+  }
+}
+
+Future<void> _setPlaying(MethodChannel? channel, bool playing) async {
+  if (channel == null) return;
+  try {
+    await channel.invokeMethod<void>('setPlaying', playing);
+  } on PlatformException {
+    // The state listener reports failures.
+  } on MissingPluginException {
+    // The view is already gone.
   }
 }
