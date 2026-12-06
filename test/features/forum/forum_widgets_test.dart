@@ -673,6 +673,16 @@ void main() {
       expect(find.text('Copy text'), findsOneWidget);
     });
 
+    testWidgets('holding Post actions opens the action sheet', (tester) async {
+      await tester.pumpWidget(_buildPostCard(post: _makePost()));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.byTooltip('Post actions'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Copy text'), findsOneWidget);
+    });
+
     testWidgets('long press shows Delete only for own posts', (tester) async {
       // Own post — Delete should appear.
       await tester.pumpWidget(

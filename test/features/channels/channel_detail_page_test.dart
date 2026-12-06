@@ -1584,6 +1584,28 @@ void main() {
     );
   });
 
+  testWidgets("holding a code block's copy button opens message actions", (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _buildTestable(
+        messages: [
+          _textMsg(
+            id: 'm1',
+            pubkey: 'alice',
+            content: '```dart\nfinal x = 1;\n```',
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.byTooltip('Copy code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Copy text'), findsOneWidget);
+  });
+
   for (final thread in [false, true]) {
     for (final reverse in [false, true]) {
       testWidgets('signed qualified caller thread=$thread reverse=$reverse', (
