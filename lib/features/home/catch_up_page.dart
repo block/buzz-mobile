@@ -127,11 +127,24 @@ class CatchUpPage extends HookConsumerWidget {
         !ready && get(catchUpIncompleteProvider),
       );
     });
-    final feedPending = viewer != null && !ready && !incomplete;
+    // Hold the feed for the first load only. After that, a reconnect or
+    // refresh keeps showing what Home already has.
+    final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
+    final settledScope = useRef<(String?, String)?>(null);
+    if (ready || incomplete) settledScope.value = scope;
+    final feedPending =
+        viewer != null &&
+        !ready &&
+        !incomplete &&
+        (settledScope.value != scope || digest.isEmpty);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final reveal = useAnimationController(
       duration: _feedRevealDuration,
       initialValue: feedPending ? 0 : 1,
+    );
+    final cardsInteractive = useListenableSelector(
+      reveal,
+      () => reveal.value == 1,
     );
     final showLoadingHeader = useState(feedPending);
     useEffect(() {
@@ -579,9 +592,9 @@ class CatchUpPage extends HookConsumerWidget {
                               ),
                             ),
                           ),
-                        if (sections.isNotEmpty)
+                        if (!showLoadingHeader.value && sections.isNotEmpty)
                           const SizedBox(height: Grid.sm),
-                        if (!feedPending && !caughtUp)
+                        if (!showLoadingHeader.value && !caughtUp)
                           const SizedBox(height: Grid.xl),
                       ],
                     ),
@@ -680,7 +693,7 @@ class CatchUpPage extends HookConsumerWidget {
                       child: IgnorePointer(
                         child: Align(
                           alignment: Alignment.topCenter,
-                          heightFactor: feedPending ? 1 : 0,
+                          heightFactor: showLoadingHeader.value ? 1 : 0,
                           child: Opacity(
                             opacity: 1 - reveal.value,
                             child: loader,
@@ -727,12 +740,13 @@ class CatchUpPage extends HookConsumerWidget {
       controller: controller,
       slivers: [
         intro,
-        cardSlivers.first,
-        ...cardSlivers
-            .skip(1)
-            .map(
-              (sliver) => SliverFadeTransition(opacity: reveal, sliver: sliver),
-            ),
+        for (final (i, sliver) in cardSlivers.indexed)
+          SliverIgnorePointer(
+            ignoring: !cardsInteractive,
+            sliver: i == 0
+                ? sliver
+                : SliverFadeTransition(opacity: reveal, sliver: sliver),
+          ),
       ],
     );
     // The Duo rail carries the header's controls in every pose. One wrapper
