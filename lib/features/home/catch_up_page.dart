@@ -38,6 +38,7 @@ import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/animated_avatar.dart';
 import '../../shared/widgets/avatar_image.dart';
+import '../../shared/widgets/avatar_shape.dart';
 import '../../shared/widgets/preset_agent_avatar.dart';
 import '../../shared/widgets/progressive_animated_avatar.dart';
 

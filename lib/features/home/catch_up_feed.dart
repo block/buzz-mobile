@@ -522,7 +522,14 @@ final _homeInboxProvider = Provider(
 
 // A live message changes one channel's revision. Keep the sorted unread
 // window and its read markers for the other channels in this account.
-typedef _UnreadWindow = ({List<NostrEvent> events, Map<String, int> marks});
+typedef _UnreadWindow = ({
+  List<NostrEvent> events,
+  Map<String, int> marks,
+  List<String> overflowAuthors,
+});
+
+/// Messages a channel card shows before folding the rest into a summary.
+const _channelPreviewCount = 3;
 final _unreadWindowsProvider = Provider((ref) {
   ref.watch(channelsProvider.notifier);
   ref.watch(relayConfigProvider);
@@ -607,9 +614,15 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       }
     }
     events.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    // Up to four distinct authors of the messages a channel card folds.
+    final overflowAuthors = <String>{};
+    for (final e in events.skip(_channelPreviewCount)) {
+      if (overflowAuthors.add(e.pubkey) && overflowAuthors.length == 4) break;
+    }
     final window = (
       events: events,
       marks: {for (final e in events) e.id: e.createdAt},
+      overflowAuthors: overflowAuthors.toList(),
     );
     if (revision != null) windows[c.id] = (revision: revision, window: window);
     return window;
@@ -665,7 +678,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
     if (events.isEmpty) continue;
     final latest = events.first;
     final solo = c.isSoloChat(legacy);
-    final previewCount = solo ? 1 : 3;
+    final previewCount = solo ? 1 : _channelPreviewCount;
     result.add((
       id: 'source:${c.id}',
       channel: c,
@@ -681,14 +694,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       title: solo
           ? c.name
           : '${events.length} unread ${events.length == 1 ? 'message' : 'messages'}',
-      overflowAuthors: solo
-          ? const <String>[]
-          : events
-                .skip(previewCount)
-                .map((e) => e.pubkey)
-                .toSet()
-                .take(4)
-                .toList(),
+      overflowAuthors: solo ? const <String>[] : window.overflowAuthors,
       channelMessages: events.take(previewCount).toList().reversed.toList(),
       message: latest.content,
       tags: latest.tags,
