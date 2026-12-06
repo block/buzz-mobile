@@ -96,12 +96,14 @@ class _Channels extends ChannelsNotifier {
   bool hasCompleteUnreadWindow(String id) => completeWindow;
   _Channels({
     this.extraChannel = false,
+    this.olderMobileAuthors = const [],
     this.includeDm = false,
     this.groupDm = false,
     this.completeWindow = true,
   });
   final bool includeDm, groupDm, completeWindow;
   final bool extraChannel;
+  final List<String> olderMobileAuthors;
   ObservedUnreadEvent? incoming;
   void deliver(ObservedUnreadEvent event) {
     incoming = event;
@@ -164,6 +166,27 @@ class _Channels extends ChannelsNotifier {
   get observedUnreadEventsByChannel => {
     for (final name in names)
       name: {
+        if (name == 'mobile')
+          for (final (i, sender) in olderMobileAuthors.indexed)
+            'old-$i': ObservedUnreadEvent(
+              id: 'old-$i',
+              createdAt: 30 + i,
+              rootId: null,
+              highPriority: false,
+              countsTowardBadge: false,
+              channelCatchUp: true,
+              recapEvent: NostrEvent(
+                id: 'old-$i',
+                createdAt: 30 + i,
+                pubkey: sender,
+                kind: 9,
+                tags: const [
+                  ['h', 'mobile'],
+                ],
+                content: 'Earlier post $i',
+                sig: '',
+              ),
+            ),
         if (name == 'mobile')
           for (final id in ['mention', 'reply']) id: _addressed(id),
         if (name == 'Walkthrough prep' && incoming != null)

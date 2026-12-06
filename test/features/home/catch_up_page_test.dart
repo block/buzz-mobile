@@ -93,6 +93,7 @@ Future<void> _openHome(
   ValueNotifier<List<CatchUpEntry>>? liveFeed,
   Widget page = const CatchUpPage(),
   bool extraChannel = false,
+  List<String> olderMobileAuthors = const [],
   bool includeDm = false,
   bool groupDm = false,
   List<InboxItem>? inbox,
@@ -197,6 +198,7 @@ Future<void> _openHome(
         channelsProvider.overrideWith(
           () => _Channels(
             extraChannel: extraChannel,
+            olderMobileAuthors: olderMobileAuthors,
             includeDm: includeDm,
             groupDm: groupDm,
             completeWindow: completeWindow,
@@ -978,6 +980,16 @@ void main() {
           of: find.text('Update in $channel'),
           matching: find.byType(Card),
         );
+        if (channel == 'mobile') {
+          final text = find.text('Update in mobile');
+          final bubble = find
+              .ancestor(of: text, matching: find.byType(GestureDetector))
+              .first;
+          final sender = find
+              .descendant(of: card, matching: find.byType(AvatarImage))
+              .first;
+          expect(tester.getSize(sender).height, tester.getSize(bubble).height);
+        }
         expect(
           find.descendant(of: card, matching: find.text('#$channel')),
           findsOneWidget,
@@ -1005,7 +1017,7 @@ void main() {
         of: design,
         matching: find.byType(ReactionRow),
       );
-      expect(tester.getSize(avatar), const Size.square(messageAvatarSize));
+      expect(tester.getSize(avatar), const Size.square(47));
       expect(
         tester.getBottomLeft(avatar).dy,
         closeTo(tester.getBottomLeft(bubble).dy, 0.001),
@@ -1021,6 +1033,76 @@ void main() {
       expect(find.text('Channels Summary'), findsNothing);
     },
   );
+
+  for (final hidden in [
+    ['a'],
+    ['a', 'a'],
+    ['a', 'b'],
+    ['a', 'b', 'c'],
+    ['a', 'b', 'c', 'd'],
+    ['a', 'b', 'c', 'd', 'e'],
+  ]) {
+    testWidgets('channel overflow represents hidden authors $hidden', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(500, 4000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _openHome(
+        tester,
+        olderMobileAuthors: [...hidden, 'shown-a', 'shown-b'],
+      );
+      final label = find.descendant(
+        of: find.byKey(const ValueKey('source:mobile')),
+        matching: find.text(
+          '${hidden.length} other ${hidden.length == 1 ? 'reply' : 'replies'}',
+        ),
+      );
+      expect(label, findsOneWidget);
+      expect(find.text('Earlier post 0'), findsNothing);
+      expect(find.text('Earlier post ${hidden.length}'), findsOneWidget);
+      final row = find.ancestor(of: label, matching: find.byType(Row)).first;
+      final authors = hidden.toSet().length;
+      final portraits = find.descendant(
+        of: row,
+        matching: find.byType(AvatarImage),
+      );
+      expect(portraits, findsNWidgets(authors > 4 ? 4 : authors));
+      if (authors > 1) {
+        final cluster = find.descendant(
+          of: row,
+          matching: find.byKey(const ValueKey('typing-avatar-cluster')),
+        );
+        final bounds = tester.getRect(cluster);
+        expect(bounds.size, const Size.square(47));
+        final previous = <Rect>[];
+        expect(
+          find.descendant(
+            of: cluster,
+            matching: find.byKey(const ValueKey('typing-avatar-overflow')),
+          ),
+          findsNothing,
+        );
+        for (final portrait in portraits.evaluate()) {
+          final box = portrait.renderObject! as RenderBox;
+          final rect = MatrixUtils.transformRect(
+            box.getTransformTo(null),
+            Offset.zero & box.size,
+          );
+          expect(rect.width, closeTo(22.5, .01));
+          for (final other in previous) {
+            expect(other.inflate(1.99).overlaps(rect), isFalse);
+          }
+          previous.add(rect);
+          expect(bounds.inflate(.01).contains(rect.topLeft), isTrue);
+          expect(bounds.inflate(.01).contains(rect.bottomRight), isTrue);
+        }
+        if (authors == 2) {
+          expect(previous.first.topLeft, bounds.topLeft);
+          expect(previous.last.bottomRight, bounds.bottomRight);
+        }
+      }
+    });
+  }
 
   testWidgets(
     'source view groups channel digests, mentions, Solo and thread replies',
@@ -1091,35 +1173,17 @@ void main() {
         of: card,
         matching: find.text('Update in Walkthrough prep'),
       );
-      expect(
-        tester.getTopLeft(earlier).dy,
-        lessThan(tester.getTopLeft(latest).dy),
-      );
-      final avatar = find.descendant(
+      expect(earlier, findsNothing);
+      final summary = find.descendant(
         of: card,
-        matching: find.byType(AvatarImage),
+        matching: find.text('1 other reply'),
       );
+      expect(summary, findsNothing);
+      expect(latest, findsOneWidget);
       expect(
         find.descendant(of: card, matching: find.byType(MessageAuthorMeta)),
-        findsNWidgets(2),
+        findsOneWidget,
       );
-      expect(avatar, findsOneWidget);
-      expect(
-        tester
-            .getBottomLeft(
-              find.descendant(
-                of: card,
-                matching: find.text('Walkthrough prep'),
-              ),
-            )
-            .dy,
-        lessThan(tester.getTopLeft(avatar).dy),
-      );
-      expect(
-        tester.getBottomLeft(avatar).dy,
-        lessThan(tester.getTopLeft(earlier).dy),
-      );
-      expect(tester.getTopLeft(earlier).dx, tester.getTopLeft(latest).dx);
       final before = tester.getRect(card);
       final drag = await tester.startGesture(before.center);
       await drag.moveBy(const Offset(-25, 0));
@@ -1882,7 +1946,7 @@ void main() {
       for (final avatar in avatars.evaluate()) {
         expect(
           tester.getSize(find.byElementPredicate((e) => e == avatar)),
-          const Size.square(messageAvatarSize),
+          const Size.square(47),
         );
       }
     });
