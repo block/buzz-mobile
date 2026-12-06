@@ -339,7 +339,9 @@ class _FeedCard extends HookConsumerWidget {
         },
       ),
     );
-    Widget senderAvatar(String author, {double size = 64}) {
+    // [still] draws preset and animated artwork as its poster, for small
+    // summary portraits that shouldn't start a video player each.
+    Widget senderAvatar(String author, {double size = 64, bool still = false}) {
       return ExcludeSemantics(
         child: Consumer(
           builder: (context, ref, _) {
@@ -359,14 +361,23 @@ class _FeedCard extends HookConsumerWidget {
             if (usesInsetAgentArtwork(poster) || descriptor != null) {
               const inset = 2.0;
               final Widget artwork;
-              if (usesInsetAgentArtwork(poster)) {
+              if (still && usesInsetAgentArtwork(poster)) {
+                artwork = AvatarClip(
+                  isAgent: true,
+                  child: AvatarImageContent(
+                    imageUrl: poster,
+                    preferThumbnail: true,
+                    fallback: fallback,
+                  ),
+                );
+              } else if (usesInsetAgentArtwork(poster)) {
                 artwork = PresetAgentAvatar(
                   imageUrl: poster!,
                   size: size - 2 * inset,
                   artworkScale: 1,
                   fallback: fallback,
                 );
-              } else if (MediaQuery.disableAnimationsOf(context)) {
+              } else if (still || MediaQuery.disableAnimationsOf(context)) {
                 artwork = AvatarImageContent(
                   imageUrl: poster,
                   fallback: fallback,

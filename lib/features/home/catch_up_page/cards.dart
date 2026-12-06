@@ -647,7 +647,8 @@ class _ThreadExchange extends HookConsumerWidget {
   });
   final CatchUpEntry item;
   final ValueChanged<String> openThread;
-  final Widget Function(String author, {required double size}) avatar;
+  final Widget Function(String author, {required double size, bool still})
+  avatar;
   final bool cachedPreview;
   final _BubbleBuilder reactionBubble;
 
@@ -794,13 +795,17 @@ class _ThreadExchange extends HookConsumerWidget {
               children: [
                 ExcludeSemantics(
                   child: authors.length == 1
-                      ? avatar(authors.single, size: avatarSize)
+                      ? avatar(authors.single, size: avatarSize, still: true)
                       : TypingAvatarCluster(
                           count: authors.length,
                           compactSize: avatarSize,
                           avatars: {
                             for (final author in authors)
-                              author: avatar(author, size: avatarSize),
+                              author: avatar(
+                                author,
+                                size: avatarSize,
+                                still: true,
+                              ),
                           },
                         ),
                 ),
