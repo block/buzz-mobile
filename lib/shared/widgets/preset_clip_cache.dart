@@ -26,8 +26,14 @@ class PresetClipCache {
   /// Longest a player waits for the index before streaming instead.
   static const lookupTimeout = Duration(milliseconds: 500);
 
-  /// Downloads in flight, so avatars showing one clip start one download.
+  /// Downloads queued or in flight, so avatars showing one clip start one
+  /// download.
   static final _filling = <(MediaDiskCache, String), Future<void>>{};
+
+  /// The last queued download. Downloads run one at a time, so a screen of
+  /// new avatars holds at most one clip in memory and leaves bandwidth for
+  /// what the user is watching.
+  static Future<void> _queue = Future.value();
 
   /// The saved file for [url], or null. On a miss with [save], starts a
   /// background download that saves it for the next play. The caller streams
@@ -43,23 +49,32 @@ class PresetClipCache {
   /// Drops [url]'s saved clip, for example when a player can't open it.
   Future<void> remove(Uri url) => _disk.remove(url.toString());
 
-  /// Downloads [url] into the cache unless it is already saved, or joins the
-  /// download already saving it. Failures are logged: the clip only streams
-  /// again next time.
+  /// Queues a download of [url] into the cache unless it is already saved,
+  /// or joins the download already queued for it. Failures are logged: the
+  /// clip only streams again next time.
   @visibleForTesting
   Future<void> fill(Uri url) {
     final key = (_disk, url.toString());
     if (_disk.isClosed) return Future.value();
-    return _filling[key] ??= _download(url).whenComplete(() {
-      // Not `=> _filling.remove(key)`: that returns this future, which
-      // would then wait on itself.
+    final queued = _filling[key];
+    if (queued != null) return queued;
+    // The cache may have closed while this waited its turn.
+    final run = _queue = _queue.then(
+      (_) => _disk.isClosed ? null : _download(url),
+    );
+    return _filling[key] = run.whenComplete(() {
+      // Not `=> _filling.remove(key)`: that returns this future, which would
+      // then wait on itself.
       _filling.remove(key);
     });
   }
 
   Future<void> _download(Uri url) async {
     try {
-      if (await _disk.contains(url.toString())) return;
+      // A cache that can't save would drop the download.
+      if (!await _disk.canSave || await _disk.contains(url.toString())) {
+        return;
+      }
       final response = await boundedGet(
         _client,
         url,

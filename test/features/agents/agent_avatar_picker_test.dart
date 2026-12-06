@@ -9,47 +9,74 @@ import 'package:buzz/shared/agents/agent_avatar_catalog.dart';
 import 'package:buzz/shared/emoji/emoji_data.dart';
 import 'package:buzz/shared/emoji/emoji_data_provider.dart';
 import 'package:buzz/shared/widgets/avatar_shape.dart';
-import 'package:buzz/shared/widgets/preset_clip_cache.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-
-class _RecordingClips implements PresetClipCache {
-  final lookups = <(Uri, bool)>[];
-  @override
-  Future<File?> fileOrFill(Uri url, {bool save = true}) async {
-    lookups.add((url, save));
-    return null;
-  }
-
-  @override
-  Future<void> fill(Uri url) async {}
-  @override
-  Future<void> remove(Uri url) async {}
-}
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 void main() {
   testWidgets('browsing characters on iOS saves no clips', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      SystemChannels.platform_views,
-      (call) async => null,
-    );
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(
-        SystemChannels.platform_views,
-        null,
-      ),
-    );
-    final clips = _RecordingClips();
+    // Native views answer nothing: avatar video stays loading, and native
+    // chrome ignores its calls.
+    final views = <MethodChannel>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      if (call.method == 'create') {
+        final args = call.arguments as Map;
+        final view = MethodChannel('${args['viewType']}/${args['id']}');
+        views.add(view);
+        messenger.setMockMethodCallHandler(view, (call) async => null);
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      for (final view in views) {
+        messenger.setMockMethodCallHandler(view, null);
+      }
+    });
+    final clipRequests = <Uri>[];
+    final client = MockClient((request) async {
+      if (request.url.path.endsWith('.mp4')) clipRequests.add(request.url);
+      return http.Response.bytes(
+        List.filled(1024, 7),
+        200,
+        headers: {'content-type': 'video/mp4'},
+      );
+    });
+    final directory = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('agent_avatar_picker_test'),
+    ))!;
+    // The cache's own I/O and timers need the real event loop.
+    final disk = (await tester.runAsync(
+      () async => MediaDiskCache.open(directory),
+    ))!;
+    addTearDown(() => tester.runAsync(() => directory.delete(recursive: true)));
+    // Real disk I/O runs only in runAsync; each round then runs microtasks
+    // without advancing fake time past the lookup timeout.
+    Future<void> settleIo() async {
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pump();
+      }
+    }
+
     var selection = AgentAvatarSelection.url(agentAvatarCatalog.first.url);
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [presetClipCacheProvider.overrideWithValue(clips)],
+        overrides: [
+          mediaDiskCacheProvider.overrideWithValue(disk),
+          mediaHttpClientProvider.overrideWithValue(client),
+        ],
         child: MaterialApp(
           home: Scaffold(
             body: StatefulBuilder(
@@ -66,13 +93,33 @@ void main() {
         ),
       ),
     );
-    await tester.pump(const Duration(seconds: 1));
+    await settleIo();
     await tester.ensureVisible(find.byKey(const ValueKey('agent-avatar-1')));
     await tester.tap(find.byKey(const ValueKey('agent-avatar-1')));
-    await tester.pump(const Duration(seconds: 1));
-    expect(clips.lookups.map((lookup) => lookup.$1.path).toSet(), hasLength(2));
-    expect(clips.lookups.map((lookup) => lookup.$2), everyElement(isFalse));
+    await tester.pump();
+    await settleIo();
+    expect(selection.url, isNot(agentAvatarCatalog.first.url));
+    expect(clipRequests, isEmpty);
+    for (final url in [agentAvatarCatalog.first.url, selection.url!]) {
+      final clip = url
+          .replaceFirst('/poster/', '/hevc/')
+          .replaceFirst(RegExp(r'\.png$'), '.mp4');
+      expect(await tester.runAsync(() => disk.contains(clip)), isFalse);
+    }
     await tester.pumpWidget(const SizedBox.shrink());
+    // Closing waits on index work started in fake time, so it needs both
+    // clocks to advance.
+    var closed = false;
+    unawaited(disk.dispose().whenComplete(() => closed = true));
+    for (var i = 0; i < 50 && !closed; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(closed, isTrue);
+    // Lets the lookups' timeouts expire.
+    await tester.pump(const Duration(minutes: 5));
     debugDefaultTargetPlatformOverride = null;
   });
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -29,33 +30,82 @@ void main() {
         }),
       );
 
-  setUp(() async {
-    directory = await Directory.systemTemp.createTemp('preset_clip_cache');
-    disk = MediaDiskCache.open(directory);
-    requests = [];
+  group('with a saving cache', () {
+    setUp(() async {
+      directory = await Directory.systemTemp.createTemp('preset_clip_cache');
+      disk = MediaDiskCache.open(directory);
+      requests = [];
+    });
+
+    tearDown(() async {
+      await disk.dispose();
+      await directory.delete(recursive: true);
+    });
+
+    test('a second open reads the saved file without a request', () async {
+      // The first open streams the clip; the download saves it meanwhile.
+      expect(await clips().fileOrFill(clipUrl), isNull);
+      await clips().fill(clipUrl);
+      expect(requests, [clipUrl]);
+
+      // A later open, even from a new cache object, reads the file.
+      final saved = await clips().fileOrFill(clipUrl);
+      expect(await saved!.readAsBytes(), clip);
+      expect(saved.path, endsWith('.mp4'));
+      expect(requests, [clipUrl]);
+    });
+
+    test('downloads one clip at a time', () async {
+      final other = clipUrl.replace(
+        path: clipUrl.path.replaceFirst('gloopies-13', 'gloopies-2'),
+      );
+      final first = Completer<void>();
+      final cache = PresetClipCache(
+        disk,
+        MockClient((request) async {
+          requests.add(request.url);
+          if (request.url == clipUrl) await first.future;
+          return http.Response.bytes(
+            clip,
+            200,
+            headers: {'content-type': 'video/mp4'},
+          );
+        }),
+      );
+      final both = Future.wait([cache.fill(clipUrl), cache.fill(other)]);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(requests, [clipUrl]);
+      first.complete();
+      await both;
+      expect(requests, [clipUrl, other]);
+      expect(await disk.contains(clipUrl.toString()), isTrue);
+      expect(await disk.contains(other.toString()), isTrue);
+    });
+
+    test('saves only a successful video response', () async {
+      await clips(status: 403, type: 'application/xml').fill(clipUrl);
+      await clips(type: 'text/html').fill(clipUrl);
+      expect(await disk.contains(clipUrl.toString()), isFalse);
+    });
   });
 
-  tearDown(() async {
-    await disk.dispose();
-    await directory.delete(recursive: true);
-  });
-
-  test('a second open reads the saved file without a request', () async {
-    // The first open streams the clip; the download saves it meanwhile.
-    expect(await clips().fileOrFill(clipUrl), isNull);
-    await clips().fill(clipUrl);
-    expect(requests, [clipUrl]);
-
-    // A later open, even from a new cache object, reads the file.
-    final saved = await clips().fileOrFill(clipUrl);
-    expect(await saved!.readAsBytes(), clip);
-    expect(saved.path, endsWith('.mp4'));
-    expect(requests, [clipUrl]);
-  });
-
-  test('saves only a successful video response', () async {
-    await clips(status: 403, type: 'application/xml').fill(clipUrl);
-    await clips(type: 'text/html').fill(clipUrl);
-    expect(await disk.contains(clipUrl.toString()), isFalse);
+  test('downloads nothing when the cache cannot save', () async {
+    final sent = <Uri>[];
+    final unsaved = MediaDiskCache.open(null);
+    addTearDown(unsaved.dispose);
+    final cache = PresetClipCache(
+      unsaved,
+      MockClient((request) async {
+        sent.add(request.url);
+        return http.Response.bytes(
+          clip,
+          200,
+          headers: {'content-type': 'video/mp4'},
+        );
+      }),
+    );
+    expect(await cache.fileOrFill(clipUrl), isNull);
+    await cache.fill(clipUrl);
+    expect(sent, isEmpty);
   });
 }

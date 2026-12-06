@@ -46,6 +46,7 @@ class PresetAgentAvatar extends HookConsumerWidget {
         RegExp(
           r'^/avatars/[A-Za-z0-9_-]+/poster/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.png$',
         ).hasMatch(uri?.path ?? '') &&
+        uri?.scheme == 'https' &&
         uri?.host == 'dwwgwmfqqjotj.cloudfront.net' &&
         !MediaQuery.disableAnimationsOf(context);
     // A hidden tab pauses video as TickerMode does.
@@ -81,7 +82,9 @@ class PresetAgentAvatar extends HookConsumerWidget {
           : clips.fileOrFill(videoUrl, save: saveClip),
       [videoUrl, clips, saveClip],
     );
-    final saved = useFuture(lookup);
+    // Not the previous lookup's file: it may be another character's, or from
+    // a closed community's cache.
+    final saved = useFuture(lookup, preserveState: false);
     final clipFile = saved.data;
     final sourceKnown =
         lookup == null || saved.connectionState == ConnectionState.done;

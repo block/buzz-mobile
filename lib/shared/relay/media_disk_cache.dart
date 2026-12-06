@@ -169,6 +169,11 @@ class MediaDiskCache {
   /// Whether the cache was disposed.
   bool get isClosed => _closed.isCompleted;
 
+  /// Whether a write now would be saved: the cache is open and its directory
+  /// resolved. False for a cache with no directory, or one whose directory
+  /// was slow to resolve or still held by a closing cache.
+  Future<bool> get canSave async => !isClosed && await _manager != null;
+
   /// The directory holding everything one community persists under [root].
   static Directory communityDirectory(Directory root, String communityId) =>
       Directory(

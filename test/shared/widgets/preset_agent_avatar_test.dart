@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:buzz/shared/widgets/dm_header_portrait.dart';
-import 'package:buzz/shared/widgets/preset_clip_cache.dart';
+import 'package:buzz/shared/relay/media_disk_cache.dart';
+import 'package:buzz/shared/relay/media_image.dart';
 import 'package:buzz/shared/widgets/preset_agent_avatar.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
@@ -9,15 +11,140 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
-class _SavedClips implements PresetClipCache {
-  File? saved;
-  @override
-  Future<File?> fileOrFill(Uri url, {bool save = true}) async => saved;
-  @override
-  Future<void> fill(Uri url) async {}
-  @override
-  Future<void> remove(Uri url) async => saved = null;
+const _posterA =
+    'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-13.png';
+const _clipA =
+    'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/hevc/gloopies/gloopies-13.mp4';
+const _posterB =
+    'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-2.png';
+const _clipB =
+    'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/hevc/gloopies/gloopies-2.mp4';
+
+/// A real media cache in a temp directory, a client that serves every clip,
+/// and the native avatar views' requests, for iOS journeys.
+class _ClipHarness {
+  _ClipHarness._(this.tester, this.directory, this.disk);
+
+  static Future<_ClipHarness> start(WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final directory = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('preset_agent_avatar_test'),
+    ))!;
+    addTearDown(() => tester.runAsync(() => directory.delete(recursive: true)));
+    // The cache's own I/O and timers need the real event loop.
+    final disk = (await tester.runAsync(
+      () async => MediaDiskCache.open(directory),
+    ))!;
+    final harness = _ClipHarness._(tester, directory, disk);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      if (call.method == 'create') {
+        final args = call.arguments as Map;
+        final params =
+            const StandardMessageCodec().decodeMessage(
+                  ByteData.sublistView(args['params'] as Uint8List),
+                )
+                as Map;
+        harness.urls.add(params['url'] as String);
+        final channel = MethodChannel('buzz/avatar-video/${args['id']}');
+        harness._channels.add(channel);
+        messenger.setMockMethodCallHandler(
+          channel,
+          (call) async => harness.state,
+        );
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      for (final channel in harness._channels) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+    return harness;
+  }
+
+  final WidgetTester tester;
+  final Directory directory;
+  final MediaDiskCache disk;
+
+  /// The URL each native avatar view was created with.
+  final urls = <String>[];
+
+  /// The state the native views report.
+  var state = 'ready';
+  final _channels = <MethodChannel>[];
+  final clipRequests = <Uri>[];
+
+  late final client = MockClient((request) async {
+    if (request.url.path.endsWith('.mp4')) clipRequests.add(request.url);
+    return http.Response.bytes(
+      List.filled(1024, 7),
+      200,
+      headers: {'content-type': 'video/mp4'},
+    );
+  });
+
+  Widget avatar(String poster, {bool cache = true}) => ProviderScope(
+    overrides: [
+      mediaDiskCacheProvider.overrideWithValue(cache ? disk : null),
+      mediaHttpClientProvider.overrideWithValue(client),
+    ],
+    child: MaterialApp(
+      home: PresetAgentAvatar(
+        imageUrl: poster,
+        size: 64,
+        fallback: const Text('A'),
+      ),
+    ),
+  );
+
+  Future<bool> saved(String clip) async =>
+      (await tester.runAsync(() => disk.contains(clip)))!;
+
+  /// Real disk I/O runs only in runAsync. Each round lets it finish, then
+  /// runs microtasks without advancing fake time past the lookup timeout.
+  Future<void> settle() async {
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+    }
+  }
+
+  /// Shows [poster]'s avatar until its I/O settles, then removes it.
+  Future<void> open(String poster) async {
+    await tester.pumpWidget(avatar(poster));
+    await settle();
+    await settle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settle();
+  }
+
+  /// Closes the cache. Closing waits on index work the widget started in
+  /// fake time, so it needs both clocks to advance. Then lets the lookups'
+  /// timeouts and the downloads' fetch timers expire.
+  Future<void> close() async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    var closed = false;
+    unawaited(disk.dispose().whenComplete(() => closed = true));
+    for (var i = 0; i < 50 && !closed; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(closed, isTrue);
+    await tester.pump(const Duration(minutes: 5));
+    debugDefaultTargetPlatformOverride = null;
+  }
 }
 
 void main() {
@@ -274,71 +401,65 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
   testWidgets('iOS plays a saved clip from its file', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    final messenger = tester.binding.defaultBinaryMessenger;
-    final channels = <MethodChannel>[];
-    final urls = <String>[];
-    var state = 'ready';
-    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
-      call,
-    ) async {
-      if (call.method == 'create') {
-        final args = call.arguments as Map;
-        final params =
-            const StandardMessageCodec().decodeMessage(
-                  ByteData.sublistView(args['params'] as Uint8List),
-                )
-                as Map;
-        urls.add(params['url'] as String);
-        final channel = MethodChannel('buzz/avatar-video/${args['id']}');
-        channels.add(channel);
-        messenger.setMockMethodCallHandler(channel, (call) async => state);
-      }
-      return null;
-    });
-    addTearDown(() {
-      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
-      for (final channel in channels) {
-        messenger.setMockMethodCallHandler(channel, null);
-      }
-    });
-    final clips = _SavedClips();
-    Future<void> open() async {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [presetClipCacheProvider.overrideWithValue(clips)],
-          child: const MaterialApp(
-            home: PresetAgentAvatar(
-              imageUrl:
-                  'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/poster/gloopies/gloopies-13.png',
-              size: 64,
-              fallback: Text('A'),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.pumpWidget(const SizedBox.shrink());
-    }
+    final clips = await _ClipHarness.start(tester);
 
-    // A miss streams the clip.
-    await open();
-    clips.saved = File('/cache/gloopies-13.mp4');
-    await open();
-    // A saved file the player can't open is dropped, so the next open
+    // A miss streams the clip, and one download saves it.
+    await clips.open(_posterA);
+    expect(clips.urls, [_clipA]);
+    expect(clips.clipRequests, [Uri.parse(_clipA)]);
+    expect(await clips.saved(_clipA), isTrue);
+
+    // The next open plays the saved file with no request.
+    await clips.open(_posterA);
+    expect(
+      clips.urls.last,
+      startsWith(Uri.file(clips.directory.path).toString()),
+    );
+    expect(clips.urls.last, endsWith('.mp4'));
+    expect(clips.clipRequests, hasLength(1));
+
+    // A saved file the player can't open is removed, so the next open
     // streams again.
-    state = 'failed';
-    await open();
-    expect(clips.saved, isNull);
-    state = 'ready';
-    await open();
-    expect(urls, [
-      endsWith('/hevc/gloopies/gloopies-13.mp4'),
-      'file:///cache/gloopies-13.mp4',
-      'file:///cache/gloopies-13.mp4',
-      startsWith('https://'),
-    ]);
-    debugDefaultTargetPlatformOverride = null;
+    clips.state = 'failed';
+    await clips.open(_posterA);
+    expect(clips.urls.last, startsWith('file://'));
+    expect(await clips.saved(_clipA), isFalse);
+    clips.state = 'ready';
+    await clips.open(_posterA);
+    expect(clips.urls.last, _clipA);
+    await clips.close();
+  });
+
+  testWidgets('iOS neither plays nor saves a clip over http', (tester) async {
+    final clips = await _ClipHarness.start(tester);
+    await clips.open(_posterA.replaceFirst('https:', 'http:'));
+    expect(clips.urls, isEmpty);
+    expect(clips.clipRequests, isEmpty);
+    expect(await clips.saved(_clipA.replaceFirst('https:', 'http:')), isFalse);
+    await clips.close();
+  });
+
+  testWidgets('iOS drops a saved file when its cache goes away', (
+    tester,
+  ) async {
+    final clips = await _ClipHarness.start(tester);
+    await tester.runAsync(
+      () => clips.disk.write(
+        _clipA,
+        Uint8List.fromList(List.filled(1024, 7)),
+        immutable: true,
+        extension: 'mp4',
+      ),
+    );
+    await tester.pumpWidget(clips.avatar(_posterA));
+    await clips.settle();
+    await clips.settle();
+    expect(clips.urls.last, startsWith('file://'));
+    // No community cache now, and another character.
+    await tester.pumpWidget(clips.avatar(_posterB, cache: false));
+    await clips.settle();
+    await clips.settle();
+    expect(clips.urls.last, _clipB);
+    await clips.close();
   });
 }
