@@ -31,9 +31,23 @@ class ChannelUnreadsPage extends ConsumerWidget {
             names: ref.watch(identityNameSourcesProvider),
           )
         : channel.name;
-    void openChannel() => Navigator.of(
-      context,
-    ).push(MaterialPageRoute<void>(builder: channelPageBuilder));
+    final caughtUp = cards.isEmpty && ready;
+    void openChannel() {
+      if (caughtUp && ConversationPaneScope.isBaseRouteOf(context)) {
+        ConversationPaneScope.maybeOf(
+          context,
+        )!.open(channelId, channelPageBuilder, reopen: true);
+        return;
+      }
+      final navigator = Navigator.of(context);
+      final route = MaterialPageRoute<void>(builder: channelPageBuilder);
+      if (caughtUp) {
+        navigator.pushReplacement(route);
+      } else {
+        navigator.push(route);
+      }
+    }
+
     final titleLabel = 'Unreads, open $name';
     final bottom = conversationNavigationBottomPadding(context);
     final theme = Theme.of(context);
@@ -74,7 +88,7 @@ class ChannelUnreadsPage extends ConsumerWidget {
               ),
         nativeTitle: 'Unreads',
       ),
-      body: cards.isEmpty && ready
+      body: caughtUp
           ? SafeArea(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),

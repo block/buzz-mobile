@@ -286,6 +286,24 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     expect(read.markedContexts[general.id], generalReply.createdAt);
     expect(find.text('general'), findsNothing);
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => groupedPage));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Go to channel'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+          .channel
+          .id,
+      general.id,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelUnreadsPage), findsNothing);
+    expect(find.byType(ChannelsPage), findsOneWidget);
+
     final seeAllTeam = find.bySemanticsLabel('See all Team');
     await tester.ensureVisible(seeAllTeam);
     await tester.tap(seeAllTeam);
