@@ -89,9 +89,11 @@ EphemeralChannelDisplay? useEphemeralChannelDisplay(Channel channel) {
 /// The cleanup tooltip label as a listenable that counts down on its own, so
 /// a header can show it without rebuilding the page that owns the channel.
 /// It follows the same steps and resume rule as [useEphemeralChannelDisplay].
+/// Only the iOS native header reads it, so elsewhere it stays null.
 ValueListenable<String?> useEphemeralTooltipLabel(Channel channel) {
   final label = useValueNotifier<String?>(null);
   useEffect(() {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return null;
     Timer? timer;
     AppLifecycleListener? lifecycle;
     void show() {
