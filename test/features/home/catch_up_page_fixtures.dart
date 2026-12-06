@@ -97,6 +97,7 @@ class _Channels extends ChannelsNotifier {
   _Channels({
     this.extraChannel = false,
     this.olderMobileAuthors = const [],
+    this.forum = false,
     this.includeDm = false,
     this.groupDm = false,
     this.completeWindow = true,
@@ -104,6 +105,7 @@ class _Channels extends ChannelsNotifier {
   final bool includeDm, groupDm, completeWindow;
   final bool extraChannel;
   final List<String> olderMobileAuthors;
+  final bool forum;
   ObservedUnreadEvent? incoming;
   void deliver(ObservedUnreadEvent event) {
     incoming = event;
@@ -123,7 +125,11 @@ class _Channels extends ChannelsNotifier {
       Channel(
         id: name,
         name: name,
-        channelType: name == 'DM' ? 'dm' : 'stream',
+        channelType: name == 'DM'
+            ? 'dm'
+            : forum && name == 'mobile'
+            ? 'forum'
+            : 'stream',
         participantPubkeys: name == 'DM'
             ? [root, author, if (groupDm) 'other']
             : [],

@@ -41,6 +41,8 @@ import 'package:buzz/features/channels/saved_channel_page.dart';
 
 import 'dart:async';
 
+import 'package:clock/clock.dart';
+
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 
@@ -748,6 +750,7 @@ Future<void> _scrollDetailsTo(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  _ephemeralCountdownTests();
   _savedChannelPreviewTests();
   testWidgets('chat Back follows visibility of the conversation list', (
     tester,
@@ -6957,16 +6960,15 @@ void main() {
 
       // A relay recount changes only the summary, so the next list rebuild
       // must refresh that row while leaving the others alone.
-      summaries['msg1'] = const ChannelWindowThreadSummary(
-        replyCount: 3,
-        descendantCount: 3,
-        lastReplyAt: 1000,
-        participantPubkeys: ['bob'],
-      );
-      await tester.enterText(
-        find.byType(TextField),
-        'one\ntwo\nthree\nfour\nfive',
-      );
+      notifier.setSummaries({
+        ...summaries,
+        'msg1': const ChannelWindowThreadSummary(
+          replyCount: 3,
+          descendantCount: 3,
+          lastReplyAt: 1000,
+          participantPubkeys: ['bob'],
+        ),
+      });
       await tester.pumpAndSettle();
       expect(findRichText('3 replies'), findsOneWidget);
       expect(row('msg2'), same(rowsBefore[1]));
@@ -20409,6 +20411,330 @@ void main() {
       );
     });
 
+    testWidgets(
+      'Android landscape keeps the linked reply above the opening keyboard',
+      (tester) async {
+        tester.view.physicalSize = const Size(844, 390);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final rootEvent = _textMsg(
+          id: threadIdThreadDashRoot,
+          pubkey: 'alice',
+          content: 'Thread root',
+          createdAt: 1000,
+        );
+        final replies = [
+          for (var i = 0; i < 20; i++)
+            _textMsg(
+              id: 'reply-$i',
+              pubkey: 'bob',
+              content: 'Reply $i',
+              createdAt: 1100 + i,
+              extraTags: const [
+                ['e', threadIdThreadDashRoot, '', 'reply'],
+              ],
+            ),
+        ];
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [rootEvent],
+            threadReplies: {threadIdThreadDashRoot: replies},
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final threadHead = formatTimeline([rootEvent]).single;
+        Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ThreadDetailPage(
+              threadHead: threadHead,
+              allMessages: [threadHead],
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+              initialMessageId: 'reply-10',
+              focusComposer: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 216);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        final reply = tester.getRect(find.text('Reply 10'));
+        expect(
+          reply.top,
+          greaterThanOrEqualTo(
+            frostedAppBarHeight(tester.element(find.text('Reply 10'))),
+          ),
+        );
+        expect(
+          reply.bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')))
+                .dy,
+          ),
+        );
+        expect(tester.testTextInput.isVisible, isTrue);
+      },
+    );
+
+    Future<_FakeMessagesNotifier> openLandscapeLinkedReply(
+      WidgetTester tester, {
+      double statusBar = 0,
+      Size size = const Size(844, 390),
+      String linked = 'reply-10',
+      double? imeOnFocus,
+      ReadStateNotifier? readState,
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = FakeViewPadding(top: statusBar);
+      tester.view.viewPadding = FakeViewPadding(top: statusBar);
+      addTearDown(tester.view.reset);
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      final messagesNotifier = _FakeMessagesNotifier([rootEvent]);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          messagesNotifier: messagesNotifier,
+          readStateNotifier: readState,
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: 'reply-$i',
+                  pubkey: 'bob',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+            initialMessageId: linked,
+            focusComposer: true,
+          ),
+        ),
+      );
+      if (imeOnFocus != null) {
+        for (var i = 0; i < 12 && !tester.testTextInput.isVisible; i++) {
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        tester.view.viewInsets = FakeViewPadding(bottom: imeOnFocus);
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      await tester.pumpAndSettle();
+      return messagesNotifier;
+    }
+
+    testWidgets(
+      'Android landscape keeps the linked reply in place when an earlier '
+      'reply is deleted before the keyboard settles',
+      (tester) async {
+        final messagesNotifier = await openLandscapeLinkedReply(tester);
+        messagesNotifier.setMessages([
+          _textMsg(
+            id: threadIdThreadDashRoot,
+            pubkey: 'alice',
+            content: 'Thread root',
+            createdAt: 1000,
+          ),
+          NostrEvent(
+            id: 'delete-reply-4',
+            pubkey: 'bob',
+            createdAt: 5000,
+            kind: EventKind.deletion,
+            tags: const [
+              ['h', _channelId],
+              ['e', 'reply-4'],
+            ],
+            content: '',
+            sig: '',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 196);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        final reply = tester.getRect(find.text('Reply 10'));
+        expect(
+          reply.top,
+          greaterThanOrEqualTo(
+            frostedAppBarHeight(tester.element(find.text('Reply 10'))),
+          ),
+        );
+        expect(
+          reply.bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')))
+                .dy,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'Android landscape leaves the linked reply in place when it cannot fit '
+      'above the keyboard',
+      (tester) async {
+        final readState = _SynchronousReadStateNotifier(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {},
+            version: 0,
+          ),
+        );
+        await openLandscapeLinkedReply(
+          tester,
+          statusBar: 24,
+          imeOnFocus: 236,
+          readState: readState,
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpAndSettle();
+
+        // The row above the linked reply is behind the header, so unseen.
+        expect(readState.markedContexts, isNot(contains('msg:reply-9')));
+      },
+    );
+
+    testWidgets(
+      'Android portrait keeps the newest linked reply above the opening '
+      'keyboard',
+      (tester) async {
+        await openLandscapeLinkedReply(
+          tester,
+          size: const Size(390, 844),
+          linked: 'reply-19',
+          imeOnFocus: 300,
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(find.text('Reply 19')).bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')).last)
+                .dy,
+          ),
+        );
+      },
+    );
+
+    for (final (label, size, linked, ime) in const [
+      ('portrait', Size(390, 844), 'reply-19', 300.0),
+      ('portrait', Size(390, 844), 'reply-17', 300.0),
+      ('landscape', Size(844, 390), 'reply-19', 216.0),
+    ]) {
+      testWidgets(
+        'Android $label moves a near-tail linked reply $linked above the '
+        'keyboard without overshooting',
+        (tester) async {
+          await openLandscapeLinkedReply(tester, size: size, linked: linked);
+          final text = find.text('Reply ${linked.split('-').last}');
+          tester.view.viewInsets = FakeViewPadding(bottom: ime);
+          final tops = <double>[];
+          for (var frame = 0; frame < 60; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            if (text.evaluate().isNotEmpty) tops.add(tester.getRect(text).top);
+          }
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(text);
+          expect(
+            rect.bottom,
+            lessThanOrEqualTo(
+              tester
+                  .getTopLeft(
+                    find.byKey(const ValueKey('composer-surface')).last,
+                  )
+                  .dy,
+            ),
+          );
+          // The row only rises to its place; it never jumps past it and
+          // springs back.
+          for (final top in tops) {
+            expect(top, greaterThanOrEqualTo(rect.top - 1));
+          }
+        },
+      );
+    }
+
+    testWidgets(
+      'Android landscape does not return to the linked reply after a drag '
+      'during the keyboard settle',
+      (tester) async {
+        await openLandscapeLinkedReply(tester);
+        final list = find.byType(ScrollablePositionedList).last;
+        final gesture = await tester.startGesture(tester.getCenter(list));
+        await gesture.moveBy(const Offset(0, -20));
+        await tester.pump();
+        await gesture.moveBy(const Offset(0, -10));
+        await tester.pump();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 216);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        await gesture.up();
+        await tester.pumpAndSettle();
+        await tester.drag(list, const Offset(0, -3000));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.text('Reply 19'), findsOneWidget);
+        expect(find.text('Reply 10'), findsNothing);
+
+        await tester.enterText(
+          find.byType(TextField).last,
+          'line one\nline two',
+        );
+        for (var frame = 0; frame < 12; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(find.text('Reply 10'), findsNothing);
+        }
+      },
+    );
+
     testWidgets('thread keeps its tail above a growing composer dock', (
       tester,
     ) async {
@@ -23774,8 +24100,23 @@ class _FakeMessagesNotifier extends ChannelMessagesNotifier {
 
   /// Makes [fetchOlder] throw, as a legacy history request can.
   bool throwOlderFetch = false;
-  final Map<String, ChannelWindowThreadSummary> summaries;
+  Map<String, ChannelWindowThreadSummary> summaries;
+  final _fakeSummaryListeners = <void Function()>[];
   final loadedEventIds = <String>{};
+
+  @override
+  void Function() addSummaryListener(void Function() listener) {
+    _fakeSummaryListeners.add(listener);
+    return () => _fakeSummaryListeners.remove(listener);
+  }
+
+  void setSummaries(Map<String, ChannelWindowThreadSummary> next) {
+    summaries = Map<String, ChannelWindowThreadSummary>.of(next);
+    for (final listener in List<void Function()>.of(_fakeSummaryListeners)) {
+      listener();
+    }
+  }
+
   @override
   Future<void> loadEventsById(Iterable<String> eventIds) async {
     loadedEventIds.addAll(eventIds);
@@ -25168,3 +25509,59 @@ class _SoloMetadataRelaySession extends RelaySessionNotifier {
 }
 
 void _noAgentChoice() {}
+
+void _ephemeralCountdownTests() {
+  testWidgets('a cleanup countdown does not rebuild the conversation', (
+    tester,
+  ) async {
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    final start = tester.binding.clock.now();
+    final base = DateTime.now();
+    final testClock = Clock(
+      () => base.add(tester.binding.clock.now().difference(start)),
+    );
+    await withClock(testClock, () async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'temporary general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: clock.now(),
+        memberCount: 2,
+        isMember: true,
+        // Under an hour, so the countdown label changes every minute.
+        ttlDeadline: clock.now().add(const Duration(minutes: 30)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          channel: channel,
+          messages: [
+            for (var i = 0; i < 5; i++)
+              _textMsg(
+                id: 'm$i',
+                pubkey: 'someone',
+                content: 'Event $i',
+                createdAt: 1000 + i,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      var pageBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget.runtimeType.toString() ==
+            '_ResolvedChannelDetailPage') {
+          pageBuilds++;
+        }
+      };
+      await tester.pump(const Duration(seconds: 61));
+      await tester.pump();
+      debugOnRebuildDirtyWidget = previous;
+      expect(pageBuilds, 0);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+}
