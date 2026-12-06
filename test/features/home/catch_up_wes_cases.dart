@@ -251,9 +251,16 @@ void _wesRegressionTests() {
       };
       expect(targets, contains('reply-14'));
       expect(targets, isNot(contains('reply-11')));
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.text('View full conversation'),
+        ),
+        findsNothing,
+      );
       final full = find.descendant(
         of: card,
-        matching: find.text('View full conversation'),
+        matching: find.text('See all replies'),
       );
       await Scrollable.ensureVisible(tester.element(full), alignment: .5);
       await tester.pumpAndSettle();

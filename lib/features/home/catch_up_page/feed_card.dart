@@ -510,15 +510,10 @@ class _FeedCard extends HookConsumerWidget {
           footer: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (hasMore)
+              if (hasMore && !threadCard)
                 TextButton(
-                  onPressed: () => openMessage(
-                    item,
-                    selectedId: threadCard
-                        ? item.replyRootId
-                        : allMessages.first.id,
-                    threadRootId: threadCard ? item.replyRootId : null,
-                  ),
+                  onPressed: () =>
+                      openMessage(item, selectedId: allMessages.first.id),
                   child: const Text('View full conversation'),
                 ),
               _ReplyFooter(

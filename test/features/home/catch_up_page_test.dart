@@ -1826,7 +1826,7 @@ void main() {
       }
       final countLink = find.descendant(
         of: card,
-        matching: find.text(long ? 'View thread' : '3 older replies'),
+        matching: find.text(long ? 'View thread' : 'See all replies'),
       );
       if (!long) {
         final link = find.ancestor(

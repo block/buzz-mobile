@@ -147,13 +147,20 @@ class _UnreadThreadExchange extends HookConsumerWidget {
         if (opener != null) {
           ref.read(userCacheProvider.notifier).requestLinked([opener.pubkey]);
         }
+        final omittedUnread = item.channelMessages.length > replies.length;
         return Column(
           children: [
+            if (opener == null && omittedUnread)
+              TextButton(
+                onPressed: () => openThread(item.replyRootId),
+                child: const Text('See all replies'),
+              ),
             if (opener != null && replies.isEmpty)
               message(opener, messageAvatarSize, opener: true),
             if (opener != null && replies.isNotEmpty)
               _UnreadReplyCount(
                 item: item,
+                omittedUnread: omittedUnread,
                 openerWidget: message(
                   opener,
                   messageAvatarSize,
@@ -274,6 +281,7 @@ class _UnreadReplyCount extends StatelessWidget {
     required this.opener,
     required this.own,
     required this.onPressed,
+    required this.omittedUnread,
     required this.openerWidget,
     required this.openerAvatar,
     required this.next,
@@ -285,6 +293,7 @@ class _UnreadReplyCount extends StatelessWidget {
   final NostrEvent opener;
   final bool own;
   final VoidCallback onPressed;
+  final bool omittedUnread;
   final Widget openerWidget;
   final Widget next;
   final GlobalKey openerAvatar;
@@ -299,7 +308,8 @@ class _UnreadReplyCount extends StatelessWidget {
       // Channel windows serve stream messages only, so forum openers skip the
       // lookup and show View thread.
       read: (ref) {
-        if (opener.id != item.replyRootId ||
+        if (omittedUnread ||
+            opener.id != item.replyRootId ||
             !EventKind.channelWindowPageKinds.contains(opener.kind)) {
           return null;
         }
@@ -314,7 +324,8 @@ class _UnreadReplyCount extends StatelessWidget {
       },
       builder: (summary) {
         final count = (summary?.replyCount ?? 0) - item.channelMessages.length;
-        if (summary != null &&
+        if (!omittedUnread &&
+            summary != null &&
             !summary.isCountPending &&
             !summary.isLowerBound &&
             count <= 0) {
@@ -326,10 +337,9 @@ class _UnreadReplyCount extends StatelessWidget {
             ],
           );
         }
-        final label = summary == null || summary.isCountPending || count <= 0
-            ? 'View thread'
-            : _olderRepliesLabel(count, lowerBound: summary.isLowerBound);
-        final showLoop = count > 0 && summary?.isCountPending == false;
+        final showLoop =
+            omittedUnread || (count > 0 && summary?.isCountPending == false);
+        final label = showLoop ? 'See all replies' : 'View thread';
         return CustomPaint(
           painter: showLoop
               ? _ThreadLoopPainter(
@@ -378,9 +388,6 @@ class _UnreadReplyCount extends StatelessWidget {
     );
   }
 }
-
-String _olderRepliesLabel(int count, {bool lowerBound = false}) =>
-    '$count${lowerBound ? '+' : ''} older ${count == 1 && !lowerBound ? 'reply' : 'replies'}';
 
 class _PreviewAuthors extends StatelessWidget {
   const _PreviewAuthors({
