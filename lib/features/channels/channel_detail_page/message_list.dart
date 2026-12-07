@@ -11,6 +11,8 @@ class _MessageList extends HookConsumerWidget {
   final List<TimelineMessage> allMessages;
   final String? initialMessageId;
   final String? initialThreadRootId;
+  final ChannelMessageTarget? messageTarget;
+  final ChannelMessageTarget? pendingTarget;
   final bool focusComposer;
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
   final Set<String> initialOrdinaryUnreadMessageIds;
@@ -41,6 +43,8 @@ class _MessageList extends HookConsumerWidget {
     required this.initialMessageId,
     this.focusComposer = false,
     required this.initialThreadRootId,
+    this.messageTarget,
+    this.pendingTarget,
     required this.initialThreadRouteBehavior,
     required this.initialOrdinaryUnreadMessageIds,
     required this.initialOldestOrdinaryUnreadMessageId,
@@ -116,6 +120,12 @@ class _MessageList extends HookConsumerWidget {
     // The target's last placed index. Releasing also ends a pending jump.
     final initialMessageAnchor = useRef<int?>(null);
     final initialMessagePlacement = useRef(0);
+    useEffect(() {
+      didJumpToInitialMessage.value = false;
+      initialMessageAnchor.value = null;
+      initialMessagePlacement.value++;
+      return null;
+    }, [messageTarget]);
     final isUnreadNavigationDismissed = useState(false);
     final detachedWhileUnreadShown = useRef(false);
     final oldestUnreadMessageId = useState<String?>(null);
@@ -392,9 +402,19 @@ class _MessageList extends HookConsumerWidget {
       );
     }
 
+    // A thread target is placed by its thread push, even when the list
+    // also positions on its root.
+    void markTargetPlaced() {
+      final pending = pendingTarget;
+      if (pending != null && (pending.threadRootId == null || flat)) {
+        pending.placed = true;
+      }
+    }
+
     void releaseInitialMessage() {
       didJumpToInitialMessage.value = true;
       initialMessageAnchor.value = null;
+      markTargetPlaced();
     }
 
     final scrollToLatest = _useScrollToLatest(
@@ -724,6 +744,7 @@ class _MessageList extends HookConsumerWidget {
     _useInitialThreadRoute(context, ref);
 
     // Pages and live posts move the target's index; re-place it until released.
+    final target = (messageTarget, initialMessageId, initialThreadRootId);
     final initialTargetIndex = reversedIndexOf(initialMessageId);
     useEffect(() {
       final placed = initialMessageAnchor.value;
@@ -748,9 +769,10 @@ class _MessageList extends HookConsumerWidget {
         hasUserScrolled.value = false;
         isAtLatest.value = false;
         itemScrollController.jumpTo(index: initialTargetIndex, alignment: 0.35);
+        markTargetPlaced();
       });
       return null;
-    }, [initialMessageId, initialThreadRootId, initialTargetIndex]);
+    }, [target, initialTargetIndex]);
 
     useEffect(() {
       final previous = previousLatestEntryId.value;
@@ -784,7 +806,11 @@ class _MessageList extends HookConsumerWidget {
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
-        if (followsLatest.value && !hasUserScrolled.value) {
+        final awaitingTarget =
+            pendingTarget?.placed == false &&
+            initialThreadRootId == null &&
+            localSendId == null;
+        if (followsLatest.value && !hasUserScrolled.value && !awaitingTarget) {
           scrollToLatest(targetMessageId: localSendId, afterArrival: true);
           return;
         }

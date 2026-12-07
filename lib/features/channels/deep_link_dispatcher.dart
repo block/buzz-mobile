@@ -57,6 +57,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   final Map<ShareDeepLink, PendingShare> _shares = {};
   bool _handlingOnboarding = false;
   bool _resolvingLink = false;
+  bool _openingChannel = false;
   bool _lookupInterrupted = false;
   ProviderSubscription<SessionState>? _session;
 
@@ -209,7 +210,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     final preparation = await ref
         .read(pendingDeepLinkProvider.notifier)
         .prepareCommunity(link.communityId);
-    if (!mounted || ref.read(pendingDeepLinkProvider) != link) return;
+    if (!mounted || !identical(ref.read(pendingDeepLinkProvider), link)) return;
     switch (preparation) {
       case DeepLinkCommunityPreparation.ready:
         _dispatchNavigableLink(link);
@@ -297,13 +298,19 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   }
 
   void _dispatchNavigableLink(BuzzDeepLink link) {
-    if (_resolvingLink || !widget.dispatchMessageLinks) return;
+    if (_resolvingLink || _openingChannel || !widget.dispatchMessageLinks) {
+      return;
+    }
     final channelId = switch (link) {
       MessageDeepLink(:final channelId) => channelId,
       ChannelDeepLink(:final channelId) => channelId,
       ShareDeepLink() => _shares[link]!.target!.channelId,
       _ => throw StateError('unsupported navigable deep link: $link'),
     };
+    if (_reuseShownChannel(channelId, link)) {
+      ref.read(pendingDeepLinkProvider.notifier).consume();
+      return;
+    }
     final channels = ref.read(channelsProvider).asData?.value;
     // Channels not loaded yet — keep the link parked; the channelsProvider
     // listener re-attempts once data arrives.
@@ -398,7 +405,27 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
   }
 
+  bool _reuseShownChannel(String channelId, BuzzDeepLink link) {
+    if (link is! ChannelDeepLink && link is! MessageDeepLink) return false;
+    final open = ref
+        .read(openChannelRoutesProvider)
+        .latest(channelId, shownOn: Navigator.of(context));
+    if (open == null) return false;
+    if (link is MessageDeepLink) {
+      // An earlier target still being placed keeps this page; the new one
+      // gets its own, as before reuse.
+      if (open.pendingTarget?.placed == false) return false;
+      open.messageTarget.value = ChannelMessageTarget(
+        link.messageId,
+        link.threadRootId,
+      );
+    }
+    return true;
+  }
+
   void _pushChannel(Channel channel, BuzzDeepLink link) {
+    // A channel may have opened while metadata or an invite was resolving.
+    if (_reuseShownChannel(channel.id, link)) return;
     final navigator = Navigator.of(context);
     if (link is ShareDeepLink) {
       ref
@@ -410,7 +437,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       // the person goes back to it.
       final open = ref.read(openChannelRoutesProvider).latest(channel.id);
       if (open != null) {
-        if (!isOpenChannelShown(open, navigator)) {
+        if (!isOpenChannelShown(open.route, navigator)) {
           ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
             const SnackBar(
               content: Text('Go back to that conversation to finish sharing'),
@@ -434,6 +461,14 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
             ),
       ),
     );
+    // A queued link can dispatch during consume(), before this route has
+    // mounted and registered. Resume after the destination gets that frame.
+    _openingChannel = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _openingChannel = false;
+      _maybeDispatch(ref.read(pendingDeepLinkProvider));
+    });
   }
 
   void _maybeDispatchInvite(InviteDeepLink link) {

@@ -344,7 +344,7 @@ class _DmAvatar extends HookConsumerWidget {
 
     // Trigger fetches if not cached yet.
     if (otherPubkey != null && profile == null) {
-      ref.read(userCacheProvider.notifier).preload([otherPubkey]);
+      ref.read(userCacheProvider.notifier).requestLinked([otherPubkey]);
     }
 
     final avatarUrl = profile?.avatarUrl;

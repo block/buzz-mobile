@@ -171,18 +171,7 @@ part 'channel_detail_page/banners.dart';
 part 'channel_detail_page/app_bar.dart';
 part 'channel_detail_page/composer_dock.dart';
 part 'channel_detail_page/dm_identity.dart';
-
-/// Fetch deep-link targets that may be outside the loaded channel window.
-Future<void> _loadDeepLinkEvents(
-  ChannelMessagesNotifier notifier,
-  Set<String> eventIds,
-) async {
-  try {
-    await notifier.loadEventsById(eventIds);
-  } catch (error) {
-    debugPrint('deep-link: failed to load target messages: $error');
-  }
-}
+part 'channel_detail_page/deep_link_targets.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
@@ -216,6 +205,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final String? initialAssistant;
   final String? initialMessageId;
   final String? initialThreadRootId;
+  final ChannelMessageTarget? messageTarget;
+  final ChannelMessageTarget? pendingTarget;
   final bool focusComposer;
   final bool targetsAwaitWindow;
 
@@ -232,12 +223,19 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     this.initialMessageId,
     this.focusComposer = false,
     this.initialThreadRootId,
+    this.messageTarget,
+    this.pendingTarget,
     this.targetsAwaitWindow = false,
     this.initialThreadRouteBehavior = InitialThreadRouteBehavior.push,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final messageTarget = this.messageTarget;
+    final initialMessageId = messageTarget?.messageId ?? this.initialMessageId;
+    final initialThreadRootId = messageTarget == null
+        ? this.initialThreadRootId
+        : messageTarget.threadRootId;
     final messagesProvider = personalChat
         ? meMessagesProvider(channel.id)
         : channelMessagesProvider(channel.id);
@@ -590,7 +588,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       final session = ref.read(relaySessionProvider.notifier);
       return session.registerVisibleChannel(channel.id);
     }, [channel.id, shown]);
-    useOpenChannelRoute(ref, channel.id);
     useEffect(() {
       if (!resolvedChannel.isForum && messagesNotifier.hasLoadedMessages) {
         final scope = ref.read(savedMessageScopeProvider);
@@ -606,31 +603,16 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return null;
     }, [channel.id]);
 
-    // Rebuilds follow the window's load, so this latches once it is current.
-    final targetsDue = useRef(!targetsAwaitWindow);
-    targetsDue.value |= !ref.read(messagesProvider.notifier).windowRefreshDue;
-    useEffect(
-      () {
-        if (channel.isForum || !targetsDue.value) return null;
-        final eventIds = {
-          ?initialMessageId,
-          ?initialThreadRootId,
-          ?initialOldestOrdinaryUnreadMessageId,
-          ...initialForcedUnreadMessageIds,
-        };
-        if (eventIds.isEmpty) return null;
-        final notifier = ref.read(messagesProvider.notifier);
-        unawaited(_loadDeepLinkEvents(notifier, eventIds));
-        return () => notifier.releaseDeepLinkEvents(eventIds);
-      },
-      [
-        channel.id,
-        targetsDue.value,
-        initialMessageId,
-        initialThreadRootId,
-        initialOldestOrdinaryUnreadMessageId,
-        initialForcedUnreadMessageIds,
-      ],
+    _useDeepLinkTargets(
+      channel: channel,
+      notifier: ref.read(messagesProvider.notifier),
+      targetsAwaitWindow: targetsAwaitWindow,
+      messageTarget: messageTarget,
+      initialMessageId: initialMessageId,
+      initialThreadRootId: initialThreadRootId,
+      initialOldestOrdinaryUnreadMessageId:
+          initialOldestOrdinaryUnreadMessageId,
+      initialForcedUnreadMessageIds: initialForcedUnreadMessageIds,
     );
 
     // Opening reads only while this page is in front and the app is in use.
@@ -918,7 +900,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                           data: (events) {
                             return _MessageList(
                               welcomeAgent: welcomeAgent,
-                              focusComposer: focusComposer,
+                              focusComposer:
+                                  focusComposer && messageTarget == null,
+                              messageTarget: messageTarget,
+                              pendingTarget: pendingTarget,
                               notifier: ref.watch(messagesProvider.notifier),
                               relayHistoryReady: timeline.relayHistoryReady,
                               inlineTyping:
@@ -938,8 +923,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                                   personalChat || !placementKnown
                                   ? null
                                   : initialThreadRootId,
-                              initialThreadRouteBehavior:
-                                  initialThreadRouteBehavior,
+                              initialThreadRouteBehavior: messageTarget == null
+                                  ? initialThreadRouteBehavior
+                                  : InitialThreadRouteBehavior.push,
                               initialOrdinaryUnreadMessageIds:
                                   initialOrdinaryUnreadMessageIds,
                               initialOldestOrdinaryUnreadMessageId:
