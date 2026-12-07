@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:buzz_extension_api/buzz_extension_api.dart';
+import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
+import '../crypto/event_signing.dart';
 import '../relay/relay.dart';
 import 'app_extension_widgets.dart';
 
@@ -75,6 +78,7 @@ final class AppExtensionHost extends ExtensionHost {
   Stream<ExtensionEvent> subscribe(
     List<ExtensionFilter> filters, {
     void Function()? onStoredEventsDelivered,
+    bool verified = false,
   }) {
     if (filters.length > maxExtensionFilters) {
       throw ArgumentError.value(
@@ -91,6 +95,7 @@ final class AppExtensionHost extends ExtensionHost {
     return _ExtensionSubscription(
       filters,
       onStoredEventsDelivered: onStoredEventsDelivered,
+      verified: verified,
       session: () => _ref.read(relaySessionProvider.notifier),
       startedUnder: startedUnder,
       epoch: _identityEpoch,
@@ -196,6 +201,7 @@ class _ExtensionSubscription {
   _ExtensionSubscription(
     this._filters, {
     required void Function()? onStoredEventsDelivered,
+    required bool verified,
     required RelaySessionNotifier Function() session,
     required ExtensionIdentity? startedUnder,
     required int epoch,
@@ -203,7 +209,8 @@ class _ExtensionSubscription {
     required int Function() identityEpoch,
     required void Function(_ExtensionSubscription) onListen,
     required void Function(_ExtensionSubscription) onDone,
-  }) : _session = session,
+  }) : _verified = verified,
+       _session = session,
        _identity = startedUnder,
        _epoch = epoch,
        _currentIdentity = identity,
@@ -245,6 +252,9 @@ class _ExtensionSubscription {
   static const seenCapacity = 2 * maxExtensionFilters * 1000;
 
   final List<ExtensionFilter> _filters;
+
+  /// Whether only events with a valid id and signature are delivered.
+  final bool _verified;
   final RelaySessionNotifier Function() _session;
   final ExtensionIdentity? Function() _currentIdentity;
   final int Function() _identityEpoch;
@@ -275,8 +285,9 @@ class _ExtensionSubscription {
   var _storedDelivered = false;
 
   /// The newest `created_at` delivered, but never later than when it
-  /// arrived, which a reopen resumes from. A fast clock can date an event
-  /// ahead of now; resuming from it would skip other filters' on-time events.
+  /// arrived, which a reopen resumes from, and a reconnect of a verified
+  /// stream too. A fast clock can date an event ahead of now; resuming from
+  /// it would skip other filters' on-time events.
   int? _newest;
 
   /// The session's live-subscription owner the open REQ belongs to; null
@@ -304,10 +315,15 @@ class _ExtensionSubscription {
     var refused = false;
     try {
       final cleanup = await session.subscribeWithStatus(
-        _ExtensionReqFilter(
-          _reopenFilters(),
-          resumable: () => _storedDelivered,
-        ),
+        // The session resumes from every event the relay sent, so a verified
+        // stream resumes from what it delivered instead, read again for each
+        // REQ: a forged event must not move the resume point past real ones.
+        _verified
+            ? _ExtensionReqFilter(_reopenFilters)
+            : _ExtensionReqFilter.fixed(
+                _reopenFilters(),
+                resumable: () => _storedDelivered,
+              ),
         _deliver,
         onClosed: (message) {
           refused = true;
@@ -373,6 +389,11 @@ class _ExtensionSubscription {
 
   void _deliver(NostrEvent event) {
     if (_closed) return;
+    // A failed event counts toward neither dedupe nor the resume point.
+    if (_verified && !_authentic(event)) {
+      debugPrint('[Extensions] Dropped an event that failed verification');
+      return;
+    }
     if (!_seen.add(event.id)) return;
     _seenOrder.addLast(event.id);
     if (_seenOrder.length > seenCapacity) {
@@ -396,6 +417,17 @@ class _ExtensionSubscription {
     _cleanups.clear();
     _onDone(this);
     unawaited(_controller.close());
+  }
+}
+
+/// Whether [event]'s id matches its content and its signature matches its id
+/// and pubkey (NIP-01), checked natively.
+bool _authentic(NostrEvent event) {
+  try {
+    verifiedNostrEventFromJson(jsonEncode(event.toJson()));
+    return true;
+  } on Exception {
+    return false;
   }
 }
 
@@ -452,21 +484,35 @@ ExtensionEvent extensionEventFrom(NostrEvent event) => ExtensionEvent(
 /// relay matches each event once, against all of them, and applies each
 /// filter's own limit.
 class _ExtensionReqFilter extends NostrFilter {
-  const _ExtensionReqFilter(this.filters, {required this.resumable})
-    : super(kinds: const [], limit: 0);
+  /// Filters read again for every REQ, for a subscription that resumes from
+  /// its own record rather than the session's: [copyWithSince] keeps them.
+  const _ExtensionReqFilter(this._filters)
+    : resumable = _never,
+      super(kinds: const [], limit: 0);
 
-  final List<ExtensionFilter> filters;
+  /// [filters] as given, narrowed by the session once [resumable].
+  _ExtensionReqFilter.fixed(
+    List<ExtensionFilter> filters, {
+    required this.resumable,
+  }) : _filters = (() => filters),
+       super(kinds: const [], limit: 0);
+
+  final List<ExtensionFilter> Function() _filters;
+
+  List<ExtensionFilter> get filters => _filters();
 
   /// Whether a reconnect may narrow the REQ. Until the first EOSE it must
   /// ask for everything again, or it would skip older stored events.
   final bool Function() resumable;
+
+  static bool _never() => false;
 
   /// After the first EOSE every filter takes the session's resume point,
   /// which already weighs the newest event against how long the stream was
   /// live, except live-only filters (see [_resumed]).
   @override
   NostrFilter copyWithSince(int since) => resumable()
-      ? _ExtensionReqFilter([
+      ? _ExtensionReqFilter.fixed([
           for (final filter in filters) _resumed(filter, since),
         ], resumable: resumable)
       : this;

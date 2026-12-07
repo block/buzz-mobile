@@ -230,21 +230,20 @@ void main() {
           )
           .selectTab(MobileTab.messages);
       await tester.pumpAndSettle();
-      ConversationPaneScope.maybeOf(
-        tester.element(find.byType(ChannelsPage)),
-      )!.open(
-        'sample',
-        (context) => DuoToolbarPortal(
-          strip: DuoToolbarScope.maybeStripOf(context),
-          active: true,
-          actions: const [
-            IosNavigationAction(label: 'Details', icon: Icons.info_outline),
-            IosNavigationAction(label: 'Huddle', icon: Icons.headphones),
-            IosNavigationAction(label: 'Search', icon: Icons.search),
-          ],
-          child: const ColoredBox(color: Colors.white),
-        ),
-      );
+      ConversationPaneScope.maybeOf(tester.element(find.byType(ChannelsPage)))!
+          .open(
+            'sample',
+            (context) => DuoToolbarPortal(
+              strip: DuoToolbarScope.maybeStripOf(context),
+              active: true,
+              actions: const [
+                IosNavigationAction(label: 'Details', icon: Icons.info_outline),
+                IosNavigationAction(label: 'Huddle', icon: Icons.headphones),
+                IosNavigationAction(label: 'Search', icon: Icons.search),
+              ],
+              child: const ColoredBox(color: Colors.white),
+            ),
+          );
       await tester.pumpAndSettle();
       final tabsTop = tester
           .getRect(find.byType(MessagesNavigationBar).first)
@@ -340,9 +339,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Count: 2'), findsOneWidget);
     expect(find.textContaining('Stored:'), findsNothing);
-    ProviderScope.containerOf(
-      tester.element(find.text('Add')),
-    ).invalidate(relaySessionProvider);
+    ProviderScope.containerOf(tester.element(find.text('Add')))
+        .invalidate(relaySessionProvider);
     await tester.pumpAndSettle();
     expect(find.text('Count: 3'), findsOneWidget);
     expect(find.text('from another member'), findsOneWidget);
@@ -442,9 +440,8 @@ void main() {
     // reopens on the new one from where it was, without repeating what it
     // already showed or signalling stored events again.
     final rebuiltAt = relay.reqs.length;
-    ProviderScope.containerOf(
-      tester.element(find.text('Add')),
-    ).invalidate(relaySessionProvider);
+    ProviderScope.containerOf(tester.element(find.text('Add')))
+        .invalidate(relaySessionProvider);
     await tester.pumpAndSettle();
     // It has only its own record: shortly before the newest event it saw.
     final newest = relay.stored
@@ -484,9 +481,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Count: 8'), findsOneWidget);
-    ProviderScope.containerOf(
-      tester.element(find.text('Add')),
-    ).invalidate(relaySessionProvider);
+    ProviderScope.containerOf(tester.element(find.text('Add')))
+        .invalidate(relaySessionProvider);
     await tester.pumpAndSettle();
     final reopened = _tallyReqs(relay.reqs.skip(skewedAt)).single;
     final reopenedFrom = reopened.first['since'] as int;
@@ -539,9 +535,9 @@ void main() {
     await tester.pumpAndSettle();
     relay.drop();
     await tester.pump();
-    ProviderScope.containerOf(
-      tester.element(find.text('Add')),
-    ).read(relayConfigProvider.notifier).update(baseUrl: 'https://relay.test');
+    ProviderScope.containerOf(tester.element(find.text('Add')))
+        .read(relayConfigProvider.notifier)
+        .update(baseUrl: 'https://relay.test');
     _press(tester, 'Resume');
     await tester.pumpAndSettle();
     expect(find.text('Subscription ended'), findsOneWidget);
@@ -655,9 +651,9 @@ void main() {
       content: '',
       sig: '0' * 128,
     );
-    void rebuild() => ProviderScope.containerOf(
-      tester.element(find.text('Add')),
-    ).invalidate(relaySessionProvider);
+    void rebuild() =>
+        ProviderScope.containerOf(tester.element(find.text('Add')))
+            .invalidate(relaySessionProvider);
     // The largest replay, newest first, after which the relay stops without
     // the rest or EOSE, as it may when it falls behind.
     final history = [for (var i = 0; i <= replay; i++) event(i, now - i)];
@@ -696,9 +692,8 @@ void main() {
 
     // More filters than the relay accepts fail at once instead of waiting
     // for an answer that never comes.
-    final host = ProviderScope.containerOf(
-      tester.element(find.text('Add')),
-    ).read(extensionHostProvider);
+    final host = ProviderScope.containerOf(tester.element(find.text('Add')))
+        .read(extensionHostProvider);
     expect(
       () => host.subscribe([
         for (var i = 0; i <= maxExtensionFilters; i++)
@@ -712,13 +707,92 @@ void main() {
     await tester.tap(find.text('Pause'));
     relay.closeLive(_tally$, 'restricted: not a member');
     await tester.pumpAndSettle();
-    ProviderScope.containerOf(
-      tester.element(find.text('Add')),
-    ).read(relayConfigProvider.notifier).update(baseUrl: 'https://relay.test');
+    ProviderScope.containerOf(tester.element(find.text('Add')))
+        .read(relayConfigProvider.notifier)
+        .update(baseUrl: 'https://relay.test');
     _press(tester, 'Resume');
     await tester.pumpAndSettle();
     expect(find.text('Subscription ended'), findsOneWidget);
     expect(find.textContaining('Errors:'), findsNothing);
+  });
+
+  testWidgets('a verified subscription delivers only authentic events', (
+    tester,
+  ) async {
+    final relay = FakeRelay();
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    NostrEvent tally(int createdAt, {String content = ''}) => relay.sign(
+      kind: 1,
+      content: content,
+      createdAt: createdAt,
+      tags: [
+        ['t', _tally],
+      ],
+    );
+    NostrEvent copy(
+      NostrEvent event, {
+      String? id,
+      String? pubkey,
+      String? content,
+      String? sig,
+    }) => NostrEvent(
+      id: id ?? event.id,
+      pubkey: pubkey ?? event.pubkey,
+      createdAt: event.createdAt,
+      kind: event.kind,
+      tags: event.tags,
+      content: content ?? event.content,
+      sig: sig ?? event.sig,
+    );
+    String flipped(String hex) =>
+        '${hex.substring(0, hex.length - 1)}${hex.endsWith('0') ? '1' : '0'}';
+
+    final authentic = tally(now - 60, content: 'signed by its author');
+    final later = tally(now - 40, content: 'the real text');
+    final impostor = nostr.Keys.generate().public;
+    // The real event, claimed by another key: its id is recomputed, so only
+    // the signature gives it away.
+    final misattributed = copy(
+      authentic,
+      pubkey: impostor,
+      id: nostr.Event.unsigned(
+        pubkey: impostor,
+        kind: authentic.kind,
+        content: authentic.content,
+        createdAt: authentic.createdAt,
+        tags: authentic.tags,
+      ).id,
+    );
+    relay.seed([
+      authentic,
+      // A bad signature, newer than anything real, which must not move where
+      // the stream resumes.
+      copy(tally(now + 600), sig: flipped(tally(now + 600).sig)),
+      // Edited after signing: the id no longer matches the content.
+      copy(tally(now - 50, content: 'as signed'), content: 'edited in transit'),
+      misattributed,
+    ]);
+    await _pumpCounterHost(tester, relay, verified: true);
+    await tester.tap(find.bySemanticsIdentifier(_counterId));
+    await tester.pumpAndSettle();
+    expect(find.text('Count: 1'), findsOneWidget);
+    expect(find.text('Stored: 1 (1 signal)'), findsOneWidget);
+    expect(find.text('signed by its author'), findsOneWidget);
+
+    relay.deliver(later);
+    await tester.pumpAndSettle();
+    expect(find.text('Count: 2'), findsOneWidget);
+
+    // A reconnect resumes from the newest event delivered, not from the
+    // forged one the relay also sent.
+    final reqsBefore = relay.reqs.length;
+    relay.drop();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(_tallyReqs(relay.reqs.skip(reqsBefore)), [
+      _resumedFrom(later.createdAt - relayReplaySkewSeconds),
+    ]);
+    expect(find.text('Count: 2'), findsOneWidget);
   });
 }
 
@@ -729,7 +803,11 @@ void _press(WidgetTester tester, String label) => tester
     .onPressed!();
 
 /// The counter extension's destination button, signed in on [relay].
-Future<void> _pumpCounterHost(WidgetTester tester, FakeRelay relay) async {
+Future<void> _pumpCounterHost(
+  WidgetTester tester,
+  FakeRelay relay, {
+  bool verified = false,
+}) async {
   SharedPreferences.setMockInitialValues({});
   final prefs = await SharedPreferences.getInstance();
   await tester.pumpWidget(
@@ -738,7 +816,9 @@ Future<void> _pumpCounterHost(WidgetTester tester, FakeRelay relay) async {
         ...relay.overrides,
         savedPrefsProvider.overrideWithValue(prefs),
         appLifecycleProvider.overrideWith(_Resumed.new),
-        buzzExtensionsProvider.overrideWithValue(const [_CounterExtension()]),
+        buzzExtensionsProvider.overrideWithValue([
+          _CounterExtension(verified: verified),
+        ]),
       ],
       child: Consumer(
         builder: (context, ref, _) => Center(
@@ -857,7 +937,10 @@ Future<Widget> _home(List<BuzzExtension> extensions) async {
 
 /// A fictional extension: a shared tally anyone in the community can add to.
 final class _CounterExtension extends BuzzExtension {
-  const _CounterExtension();
+  const _CounterExtension({this.verified = false});
+
+  /// Whether the page asks the host to verify events.
+  final bool verified;
 
   @override
   String get id => 'example.counter';
@@ -868,7 +951,7 @@ final class _CounterExtension extends BuzzExtension {
       id: 'counter',
       label: 'Counter',
       icon: Icons.exposure_plus_1,
-      builder: (_) => _CounterPage(host: host),
+      builder: (_) => _CounterPage(host: host, verified: verified),
     ),
   ];
 }
@@ -895,9 +978,10 @@ final class _ManyExtension extends BuzzExtension {
 }
 
 class _CounterPage extends HookWidget {
-  const _CounterPage({required this.host});
+  const _CounterPage({required this.host, required this.verified});
 
   final ExtensionHost host;
+  final bool verified;
 
   @override
   Widget build(BuildContext context) {
@@ -943,6 +1027,7 @@ class _CounterPage extends HookWidget {
               stored.value = events.value.length;
               signals.value++;
             },
+            verified: verified,
           )
           .listen(
             (event) => events.value = [...events.value, event],
