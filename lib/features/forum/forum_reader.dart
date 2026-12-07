@@ -38,6 +38,11 @@ abstract class ForumReader<T extends ForumReadResponse>
     final generation = ++_generation;
     ref.onDispose(() => _generation++);
     _busy = true;
+    // A reload may be for another community or identity. Drop what the last
+    // build loaded now, so nothing renders it again if this build fails.
+    _source = null;
+    _store = const ChannelWindowStore.empty();
+    _pages = 0;
     void checkActive() {
       if (!ref.mounted || generation != _generation) {
         throw StateError('Forum read superseded');
@@ -103,13 +108,15 @@ abstract class ForumReader<T extends ForumReadResponse>
   }
 
   /// Renders the loaded history again without reading the relay, for when
-  /// evidence a render depends on changes. Older pages stay loaded.
+  /// evidence a render depends on changes. Older pages stay loaded. An error
+  /// stays in place: only a new read replaces it.
   @protected
   void renderAgain() {
     final source = _source;
     final response = state.value;
     // A reload renders with the current evidence when it completes.
-    if (source == null || response == null || state.isLoading) return;
+    if (source == null || response == null) return;
+    if (state.isLoading || state.hasError) return;
     state = AsyncData(
       source.render(
         _store,
