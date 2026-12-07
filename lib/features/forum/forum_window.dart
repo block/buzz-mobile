@@ -18,6 +18,11 @@ class ForumWindowPage extends ChannelWindowPage {
   /// Unconfirmed root/page effects without a retained row to mark.
   final bool hasUnconfirmedRootEffects;
 
+  /// Where the head read that this history hangs from stopped. Everything
+  /// from there down to [nextCursor] is loaded, so a later head read that
+  /// stops at or below it connects to this history, rows or no rows.
+  final ChannelPageCursor? headCursor;
+
   const ForumWindowPage({
     required super.startCursor,
     required super.rows,
@@ -27,6 +32,7 @@ class ForumWindowPage extends ChannelWindowPage {
     this.incompletePostIds = const {},
     this.auxiliaryTargets = const {},
     this.hasUnconfirmedRootEffects = false,
+    this.headCursor,
   });
 }
 
@@ -81,9 +87,17 @@ ChannelWindowStore mergeForumWindow(
             .first
             .event;
   final next = page.nextCursor;
+  final headCursor = current.pages
+      .whereType<ForumWindowPage>()
+      .firstOrNull
+      ?.headCursor;
+  // Visible rows cannot show overlap when the pages read so far were empty,
+  // or when every retained row is below the head page. The earlier head
+  // read's stopping point can: a head that stops no higher covers nothing new.
   final connected =
       next == null ||
-      (oldNewest != null && !isOlderThanChannelCursor(oldNewest, next));
+      (oldNewest != null && !isOlderThanChannelCursor(oldNewest, next)) ||
+      (headCursor != null && !isChannelCursorOlder(headCursor, next));
   if (refresh) {
     previous.removeWhere(
       (id, row) =>
@@ -133,6 +147,13 @@ ChannelWindowStore mergeForumWindow(
         hasMore: (next == null && refresh ? null : cursor) != null,
         incompletePostIds: incompletePostIds,
         auxiliaryTargets: auxiliaryTargets,
+        // A continuation or a connected refresh keeps the higher stopping
+        // point; a first read or a gap starts from this page's.
+        headCursor: next == null && refresh
+            ? null
+            : page.startCursor != null || (refresh && connected)
+            ? headCursor ?? next
+            : next,
         hasUnconfirmedRootEffects:
             hasUnconfirmedRootEffects ||
             (!refresh &&

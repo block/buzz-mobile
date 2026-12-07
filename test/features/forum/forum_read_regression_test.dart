@@ -10,7 +10,9 @@ import 'package:buzz/features/forum/forum_ancestry.dart';
 import 'package:buzz/features/forum/forum_root_reader.dart';
 import 'package:buzz/features/forum/forum_provider.dart';
 import 'package:buzz/features/forum/forum_reader.dart';
+import 'package:buzz/features/forum/forum_window.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/relay/relay_author_provider.dart';
 import 'package:crypto/crypto.dart';
@@ -773,8 +775,56 @@ void main() {
       expect(r.posts, isEmpty);
       expect(r.hasMore, isTrue);
       expect(session.filters, hasLength(21));
+      final headCursor = r.nextCursor!;
       await c.read(p.notifier).loadMore();
-      expect(c.read(p).requireValue.posts.single.eventId, root.id);
+      final continued = c.read(p).requireValue;
+      expect(continued.posts.single.eventId, root.id);
+      final advanced = continued.nextCursor!;
+      expect(isChannelCursorOlder(advanced, headCursor), isTrue);
+
+      // The same head again: nothing new arrived, and the scan stops at the
+      // same place. The range below it is already loaded, so the refresh must
+      // not move the continuation back up to the head page's cursor.
+      await c.read(p.notifier).refresh();
+      final refreshed = c.read(p).requireValue;
+      expect(refreshed.refreshError, isNull);
+      expect(refreshed.posts.single.eventId, root.id);
+      expect(refreshed.nextCursor!.createdAt, advanced.createdAt);
+      expect(refreshed.nextCursor!.eventId, advanced.eventId);
+    },
+  );
+
+  test(
+    'refreshing an identical empty head keeps a continuation advanced past empty pages',
+    () {
+      ChannelPageCursor cursor(int time) =>
+          ChannelPageCursor(createdAt: time, eventId: '${time % 10}' * 64);
+      ForumWindowPage empty(
+        ChannelPageCursor? start,
+        ChannelPageCursor? next,
+      ) => ForumWindowPage(
+        startCursor: start,
+        rows: const [],
+        aux: const [],
+        nextCursor: next,
+        hasMore: next != null,
+      );
+      final head = empty(null, cursor(300));
+      var store = mergeForumWindow(const ChannelWindowStore.empty(), head);
+      store = mergeForumWindow(store, empty(cursor(300), cursor(200)));
+      expect(channelWindowNextCursor(store)!.createdAt, 200);
+
+      // Unchanged coverage: the head scan stopped where it did before.
+      store = mergeForumWindow(store, head, refresh: true);
+      expect(channelWindowNextCursor(store)!.createdAt, 200);
+
+      // A head that stops above the earlier one leaves a gap to continue from.
+      store = mergeForumWindow(store, empty(null, cursor(400)), refresh: true);
+      expect(channelWindowNextCursor(store)!.createdAt, 400);
+
+      // An exhausted head still ends the history.
+      store = mergeForumWindow(store, empty(null, null), refresh: true);
+      expect(channelWindowNextCursor(store), isNull);
     },
   );
 
