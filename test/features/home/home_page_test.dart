@@ -161,16 +161,52 @@ void main() {
   }
 
   testWidgets('opens on Home before switching to Messages', (tester) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(await buildHome());
     await tester.pumpAndSettle();
-    final bar = tester.widget<MessagesNavigationBar>(
-      find.byType(MessagesNavigationBar),
-    );
-    expect(bar.selectedTab, MobileTab.home);
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    Future<void> select(MobileTab tab) async {
+      bar().selectTab(tab);
+      await tester.pumpAndSettle();
+    }
+
+    expect(bar().selectedTab, MobileTab.home);
     expect(find.byType(CatchUpPage), findsOneWidget);
-    bar.selectTab(MobileTab.messages);
-    await tester.pumpAndSettle();
+    await select(MobileTab.messages);
     expect(find.byType(CatchUpPage), findsNothing);
+
+    // The bar stays up over a chat, so the list is always one tap away.
+    final pane = tester
+        .widget<AdaptiveConversationPane>(find.byType(AdaptiveConversationPane))
+        .controller;
+    Future<void> open() async {
+      pane.open('sample', (_) => const Scaffold(body: Text('Conversation')));
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    expect(find.text('Conversation'), findsOneWidget);
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    // Home covers a chat opened in Messages, and Messages brings it back.
+    await select(MobileTab.home);
+    expect(find.byType(CatchUpPage), findsOneWidget);
+    expect(pane.selectedId, 'sample');
+    await select(MobileTab.messages);
+    expect(find.text('Conversation'), findsOneWidget);
+    // Tapping Messages again returns to its list.
+    await select(MobileTab.messages);
+    expect(pane.selectedId, isNull);
+    expect(find.text('Conversation'), findsNothing);
+    // A chat opened from Home doesn't follow the user to Messages.
+    await select(MobileTab.home);
+    await open();
+    expect(find.text('Conversation'), findsOneWidget);
+    await select(MobileTab.messages);
+    expect(pane.selectedId, isNull);
+    expect(bar().selectedTab, MobileTab.messages);
   });
 
   testWidgets('navigation hides the Bestie launcher across layouts', (
@@ -803,7 +839,7 @@ void main() {
     tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
     tester.view.padding = const FakeViewPadding(top: 82, bottom: 34);
     await tester.pumpAndSettle();
-    expect(find.byType(MessagesNavigationBar), findsNothing);
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
     expect(find.text('Personal workspace'), findsNothing);
     expect(find.text('Conversation content'), findsOneWidget);
     expect(pane.selectedId, 'sample');

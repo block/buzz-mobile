@@ -43,9 +43,9 @@ class MessagesNavigationBar extends StatelessWidget {
       MobileTab destination,
     ) {
       final selected = selectedTab == destination;
+      // Tapping the selected tab again returns it to its root.
       void select() {
-        if (selected) return;
-        unawaited(HapticFeedback.selectionClick());
+        if (!selected) unawaited(HapticFeedback.selectionClick());
         selectTab(destination);
       }
 

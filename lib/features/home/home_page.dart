@@ -137,9 +137,18 @@ class HomePage extends HookConsumerWidget {
             (!wide && conversations.selectedId != null && !openedOnHome.value));
     final showWorkspaceNavigation =
         expandHome || wide || conversations.selectedId == null;
-    final phoneNavigation = strip == null && !wide && showWorkspaceNavigation;
-    final heldTabBarReserve = strip == null && !wide && !phoneNavigation
+    // The phone tab bar stays up in conversations and threads, so the list is
+    // always one tap away.
+    final phoneNavigation = strip == null && !wide;
+    final tabBarReserve = phoneNavigation
         ? mobileTabBarHeight + mobileTabBarBottomGap
+        : 0.0;
+    // Scaffold strips the safe area from a body under its navigation bar, and
+    // a compact composer tucks Grid.twelve into that area. The pane gets both
+    // back so its composer clears the bar; the list takes them off again to
+    // keep the layout it was tuned with.
+    final conversationLift = phoneNavigation
+        ? MediaQuery.viewPaddingOf(context).bottom + Grid.twelve
         : 0.0;
     final homeCommunityAvatar = useMemoized(GlobalKey.new);
     final messagesLayout = useRef<(double, double, EdgeInsets)?>(null);
@@ -489,17 +498,12 @@ class HomePage extends HookConsumerWidget {
             enabled: homeSelected,
             // Home has no text field, so it ignores the keyboard instead of
             // rebuilding on every keyboard frame. Rotation still applies.
-            // A phone conversation drops the tab bar reserve; holding it keeps
-            // hidden Home from relaying out on every open and close.
             child: MediaQueryOverride(
               transform: (media) {
-                final inset = media.viewPadding.copyWith(
-                  bottom: media.viewPadding.bottom + heldTabBarReserve,
-                );
                 return media.copyWith(
                   viewInsets: EdgeInsets.zero,
-                  padding: inset,
-                  viewPadding: inset,
+                  padding: media.viewPadding,
+                  viewPadding: media.viewPadding,
                 );
               },
               // Folding keeps the same wrapper, so the feed keeps its scroll.
@@ -519,8 +523,21 @@ class HomePage extends HookConsumerWidget {
     Widget navigationBar(Axis axis) => MessagesNavigationBar(
       axis: axis,
       selectedTab: homeSelected ? MobileTab.home : MobileTab.messages,
-      selectTab: (selected) {
-        selectedTab.value = selected;
+      selectTab: (tab) {
+        // Tapping the tab under an open chat returns to that tab's root, as
+        // does leaving a chat opened from Home for Messages. A chat opened
+        // in Messages stays behind Home until Messages is tapped again.
+        final chatShown =
+            conversations.selectedId != null && !wide && !expandHome;
+        final shown = homeSelected ? MobileTab.home : MobileTab.messages;
+        if (chatShown && (tab == shown || openedOnHome.value)) {
+          final route = ModalRoute.of(context);
+          // A page that refuses to close, such as an unsaved edit, keeps it.
+          if (route == null || !popCompactConversationDestination(route)) {
+            return;
+          }
+        }
+        selectedTab.value = tab;
       },
     );
     final workspace = DuoWorkspaceScaffold(
@@ -625,18 +642,13 @@ class HomePage extends HookConsumerWidget {
             MediaQueryOverride(
               transform: (media) => media.copyWith(
                 padding: media.padding.copyWith(
-                  bottom:
-                      media.padding.bottom +
-                      (phoneNavigation
-                          ? mobileTabBarHeight + mobileTabBarBottomGap
-                          : 0),
+                  bottom: media.padding.bottom + tabBarReserve,
                 ),
                 viewPadding: media.viewPadding.copyWith(
                   bottom:
                       media.viewPadding.bottom +
-                      (phoneNavigation
-                          ? mobileTabBarHeight + mobileTabBarBottomGap
-                          : 0),
+                      tabBarReserve +
+                      conversationLift,
                 ),
               ),
               child: Opacity(
@@ -681,7 +693,10 @@ class HomePage extends HookConsumerWidget {
                                 bottom: paneMedia.padding.bottom + footer,
                               ),
                               viewPadding: paneMedia.viewPadding.copyWith(
-                                bottom: paneMedia.viewPadding.bottom + footer,
+                                bottom:
+                                    paneMedia.viewPadding.bottom +
+                                    footer -
+                                    conversationLift,
                               ),
                             ),
                             child: destinations,
