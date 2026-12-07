@@ -43,8 +43,8 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
       }
     }
 
-    _relayKey?.close();
-    _relayKey = null;
+    _relayKeySubscription?.close();
+    _relayKeySubscription = null;
     return _PostsSource(
       ForumRootReader(session, channelId, config.baseUrl, checkScope),
       ref.read,
@@ -55,13 +55,14 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
     );
   }
 
-  ProviderSubscription<String?>? _relayKey;
+  ProviderSubscription<String?>? _relayKeySubscription;
 
   /// The relay signing key trusted now for this relay and identity. A call
   /// without a watch starts one, and the loaded posts are rendered again
-  /// whenever the key changes.
+  /// whenever the key changes. The watch ends when no loaded edit needs the
+  /// key or the list is reopened.
   String? _watchRelayKey() {
-    final watch = _relayKey ??= ref.listen(editRelayKeyProvider, (
+    final watch = _relayKeySubscription ??= ref.listen(editRelayKeyProvider, (
       previous,
       next,
     ) {
@@ -73,8 +74,8 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
   /// Stops watching the key once no loaded edit needs it, so later page
   /// reads no longer ask the relay for it.
   void _releaseRelayKey() {
-    _relayKey?.close();
-    _relayKey = null;
+    _relayKeySubscription?.close();
+    _relayKeySubscription = null;
   }
 
   /// Waits for the relay's answer when no key is held yet, so a page read
@@ -95,7 +96,7 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
   /// Asks the relay for its key again when a loaded edit still waits for one
   /// and the last request ended without it.
   void _retryRelayKey(String relayUrl) {
-    final watch = _relayKey;
+    final watch = _relayKeySubscription;
     if (watch == null || watch.read() != null) return;
     if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
       return;
@@ -194,9 +195,10 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
   /// Waits for the relay key request in flight, if no key is held yet.
   final Future<void> Function() loadRelayKey;
 
-  /// A channel window page has been read, so the loaded posts may have
-  /// edits that the HTTPS edit check applies.
-  bool _servedWindow = false;
+  /// Whether this reader has ever fetched an HTTPS channel window. After a
+  /// switch to standard filters, the store can still contain edits from
+  /// earlier HTTPS windows.
+  bool _hasReadChannelWindow = false;
 
   _PostsSource(
     this.reader,
@@ -212,7 +214,7 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
     final page = await reader.fetch(cursor);
     retryRelayKey();
     if (reader.usesLegacyFilters) return page;
-    _servedWindow = true;
+    _hasReadChannelWindow = true;
     // Renders decide from every loaded post whether the key is needed. This
     // wait only lets a page that brings such an edit show it straight away.
     if (editAuthorityNeeds([
@@ -238,15 +240,15 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
     Object? refreshError,
   }) => ForumPostsResponse.fromWindow(
     store,
-    // Posts read as channel windows keep the HTTPS edit check, including
-    // after a switch to fallback. A fallback read filters edits before
-    // rendering and replaces the edits of the posts it reads. Each render
-    // uses the cached profiles and the relay's current signing key, so an
-    // edit can appear after either one loads.
-    editAuthority: _servedWindow
+    // Keep checking retained HTTPS-window edits after a switch to standard
+    // filters. A fallback read replaces the edits for posts it fetches again
+    // with edits signed by the original signer. Rendering uses cached
+    // profiles and the shared relay signing key when an edit needs them.
+    editAuthority: _hasReadChannelWindow
         ? (events) => (
             owners: readEditAuthority(read, events).owners,
-            // Watched only while a loaded edit needs it.
+            // Read the current key only when a loaded edit needs it to
+            // tell whether the relay signed the original message.
             relayKey: _relayKeyFor(events),
           )
         : null,
