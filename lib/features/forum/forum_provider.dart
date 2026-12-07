@@ -7,6 +7,7 @@ import '../../shared/relay/channel_window.dart';
 import '../../shared/relay/thread_window.dart';
 import '../channels/channel_management_provider.dart';
 import '../../shared/channels/edit_authority.dart';
+import '../../shared/channels/edit_authorization.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import 'forum_models.dart';
@@ -45,6 +46,7 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
     return _PostsSource(
       ForumRootReader(session, channelId, config.baseUrl, checkScope),
       ref.read,
+      () => ref.read(relayAuthorProvider(config.baseUrl).future),
     );
   }
 }
@@ -125,11 +127,39 @@ typedef _Read = T Function<T>(ProviderListenable<T> provider);
 class _PostsSource implements ForumSource<ForumPostsResponse> {
   final ForumRootReader reader;
   final _Read read;
-  _PostsSource(this.reader, this.read);
+
+  /// Asks the relay for its signing key, as thread reads do.
+  final Future<String?> Function() readRelayKey;
+
+  /// A channel window page has been read, so the store may hold edits the
+  /// relay served under its own authorization.
+  bool _servedWindow = false;
+  String? _relayKey;
+
+  _PostsSource(this.reader, this.read, this.readRelayKey);
 
   @override
-  Future<ChannelWindowPage> fetch(ChannelPageCursor? cursor) =>
-      reader.fetch(cursor);
+  Future<ChannelWindowPage> fetch(ChannelPageCursor? cursor) async {
+    final page = await reader.fetch(cursor);
+    if (reader.usesLegacyFilters) return page;
+    _servedWindow = true;
+    // An edit of a relay-signed post by the author it names counts only once
+    // the relay's signing key is known. Ask for the key when a page first
+    // holds such an edit; a failed lookup is retried on the next page read.
+    if (_relayKey == null &&
+        editAuthorityNeeds([
+          for (final row in page.rows) row.event,
+          ...page.aux,
+        ]).relayKey) {
+      try {
+        _relayKey = await readRelayKey();
+      } catch (_) {
+        // Without the key the edit stays unapplied, as for any signer the
+        // app cannot verify.
+      }
+    }
+    return page;
+  }
 
   @override
   ForumPostsResponse render(
@@ -140,12 +170,20 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
   }) => ForumPostsResponse.fromWindow(
     store,
     // Channel windows are served over HTTPS only. Fallback pages hold just
-    // the edits their target's signer made, which need no evidence. Each
-    // render reads the profiles cached by then, so an owner's edit appears
-    // on the first refresh after the author's signed profile arrives.
-    editAuthority: reader.usesLegacyFilters
-        ? null
-        : (events) => readEditAuthority(read, events),
+    // the edits their target's signer made, which need no evidence, so pages
+    // kept from before a switch to fallback keep the edits they were served
+    // with. Each render reads the profiles cached by then, so an owner's
+    // edit can appear on a later refresh, once the author's signed profile
+    // has arrived.
+    editAuthority: _servedWindow
+        ? (events) {
+            final cached = readEditAuthority(read, events);
+            return (
+              owners: cached.owners,
+              relayKey: _relayKey ?? cached.relayKey,
+            );
+          }
+        : null,
     isLoadingMore: loadingMore,
     loadMoreError: loadMoreError,
     refreshError: refreshError,

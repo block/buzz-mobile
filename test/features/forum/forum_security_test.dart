@@ -501,6 +501,69 @@ void main() {
     }
   }
 
+  test("the post list and the thread both apply an attributed author's edit "
+      'with nothing cached', () async {
+    // The relay signed the post for the [_second] key, which then edits it.
+    // The edit counts only once the relay's signing key is known.
+    final root = _event(
+      9,
+      10,
+      content: 'original',
+      tags: [
+        ['actor', derivePublicKeyHex(_second)],
+      ],
+    );
+    final edit = _signedAs(40003, 30, _second, [
+      ['e', root.id],
+    ], 'updated');
+    final session = _Session((f) {
+      if (f.ids != null) return [root];
+      final thread = f.tags.containsKey('#e');
+      return _window(f, thread ? [] : [root], thread: thread, aux: [edit]);
+    });
+    final c = _container(session);
+    addTearDown(c.dispose);
+    final posts = await c.read(forumPostsProvider(_channel).future);
+    final thread = await c.read(
+      forumThreadProvider((channelId: _channel, eventId: root.id)).future,
+    );
+    expect(thread.post.content, 'updated');
+    expect(posts.posts.single.content, 'updated');
+    expect(posts.hasUnconfirmedHistory, isFalse);
+  });
+
+  test("a verified owner's edit on a served page stays applied after the "
+      'reader falls back and the refresh fails', () async {
+    final agent = derivePublicKeyHex(_second);
+    final root = _signedAs(9, 10, _second, [], 'original');
+    final edit = _event(
+      40003,
+      30,
+      content: 'updated',
+      tags: [
+        ['e', root.id],
+      ],
+    );
+    var windows = true;
+    final session = _Session((f) {
+      if (windows) return _window(f, [root], aux: [edit]);
+      // The relay stops serving channel windows, and the standard-filter
+      // scan that replaces them fails too.
+      if (f.extensions.isNotEmpty) throw RelayException(404, 'unsupported');
+      throw RelayException(503, 'unavailable');
+    })..profiles.add(_ownedProfile());
+    final c = _container(session);
+    addTearDown(c.dispose);
+    await c.read(userCacheProvider.notifier).preload([agent]);
+    final provider = forumPostsProvider(_channel);
+    expect((await c.read(provider.future)).posts.single.content, 'updated');
+    windows = false;
+    await c.read(provider.notifier).refresh();
+    final after = await c.read(provider.future);
+    expect(after.refreshError, isNotNull);
+    expect(after.posts.single.content, 'updated');
+  });
+
   test(
     'HTTPS thread applies a reply edit that also names the root to the reply only',
     () async {
