@@ -681,6 +681,77 @@ void main() {
     expect(after.hasUnconfirmedHistory, isFalse);
   });
 
+  test('the post list stops asking for the relay key once no loaded edit '
+      'needs it', () async {
+    // The relay signed the post for the [_second] key, which then edits it.
+    final root = _event(
+      9,
+      100,
+      content: 'original',
+      tags: [
+        ['actor', derivePublicKeyHex(_second)],
+      ],
+    );
+    final edit = _signedAs(40003, 130, _second, [
+      ['e', root.id],
+    ], 'updated');
+    var windows = true;
+    final session = _Session((f) {
+      if (windows) return _window(f, [root], aux: [edit]);
+      // The relay stops serving channel windows. The standard-filter read
+      // fetches the post again and leaves out the edit, which the post's
+      // signer did not sign.
+      if (f.extensions.isNotEmpty) throw RelayException(404, 'unsupported');
+      if (f.tags.containsKey('#e')) {
+        return f.until == null && f.tags['#e']!.contains(root.id) ? [edit] : [];
+      }
+      final until = f.until;
+      return [
+        if (until == null) root,
+        _event(9, (until ?? 100) - 1, parent: root.id),
+      ];
+    });
+    // The relay's information never includes its signing key.
+    var lookups = 0;
+    final c = _container(
+      session,
+      relayAuthor: () async {
+        lookups++;
+        return null;
+      },
+    );
+    addTearDown(c.dispose);
+    final provider = forumPostsProvider(_channel);
+    Future<void> refresh() async {
+      await c.read(provider.notifier).refresh();
+      await pumpEventQueue();
+    }
+
+    await c.read(provider.future);
+    await pumpEventQueue();
+    final first = lookups;
+    expect(first, greaterThan(0));
+    // While the edit waits for the key, each page read asks again.
+    await refresh();
+    await refresh();
+    expect(lookups, greaterThan(first));
+    expect((await c.read(provider.future)).posts.single.content, 'original');
+
+    windows = false;
+    await refresh();
+    final after = await c.read(provider.future);
+    expect(after.refreshError, isNull);
+    expect(after.posts.single.content, 'original');
+    expect(after.hasUnconfirmedHistory, isTrue);
+    // No loaded edit needs the key any more, so later reads leave the
+    // relay's information alone.
+    final settled = lookups;
+    await refresh();
+    await refresh();
+    await refresh();
+    expect(lookups, settled);
+  });
+
   test("the post list follows the relay's current signing key", () async {
     final root = _event(
       9,

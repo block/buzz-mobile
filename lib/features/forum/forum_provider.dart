@@ -49,6 +49,7 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
       ForumRootReader(session, channelId, config.baseUrl, checkScope),
       ref.read,
       _watchRelayKey,
+      _releaseRelayKey,
       () => _retryRelayKey(config.baseUrl),
       () => _loadRelayKey(config.baseUrl),
     );
@@ -56,9 +57,9 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
 
   ProviderSubscription<String?>? _relayKey;
 
-  /// The relay signing key trusted now for this relay and identity. The
-  /// first call starts watching it, and the loaded posts are rendered again
-  /// whenever it changes.
+  /// The relay signing key trusted now for this relay and identity. A call
+  /// without a watch starts one, and the loaded posts are rendered again
+  /// whenever the key changes.
   String? _watchRelayKey() {
     final watch = _relayKey ??= ref.listen(editRelayKeyProvider, (
       previous,
@@ -67,6 +68,13 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
       if (previous != next) renderAgain();
     });
     return watch.read();
+  }
+
+  /// Stops watching the key once no loaded edit needs it, so later page
+  /// reads no longer ask the relay for it.
+  void _releaseRelayKey() {
+    _relayKey?.close();
+    _relayKey = null;
   }
 
   /// Waits for the relay's answer when no key is held yet, so a page read
@@ -177,6 +185,9 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
   /// Reads the shared relay signing key, and keeps the list following it.
   final String? Function() watchRelayKey;
 
+  /// Stops watching the relay key.
+  final void Function() releaseRelayKey;
+
   /// Repeats a relay key request that ended without a key.
   final void Function() retryRelayKey;
 
@@ -191,6 +202,7 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
     this.reader,
     this.read,
     this.watchRelayKey,
+    this.releaseRelayKey,
     this.retryRelayKey,
     this.loadRelayKey,
   );
@@ -212,6 +224,12 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
     return page;
   }
 
+  String? _relayKeyFor(List<NostrEvent> events) {
+    if (editAuthorityNeeds(events).relayKey) return watchRelayKey();
+    releaseRelayKey();
+    return null;
+  }
+
   @override
   ForumPostsResponse render(
     ChannelWindowStore store, {
@@ -229,9 +247,7 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
         ? (events) => (
             owners: readEditAuthority(read, events).owners,
             // Watched only while a loaded edit needs it.
-            relayKey: editAuthorityNeeds(events).relayKey
-                ? watchRelayKey()
-                : null,
+            relayKey: _relayKeyFor(events),
           )
         : null,
     isLoadingMore: loadingMore,
