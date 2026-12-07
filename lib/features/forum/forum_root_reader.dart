@@ -205,6 +205,7 @@ class ForumRootReader {
           ? roots.map((event) => event.id).toSet()
           : {},
       auxiliaryTargets: auxiliaryTargets,
+      replacesEdits: true,
     );
   }
 

@@ -565,6 +565,69 @@ void main() {
     expect(after.posts.single.content, 'updated');
   });
 
+  test("a fallback reread drops a verified owner's edit from the rows it "
+      'reads and keeps it on older served rows', () async {
+    final agent = derivePublicKeyHex(_second);
+    final head = _signedAs(9, 100, _second, [], 'head original');
+    final older = _signedAs(9, 10, _second, [], 'older original');
+    NostrEvent editOf(NostrEvent target, String content) => _event(
+      40003,
+      200,
+      content: content,
+      tags: [
+        ['e', target.id],
+      ],
+    );
+    final headEdit = editOf(head, 'head updated');
+    final olderEdit = editOf(older, 'older updated');
+    var windows = true;
+    final session = _Session((f) {
+      if (windows) {
+        return f.until == null
+            ? _window(f, [head], aux: [headEdit], next: head)
+            : _window(f, [older], aux: [olderEdit]);
+      }
+      // The relay stops serving channel windows. The standard-filter scan
+      // that replaces them reads the head post and then only replies, so it
+      // never reaches the older post.
+      if (f.extensions.isNotEmpty) throw RelayException(404, 'unsupported');
+      if (f.tags.containsKey('#e')) {
+        return f.until == null && f.tags['#e']!.contains(head.id)
+            ? [headEdit]
+            : [];
+      }
+      final until = f.until;
+      return [
+        if (until == null) head,
+        _event(9, (until ?? 100) - 1, parent: head.id),
+      ];
+    })..profiles.add(_ownedProfile());
+    final c = _container(session);
+    addTearDown(c.dispose);
+    await c.read(userCacheProvider.notifier).preload([agent]);
+    final provider = forumPostsProvider(_channel);
+    await c.read(provider.future);
+    await c.read(provider.notifier).loadMore();
+    final served = await c.read(provider.future);
+    expect(served.posts.map((post) => post.content), [
+      'head updated',
+      'older updated',
+    ]);
+    expect(served.hasUnconfirmedHistory, isFalse);
+
+    windows = false;
+    await c.read(provider.notifier).refresh();
+    final after = await c.read(provider.future);
+    expect(after.refreshError, isNull);
+    // The reread post takes the fallback rule: the owner's edit is not
+    // signed by the post's signer, so it is left out and flagged.
+    expect(after.posts.map((post) => post.content), [
+      'head original',
+      'older updated',
+    ]);
+    expect(after.hasUnconfirmedHistory, isTrue);
+  });
+
   test(
     'HTTPS thread applies a reply edit that also names the root to the reply only',
     () async {

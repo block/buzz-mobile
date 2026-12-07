@@ -1,5 +1,6 @@
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_window.dart';
+import 'forum_auxiliary.dart';
 
 /// Maximum retained history, including rows merged by periodic head refreshes.
 const forumPageLimit = 200;
@@ -23,6 +24,11 @@ class ForumWindowPage extends ChannelWindowPage {
   /// stops at or below it connects to this history, rows or no rows.
   final ChannelPageCursor? headCursor;
 
+  /// This page's edits were admitted only when signed by their target's
+  /// signer, so for the rows it read they are the complete admitted set.
+  /// Merging it drops edits of those rows kept from earlier reads.
+  final bool replacesEdits;
+
   const ForumWindowPage({
     required super.startCursor,
     required super.rows,
@@ -33,6 +39,7 @@ class ForumWindowPage extends ChannelWindowPage {
     this.auxiliaryTargets = const {},
     this.hasUnconfirmedRootEffects = false,
     this.headCursor,
+    this.replacesEdits = false,
   });
 }
 
@@ -108,9 +115,17 @@ ChannelWindowStore mergeForumWindow(
   final rows = {...previous, ...incoming}.values.toList()
     ..sort((a, b) => _order(a.event, b.event));
   final rowIds = rows.map((row) => row.event.id).toSet();
+  // A same-signer page decides the edits of the rows it read: an edit kept
+  // from a served window must not outlive a reread that left it out. Edits
+  // of rows this page did not read stay, as do deletions and reactions.
+  final replacesEdits = page is ForumWindowPage && page.replacesEdits;
   final aux = {
     for (final p in current.pages)
-      for (final event in p.aux) event.id: event,
+      for (final event in p.aux)
+        if (!(replacesEdits &&
+            event.kind == EventKind.streamMessageEdit &&
+            incoming.containsKey(forumEditTarget(event))))
+          event.id: event,
     for (final event in page.aux) event.id: event,
   }.values.toList();
   final incompletePostIds = {

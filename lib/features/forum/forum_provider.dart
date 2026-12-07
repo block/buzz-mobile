@@ -170,9 +170,10 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
   }) => ForumPostsResponse.fromWindow(
     store,
     // Channel windows are served over HTTPS only. Fallback pages hold just
-    // the edits their target's signer made, which need no evidence, so pages
-    // kept from before a switch to fallback keep the edits they were served
-    // with. Each render reads the profiles cached by then, so an owner's
+    // the edits their target's signer made, which need no evidence, and a
+    // fallback read replaces the edits of the posts it reads. Posts kept
+    // from before a switch to fallback, and not read again since, keep the
+    // edits they were served with. Each render reads the profiles cached by then, so an owner's
     // edit can appear on a later refresh, once the author's signed profile
     // has arrived.
     editAuthority: _servedWindow
