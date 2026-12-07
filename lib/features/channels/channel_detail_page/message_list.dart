@@ -722,6 +722,8 @@ class _MessageList extends HookConsumerWidget {
 
     useEffect(() {
       final observer = ImeMetricsSettleObserver(
+        view: appView,
+        onAndroidImeDropping: () => settledImeBottomInset.value = 0,
         onMetricsSettled: () {
           if (!usesFixedAndroidImeViewport) {
             realignLatestAfterLayoutChange();
@@ -978,8 +980,6 @@ class _MessageList extends HookConsumerWidget {
           itemScrollController: itemScrollController,
           itemPositionsListener: itemPositionsListener,
           reverse: true,
-          // [AndroidImeFollow] clips instead, so rows above can paint.
-          clipBehavior: usesFixedAndroidImeViewport ? Clip.none : Clip.hardEdge,
           padding: EdgeInsets.only(
             left: messageListHorizontalGutter,
             right: messageListHorizontalGutter,
@@ -1160,7 +1160,6 @@ class _MessageList extends HookConsumerWidget {
         AndroidImeFollow(
           settledLift: settledImeLift,
           enabled: followsLatest.value,
-          clip: true,
           child: timeline,
         ),
         if (showUnreadNavigation)

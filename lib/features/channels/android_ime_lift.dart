@@ -2,6 +2,7 @@ import 'dart:math' show max;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 
 /// Android keeps the message viewport fixed while the IME animates. Only this
 /// small wrapper follows the frame-by-frame inset; timelines apply the final
@@ -29,19 +30,18 @@ class AndroidImeLift extends StatelessWidget {
 ///
 /// The timeline reserves [settledLift] in its own padding, which updates only
 /// once IME metrics settle. This paints the remaining live difference, so rows
-/// track the composer every frame without re-laying out the list. With
-/// [clip], the follower clips to its own bounds instead, so a [child] that
-/// paints past its viewport fills the top while the keyboard closes.
-class AndroidImeFollow extends StatelessWidget {
+/// track the composer every frame without re-laying out the list.
+///
+/// The shift only moves with the keyboard and the settled layout. When it
+/// would jump for another reason, such as a drag that stops the timeline
+/// following mid-animation, the rows glide from where they were painted.
+class AndroidImeFollow extends HookWidget {
   /// The IME lift the timeline's padding already reserves.
   final double settledLift;
 
   /// Whether the timeline currently follows the IME. When false the rows stay
   /// put and the keyboard covers them.
   final bool enabled;
-
-  /// Whether to clip the moved [child] to this widget's unmoved bounds.
-  final bool clip;
 
   /// Maps the live lift the padding does not yet reserve to how far the
   /// settled layout will actually move the rows. Without it the rows move by
@@ -56,22 +56,60 @@ class AndroidImeFollow extends StatelessWidget {
     super.key,
     required this.settledLift,
     required this.enabled,
-    this.clip = false,
     this.shiftFor,
     required this.child,
   });
 
   @override
   Widget build(BuildContext context) {
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final glide = useAnimationController(
+      duration: const Duration(milliseconds: 220),
+      initialValue: 1,
+    );
+    final glideFrom = useRef(0.0);
+    final glidePending = useRef(false);
+    final last = useRef<({double live, double settled, double target})?>(null);
+    final glideStarts = useState(0);
+    useEffect(() {
+      if (glideStarts.value == 0) return null;
+      glidePending.value = false;
+      glide.forward(from: 0);
+      return null;
+    }, [glideStarts.value]);
+    final progress = useAnimation(glide);
     if (!usesFixedAndroidImeViewport) return child;
-    final delta = enabled ? androidImeLiftOf(context) - settledLift : 0.0;
-    final shift = delta == 0 ? 0.0 : shiftFor?.call(delta) ?? delta;
+
+    final live = androidImeLiftOf(context);
+    final delta = enabled ? live - settledLift : 0.0;
+    final target = delta == 0 ? 0.0 : shiftFor?.call(delta) ?? delta;
+    final previous = last.value;
+    last.value = (live: live, settled: settledLift, target: target);
+    double remaining() =>
+        glideFrom.value *
+        (1 - Curves.easeOutCubic.transform(glidePending.value ? 0 : progress));
+    if (previous != null && !reducedMotion) {
+      // Each frame, the shift moves only as far as the keyboard and the
+      // settled layout did; the rest of a jump glides.
+      final explained =
+          (live - previous.live).abs() + (settledLift - previous.settled).abs();
+      final jump = target - previous.target;
+      final excess = jump.abs() - explained;
+      if (excess > 0.5) {
+        glideFrom.value = remaining() - jump.sign * excess;
+        glidePending.value = true;
+        // This frame paints the glide's start; the glide runs after it.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) glideStarts.value++;
+        });
+      }
+    }
+    final painted = target + remaining();
     // Keep the same subtree for every shift so the timeline never remounts.
-    final moved = Transform.translate(
-      offset: Offset(0, -shift),
+    return Transform.translate(
+      offset: Offset(0, -painted),
       child: RepaintBoundary(child: child),
     );
-    return clip ? ClipRect(child: moved) : moved;
   }
 }
 

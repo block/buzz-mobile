@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show FlutterView;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -16,15 +17,27 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
   /// immediately for each metrics change on other platforms.
   final VoidCallback onMetricsSettled;
 
+  /// Runs once as soon as the Android IME in [view] starts to drop, before
+  /// it settles. Laying out at the closed height then lets a follower lift
+  /// the rows with the falling keyboard, so nothing uncovers above them.
+  final VoidCallback? onAndroidImeDropping;
+
+  /// The view whose IME inset [onAndroidImeDropping] watches.
+  final FlutterView? view;
+
   /// The quiet period used to coalesce Android IME animation metrics.
   final Duration androidSettleDelay;
   Timer? _androidTimer;
+  double? _lastInset;
+  bool _dropping = false;
 
   /// Creates an observer that coalesces Android IME metric updates.
   ImeMetricsSettleObserver({
     required this.onMetricsSettled,
+    this.onAndroidImeDropping,
+    this.view,
     this.androidSettleDelay = androidImeMetricsSettleDelay,
-  });
+  }) : _lastInset = view?.viewInsets.bottom;
 
   @override
   void didChangeMetrics() {
@@ -32,8 +45,20 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
       onMetricsSettled();
       return;
     }
+    final inset = view?.viewInsets.bottom;
+    if (inset != null) {
+      final last = _lastInset;
+      _lastInset = inset;
+      if (!_dropping && last != null && inset < last) {
+        _dropping = true;
+        onAndroidImeDropping?.call();
+      }
+    }
     _androidTimer?.cancel();
-    _androidTimer = Timer(androidSettleDelay, onMetricsSettled);
+    _androidTimer = Timer(androidSettleDelay, () {
+      _dropping = false;
+      onMetricsSettled();
+    });
   }
 
   /// Cancels any pending Android metrics-settlement callback.

@@ -5,24 +5,22 @@ part of '../thread_detail_page.dart';
 ///
 /// Opening moves rows only through the tail follow, and only past any empty
 /// space below the [tail] anchor; closing pulls the position down only where
-/// it would pass the shrunken scroll end.
+/// it would pass the shrunken scroll end. After a [drop] lays the timeline out
+/// closed, the live lift maps back through the metrics from before it.
 double _threadImeShift(
   double delta, {
   required ScrollPosition? position,
   required bool followsTail,
   required ItemPosition? Function() tail,
   required double bottomInset,
+  required _ThreadImeDrop? drop,
 }) {
-  if (position == null || !position.hasContentDimensions) return 0;
-  if (delta < 0) {
-    // The positioned list's viewport is centered, so its extent can start
-    // below zero.
-    final end = math.max(
-      position.minScrollExtent,
-      position.maxScrollExtent + delta,
-    );
-    return math.min(0.0, end - position.pixels);
+  if (drop != null && delta > 0) {
+    return _threadCloseShift(drop.metrics, delta - drop.lift) -
+        _threadCloseShift(drop.metrics, -drop.lift);
   }
+  if (position == null || !position.hasContentDimensions) return 0;
+  if (delta < 0) return _threadCloseShift(position, delta);
   if (!followsTail) return 0;
   final anchor = tail();
   if (anchor == null) return 0;
@@ -30,6 +28,21 @@ double _threadImeShift(
       position.viewportDimension * (1 - anchor.itemLeadingEdge) -
       (Grid.xs + bottomInset);
   return math.max(0.0, delta - math.max(0.0, slack));
+}
+
+/// The scroll metrics and settled lift from when the IME started to drop.
+typedef _ThreadImeDrop = ({ScrollMetrics metrics, double lift});
+
+/// How far closing the lift by [delta] pulls the rows down: only where the
+/// position would pass the shrunken scroll end.
+double _threadCloseShift(ScrollMetrics metrics, double delta) {
+  // The positioned list's viewport is centered, so its extent can start
+  // below zero.
+  final end = math.max(
+    metrics.minScrollExtent,
+    metrics.maxScrollExtent + delta,
+  );
+  return math.min(0.0, end - metrics.pixels);
 }
 
 /// Moves [position] by the [shift] [AndroidImeFollow] paints when the IME

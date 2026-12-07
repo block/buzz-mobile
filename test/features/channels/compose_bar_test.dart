@@ -1375,6 +1375,13 @@ void main() {
         await tester.pump(const Duration(milliseconds: 40));
 
         expect(tester.getSize(widthFinder).width, greaterThan(compactWidth));
+
+        // A shorter keyboard that stays up is a resize, not a dismissal.
+        await tester.pumpAndSettle();
+        final expandedWidth = tester.getSize(widthFinder).width;
+        tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(widthFinder).width, expandedWidth);
       } finally {
         debugDefaultTargetPlatformOverride = previousPlatform;
       }

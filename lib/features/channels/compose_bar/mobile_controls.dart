@@ -79,16 +79,16 @@ class _MobileComposerControls extends StatelessWidget {
                 textStyle,
               ],
             );
-            // Landscape keeps a short draft on one row, leaving room for
-            // the conversation above the keyboard.
-            final landscape =
-                MediaQuery.orientationOf(context) == Orientation.landscape;
+            // A phone held sideways keeps a short draft on one row, leaving
+            // room for the conversation above the keyboard. Material calls a
+            // window under 480 high compact.
+            final compactHeight = MediaQuery.sizeOf(context).height < 480;
             final rowProgress = wraps
                 ? 1.0
-                : landscape
+                : compactHeight
                 ? 0.0
                 : expansion;
-            final stacked = rowProgress > 0 || (isExpanded && !landscape);
+            final stacked = rowProgress > 0 || (isExpanded && !compactHeight);
             final field = Padding(
               key: useMemoized(() => GlobalKey()),
               // Lay out at the destination width once. Animating the width
@@ -209,7 +209,13 @@ class _MobileComposerControls extends StatelessWidget {
                                   ? ChatColors.of(context).foreground
                                   : context.colors.onSurfaceVariant,
                               isBusy: isSending,
-                              onPressed: onSend,
+                              // iOS's native control gives its own feedback.
+                              onPressed:
+                                  onSend == null ||
+                                      defaultTargetPlatform !=
+                                          TargetPlatform.android
+                                  ? onSend
+                                  : () => _runComposerAction(onSend!),
                             )
                           : const SizedBox.shrink(),
                     ),

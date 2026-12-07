@@ -57,7 +57,6 @@ class ScrollablePositionedList extends StatefulWidget {
     this.addAutomaticKeepAlives = true,
     this.addRepaintBoundaries = true,
     this.minCacheExtent,
-    this.clipBehavior = Clip.hardEdge,
     this.itemKeyBuilder,
     this.findItemIndex,
   })  : assert(itemCount != null),
@@ -90,7 +89,6 @@ class ScrollablePositionedList extends StatefulWidget {
     this.addAutomaticKeepAlives = true,
     this.addRepaintBoundaries = true,
     this.minCacheExtent,
-    this.clipBehavior = Clip.hardEdge,
   })  : assert(itemCount != null),
         assert(itemBuilder != null),
         assert(separatorBuilder != null),
@@ -198,10 +196,6 @@ class ScrollablePositionedList extends StatefulWidget {
   /// in builds of widgets that would otherwise already be built in the
   /// cache extent.
   final double? minCacheExtent;
-
-  /// How the underlying viewports clip their content. See
-  /// [ScrollView.clipBehavior].
-  final Clip clipBehavior;
 
   @override
   State<StatefulWidget> createState() => _ScrollablePositionedListState();
@@ -456,7 +450,6 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
                       padding: widget.padding,
                       addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
                       addRepaintBoundaries: widget.addRepaintBoundaries,
-                      clipBehavior: widget.clipBehavior,
                     ),
                   ),
                 ),
@@ -489,7 +482,6 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
                         padding: widget.padding,
                         addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
                         addRepaintBoundaries: widget.addRepaintBoundaries,
-                        clipBehavior: widget.clipBehavior,
                       ),
                     ),
                   ),

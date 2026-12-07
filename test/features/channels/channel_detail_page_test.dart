@@ -30,6 +30,7 @@ import 'package:buzz/features/channels/solo_follow_ups.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/agent_reply_handoff.dart';
+import 'package:buzz/features/channels/android_ime_lift.dart';
 import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
 import 'package:buzz/shared/me/me_sync.dart';
@@ -9003,6 +9004,60 @@ void main() {
           find.byKey(const ValueKey('channel-jump-to-latest')),
           findsNothing,
         );
+        if (defaultTargetPlatform == TargetPlatform.android) {
+          // Closing, the tail keeps its place on the composer and no row
+          // paints below its layout, which would uncover the top.
+          final follower = find
+              .descendant(
+                of: find.byType(AndroidImeFollow).first,
+                matching: find.byType(Transform),
+              )
+              .first;
+          final gaps = <double>[];
+          for (var inset = 270.0; inset >= 0; inset -= 30) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            for (var frame = 0; frame < (inset == 0 ? 12 : 1); frame++) {
+              await tester.pump(const Duration(milliseconds: 16));
+              gaps.add(
+                tester.getTopLeft(composerDock).dy -
+                    tester.getBottomLeft(latestMessage).dy,
+              );
+              expect(
+                tester.widget<Transform>(follower).transform.getTranslation().y,
+                lessThan(4),
+              );
+            }
+          }
+          for (var i = 1; i < gaps.length; i++) {
+            expect(
+              gaps[i],
+              closeTo(gaps[i - 1], 12),
+              reason: 'frame $i of $gaps',
+            );
+          }
+          await tester.pumpAndSettle();
+
+          // A touch that stops the follow mid-animation moves the rows only
+          // as far as the finger.
+          for (var i = 1; i <= 6; i++) {
+            tester.view.viewInsets = FakeViewPadding(bottom: 30.0 * i);
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          final beforeDrag = tester.getBottomLeft(latestMessage).dy;
+          final drag = await tester.startGesture(const Offset(170, 280));
+          await drag.moveBy(const Offset(0, 22));
+          await tester.pump();
+          await drag.moveBy(const Offset(0, 14));
+          await tester.pump(const Duration(milliseconds: 16));
+          tester.view.viewInsets = const FakeViewPadding(bottom: 181);
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(
+            tester.getBottomLeft(latestMessage).dy - beforeDrag,
+            lessThan(45),
+          );
+          await drag.up();
+          await tester.pumpAndSettle();
+        }
         if (defaultTargetPlatform == TargetPlatform.iOS) {
           final originalBottom = tester.getBottomLeft(latestMessage).dy;
           await tester.tap(find.byTooltip('Add attachment'));
@@ -24216,87 +24271,142 @@ void main() {
       );
     });
 
-    testWidgets('the thread tail rides the Android keyboard frame by frame', (
-      tester,
-    ) async {
-      final previousPlatform = debugDefaultTargetPlatformOverride;
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      tester.view.physicalSize = const Size(400, 800);
-      tester.view.devicePixelRatio = 1;
-      tester.view.viewPadding = const FakeViewPadding(bottom: 20);
-      addTearDown(tester.view.reset);
+    for (final replyCount in [30, 3]) {
+      testWidgets(
+        'the $replyCount-reply thread rides the Android keyboard frame by frame',
+        (tester) async {
+          final previousPlatform = debugDefaultTargetPlatformOverride;
+          debugDefaultTargetPlatformOverride = TargetPlatform.android;
+          tester.view.physicalSize = const Size(400, 800);
+          tester.view.devicePixelRatio = 1;
+          tester.view.viewPadding = const FakeViewPadding(bottom: 20);
+          addTearDown(tester.view.reset);
+          try {
+            final rootEvent = _textMsg(
+              id: threadIdThreadDashRoot,
+              pubkey: 'alice',
+              content: 'Thread root',
+              createdAt: 1000,
+            );
+            final replies = [
+              for (var i = 0; i < replyCount; i++)
+                _textMsg(
+                  id: 'reply-$i',
+                  pubkey: 'bob',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ];
+            await tester.pumpWidget(
+              _buildTestable(
+                messages: [rootEvent],
+                threadReplies: {threadIdThreadDashRoot: replies},
+                home: ThreadDetailPage(
+                  threadHead: formatTimeline([rootEvent]).single,
+                  allMessages: formatTimeline([rootEvent]),
+                  channelId: _channelId,
+                  currentPubkey: 'self',
+                  isMember: true,
+                  isArchived: false,
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
 
-      final rootEvent = _textMsg(
-        id: threadIdThreadDashRoot,
-        pubkey: 'alice',
-        content: 'Thread root',
-        createdAt: 1000,
-      );
-      final replies = [
-        for (var i = 0; i < 30; i++)
-          _textMsg(
-            id: 'reply-$i',
-            pubkey: 'bob',
-            content: 'Reply $i',
-            createdAt: 1100 + i,
-            extraTags: const [
-              ['e', threadIdThreadDashRoot, '', 'reply'],
-            ],
-          ),
-      ];
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [rootEvent],
-          threadReplies: {threadIdThreadDashRoot: replies},
-          home: ThreadDetailPage(
-            threadHead: formatTimeline([rootEvent]).single,
-            allMessages: formatTimeline([rootEvent]),
-            channelId: _channelId,
-            currentPubkey: 'self',
-            isMember: true,
-            isArchived: false,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+            final latestReply = find.byKey(
+              ValueKey('thread-message-group-reply-${replyCount - 1}'),
+            );
+            final composer = find.byKey(const ValueKey('composer-surface'));
+            final follower = find
+                .descendant(
+                  of: find
+                      .ancestor(
+                        of: find.byKey(const ValueKey('thread-message-list')),
+                        matching: find.byType(AndroidImeFollow),
+                      )
+                      .first,
+                  matching: find.byType(Transform),
+                )
+                .first;
+            // A long thread's tail keeps its gap to the composer; a short
+            // one stays put above it.
+            final samples = <double>[];
+            void sample() {
+              final bottom = tester.getBottomLeft(latestReply).dy;
+              samples.add(
+                replyCount > 3
+                    ? tester.getTopLeft(composer).dy - bottom
+                    : bottom,
+              );
+              // Rows painted below their layout would uncover the top; a
+              // glide may trail by a pixel or two.
+              expect(
+                tester.widget<Transform>(follower).transform.getTranslation().y,
+                lessThan(4),
+                reason: 'frame ${samples.length}',
+              );
+            }
 
-      final latestReply = find.byKey(
-        const ValueKey('thread-message-group-reply-29'),
-      );
-      final composer = find.byKey(const ValueKey('composer-surface'));
-      // The gap between the final reply and the composer, every frame.
-      final gaps = <double>[];
-      void sample() => gaps.add(
-        tester.getTopLeft(composer).dy - tester.getBottomLeft(latestReply).dy,
-      );
-      await tester.tap(find.text('Reply in thread…').hitTestable());
-      await tester.pump();
-      sample();
-      for (final inset in [
-        for (var i = 1; i <= 10; i++) 30.0 * i,
-        for (var i = 9; i >= 0; i--) 30.0 * i,
-      ]) {
-        tester.view.viewInsets = FakeViewPadding(bottom: inset);
-        await tester.pump(const Duration(milliseconds: 16));
-        sample();
-        if (inset == 300) {
-          for (var i = 0; i < 12; i++) {
-            await tester.pump(const Duration(milliseconds: 16));
+            await tester.tap(find.text('Reply in thread…').hitTestable());
+            await tester.pump();
             sample();
+            for (final inset in [
+              for (var i = 1; i <= 10; i++) 30.0 * i,
+              for (var i = 9; i >= 0; i--) 30.0 * i,
+            ]) {
+              tester.view.viewInsets = FakeViewPadding(bottom: inset);
+              await tester.pump(const Duration(milliseconds: 16));
+              sample();
+              if (inset == 300) {
+                for (var i = 0; i < 12; i++) {
+                  await tester.pump(const Duration(milliseconds: 16));
+                  sample();
+                }
+              }
+            }
+            for (var i = 0; i < 12; i++) {
+              await tester.pump(const Duration(milliseconds: 16));
+              sample();
+            }
+            await tester.pumpAndSettle();
+            // No frame jumps or flashes back; a short tail rides the
+            // keyboard's 30px steps once it reaches them.
+            for (var i = 1; i < samples.length; i++) {
+              expect(
+                samples[i],
+                closeTo(samples[i - 1], replyCount > 3 ? 12 : 32),
+                reason: 'frame $i of $samples',
+              );
+            }
+            if (replyCount <= 3) return;
+
+            // A touch that stops the follow mid-animation moves the rows
+            // only as far as the finger.
+            for (var i = 1; i <= 6; i++) {
+              tester.view.viewInsets = FakeViewPadding(bottom: 30.0 * i);
+              await tester.pump(const Duration(milliseconds: 16));
+            }
+            final beforeDrag = tester.getBottomLeft(latestReply).dy;
+            final drag = await tester.startGesture(const Offset(170, 280));
+            await drag.moveBy(const Offset(0, 28));
+            await tester.pump(const Duration(milliseconds: 16));
+            tester.view.viewInsets = const FakeViewPadding(bottom: 181);
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(
+              tester.getBottomLeft(latestReply).dy - beforeDrag,
+              lessThan(45),
+            );
+            await drag.up();
+            await tester.pumpAndSettle();
+          } finally {
+            debugDefaultTargetPlatformOverride = previousPlatform;
           }
-        }
-      }
-      for (var i = 0; i < 12; i++) {
-        await tester.pump(const Duration(milliseconds: 16));
-        sample();
-      }
-      await tester.pumpAndSettle();
-      debugDefaultTargetPlatformOverride = previousPlatform;
-      // The reply moves with the composer; no frame jumps or flashes back.
-      for (var i = 1; i < gaps.length; i++) {
-        expect(gaps[i], closeTo(gaps[i - 1], 12), reason: 'frame $i of $gaps');
-      }
-    });
+        },
+      );
+    }
 
     for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
       testWidgets(

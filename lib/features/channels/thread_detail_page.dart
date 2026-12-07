@@ -233,6 +233,7 @@ class ThreadDetailPage extends HookConsumerWidget {
     final tailCorrectionInProgress = useRef(false);
     final tailCorrectionGeneration = useRef(0);
     final activeThreadScrollPosition = useRef<ScrollPosition?>(null);
+    final imeDrop = useRef<_ThreadImeDrop?>(null);
     final threadMaxScrollExtents = useMemoized(Expando<double>.new);
     final composerHasFocus = useListenable(composerFocusNode).hasFocus;
     final viewportHeight = useListenable(listViewport.height).value;
@@ -266,15 +267,20 @@ class ThreadDetailPage extends HookConsumerWidget {
           .where((item) => item.index == replies.length + 1)
           .firstOrNull,
       bottomInset: timelineBottomInset,
+      drop: imeDrop.value,
     );
-    final settleImeShift = useRef<void Function(double nextInset)>((_) {});
-    settleImeShift.value = (nextInset) {
+    final settleImeShift = useRef<void Function(double nextInset, bool drops)>(
+      (_, _) {},
+    );
+    settleImeShift.value = (nextInset, drops) {
       if (!timelineFollowsIme) return;
+      final position = activeThreadScrollPosition.value;
+      final drop = drops && position != null && position.hasContentDimensions
+          ? (metrics: position.copyWith(), lift: settledImeLift)
+          : null;
       final nextLift = math.max(0.0, nextInset - bottomViewPadding);
-      _keepThreadImeShift(
-        activeThreadScrollPosition.value,
-        threadImeShift(nextLift - settledImeLift),
-      );
+      _keepThreadImeShift(position, threadImeShift(nextLift - settledImeLift));
+      imeDrop.value = drop;
     };
 
     // Keep the route snapshot usable during loading. While the hydrated list
@@ -943,18 +949,22 @@ class ThreadDetailPage extends HookConsumerWidget {
     }
 
     useEffect(() {
+      void settleImeAt(double nextInset, {bool drops = false}) {
+        if (!drops) imeDrop.value = null;
+        if ((settledImeBottomInset.value - nextInset).abs() < 0.5) return;
+        settleImeShift.value(nextInset, drops);
+        settledImeBottomInset.value = nextInset;
+      }
+
       final observer = ImeMetricsSettleObserver(
+        view: appView,
+        onAndroidImeDropping: () => settleImeAt(0, drops: true),
         onMetricsSettled: () {
           if (!usesFixedAndroidImeViewport) {
             realignThreadTailAfterMetricsChange();
             return;
           }
-          final nextInset =
-              appView.viewInsets.bottom / appView.devicePixelRatio;
-          if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
-            settleImeShift.value(nextInset);
-            settledImeBottomInset.value = nextInset;
-          }
+          settleImeAt(appView.viewInsets.bottom / appView.devicePixelRatio);
         },
       );
       WidgetsBinding.instance.addObserver(observer);
@@ -1103,7 +1113,6 @@ class ThreadDetailPage extends HookConsumerWidget {
                 child: AndroidImeFollow(
                   settledLift: timelineFollowsIme ? settledImeLift : 0,
                   enabled: true,
-                  clip: true,
                   shiftFor: threadImeShift,
                   child: timeline,
                 ),

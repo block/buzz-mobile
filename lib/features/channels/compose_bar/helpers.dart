@@ -267,6 +267,7 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
   bool _wasVisible;
   double _peakInset = 0;
   bool _closing = false;
+  Timer? _settle;
   Timer? _restoreGrace;
 
   _ComposerKeyboardMetricsObserver({
@@ -310,7 +311,10 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
     _reconcile();
   }
 
-  void dispose() => _cancelRestoreGrace();
+  void dispose() {
+    _settle?.cancel();
+    _cancelRestoreGrace();
+  }
 
   void _cancelRestoreGrace() {
     _restoreGrace?.cancel();
@@ -327,17 +331,26 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
     // A suggestion strip or keyboard switch changes the height a little; a
     // dismissal keeps falling. A quarter of the way down is a dismissal.
     if (inset > _peakInset) _peakInset = inset;
+    _settle?.cancel();
     if (!isVisible) {
       // [onKeyboardHidden] owns the fully closed state.
       _peakInset = 0;
       _closing = false;
       return;
     }
-    final closing = inset < _peakInset * 3 / 4;
-    if (closing != _closing) {
-      _closing = closing;
-      onKeyboardClosingChanged?.call(closing);
-    }
+    _setClosing(inset < _peakInset * 3 / 4);
+    // A keyboard that stops above zero was resized, not dismissed: measure
+    // the next dismissal from its new height.
+    _settle = Timer(androidImeMetricsSettleDelay, () {
+      _peakInset = view.viewInsets.bottom;
+      if (_peakInset > 0) _setClosing(false);
+    });
+  }
+
+  void _setClosing(bool closing) {
+    if (closing == _closing) return;
+    _closing = closing;
+    onKeyboardClosingChanged?.call(closing);
   }
 }
 
