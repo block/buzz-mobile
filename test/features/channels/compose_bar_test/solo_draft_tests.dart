@@ -42,9 +42,11 @@ void soloDraftTests() {
         await tester.pump();
         if (solo) expect(busy, isTrue);
         final send = find.byWidgetPredicate(
-          (w) => w is IconButton && w.tooltip == 'Send',
+          (w) =>
+              w is IosGlassNavigationButton &&
+              w.icon == IosGlassNavigationIcon.send,
         );
-        expect(tester.widget<IconButton>(send).onPressed, isNull);
+        expect(tester.widget<IosGlassNavigationButton>(send).onPressed, isNull);
         library.result.completeError(Exception('Photo unavailable'));
         await tester.pumpAndSettle();
         expect(busy, isFalse);

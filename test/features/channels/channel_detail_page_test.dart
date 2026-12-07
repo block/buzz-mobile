@@ -8943,13 +8943,19 @@ void main() {
         );
 
         await tester.tap(find.text('Message'));
+        await tester.pumpAndSettle();
+        // A short draft stays on one row; a wrapping one grows the composer.
+        await tester.enterText(
+          find.byType(TextField).last,
+          'A draft long enough to wrap onto a second row above the buttons',
+        );
         for (var frame = 0; frame < 15; frame += 1) {
           await tester.pump(const Duration(milliseconds: 16));
           expect(
             find.byKey(const ValueKey('channel-jump-to-latest')),
             findsNothing,
             reason:
-                'Composer expansion must not expose Latest while tail-follow '
+                'Composer growth must not expose Latest while tail-follow '
                 'layout catches up.',
           );
         }
@@ -8957,9 +8963,7 @@ void main() {
 
         expect(
           tester.getSize(composerDock).height,
-          defaultTargetPlatform == TargetPlatform.iOS
-              ? greaterThan(compactDockHeight)
-              : equals(compactDockHeight),
+          greaterThan(compactDockHeight),
         );
         expect(
           tester.getBottomLeft(latestMessage).dy,
@@ -24210,6 +24214,88 @@ void main() {
         lessThanOrEqualTo(composerTop),
         reason: 'Latest must reveal the final reply above the iOS composer.',
       );
+    });
+
+    testWidgets('the thread tail rides the Android keyboard frame by frame', (
+      tester,
+    ) async {
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewPadding = const FakeViewPadding(bottom: 20);
+      addTearDown(tester.view.reset);
+
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      final replies = [
+        for (var i = 0; i < 30; i++)
+          _textMsg(
+            id: 'reply-$i',
+            pubkey: 'bob',
+            content: 'Reply $i',
+            createdAt: 1100 + i,
+            extraTags: const [
+              ['e', threadIdThreadDashRoot, '', 'reply'],
+            ],
+          ),
+      ];
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {threadIdThreadDashRoot: replies},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([rootEvent]).single,
+            allMessages: formatTimeline([rootEvent]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final latestReply = find.byKey(
+        const ValueKey('thread-message-group-reply-29'),
+      );
+      final composer = find.byKey(const ValueKey('composer-surface'));
+      // The gap between the final reply and the composer, every frame.
+      final gaps = <double>[];
+      void sample() => gaps.add(
+        tester.getTopLeft(composer).dy - tester.getBottomLeft(latestReply).dy,
+      );
+      await tester.tap(find.text('Reply in thread…').hitTestable());
+      await tester.pump();
+      sample();
+      for (final inset in [
+        for (var i = 1; i <= 10; i++) 30.0 * i,
+        for (var i = 9; i >= 0; i--) 30.0 * i,
+      ]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pump(const Duration(milliseconds: 16));
+        sample();
+        if (inset == 300) {
+          for (var i = 0; i < 12; i++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            sample();
+          }
+        }
+      }
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        sample();
+      }
+      await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride = previousPlatform;
+      // The reply moves with the composer; no frame jumps or flashes back.
+      for (var i = 1; i < gaps.length; i++) {
+        expect(gaps[i], closeTo(gaps[i - 1], 12), reason: 'frame $i of $gaps');
+      }
     });
 
     for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {

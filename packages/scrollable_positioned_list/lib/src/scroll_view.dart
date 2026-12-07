@@ -28,6 +28,7 @@ class UnboundedCustomScrollView extends CustomScrollView {
     List<Widget> slivers = const <Widget>[],
     int? semanticChildCount,
     DragStartBehavior dragStartBehavior = DragStartBehavior.start,
+    Clip clipBehavior = Clip.hardEdge,
   })  : _shrinkWrap = shrinkWrap,
         _anchor = anchor,
         super(
@@ -42,6 +43,7 @@ class UnboundedCustomScrollView extends CustomScrollView {
           cacheExtent: cacheExtent,
           semanticChildCount: semanticChildCount,
           dragStartBehavior: dragStartBehavior,
+          clipBehavior: clipBehavior,
           slivers: slivers,
         );
 
@@ -78,6 +80,7 @@ class UnboundedCustomScrollView extends CustomScrollView {
       cacheExtent: cacheExtent,
       center: center,
       anchor: anchor,
+      clipBehavior: clipBehavior,
     );
   }
 }

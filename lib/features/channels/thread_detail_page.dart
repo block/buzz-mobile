@@ -87,6 +87,8 @@ part 'thread_detail_page/thread_message.dart';
 part 'thread_detail_page/avatar.dart';
 part 'thread_detail_page/app_bar.dart';
 part 'thread_detail_page/composer.dart';
+part 'thread_detail_page/ime_follow.dart';
+part 'thread_detail_page/landing_highlight.dart';
 
 /// Full-screen thread detail page.
 ///
@@ -177,67 +179,11 @@ class ThreadDetailPage extends HookConsumerWidget {
       initialMessageId: initialMessageId,
     );
     final relayRepliesAvailable = relayReplyState.value != null;
-    final routeAnimation = ModalRoute.of(context)?.animation;
-    final reducedLandingHighlightMotion = MediaQuery.disableAnimationsOf(
-      context,
-    );
-    final highlightedMessageId = useState<String?>(null);
     final initialTargetReadyForHighlight = useState(false);
-    useEffect(
-      () {
-        final messageId = initialMessageId;
-        if (messageId == null || !initialTargetReadyForHighlight.value) {
-          return null;
-        }
-        var disposed = false;
-        Timer? revealTimer;
-        Timer? dismissTimer;
-
-        void revealHighlight() {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (disposed) return;
-            revealTimer = Timer(_landingHighlightDelay, () {
-              if (disposed) return;
-              highlightedMessageId.value = messageId;
-              dismissTimer = Timer(
-                _landingHighlightDuration +
-                    (reducedLandingHighlightMotion
-                        ? Duration.zero
-                        : _landingHighlightTransitionDuration),
-                () {
-                  if (!disposed) highlightedMessageId.value = null;
-                },
-              );
-            });
-          });
-        }
-
-        void handleRouteStatus(AnimationStatus status) {
-          if (status != AnimationStatus.completed) return;
-          routeAnimation?.removeStatusListener(handleRouteStatus);
-          revealHighlight();
-        }
-
-        if (routeAnimation == null ||
-            routeAnimation.status == AnimationStatus.completed) {
-          revealHighlight();
-        } else {
-          routeAnimation.addStatusListener(handleRouteStatus);
-        }
-
-        return () {
-          disposed = true;
-          routeAnimation?.removeStatusListener(handleRouteStatus);
-          revealTimer?.cancel();
-          dismissTimer?.cancel();
-        };
-      },
-      [
-        initialMessageId,
-        initialTargetReadyForHighlight.value,
-        reducedLandingHighlightMotion,
-        routeAnimation,
-      ],
+    final highlightedMessageId = _useLandingHighlight(
+      context,
+      messageId: initialMessageId,
+      targetReady: initialTargetReadyForHighlight.value,
     );
 
     // Index all messages by parentId so we can find direct children of any
@@ -291,13 +237,13 @@ class ThreadDetailPage extends HookConsumerWidget {
     final composerHasFocus = useListenable(composerFocusNode).hasFocus;
     final viewportHeight = useListenable(listViewport.height).value;
     final previousViewportHeight = useRef(viewportHeight);
+    final bottomViewPadding = MediaQuery.viewPaddingOf(context).bottom;
     // Without a composer, rows and Latest still clear the bottom safe area.
     final bottomObstruction = canReply && !accessDenied
         ? composerDockHeight.value
-        : MediaQuery.viewPaddingOf(context).bottom;
+        : bottomViewPadding;
     final settledImeLift = usesFixedAndroidImeViewport
-        ? (settledImeBottomInset.value -
-                  MediaQuery.viewPaddingOf(context).bottom)
+        ? (settledImeBottomInset.value - bottomViewPadding)
               .clamp(0.0, double.infinity)
               .toDouble()
         : 0.0;
@@ -305,14 +251,32 @@ class ThreadDetailPage extends HookConsumerWidget {
         focusComposer &&
         initialMessageId != null &&
         usesFixedAndroidImeViewport;
+    final timelineFollowsIme =
+        keepLinkedReplyVisible ||
+        followsThreadTail.value ||
+        !initialTailSettle.isComplete;
     final timelineBottomInset =
-        bottomObstruction +
-        (keepLinkedReplyVisible ||
-                followsThreadTail.value ||
-                !initialTailSettle.isComplete
-            ? settledImeLift
-            : 0);
+        bottomObstruction + (timelineFollowsIme ? settledImeLift : 0);
     final navigationBottomInset = bottomObstruction + settledImeLift;
+    double threadImeShift(double delta) => _threadImeShift(
+      delta,
+      position: activeThreadScrollPosition.value,
+      followsTail: followsThreadTail.value && initialTailSettle.isComplete,
+      tail: () => itemPositionsListener.itemPositions.value
+          .where((item) => item.index == replies.length + 1)
+          .firstOrNull,
+      bottomInset: timelineBottomInset,
+    );
+    final settleImeShift = useRef<void Function(double nextInset)>((_) {});
+    settleImeShift.value = (nextInset) {
+      if (!timelineFollowsIme) return;
+      final nextLift = math.max(0.0, nextInset - bottomViewPadding);
+      _keepThreadImeShift(
+        activeThreadScrollPosition.value,
+        threadImeShift(nextLift - settledImeLift),
+      );
+    };
+
     // Keep the route snapshot usable during loading. While the hydrated list
     // settles, the message-list view keeps the original message visible and
     // reveals the positioned list in one frame, for empty and populated threads.
@@ -988,6 +952,7 @@ class ThreadDetailPage extends HookConsumerWidget {
           final nextInset =
               appView.viewInsets.bottom / appView.devicePixelRatio;
           if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
+            settleImeShift.value(nextInset);
             settledImeBottomInset.value = nextInset;
           }
         },
@@ -1008,6 +973,106 @@ class ThreadDetailPage extends HookConsumerWidget {
 
     final channel = ref.watch(channelByIdProvider(channelId));
     final channelNamesMap = ref.watch(channelIdsByNameProvider);
+
+    final timeline = NotificationListener<ScrollMetricsNotification>(
+      onNotification: (notification) {
+        if (notification.depth == 0) {
+          _followThreadTailOnMetricsChange(
+            notification,
+            activePosition: activeThreadScrollPosition.value,
+            previousMaxExtents: threadMaxScrollExtents,
+            followsTail: () =>
+                followsThreadTail.value &&
+                initialTailSettle.isComplete &&
+                !tailIntent.isDragging &&
+                !userOptedOutOfTailFollow.value &&
+                !isNavigatingToThreadTail.value &&
+                // A jump away from the tail can briefly leave the
+                // position at an estimated end; only content
+                // growing at the real tail should be followed.
+                itemPositionsListener.itemPositions.value.any(
+                  (item) => item.index == _threadTailIndex(replies.length),
+                ),
+          );
+        }
+        return false;
+      },
+      child: _ThreadMessageList(
+        dateScrollActivity: dateScrollActivity,
+        headHeight: headHeight.value ?? 0,
+        onHeadHeightChanged: (height) {
+          if (context.mounted) headHeight.value = height;
+        },
+        viewport: listViewport,
+        onUserScrollStart: () {
+          hidesLatestForInitialTailSettle.value = false;
+          hidesLatestForComposerTailCorrection.value = false;
+          initialTailSettle.abandon();
+          initialViewportReady.value = true;
+          didJumpToInitialMessage.value = true;
+          tailCorrectionInProgress.value = false;
+          isNavigatingToThreadTail.value = false;
+          tailIntent.beginDrag();
+          userOptedOutOfTailFollow.value = true;
+          userDragDetachedTailFollow.value = true;
+          followsThreadTail.value = false;
+        },
+        onUserScrollEnd: () {
+          tailIntent.endDrag();
+          tailIntent.schedule(
+            allowed: userOptedOutOfTailFollow.value,
+            revalidate: () =>
+                context.mounted &&
+                itemScrollController.isAttached &&
+                !tailIntent.isDragging &&
+                userOptedOutOfTailFollow.value,
+            action: () {
+              _resumeThreadTailFollow(
+                isVisible: threadTailIsVisible,
+                userOptedOut: userOptedOutOfTailFollow,
+                followsTail: followsThreadTail,
+              );
+              if (!userOptedOutOfTailFollow.value) {
+                userDragDetachedTailFollow.value = false;
+              }
+            },
+          );
+        },
+        visible: threadViewportVisible,
+        itemScrollController: itemScrollController,
+        itemPositionsListener: itemPositionsListener,
+        bottomInset: timelineBottomInset,
+        replies: replies,
+        knownAgents: threadTyping.isEmpty
+            ? const {}
+            : ref.watch(meAgentInventoryProvider).value ?? const {},
+        inlineTyping: isMember && !isArchived ? threadTyping : const [],
+        relayReplyState: relayReplyState,
+        showingSavedReplies: showingSavedReplies,
+        savedOnlyIds: savedOnlyIds,
+        accessDenied: accessDenied,
+        onRetryReplies: () =>
+            ref.invalidate(threadRepliesProvider(repliesArgs)),
+        localSendAnimations: localSendAnimations,
+        trackActiveScrollPosition: trackActiveScrollPosition,
+        headIsDeleted: liveDeletionHidesHead,
+        headId: threadHead.id,
+        head: liveHead,
+        stickyDayTimestamp: stickyDayTimestamp,
+        channelNames: channelNamesMap,
+        channelId: channelId,
+        currentPubkey: currentPubkey,
+        highlightedMessageId: highlightedMessageId.value,
+        allMessages: allMsgs,
+        isMember: isMember,
+        isArchived: isArchived,
+        composerFocusNode: composerFocusNode,
+        restoreComposerFocus: canReply
+            ? () => restoreComposerFocus.value?.call()
+            : null,
+        childrenByParent: childrenByParent,
+      ),
+    );
 
     return FrostedScaffold(
       yieldHeaderToLandscapeKeyboard: true,
@@ -1035,108 +1100,12 @@ class ThreadDetailPage extends HookConsumerWidget {
           Column(
             children: [
               Expanded(
-                child: NotificationListener<ScrollMetricsNotification>(
-                  onNotification: (notification) {
-                    if (notification.depth == 0) {
-                      _followThreadTailOnMetricsChange(
-                        notification,
-                        activePosition: activeThreadScrollPosition.value,
-                        previousMaxExtents: threadMaxScrollExtents,
-                        followsTail: () =>
-                            followsThreadTail.value &&
-                            initialTailSettle.isComplete &&
-                            !tailIntent.isDragging &&
-                            !userOptedOutOfTailFollow.value &&
-                            !isNavigatingToThreadTail.value &&
-                            // A jump away from the tail can briefly leave the
-                            // position at an estimated end; only content
-                            // growing at the real tail should be followed.
-                            itemPositionsListener.itemPositions.value.any(
-                              (item) =>
-                                  item.index ==
-                                  _threadTailIndex(replies.length),
-                            ),
-                      );
-                    }
-                    return false;
-                  },
-                  child: _ThreadMessageList(
-                    dateScrollActivity: dateScrollActivity,
-                    headHeight: headHeight.value ?? 0,
-                    onHeadHeightChanged: (height) {
-                      if (context.mounted) headHeight.value = height;
-                    },
-                    viewport: listViewport,
-                    onUserScrollStart: () {
-                      hidesLatestForInitialTailSettle.value = false;
-                      hidesLatestForComposerTailCorrection.value = false;
-                      initialTailSettle.abandon();
-                      initialViewportReady.value = true;
-                      didJumpToInitialMessage.value = true;
-                      tailCorrectionInProgress.value = false;
-                      isNavigatingToThreadTail.value = false;
-                      tailIntent.beginDrag();
-                      userOptedOutOfTailFollow.value = true;
-                      userDragDetachedTailFollow.value = true;
-                      followsThreadTail.value = false;
-                    },
-                    onUserScrollEnd: () {
-                      tailIntent.endDrag();
-                      tailIntent.schedule(
-                        allowed: userOptedOutOfTailFollow.value,
-                        revalidate: () =>
-                            context.mounted &&
-                            itemScrollController.isAttached &&
-                            !tailIntent.isDragging &&
-                            userOptedOutOfTailFollow.value,
-                        action: () {
-                          _resumeThreadTailFollow(
-                            isVisible: threadTailIsVisible,
-                            userOptedOut: userOptedOutOfTailFollow,
-                            followsTail: followsThreadTail,
-                          );
-                          if (!userOptedOutOfTailFollow.value) {
-                            userDragDetachedTailFollow.value = false;
-                          }
-                        },
-                      );
-                    },
-                    visible: threadViewportVisible,
-                    itemScrollController: itemScrollController,
-                    itemPositionsListener: itemPositionsListener,
-                    bottomInset: timelineBottomInset,
-                    replies: replies,
-                    knownAgents: threadTyping.isEmpty
-                        ? const {}
-                        : ref.watch(meAgentInventoryProvider).value ?? const {},
-                    inlineTyping: isMember && !isArchived
-                        ? threadTyping
-                        : const [],
-                    relayReplyState: relayReplyState,
-                    showingSavedReplies: showingSavedReplies,
-                    savedOnlyIds: savedOnlyIds,
-                    accessDenied: accessDenied,
-                    onRetryReplies: () =>
-                        ref.invalidate(threadRepliesProvider(repliesArgs)),
-                    localSendAnimations: localSendAnimations,
-                    trackActiveScrollPosition: trackActiveScrollPosition,
-                    headIsDeleted: liveDeletionHidesHead,
-                    headId: threadHead.id,
-                    head: liveHead,
-                    stickyDayTimestamp: stickyDayTimestamp,
-                    channelNames: channelNamesMap,
-                    channelId: channelId,
-                    currentPubkey: currentPubkey,
-                    highlightedMessageId: highlightedMessageId.value,
-                    allMessages: allMsgs,
-                    isMember: isMember,
-                    isArchived: isArchived,
-                    composerFocusNode: composerFocusNode,
-                    restoreComposerFocus: canReply
-                        ? () => restoreComposerFocus.value?.call()
-                        : null,
-                    childrenByParent: childrenByParent,
-                  ),
+                child: AndroidImeFollow(
+                  settledLift: timelineFollowsIme ? settledImeLift : 0,
+                  enabled: true,
+                  clip: true,
+                  shiftFor: threadImeShift,
+                  child: timeline,
                 ),
               ),
               if (!canReply || accessDenied)
@@ -1183,18 +1152,23 @@ class ThreadDetailPage extends HookConsumerWidget {
             left: 0,
             right: 0,
             bottom: navigationBottomInset + Grid.xs,
-            child: Center(
-              child: JumpToLatestSwitcher(
-                id: 'thread',
-                visible:
-                    threadViewportVisible &&
-                    (hasFetchedReplies || showingSavedReplies) &&
-                    !isNavigatingToThreadTail.value &&
-                    !hidesLatestForInitialTailSettle.value &&
-                    !hidesLatestForComposerTailCorrection.value &&
-                    !(composerHasFocus && !userDragDetachedTailFollow.value) &&
-                    !isAtThreadTail.value,
-                onPressed: scrollToThreadLatest,
+            child: AndroidImeFollow(
+              settledLift: settledImeLift,
+              enabled: true,
+              child: Center(
+                child: JumpToLatestSwitcher(
+                  id: 'thread',
+                  visible:
+                      threadViewportVisible &&
+                      (hasFetchedReplies || showingSavedReplies) &&
+                      !isNavigatingToThreadTail.value &&
+                      !hidesLatestForInitialTailSettle.value &&
+                      !hidesLatestForComposerTailCorrection.value &&
+                      !(composerHasFocus &&
+                          !userDragDetachedTailFollow.value) &&
+                      !isAtThreadTail.value,
+                  onPressed: scrollToThreadLatest,
+                ),
               ),
             ),
           ),

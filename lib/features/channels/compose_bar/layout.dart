@@ -107,9 +107,7 @@ class _ComposeBarLayout extends HookWidget {
       return null;
     }, [voiceNoteRecorder != null, compactRecording, motionDuration]);
     return _DragDownToDismissKeyboard(
-      child: defaultTargetPlatform == TargetPlatform.android
-          ? _buildAndroidBar(context, recordingTransition)
-          : _buildBar(context, recordingTransition, stripKey),
+      child: _buildBar(context, recordingTransition, stripKey),
     );
   }
 
@@ -401,7 +399,7 @@ class _ComposeBarLayout extends HookWidget {
             (voiceNoteRecorder == null || inlineDictation);
         final composerRadius = fixedTextCorners
             ? 22.0
-            : defaultTargetPlatform == TargetPlatform.iOS && usesCapsule
+            : _usesMobileComposer && usesCapsule
             ? Radii.full
             : Radii.dialog + Grid.quarter * (1 - progress);
         final radius = BorderRadius.lerp(
@@ -409,8 +407,10 @@ class _ComposeBarLayout extends HookWidget {
           BorderRadius.circular(Radii.full),
           Curves.easeInOutCubic.transform(recordingTransition.value),
         )!;
-        final usesIosConcentricSurface =
-            defaultTargetPlatform == TargetPlatform.iOS;
+        // iOS and Android share this layout and its controls. iOS paints the
+        // native glass surface behind it; Android paints a Material fill.
+        final usesIosConcentricSurface = _usesMobileComposer;
+        final paintsGlass = defaultTargetPlatform == TargetPlatform.iOS;
         final voiceNoteInsetProgress = hasVoiceNoteAttachment
             ? 1.0
             : recordingTransition.value;
@@ -434,7 +434,7 @@ class _ComposeBarLayout extends HookWidget {
           child: Container(
             key: const ValueKey('composer-surface'),
             decoration: BoxDecoration(
-              color: usesIosConcentricSurface
+              color: usesIosConcentricSurface && paintsGlass
                   ? Colors.transparent
                   : context.colors.surfaceContainerHighest,
               borderRadius: radius,
@@ -458,7 +458,7 @@ class _ComposeBarLayout extends HookWidget {
                   (landscapeVoiceNote ? 0 : Grid.half * voiceNoteInsetProgress),
             ),
             child: showIosControls
-                ? _IosComposerControls(
+                ? _MobileComposerControls(
                     isExpanded: isExpanded,
                     expansion: progress,
                     showSend:

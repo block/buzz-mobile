@@ -3,8 +3,8 @@ part of '../compose_bar.dart';
 const _iosComposerRowGap = 4.0;
 
 /// Actions share the glass surface with the message field.
-class _IosComposerControls extends StatelessWidget {
-  const _IosComposerControls({
+class _MobileComposerControls extends StatelessWidget {
+  const _MobileComposerControls({
     required this.isExpanded,
     required this.expansion,
     required this.dictationTurns,
@@ -39,6 +39,9 @@ class _IosComposerControls extends StatelessWidget {
   final ValueChanged<BuildContext> onAttachments;
   final VoidCallback onVoiceNote;
 
+  /// Android can't transcribe a recording yet, so it offers no Dictate.
+  static bool get dictation => defaultTargetPlatform == TargetPlatform.iOS;
+
   @override
   Widget build(BuildContext context) => TextFieldTapRegion(
     child: LayoutBuilder(
@@ -51,7 +54,9 @@ class _IosComposerControls extends StatelessWidget {
         const leadingStep = buttonWidth + Grid.xxs;
         const trailingStep = leadingStep + 6;
         const leading = leadingStep + buttonWidth + 2;
-        final trailing = buttonWidth + 2 + (showSend ? trailingStep : 0);
+        final trailing = dictation
+            ? buttonWidth + 2 + (showSend ? trailingStep : 0)
+            : (showSend ? buttonWidth + 2 : 0.0);
         final fieldWidth = constraints.maxWidth;
         final inlineWidth = math.max(
           0.0,
@@ -74,8 +79,16 @@ class _IosComposerControls extends StatelessWidget {
                 textStyle,
               ],
             );
-            final rowProgress = wraps ? 1.0 : expansion;
-            final stacked = isExpanded || rowProgress > 0;
+            // Landscape keeps a short draft on one row, leaving room for
+            // the conversation above the keyboard.
+            final landscape =
+                MediaQuery.orientationOf(context) == Orientation.landscape;
+            final rowProgress = wraps
+                ? 1.0
+                : landscape
+                ? 0.0
+                : expansion;
+            final stacked = rowProgress > 0 || (isExpanded && !landscape);
             final field = Padding(
               key: useMemoized(() => GlobalKey()),
               // Lay out at the destination width once. Animating the width
@@ -148,24 +161,25 @@ class _IosComposerControls extends StatelessWidget {
                     ),
                   ),
                 ),
-                AnimatedPositioned(
-                  duration: transitionDuration,
-                  curve: Curves.easeOutCubic,
-                  right: showSend ? trailingStep : 0,
-                  bottom: 0,
-                  width: buttonWidth,
-                  child: Center(
-                    child: SizedBox.square(
-                      dimension: buttonWidth,
-                      child: IconButton(
-                        tooltip: 'Dictate',
-                        style: _composerIconStyle,
-                        icon: const Icon(BuzzIcons.mic, size: 24),
-                        onPressed: enabled ? onVoiceNote : null,
+                if (dictation)
+                  AnimatedPositioned(
+                    duration: transitionDuration,
+                    curve: Curves.easeOutCubic,
+                    right: showSend ? trailingStep : 0,
+                    bottom: 0,
+                    width: buttonWidth,
+                    child: Center(
+                      child: SizedBox.square(
+                        dimension: buttonWidth,
+                        child: IconButton(
+                          tooltip: 'Dictate',
+                          style: _composerIconStyle,
+                          icon: const Icon(BuzzIcons.mic, size: 24),
+                          onPressed: enabled ? onVoiceNote : null,
+                        ),
                       ),
                     ),
                   ),
-                ),
                 Positioned(
                   right: 0,
                   bottom: 0,
@@ -181,7 +195,9 @@ class _IosComposerControls extends StatelessWidget {
                       child: showSend
                           ? IosGlassNavigationButton(
                               icon: IosGlassNavigationIcon.send,
-                              semanticLabel: 'Send',
+                              semanticLabel: isSending
+                                  ? 'Sending message'
+                                  : 'Send',
                               width: buttonWidth,
                               height: buttonWidth,
                               controlSize: buttonWidth,

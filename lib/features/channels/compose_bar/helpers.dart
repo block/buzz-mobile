@@ -224,6 +224,15 @@ void _useComposerKeyboardMetrics({
         androidImeFallbackTimer.value?.cancel();
         androidImeTransitionStarted.value = true;
       },
+      // Fold the composer while the keyboard falls instead of after it is
+      // gone, so the two move together. Android only: iOS reports one inset.
+      onKeyboardClosingChanged: (closing) {
+        if (defaultTargetPlatform != TargetPlatform.android ||
+            (keepKeyboardSpace?.call() ?? false)) {
+          return;
+        }
+        androidImeTransitionStarted.value = !closing;
+      },
       onKeyboardHidden: () {
         androidImeFallbackTimer.value?.cancel();
         if (defaultTargetPlatform == TargetPlatform.android) {
@@ -251,7 +260,13 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
   final VoidCallback onKeyboardShown;
   final VoidCallback onKeyboardHidden;
   final ValueChanged<double>? onKeyboardInsetChanged;
+
+  /// Whether a visible keyboard has dropped well below its tallest inset,
+  /// meaning it is on its way down.
+  final ValueChanged<bool>? onKeyboardClosingChanged;
   bool _wasVisible;
+  double _peakInset = 0;
+  bool _closing = false;
   Timer? _restoreGrace;
 
   _ComposerKeyboardMetricsObserver({
@@ -259,6 +274,7 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
     required this.onKeyboardShown,
     required this.onKeyboardHidden,
     this.onKeyboardInsetChanged,
+    this.onKeyboardClosingChanged,
   }) : _wasVisible = view.viewInsets.bottom > 0;
 
   // iOS drops the keyboard inset while the app is inactive (Control Center,
@@ -302,11 +318,26 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
   }
 
   void _reconcile() {
-    onKeyboardInsetChanged?.call(view.viewInsets.bottom);
-    final isVisible = view.viewInsets.bottom > 0;
+    final inset = view.viewInsets.bottom;
+    onKeyboardInsetChanged?.call(inset);
+    final isVisible = inset > 0;
     if (!_wasVisible && isVisible) onKeyboardShown();
     if (_wasVisible && !isVisible) onKeyboardHidden();
     _wasVisible = isVisible;
+    // A suggestion strip or keyboard switch changes the height a little; a
+    // dismissal keeps falling. A quarter of the way down is a dismissal.
+    if (inset > _peakInset) _peakInset = inset;
+    if (!isVisible) {
+      // [onKeyboardHidden] owns the fully closed state.
+      _peakInset = 0;
+      _closing = false;
+      return;
+    }
+    final closing = inset < _peakInset * 3 / 4;
+    if (closing != _closing) {
+      _closing = closing;
+      onKeyboardClosingChanged?.call(closing);
+    }
   }
 }
 

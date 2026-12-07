@@ -245,6 +245,11 @@ class _ThreadMessageList extends HookWidget {
                       key: const ValueKey('thread-message-list'),
                       itemScrollController: itemScrollController,
                       itemPositionsListener: itemPositionsListener,
+                      // Rows past the viewport paint while [AndroidImeFollow]
+                      // moves the timeline; the follower clips to the page.
+                      clipBehavior: usesFixedAndroidImeViewport
+                          ? Clip.none
+                          : Clip.hardEdge,
                       // Top-anchored, head first, replies flowing down — matching
                       // desktop's thread panel. The old reversed list bottom-anchored
                       // the content, which jammed the head against the composer

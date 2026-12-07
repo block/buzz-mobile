@@ -46,12 +46,16 @@ class PositionedList extends StatefulWidget {
     this.addSemanticIndexes = true,
     this.addRepaintBoundaries = true,
     this.addAutomaticKeepAlives = true,
+    this.clipBehavior = Clip.hardEdge,
   })  : assert(itemCount != null),
         assert(itemBuilder != null),
         assert((positionedIndex == 0) || (positionedIndex < itemCount)),
         super(key: key);
 
   final Key? Function(int index)? itemKeyBuilder;
+
+  /// How the viewport clips its content. See [ScrollView.clipBehavior].
+  final Clip clipBehavior;
   final int? Function(Key key)? findItemIndex;
 
   /// Number of items the [itemBuilder] can produce.
@@ -181,6 +185,7 @@ class _PositionedListState extends State<PositionedList> {
           cacheExtent: widget.cacheExtent,
           physics: widget.physics,
           shrinkWrap: widget.shrinkWrap,
+          clipBehavior: widget.clipBehavior,
           semanticChildCount: widget.semanticChildCount ?? widget.itemCount,
           slivers: <Widget>[
             if (widget.positionedIndex > 0)
