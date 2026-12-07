@@ -16,6 +16,9 @@ const _relay = 'https://relay.example';
 const _secret =
     '0000000000000000000000000000000000000000000000000000000000000001';
 final _author = derivePublicKeyHex(_secret);
+const _otherSecret =
+    '0000000000000000000000000000000000000000000000000000000000000002';
+const _httpRelay = 'http://relay.example';
 
 NostrEvent _event(
   int kind,
@@ -25,12 +28,13 @@ NostrEvent _event(
   String channel = _channel,
   String content = '',
   List<List<String>> tags = const [],
+  String secret = _secret,
 }) => NostrEvent.fromJson(
   jsonDecode(
         signNostrEvent(
           kind: kind,
           createdAt: time,
-          secretKey: _secret,
+          secretKey: secret,
           content: content,
           tags: [
             ['h', channel],
@@ -225,166 +229,212 @@ void main() {
     },
   );
 
-  for (final thread in [false, true]) {
+  // Over plain HTTP a thread page cannot prove who may edit a reply, so an
+  // edit signed by another key is left out and the page's rows are marked
+  // unconfirmed until they are reread or removed.
+  test(
+    'HTTP thread: an unproven edit keeps its warning while affected replies are retained and clears after an exhausted reread',
+    () async {
+      final root = _event(9, 1, content: 'thread root');
+      final target = _event(
+        45003,
+        10,
+        parent: root.id,
+        content: 'original target content',
+      );
+      final edit = _event(
+        40003,
+        20,
+        secret: _otherSecret,
+        tags: [
+          ['e', target.id],
+        ],
+        content: 'excluded unproven edit',
+      );
+      final newer = _event(
+        45003,
+        100,
+        parent: root.id,
+        content: 'new head content',
+      );
+      var stage = 0;
+      final session = _Session((filter) {
+        if (filter.ids != null) return [root];
+        if (stage == 0) {
+          return _window(filter, [target], thread: true, aux: [edit]);
+        }
+        if (stage == 1) {
+          // This head page does not reread the affected older range. Omission
+          // of its edit cannot clear uncertainty for retained affected rows.
+          return _window(filter, [newer], next: newer, thread: true);
+        }
+        // Valid exhausted bounds prove every previously loaded row absent.
+        return _window(filter, [], thread: true);
+      });
+      final container = _container(session, relayUrl: _httpRelay);
+      addTearDown(container.dispose);
+
+      final provider = forumThreadProvider((
+        channelId: _channel,
+        eventId: root.id,
+      ));
+      final notifier = container.read(provider.notifier);
+      final initial = await container.read(provider.future);
+      expect(initial.replies.single.content, 'original target content');
+      expect(initial.hasUnconfirmedHistory, isTrue);
+
+      stage = 1;
+      await notifier.refresh();
+      final retained = container.read(provider).requireValue;
+      expect(
+        retained.replies.map((reply) => reply.eventId),
+        contains(target.id),
+      );
+      expect(retained.hasMore, isTrue);
+      expect(
+        retained.hasUnconfirmedHistory,
+        isTrue,
+        reason: 'An affected older reply is still retained.',
+      );
+
+      stage = 2;
+      await notifier.refresh();
+      final exhausted = container.read(provider).requireValue;
+      expect(exhausted.post.eventId, root.id);
+      expect(exhausted.post.content, 'thread root');
+      expect(exhausted.replies, isEmpty);
+      expect(exhausted.hasMore, isFalse);
+      expect(exhausted.refreshError, isNull);
+      expect(exhausted.loadMoreError, isNull);
+      expect(exhausted.unresolvedReplies, 0);
+      expect(
+        exhausted.hasUnconfirmedHistory,
+        isFalse,
+        reason:
+            'The exhausted reread removed every affected thread row; '
+            'the retained unproven edit must not keep the warning alive.',
+      );
+      expect(exhausted.isIncomplete, isFalse);
+    },
+  );
+
+  for (final removeTarget in [false, true]) {
     test(
-      'P3 2: ${thread ? "thread" : "channel"} mismatch uncertainty survives retained targets and clears after an exhausted reread',
+      'HTTP thread: a clean ${removeTarget ? "removal" : "reread"} retires each affected reply independently',
       () async {
-        final root = _event(9, 1, content: 'thread root');
+        final root = _event(9, 0, content: 'root');
         final target = _event(
-          thread ? 45003 : 9,
+          45003,
           10,
-          parent: thread ? root.id : null,
-          content: 'original target content',
+          parent: root.id,
+          content: 'original target',
         );
-        // This is a real signed event by the edit author. In thread mode it is
-        // outside the requested thread; in channel mode both targets are loaded.
-        final own = _event(9, 5, content: 'authorized first target');
+        final first = _event(
+          45003,
+          5,
+          parent: root.id,
+          content: 'same page reply',
+        );
+        final newer = _event(45003, 20, parent: root.id);
         final edit = _event(
           40003,
-          20,
+          30,
+          secret: _otherSecret,
           tags: [
-            ['e', own.id],
             ['e', target.id],
           ],
-          content: 'excluded mismatched edit',
-        );
-        final newer = _event(
-          thread ? 45003 : 9,
-          100,
-          parent: thread ? root.id : null,
-          content: 'new head content',
+          content: 'excluded edit',
         );
         var stage = 0;
         final session = _Session((filter) {
           if (filter.ids != null) return [root];
-          if (stage == 0) {
-            return _window(
-              filter,
-              [target, if (!thread) own],
-              thread: thread,
-              aux: [edit],
-            );
-          }
-          if (stage == 1) {
-            // This head page does not reread the affected older range. Omission
-            // of its edit cannot clear uncertainty for retained affected rows.
-            return _window(filter, [newer], next: newer, thread: thread);
-          }
-          // Valid exhausted bounds prove every previously loaded row absent.
-          return _window(filter, [], thread: thread);
+          return _window(
+            filter,
+            stage == 0
+                ? [target, first]
+                : [
+                    if (removeTarget) newer else target,
+                    if (stage == 2 && !removeTarget) first,
+                  ],
+            next: stage == 1 ? target : first,
+            thread: true,
+            aux: stage == 0 ? [edit] : [],
+          );
         });
-        final container = _container(session);
+        final container = _container(session, relayUrl: _httpRelay);
         addTearDown(container.dispose);
-
-        if (thread) {
-          final provider = forumThreadProvider((
-            channelId: _channel,
-            eventId: root.id,
-          ));
-          final notifier = container.read(provider.notifier);
-          final initial = await container.read(provider.future);
-          expect(initial.replies.single.content, 'original target content');
-          expect(initial.hasUnconfirmedHistory, isTrue);
-
-          stage = 1;
-          await notifier.refresh();
-          final retained = container.read(provider).requireValue;
-          expect(
-            retained.replies.map((reply) => reply.eventId),
-            contains(target.id),
-          );
-          expect(retained.hasMore, isTrue);
-          expect(
-            retained.hasUnconfirmedHistory,
-            isTrue,
-            reason: 'An affected older reply is still retained.',
-          );
-
-          stage = 2;
-          await notifier.refresh();
-          final exhausted = container.read(provider).requireValue;
-          expect(exhausted.post.eventId, root.id);
-          expect(exhausted.post.content, 'thread root');
-          expect(exhausted.replies, isEmpty);
-          expect(exhausted.hasMore, isFalse);
-          expect(exhausted.refreshError, isNull);
-          expect(exhausted.loadMoreError, isNull);
-          expect(exhausted.unresolvedReplies, 0);
-          expect(
-            exhausted.hasUnconfirmedHistory,
-            isFalse,
-            reason:
-                'The exhausted reread removed every affected thread row; '
-                'the retained mismatched edit must not keep the warning alive.',
-          );
-          expect(exhausted.isIncomplete, isFalse);
-        } else {
-          final provider = forumPostsProvider(_channel);
-          final notifier = container.read(provider.notifier);
-          final initial = await container.read(provider.future);
-          expect(initial.posts.first.content, 'original target content');
-          expect(initial.hasUnconfirmedHistory, isTrue);
-
-          stage = 1;
-          await notifier.refresh();
-          final retained = container.read(provider).requireValue;
-          expect(
-            retained.posts.map((post) => post.eventId),
-            containsAll([target.id, own.id]),
-          );
-          expect(retained.hasMore, isTrue);
-          expect(
-            retained.hasUnconfirmedHistory,
-            isTrue,
-            reason: 'Affected older posts are still retained.',
-          );
-
-          stage = 2;
-          await notifier.refresh();
-          final exhausted = container.read(provider).requireValue;
-          expect(exhausted.posts, isEmpty);
-          expect(exhausted.hasMore, isFalse);
-          expect(exhausted.refreshError, isNull);
-          expect(exhausted.loadMoreError, isNull);
-          expect(
-            exhausted.hasUnconfirmedHistory,
-            isFalse,
-            reason:
-                'The exhausted reread removed both edit targets; '
-                'the retained mismatched edit must not keep the warning alive.',
-          );
-        }
+        final provider = forumThreadProvider((
+          channelId: _channel,
+          eventId: root.id,
+        ));
+        final initial = await container.read(provider.future);
+        expect(initial.hasUnconfirmedHistory, isTrue);
+        expect(
+          initial.replies.map((row) => row.content),
+          containsAll(['original target', 'same page reply']),
+        );
+        stage = 1;
+        await container.read(provider.notifier).refresh();
+        final result = container.read(provider).requireValue;
+        expect(result.refreshError, isNull);
+        expect(
+          result.hasUnconfirmedHistory,
+          isTrue,
+          reason: 'The other reply of the page has not been reread or removed.',
+        );
+        expect(result.replies.map((row) => row.eventId), contains(first.id));
+        expect(result.hasMore, isTrue);
+        expect(
+          result.replies.any((row) => row.eventId == target.id),
+          !removeTarget,
+        );
+        stage = 2;
+        await container.read(provider.notifier).refresh();
+        final cleared = container.read(provider).requireValue;
+        expect(cleared.refreshError, isNull);
+        expect(cleared.hasUnconfirmedHistory, isFalse);
+        expect(cleared.hasMore, isTrue);
+        expect(
+          cleared.replies.any((row) => row.eventId == first.id),
+          !removeTarget,
+        );
+        expect(
+          cleared.replies.any((row) => row.content == 'excluded edit'),
+          isFalse,
+        );
       },
     );
+  }
 
+  // An edit applies to its first valid `e` target. The events its later `e`
+  // tags name are unaffected, and naming them raises no warning.
+  for (final thread in [false, true]) {
     for (final removeTarget in [false, true]) {
       test(
-        '${thread ? "thread" : "channel"} clean ${removeTarget ? "removal" : "reread"} retires both edit targets independently',
+        '${thread ? "thread" : "channel"} edit naming several events updates only its first valid target across a clean ${removeTarget ? "removal" : "reread"}',
         () async {
           final root = _event(9, 0, content: 'root');
+          final kind = thread ? 45003 : 9;
+          final parent = thread ? root.id : null;
           final target = _event(
-            thread ? 45003 : 9,
+            kind,
             10,
-            parent: thread ? root.id : null,
+            parent: parent,
             content: 'original target',
           );
           final first = _event(
-            thread ? 45003 : 9,
+            kind,
             5,
-            parent: thread ? root.id : null,
+            parent: parent,
             content: 'original first target',
           );
           final older = _event(
-            thread ? 45003 : 9,
+            kind,
             1,
-            parent: thread ? root.id : null,
+            parent: parent,
             content: 'unaffected older row',
           );
-          final newer = _event(
-            thread ? 45003 : 9,
-            20,
-            parent: thread ? root.id : null,
-          );
+          final newer = _event(kind, 20, parent: parent);
           final edit = _event(
             40003,
             30,
@@ -394,7 +444,7 @@ void main() {
               ['e', older.id],
               ['e', target.id],
             ],
-            content: 'excluded edit',
+            content: 'edited first target',
           );
           var stage = 0;
           final session = _Session((filter) {
@@ -414,127 +464,69 @@ void main() {
           });
           final container = _container(session);
           addTearDown(container.dispose);
-          if (thread) {
-            final provider = forumThreadProvider((
-              channelId: _channel,
-              eventId: root.id,
-            ));
-            final initial = await container.read(provider.future);
-            expect(initial.hasUnconfirmedHistory, isTrue);
-            expect(
-              initial.replies.map((row) => row.content),
-              containsAll(['original target', 'original first target']),
-            );
-            expect(
-              initial.replies.any((row) => row.content == 'excluded edit'),
-              isFalse,
-            );
-            stage = 1;
-            await container.read(provider.notifier).refresh();
-            final result = container.read(provider).requireValue;
-            expect(result.refreshError, isNull);
-            expect(
-              result.replies.map((row) => row.eventId),
-              contains(older.id),
-            );
-            expect(
-              result.hasUnconfirmedHistory,
-              isTrue,
-              reason: 'The first edit target has not been reread or removed.',
-            );
-            expect(
-              result.replies
-                  .singleWhere((row) => row.eventId == first.id)
-                  .content,
-              'original first target',
-            );
-            expect(result.hasMore, isTrue);
-            expect(
-              result.replies.any((row) => row.content == 'excluded edit'),
-              isFalse,
-            );
-            expect(
-              result.replies.any((row) => row.eventId == target.id),
-              !removeTarget,
-            );
-            stage = 2;
-            await container.read(provider.notifier).refresh();
-            final cleared = container.read(provider).requireValue;
-            expect(cleared.refreshError, isNull);
-            expect(cleared.hasUnconfirmedHistory, isFalse);
-            expect(
-              cleared.replies.map((row) => row.eventId),
-              contains(older.id),
-            );
-            expect(cleared.hasMore, isTrue);
-            expect(
-              cleared.replies.any((row) => row.eventId == first.id),
-              !removeTarget,
-            );
-            expect(
-              cleared.replies.any((row) => row.content == 'excluded edit'),
-              isFalse,
-            );
-          } else {
+
+          Future<({Map<String, String> rows, bool warning, bool more})> read({
+            bool refresh = false,
+          }) async {
+            if (thread) {
+              final provider = forumThreadProvider((
+                channelId: _channel,
+                eventId: root.id,
+              ));
+              if (refresh) await container.read(provider.notifier).refresh();
+              final r = await container.read(provider.future);
+              expect(r.refreshError, isNull);
+              expect(r.post.content, 'root');
+              return (
+                rows: {for (final row in r.replies) row.eventId: row.content},
+                warning: r.hasUnconfirmedHistory,
+                more: r.hasMore,
+              );
+            }
             final provider = forumPostsProvider(_channel);
-            final initial = await container.read(provider.future);
-            expect(initial.hasUnconfirmedHistory, isTrue);
-            expect(
-              initial.posts.map((row) => row.content),
-              containsAll(['original target', 'original first target']),
-            );
-            expect(
-              initial.posts.any((row) => row.content == 'excluded edit'),
-              isFalse,
-            );
-            stage = 1;
-            await container.read(provider.notifier).refresh();
-            final result = container.read(provider).requireValue;
-            expect(result.refreshError, isNull);
-            expect(result.posts.map((row) => row.eventId), contains(older.id));
-            expect(
-              result.hasUnconfirmedHistory,
-              isTrue,
-              reason: 'The first edit target has not been reread or removed.',
-            );
-            expect(
-              result.posts
-                  .singleWhere((row) => row.eventId == first.id)
-                  .content,
-              'original first target',
-            );
-            expect(result.hasMore, isTrue);
-            expect(
-              result.posts.any((row) => row.content == 'excluded edit'),
-              isFalse,
-            );
-            expect(
-              result.posts.any((row) => row.eventId == target.id),
-              !removeTarget,
-            );
-            stage = 2;
-            await container.read(provider.notifier).refresh();
-            final cleared = container.read(provider).requireValue;
-            expect(cleared.refreshError, isNull);
-            expect(cleared.hasUnconfirmedHistory, isFalse);
-            expect(cleared.posts.map((row) => row.eventId), contains(older.id));
-            expect(cleared.hasMore, isTrue);
-            expect(
-              cleared.posts.any((row) => row.eventId == first.id),
-              !removeTarget,
-            );
-            expect(
-              cleared.posts.any((row) => row.content == 'excluded edit'),
-              isFalse,
+            if (refresh) await container.read(provider.notifier).refresh();
+            final r = await container.read(provider.future);
+            expect(r.refreshError, isNull);
+            return (
+              rows: {for (final row in r.posts) row.eventId: row.content},
+              warning: r.hasUnconfirmedHistory,
+              more: r.hasMore,
             );
           }
+
+          final initial = await read();
+          expect(initial.rows, {
+            target.id: 'original target',
+            first.id: 'edited first target',
+            older.id: 'unaffected older row',
+          });
+          expect(initial.warning, isFalse);
+
+          stage = 1;
+          final result = await read(refresh: true);
+          expect(result.warning, isFalse);
+          expect(result.rows[first.id], 'edited first target');
+          expect(result.rows[older.id], 'unaffected older row');
+          expect(result.rows.containsKey(target.id), !removeTarget);
+          expect(result.more, isTrue);
+
+          stage = 2;
+          final last = await read(refresh: true);
+          expect(last.warning, isFalse);
+          expect(last.rows[older.id], 'unaffected older row');
+          expect(last.rows.containsKey(first.id), !removeTarget);
+          if (!removeTarget) {
+            expect(last.rows[first.id], 'edited first target');
+            expect(last.rows[target.id], 'original target');
+          }
+          expect(last.more, isTrue);
         },
       );
     }
   }
 
   test(
-    'root mismatch warning clears on a clean head reread with older replies retained',
+    'HTTP thread: an unproven root edit warning clears on a clean head reread with older replies retained',
     () async {
       final root = _event(9, 0, content: 'original root');
       final reply = _event(45003, 10, parent: root.id);
@@ -542,8 +534,8 @@ void main() {
       final edit = _event(
         40003,
         20,
+        secret: _otherSecret,
         tags: [
-          ['e', reply.id],
           ['e', root.id],
         ],
         content: 'excluded root edit',
@@ -562,7 +554,7 @@ void main() {
           aux: refreshed ? [] : [edit],
         );
       });
-      final container = _container(session);
+      final container = _container(session, relayUrl: _httpRelay);
       addTearDown(container.dispose);
       final provider = forumThreadProvider((
         channelId: _channel,

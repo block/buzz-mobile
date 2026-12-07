@@ -4,7 +4,9 @@ final _eventId = RegExp(r'^[0-9a-fA-F]{64}$');
 
 /// The message an edit applies to: the first `e` tag holding a 64-character
 /// hex event id, lowercased. The relay authorizes this target and the
-/// timeline formatter applies the edit to it; later `e` tags are ignored.
+/// timeline formatter applies the edit to it. Later `e` tags are ignored:
+/// they give the edit no authority over the events they name and leave no
+/// gap in the history shown.
 String? forumEditTarget(NostrEvent event) {
   for (final tag in event.tags) {
     if (tag.length >= 2 &&
@@ -15,19 +17,6 @@ String? forumEditTarget(NostrEvent event) {
     }
   }
   return null;
-}
-
-/// Whether an edit names one event only. The relay authorizes an edit
-/// against its first valid target ([forumEditTarget]), and the timeline
-/// formatter applies it there. An edit whose last `e` tag names another
-/// event is left out of forum reads and reported as unconfirmed history.
-bool forumEditTargetsAgree(NostrEvent event) {
-  if (event.kind != EventKind.streamMessageEdit) return true;
-  final first = forumEditTarget(event);
-  final last = event.tags
-      .where((tag) => tag.length >= 2 && tag[0] == 'e')
-      .lastOrNull;
-  return first != null && first == last?[1].toLowerCase();
 }
 
 /// Checks effects without relay authority against known targets' authors.

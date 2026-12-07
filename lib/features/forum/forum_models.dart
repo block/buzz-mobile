@@ -8,7 +8,6 @@ import '../../shared/relay/thread_window.dart';
 import '../channels/edit_authority.dart';
 import '../channels/timeline_message.dart';
 import 'forum_window.dart';
-import 'forum_auxiliary.dart';
 
 /// A top-level forum post with an optional thread summary.
 @immutable
@@ -321,9 +320,6 @@ List<NostrEvent> _forumDisplayEvents(
   final canonical = [?root, ...flattenChannelWindowEvents(store)];
   final events = <NostrEvent>[];
   for (final event in canonical) {
-    if (!forumEditTargetsAgree(event)) {
-      continue;
-    }
     final targets = auxiliaryTargets[event.id];
     if (targets != null) {
       // Display-only projection: ignored references must not affect other

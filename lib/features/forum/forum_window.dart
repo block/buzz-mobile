@@ -1,6 +1,5 @@
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_window.dart';
-import 'forum_auxiliary.dart';
 
 /// Maximum retained history, including rows merged by periodic head refreshes.
 const forumPageLimit = 200;
@@ -108,25 +107,8 @@ ChannelWindowStore mergeForumWindow(
   if (page is ForumWindowPage) {
     incompletePostIds.addAll(page.incompletePostIds);
   }
-  var hasUnconfirmedRootEffects =
+  final hasUnconfirmedRootEffects =
       page is ForumWindowPage && page.hasUnconfirmedRootEffects;
-  for (final event in page.aux) {
-    if (forumEditTargetsAgree(event)) continue;
-    final last = event.tags
-        .where((tag) => tag.length >= 2 && tag[0] == 'e')
-        .lastOrNull;
-    // The edit is left out, so both events it names may be stale: the first
-    // valid target it would apply to, and the one its last reference names.
-    // Capture their uncertainty on receipt, so retained raw aux cannot revive
-    // warnings after each affected row has been reread or removed.
-    for (final target in [forumEditTarget(event), last?[1].toLowerCase()]) {
-      if (target != null && rowIds.contains(target)) {
-        incompletePostIds.add(target);
-      } else {
-        hasUnconfirmedRootEffects = true;
-      }
-    }
-  }
   final auxiliaryTargets = <String, Set<String>>{};
   for (final source in [...current.pages, page]) {
     if (source is! ForumWindowPage) continue;

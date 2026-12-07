@@ -223,34 +223,28 @@ NostrEvent _ownedProfile() {
 void main() {
   for (final path in ['channel', 'thread', 'fallback']) {
     test(
-      '$path excludes an edit with different authorized and applied targets',
+      '$path applies an edit naming two events to its first target only',
       () async {
-        final victim = _event(9, 10, content: 'original post');
+        final other = _event(9, 10, content: 'original post');
         final own = _signedAs(9, 20, _second, [], 'other post');
-        // On fallback, even an edit signed by the rendered target's author
-        // cannot establish that the first authorized target is the same event.
-        final edit = _signedAs(
-          40003,
-          30,
-          path == 'fallback' ? _secret : _second,
-          [
-            ['e', own.id],
-            ['e', victim.id],
-          ],
-          'replacement',
-        );
+        // The edit's signer wrote only the first event it names. The later
+        // reference gives it no authority over that event and leaves no gap.
+        final edit = _signedAs(40003, 30, _second, [
+          ['e', own.id],
+          ['e', other.id],
+        ], 'replacement');
         final session = _Session((f) {
-          if (f.ids != null) return [victim];
+          if (f.ids != null) return [other];
           if (path == 'fallback') {
             if (f.extensions.isNotEmpty) return [];
-            if (!f.tags.containsKey('#e')) return [own, victim];
-            return f.until == null && f.tags['#e']!.contains(victim.id)
+            if (!f.tags.containsKey('#e')) return [own, other];
+            return f.until == null && f.tags['#e']!.contains(own.id)
                 ? [edit]
                 : [];
           }
           return _window(
             f,
-            path == 'thread' ? [] : [own, victim],
+            path == 'thread' ? [] : [own, other],
             thread: path == 'thread',
             aux: [edit],
           );
@@ -258,23 +252,31 @@ void main() {
         final c = _container(session);
         addTearDown(c.dispose);
         if (path == 'thread') {
+          // The thread's root is the later reference; the first target is
+          // outside the thread.
           final r = await c.read(
             forumThreadProvider((
               channelId: _channel,
-              eventId: victim.id,
+              eventId: other.id,
             )).future,
           );
           expect(r.post.content, 'original post');
-          expect(r.post.pubkey, victim.pubkey);
-          expect(r.isIncomplete, isTrue);
-          expect(r.hasUnconfirmedHistory, isTrue);
+          expect(r.post.pubkey, other.pubkey);
+          expect(r.isIncomplete, isFalse);
+          expect(r.hasUnconfirmedHistory, isFalse);
           expect(r.refreshError, isNull);
         } else {
           final r = await c.read(forumPostsProvider(_channel).future);
-          final post = r.posts.singleWhere((p) => p.eventId == victim.id);
+          final post = r.posts.singleWhere((p) => p.eventId == other.id);
           expect(post.content, 'original post');
-          expect(post.pubkey, victim.pubkey);
-          expect(r.hasUnconfirmedHistory, isTrue);
+          expect(post.pubkey, other.pubkey);
+          expect(
+            r.posts.singleWhere((p) => p.eventId == own.id).content,
+            'replacement',
+          );
+          if (path == 'channel') {
+            expect(r.hasUnconfirmedHistory, isFalse);
+          }
           expect(r.refreshError, isNull);
         }
       },
@@ -500,20 +502,24 @@ void main() {
   }
 
   test(
-    'HTTPS thread excludes mismatched reply edits as well as root edits',
+    'HTTPS thread applies a reply edit that also names the root to the reply only',
     () async {
-      final root = _event(9, 1);
+      final root = _event(9, 1, content: 'original root');
       final reply = _event(
         45003,
         10,
         parent: root.id,
         content: 'original reply',
       );
-      final own = _signedAs(9, 20, _second, [], 'other post');
-      final edit = _signedAs(40003, 30, _second, [
-        ['e', own.id],
-        ['e', reply.id],
-      ], 'replacement');
+      final edit = _event(
+        40003,
+        30,
+        content: 'replacement',
+        tags: [
+          ['e', reply.id],
+          ['e', root.id],
+        ],
+      );
       final session = _Session(
         (f) => f.ids != null
             ? [root]
@@ -524,8 +530,9 @@ void main() {
       final r = await c.read(
         forumThreadProvider((channelId: _channel, eventId: root.id)).future,
       );
-      expect(r.replies.single.content, 'original reply');
-      expect(r.hasUnconfirmedHistory, isTrue);
+      expect(r.replies.single.content, 'replacement');
+      expect(r.post.content, 'original root');
+      expect(r.hasUnconfirmedHistory, isFalse);
       expect(r.refreshError, isNull);
     },
   );

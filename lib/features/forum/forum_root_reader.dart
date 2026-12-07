@@ -263,8 +263,7 @@ class ForumRootReader {
     List<NostrEvent> events,
     Map<String, NostrEvent> targets,
   ) => events.where((event) {
-    if (!forumEditTargetsAgree(event) ||
-        !forumAuxiliaryAuthorMatches(event, targets)) {
+    if (!forumAuxiliaryAuthorMatches(event, targets)) {
       _incomplete = true;
       return false;
     }

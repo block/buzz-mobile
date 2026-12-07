@@ -283,7 +283,7 @@ void main() {
   );
 
   test(
-    'unknown final edit target is unresolved while reference-only targets do not authorize it',
+    'an edit applies to its first target and a later unknown reference changes nothing',
     () async {
       final roots = _roots();
       final edit = _event(
@@ -298,8 +298,9 @@ void main() {
       final c = _container(_withCompleteAux(roots, [edit]));
       addTearDown(c.dispose);
       final result = await c.read(forumPostsProvider(_channel).future);
-      expect(result.posts.first.content, 'post 0');
-      expect(result.hasUnconfirmedHistory, isTrue);
+      expect(result.posts.first.content, 'unresolved update');
+      expect(result.posts[1].content, 'post 1');
+      expect(result.hasUnconfirmedHistory, isFalse);
       expect(result.refreshError, isNull);
     },
   );
