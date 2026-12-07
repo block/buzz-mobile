@@ -12,6 +12,7 @@ import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/hosted/organization_environment.dart';
 import 'package:buzz/shared/hosted/organization_sign_in.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -118,16 +119,28 @@ void main() {
       await tester.tap(find.byKey(const Key('settings-sign-out')));
       await tester.pumpAndSettle();
       // Only iOS shares the session with its notification extension.
-      messenger.setMockMethodCallHandler(
-        SystemChannels.platform_views,
-        (_) async => null,
-      );
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(
-          SystemChannels.platform_views,
-          null,
-        ),
-      );
+      final navigationBars = <MethodChannel>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final args = call.arguments as Map;
+          if (args['viewType'] == IosNavigationBar.viewType) {
+            final channel = MethodChannel(
+              "${IosNavigationBar.viewType}/${args['id']}",
+            );
+            navigationBars.add(channel);
+            messenger.setMockMethodCallHandler(channel, (_) async => null);
+          }
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        for (final channel in navigationBars) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      });
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       await tester.tap(find.widgetWithText(FilledButton, 'Sign out'));

@@ -1,3 +1,4 @@
+import 'package:buzz/features/home/catch_up_page.dart';
 import '../../helpers/widget_helpers.dart';
 
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
@@ -17,7 +18,7 @@ import 'package:buzz/shared/hosted/known_communities_provider.dart';
 import 'package:buzz/shared/hosted/organization_sign_in.dart';
 import 'package:buzz/features/agents/agents_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/features/activity/feed_item.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
 import 'package:buzz/features/channels/conversation_row_icon.dart';
@@ -60,6 +61,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
+import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_provider.dart';
@@ -158,12 +160,14 @@ void main() {
     _FakeProfileNotifier? profile,
     bool realHome = false,
     bool messages = false,
+    VoidCallback? onSearch,
     Widget? soloSliver,
     ConversationPaneController? pane,
     ConversationStepperSlot? conversationStepper,
     SharedPreferences? prefs,
   }) {
     final channelsPage = ChannelsPage(
+      unreadsPageBuilder: ChannelUnreadsPage.new,
       settingsPageBuilder: _buildSettingsPage,
       communityInvitePageBuilder: (_) =>
           const Scaffold(body: Text('Invite destination')),
@@ -171,6 +175,7 @@ void main() {
           const Scaffold(body: Text('Appearance destination')),
       onSettingsTransitionProgress: onSettingsTransitionProgress ?? (_) {},
       soloSliver: soloSliver,
+      onSearch: onSearch,
       messagesActionsBuilder: messages ? (_, _) => [] : null,
       conversationStepper: conversationStepper,
     );
@@ -4755,6 +4760,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(
+      tester.getSemantics(find.byKey(const ValueKey('1'))).value,
+      'Unread',
+    );
     expect(
       tester.widget<Text>(find.text('general')).style?.fontWeight,
       FontWeight.w600,

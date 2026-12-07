@@ -37,9 +37,11 @@ void main() {
                       if (!key.value.startsWith('slot-')) return null;
                       return indexById[key.value.substring(5)];
                     },
+                    // The new row is taller, so a reused row reporting its
+                    // old index would sit at a different offset.
                     itemBuilder: (context, index) => SizedBox(
                       key: ValueKey('row-${items[index]}'),
-                      height: 60,
+                      height: items[index] == 'msg-new' ? 120 : 60,
                       child: Text(items[index]),
                     ),
                   );
@@ -89,16 +91,19 @@ void main() {
           lessThanOrEqualTo(1),
           reason: 'only the row leaving the center sliver may remount',
         );
-        expect(reused, greaterThanOrEqualTo(before.length - 2));
+        // The taller new row pushes one more cached row out of the cache.
+        expect(reused, greaterThanOrEqualTo(before.length - 3));
 
-        // Reported ItemPosition indices must reflect the shifted positions.
+        // Reported ItemPosition indices must follow the shift: msg-0, reused
+        // below the 120 px msg-new, now reports index 1.
         final reported = {
           for (final pos in positions.itemPositions.value) pos.index: pos,
         };
-        expect(reported.containsKey(0), isTrue);
-        expect(reported.containsKey(1), isTrue);
+        expect(reported.length, positions.itemPositions.value.length);
         expect(reported[0]!.itemLeadingEdge, closeTo(0.0, 0.02));
-        expect(reported[1]!.itemLeadingEdge, closeTo(0.1, 0.02));
+        expect(reported[0]!.itemTrailingEdge, closeTo(0.2, 0.02));
+        expect(reported[1]!.itemLeadingEdge, closeTo(0.2, 0.02));
+        expect(reported[2]!.itemLeadingEdge, closeTo(0.3, 0.02));
       },
     );
 

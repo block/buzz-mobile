@@ -13,6 +13,7 @@ import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
@@ -514,6 +515,12 @@ void main() {
             .reduce((maxTs, ts) => ts > maxTs ? ts : maxTs) +
         10;
 
+    var previewIndexBuilds = 0;
+    final preview = container.listen(
+      channelThreadPreviewSnapshotProvider(_channelId),
+      (_, _) => previewIndexBuilds++,
+    );
+    addTearDown(preview.close);
     var timelinePublishes = 0;
     var channelsPublishes = 0;
     var composeBuilds = 0;
@@ -811,6 +818,7 @@ void main() {
           ? tester.widget(find.byKey(untouchedKey))
           : null;
 
+      previewIndexBuilds = 0;
       timelinePublishes = 0;
       channelsPublishes = 0;
       composeBuilds = 0;
@@ -830,6 +838,21 @@ void main() {
         timelinePublishes,
         lessThanOrEqualTo(scenario.maxTimelinePublishes),
         reason: '${scenario.name}: timeline publishes per flush',
+      );
+      expect(
+        previewIndexBuilds,
+        lessThanOrEqualTo(scenario.maxTimelinePublishes),
+        reason: '${scenario.name}: preview index rebuilds per flush',
+      );
+      expect(
+        preview.read().events.keys,
+        orderedEquals(
+          container
+              .read(channelMessagesProvider(_channelId))
+              .value!
+              .map((e) => e.id),
+        ),
+        reason: '${scenario.name}: preview indexes the published timeline',
       );
       if (scenario.minChannelsPublishes > 0) {
         expect(

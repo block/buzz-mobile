@@ -56,7 +56,7 @@ import '../../shared/profile/user_profile.dart';
 import 'activity_provider.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
 import 'dm_resurface.dart';
-import 'feed_item.dart';
+import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
 import 'inbox_local_state_provider.dart';
 import 'inbox_read_state.dart';

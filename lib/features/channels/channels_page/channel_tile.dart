@@ -4,6 +4,7 @@ class _ChannelTile extends ConsumerWidget {
   final Channel channel;
   final bool isUnread;
   final bool boldUnread;
+  final int unreadCount;
 
   /// Whether unread thread replies or mentions need attention, including
   /// replies also sent to the channel from the reader's threads. They show as
@@ -24,6 +25,7 @@ class _ChannelTile extends ConsumerWidget {
     required this.boldUnread,
     required this.currentPubkey,
     this.hasAttention = false,
+    this.unreadCount = 0,
     this.hasActivityTarget = false,
     required this.onTap,
     this.isMuted = false,
@@ -34,6 +36,7 @@ class _ChannelTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final messages = MessagesSectionOptions.active(context);
     final showAttention =
+        !channel.isDm &&
         hasAttention &&
         !hasActivityTarget &&
         (!isMuted ||
@@ -42,6 +45,7 @@ class _ChannelTile extends ConsumerWidget {
                 (state) => state.confirmedMutedChannelIds.contains(channel.id),
               ),
             ));
+    final hasStatus = unreadCount > 1 || showAttention;
     final contentColor = isMuted
         ? navigationMetadataForeground(context)
         : channelNavigationForeground(context, unread: boldUnread);
@@ -78,6 +82,8 @@ class _ChannelTile extends ConsumerWidget {
               selected: selected,
               value: hasAttention || hasActivityTarget
                   ? 'Needs your attention'
+                  : isUnread
+                  ? 'Unread'
                   : null,
               child: InkWell(
                 borderRadius: BorderRadius.circular(Radii.container),
@@ -86,9 +92,9 @@ class _ChannelTile extends ConsumerWidget {
                     ? null
                     : () => _showChannelActions(context, ref),
                 child: Padding(
-                  padding: const EdgeInsets.only(
+                  padding: EdgeInsets.only(
                     left: Grid.xxs,
-                    right: Grid.xxs + Grid.half,
+                    right: hasStatus ? 0 : Grid.xxs + Grid.half,
                     top: _kChannelRowVerticalPadding,
                     bottom: _kChannelRowVerticalPadding,
                   ),
@@ -180,21 +186,24 @@ class _ChannelTile extends ConsumerWidget {
                                 ),
                               ),
                             ],
-                            if (showAttention) ...[
+                            if (unreadCount > 1)
+                              InventoryStatusSlot(
+                                trailingInset: Grid.gutter - Grid.xxs,
+                                child: UnreadCountBadge(count: unreadCount),
+                              )
+                            else if (showAttention) ...[
                               const SizedBox(width: Grid.xxs),
-                              SizedBox(
-                                width: _kChannelIconSize,
-                                child: Center(
-                                  child: Container(
-                                    key: ValueKey(
-                                      'channel-attention-dot-${channel.id}',
-                                    ),
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: context.colors.primary,
-                                    ),
+                              InventoryStatusSlot(
+                                trailingInset: Grid.gutter - Grid.xxs,
+                                child: Container(
+                                  key: ValueKey(
+                                    'channel-attention-dot-${channel.id}',
+                                  ),
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: context.colors.primary,
                                   ),
                                 ),
                               ),

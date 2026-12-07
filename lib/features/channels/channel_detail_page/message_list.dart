@@ -936,21 +936,22 @@ class _MessageList extends HookConsumerWidget {
           child: KeyboardDismissOnDrag(
             child: ScrollablePositionedList.builder(
               key: const ValueKey('channel-message-list'),
-              itemKeyBuilder: (index) => index < displayEntries.length
-                  ? ValueKey(
-                      'slot-${displayEntries[displayEntries.length - 1 - index].first.message.id}',
-                    )
-                  : const ValueKey('slot-tail'),
+              // Rows are keyed by message id; no id can equal the loader's key.
+              itemKeyBuilder: (index) {
+                final chron = displayEntries.length - 1 - index;
+                return chron < 0
+                    ? const ValueKey<int>(0)
+                    : ValueKey<String>(displayEntries[chron].first.message.id);
+              },
               findItemIndex: (key) {
-                if (key is! ValueKey<String>) return null;
-                final value = key.value;
-                if (value == 'slot-tail') {
+                if (key == const ValueKey<int>(0)) {
                   return isLoadingOlder.value || showLoadEarlier.value
                       ? displayEntries.length
                       : null;
                 }
-                if (!value.startsWith('slot-')) return null;
-                final chron = slotIndexById[value.substring(5)];
+                final chron = key is ValueKey<String>
+                    ? slotIndexById[key.value]
+                    : null;
                 return chron == null ? null : displayEntries.length - 1 - chron;
               },
               itemScrollController: itemScrollController,

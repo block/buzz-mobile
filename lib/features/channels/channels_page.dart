@@ -1,3 +1,6 @@
+import '../../shared/widgets/unread_count_badge.dart';
+import '../../shared/widgets/inventory_status_slot.dart';
+import '../../shared/widgets/covered_route_keyboard_insets.dart';
 import '../../shared/outbox/text_outbox_store.dart';
 import '../../shared/widgets/section_state_chevron.dart';
 import 'channel_sections/section_show_more.dart';
@@ -152,9 +155,16 @@ const double _kTopSectionBottomPadding = Grid.xxs;
 const double _kTopSectionInset = Grid.twelve;
 const double _kHeaderFrostScrollDistance = Grid.xxl;
 
+typedef ChannelUnreadsPageBuilder =
+    Widget Function({
+      required String channelId,
+      required WidgetBuilder channelPageBuilder,
+    });
+
 class ChannelsPage extends HookConsumerWidget {
   const ChannelsPage({
     required this.settingsPageBuilder,
+    required this.unreadsPageBuilder,
     this.onSearch,
     this.messagesActionsBuilder,
     this.soloSliver,
@@ -171,6 +181,7 @@ class ChannelsPage extends HookConsumerWidget {
   });
 
   final WidgetBuilder settingsPageBuilder;
+  final ChannelUnreadsPageBuilder unreadsPageBuilder;
 
   /// Builds Home's Messages header actions. Without it, the page uses the
   /// standalone Channels header.
@@ -678,6 +689,7 @@ class ChannelsPage extends HookConsumerWidget {
             cachedChannels.value = data;
           }
           return _ChannelsBody(
+            duoPins: largeMessagesTitle && strip != null && soloSliver != null,
             optionsKey: messages ? optionsKey : null,
             soloSliver: soloSliver,
             onInbox: onInbox,
@@ -705,12 +717,19 @@ class ChannelsPage extends HookConsumerWidget {
                   manager.refresh(),
               ]);
             },
+            unreadsPageBuilder: unreadsPageBuilder,
             onSelectChannel: openChannel,
             stepper: conversationStepper,
           );
         },
       ),
       builder: (context, frostProgress, child) => FrostedScaffold(
+        extendBodyUnderRail:
+            largeMessagesTitle &&
+            strip != null &&
+            soloSliver != null &&
+            channels != null &&
+            !(showError.value && channelsAsync.hasError),
         navigationScrollOffset: largeMessagesTitle ? listDepth : null,
         backgroundColor: usesPinnedGradient
             ? Colors.transparent
