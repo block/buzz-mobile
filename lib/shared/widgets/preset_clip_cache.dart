@@ -32,19 +32,14 @@ class PresetClipCache {
 
   /// The last queued download. Downloads run one at a time, so a screen of
   /// new avatars holds at most one clip in memory and leaves bandwidth for
-  /// what the user is watching.
-  static Future<void> _queue = Future.value();
+  /// what the user is watching. One per cache: the provider makes one cache
+  /// per media disk cache, and a closed one's downloads are skipped.
+  Future<void> _queue = Future.value();
 
-  /// The saved file for [url], or null. On a miss with [save], starts a
-  /// background download that saves it for the next play. The caller streams
-  /// [url] meanwhile.
-  Future<File?> fileOrFill(Uri url, {bool save = true}) async {
-    final file = await _disk
-        .file(url.toString())
-        .timeout(lookupTimeout, onTimeout: () => null);
-    if (file == null && save) unawaited(fill(url));
-    return file;
-  }
+  /// The saved file for [url], or null. On a miss the caller streams [url],
+  /// then [fill]s it once the clip plays.
+  Future<File?> file(Uri url) =>
+      _disk.file(url.toString()).timeout(lookupTimeout, onTimeout: () => null);
 
   /// Drops [url]'s saved clip, for example when a player can't open it.
   Future<void> remove(Uri url) => _disk.remove(url.toString());
@@ -52,7 +47,6 @@ class PresetClipCache {
   /// Queues a download of [url] into the cache unless it is already saved,
   /// or joins the download already queued for it. Failures are logged: the
   /// clip only streams again next time.
-  @visibleForTesting
   Future<void> fill(Uri url) {
     final key = (_disk, url.toString());
     if (_disk.isClosed) return Future.value();

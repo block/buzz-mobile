@@ -17,6 +17,7 @@ class IosAvatarVideo extends HookWidget {
     required this.playing,
     required this.poster,
     this.onFailed,
+    this.onReady,
   });
 
   final Uri url;
@@ -26,6 +27,9 @@ class IosAvatarVideo extends HookWidget {
 
   /// Called once if the player cannot load or play [url].
   final VoidCallback? onFailed;
+
+  /// Called once, the first time the player is ready to play [url].
+  final VoidCallback? onReady;
 
   @override
   Widget build(BuildContext context) {
@@ -73,6 +77,15 @@ class IosAvatarVideo extends HookWidget {
       if (failed) onFailed?.call();
       return null;
     }, [failed]);
+    final wasReady = useRef(false);
+    final isReady = state.value == 'ready';
+    useEffect(() {
+      if (isReady && !wasReady.value) {
+        wasReady.value = true;
+        onReady?.call();
+      }
+      return null;
+    }, [isReady]);
     final ready = visible && state.value == 'ready';
     return Stack(
       fit: StackFit.expand,

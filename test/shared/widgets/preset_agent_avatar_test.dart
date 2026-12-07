@@ -109,6 +109,20 @@ class _ClipHarness {
   /// lookup joins one the widget has in flight for the same URL, which
   /// finishes only when fake time pumps, so runAsync alone could wait on it
   /// forever. The lookup is bounded instead.
+  /// Reports [value] from every native avatar view, as the player does when
+  /// its state changes.
+  Future<void> report(String value) async {
+    state = value;
+    for (final channel in _channels) {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(MethodCall('state', value)),
+        (_) {},
+      );
+    }
+    await tester.pump();
+  }
+
   Future<bool?> saved(String clip) => tester.runAsync<bool?>(
     () => disk
         .contains(clip)
@@ -124,7 +138,7 @@ class _ClipHarness {
       if (await done()) return;
       await rounds(1);
     }
-    fail('the avatar never reached the expected state');
+    fail('the avatar never reached the expected state: $urls $clipRequests');
   }
 
   /// A few rounds, for what should not happen once the avatar has settled.
@@ -425,14 +439,18 @@ void main() {
   testWidgets('iOS plays a saved clip from its file', (tester) async {
     final clips = await _ClipHarness.start(tester);
 
-    // A miss streams the clip, and one download saves it.
-    await clips.open(
-      _posterA,
-      until: () async => await clips.saved(_clipA) == true,
-    );
+    // A miss streams the clip. Once it plays, one download saves it.
+    clips.state = 'loading';
+    await tester.pumpWidget(clips.avatar(_posterA));
+    await clips.settleUntil(() => clips.urls.isNotEmpty);
+    await clips.rounds();
     expect(clips.urls, [_clipA]);
+    expect(clips.clipRequests, isEmpty);
+    await clips.report('ready');
+    await clips.settleUntil(() async => await clips.saved(_clipA) == true);
     expect(clips.clipRequests, [Uri.parse(_clipA)]);
-    expect(await clips.saved(_clipA), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await clips.rounds();
 
     // The next open plays the saved file with no request.
     await clips.open(_posterA);
@@ -458,8 +476,11 @@ void main() {
     await clips.close();
   });
 
-  testWidgets('iOS neither plays nor saves a clip over http', (tester) async {
+  testWidgets('iOS saves a clip by its https path alone, once it plays', (
+    tester,
+  ) async {
     final clips = await _ClipHarness.start(tester);
+
     await tester.pumpWidget(
       clips.avatar(_posterA.replaceFirst('https:', 'http:')),
     );
@@ -470,6 +491,26 @@ void main() {
     expect(clips.urls, isEmpty);
     expect(clips.clipRequests, isEmpty);
     expect(await clips.saved(_clipA.replaceFirst('https:', 'http:')), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    // An avatar gone before its clip plays fetches and saves nothing.
+    clips.state = 'loading';
+    await clips.open(_posterA);
+    expect(clips.urls, [_clipA]);
+    expect(clips.clipRequests, isEmpty);
+    expect(await clips.saved(_clipA), isFalse);
+
+    // A poster's query and fragment don't name a separate clip.
+    clips.state = 'ready';
+    await clips.open(
+      '$_posterA?x#y',
+      until: () async => await clips.saved(_clipA) == true,
+    );
+    expect(clips.urls.last, _clipA);
+    expect(clips.clipRequests, [Uri.parse(_clipA)]);
+    await clips.open(_posterA);
+    expect(clips.urls.last, startsWith('file://'));
+    expect(clips.clipRequests, hasLength(1));
     await clips.close();
   });
 

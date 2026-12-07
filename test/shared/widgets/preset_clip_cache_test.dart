@@ -44,12 +44,12 @@ void main() {
 
     test('a second open reads the saved file without a request', () async {
       // The first open streams the clip; the download saves it meanwhile.
-      expect(await clips().fileOrFill(clipUrl), isNull);
+      expect(await clips().file(clipUrl), isNull);
       await clips().fill(clipUrl);
       expect(requests, [clipUrl]);
 
       // A later open, even from a new cache object, reads the file.
-      final saved = await clips().fileOrFill(clipUrl);
+      final saved = await clips().file(clipUrl);
       expect(await saved!.readAsBytes(), clip);
       expect(saved.path, endsWith('.mp4'));
       expect(requests, [clipUrl]);
@@ -110,7 +110,7 @@ void main() {
         );
       }),
     );
-    expect(await cache.fileOrFill(clipUrl), isNull);
+    expect(await cache.file(clipUrl), isNull);
     await cache.fill(clipUrl);
     expect(sent, isEmpty);
   });

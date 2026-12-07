@@ -22,8 +22,7 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final messenger = tester.binding.defaultBinaryMessenger;
-    // Native views answer nothing: avatar video stays loading, and native
-    // chrome ignores its calls.
+    // Avatar video plays at once, and native chrome ignores its calls.
     final views = <MethodChannel>[];
     final clipViews = <String>[];
     messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
@@ -41,7 +40,12 @@ void main() {
                   as Map;
           clipViews.add(params['url'] as String);
         }
-        messenger.setMockMethodCallHandler(view, (call) async => null);
+        // Avatar video reports ready, so a preview that saved would save.
+        final isVideo = args['viewType'] == 'buzz/avatar-video';
+        messenger.setMockMethodCallHandler(
+          view,
+          (call) async => isVideo && call.method == 'state' ? 'ready' : null,
+        );
       }
       return null;
     });

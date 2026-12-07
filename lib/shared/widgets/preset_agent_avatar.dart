@@ -66,9 +66,12 @@ class PresetAgentAvatar extends HookConsumerWidget {
             route!.secondaryAnimation!.status == AnimationStatus.dismissed);
     final showNativeVideo =
         !isIos || (routeSettled && route?.isCurrent != false && animationsOn);
+    // Only the path names the clip, so a poster's query, fragment, port or
+    // user info never makes a second cache entry for the same clip.
     final videoUrl = canPlay
-        ? uri!.replace(
-            path: uri.path
+        ? Uri.https(
+            uri!.host,
+            uri.path
                 .replaceFirst('/poster/', isIos ? '/hevc/' : '/webm/')
                 .replaceFirst(RegExp(r'\.png$'), isIos ? '.mp4' : '.webm'),
           )
@@ -77,10 +80,8 @@ class PresetAgentAvatar extends HookConsumerWidget {
     // WebView already keeps clips in its HTTP cache.
     final clips = isIos ? ref.watch(presetClipCacheProvider) : null;
     final lookup = useMemoized(
-      () => videoUrl == null || clips == null
-          ? null
-          : clips.fileOrFill(videoUrl, save: saveClip),
-      [videoUrl, clips, saveClip],
+      () => videoUrl == null || clips == null ? null : clips.file(videoUrl),
+      [videoUrl, clips],
     );
     // Not the previous lookup's file: it may be another character's, or from
     // a closed community's cache.
@@ -119,6 +120,11 @@ class PresetAgentAvatar extends HookConsumerWidget {
         onFailed: clipFile == null
             ? null
             : () => unawaited(clips?.remove(videoUrl)),
+        // A streamed clip is saved only once it plays, so an avatar scrolled
+        // past before its first frame downloads nothing extra.
+        onReady: clipFile == null && saveClip
+            ? () => unawaited(clips?.fill(videoUrl))
+            : null,
         visible: showNativeVideo,
         playing: playing,
         poster: posterImage,
