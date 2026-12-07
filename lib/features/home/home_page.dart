@@ -325,6 +325,7 @@ class HomePage extends HookConsumerWidget {
     Widget buildMessages() {
       final solo = mePageBuilder?.call(context, newChat, newWorkspace);
       return ChannelsPage(
+        unreadsPageBuilder: ChannelUnreadsPage.new,
         onSearch: openSearch,
         settingsPageBuilder: settingsPageBuilder,
         communitySwitcherAction: communitySwitcher,

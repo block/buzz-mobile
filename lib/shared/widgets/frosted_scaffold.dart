@@ -73,6 +73,9 @@ class FrostedScaffold extends HookWidget {
   /// Lets a conversation header span the rail while its body stays inset.
   final bool extendHeaderUnderRail;
 
+  /// The body places its own rail insets around individual sections.
+  final bool extendBodyUnderRail;
+
   const FrostedScaffold({
     super.key,
     required this.appBar,
@@ -87,6 +90,7 @@ class FrostedScaffold extends HookWidget {
     this.nativePinnedBody = false,
     this.navigationScrollOffset,
     this.extendHeaderUnderRail = false,
+    this.extendBodyUnderRail = false,
   });
 
   @override
@@ -342,7 +346,10 @@ class FrostedScaffold extends HookWidget {
     ];
     return [
       ...backdrop,
-      Padding(padding: bodyInsets, child: bodyMotion),
+      Padding(
+        padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
+        child: bodyMotion,
+      ),
       if (defaultTargetPlatform == TargetPlatform.iOS)
         Positioned.fill(
           child: Builder(

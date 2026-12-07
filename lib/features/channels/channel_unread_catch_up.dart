@@ -272,6 +272,10 @@ extension _UnreadCatchUp on ChannelsNotifier {
       }
       if (threadInterestChanged) _writeThreadInterestStores(myPk);
 
+      // This history pass is synchronous. All events share the same follow
+      // choices; resolving the providers per event blocks frames on large reads.
+      final follows = _lifecycleRef.read(threadFollowsProvider);
+      final followNotifier = _lifecycleRef.read(threadFollowsProvider.notifier);
       final recordedAtByChannel = <String, int>{};
       final windowSizeByChannel = <String, int>{};
       final oldestQuietByChannel = <String, NostrEvent>{};
@@ -297,16 +301,18 @@ extension _UnreadCatchUp on ChannelsNotifier {
           continue;
         }
         activityCandidates.add(event);
-        _noteThreadChannel(event, channelId);
+        if (event.threadReference.rootId case final rootId?) {
+          followNotifier.noteThreadChannel(rootId, channelId);
+        }
         if (event.pubkey.toLowerCase() == myPk.toLowerCase()) continue;
         if (readAt != null && event.createdAt <= readAt) continue;
         if (!shouldNotifyForEvent(
           event,
           myPk,
           participatedRootIds: _participatedRootIds,
-          followedRootIds: _followedRootIds(),
+          followedRootIds: follows.followedRootIds,
           authoredRootIds: _authoredRootIds,
-          mutedRootIds: _unfollowedRootIds(channel),
+          mutedRootIds: channel.isDm ? const {} : follows.unfollowedRootIds,
           mutedChannelIds: mutedChannelIds,
           channelId: channel.id,
         )) {

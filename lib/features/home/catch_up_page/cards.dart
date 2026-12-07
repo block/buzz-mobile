@@ -1,5 +1,12 @@
 part of '../catch_up_page.dart';
 
+double _cardMessageAvatarSize(BuildContext context) => math.min(
+  64.0,
+  2 * Grid.twelve +
+      MediaQuery.textScalerOf(context).scale(messageBodyTextStyle.fontSize!) *
+          messageBodyTextStyle.height!,
+);
+
 class _ExpandableHomeCard extends HookWidget {
   const _ExpandableHomeCard({
     required this.child,
@@ -317,7 +324,6 @@ String _sectionCount(String section, int count) {
     'Thread replies' => 'thread reply',
     'DMs' => 'DM',
     'Solo' => 'Solo update',
-    'Channels' => 'unread channel',
     _ => section,
   };
   if (count == 1) return '1 $label';
@@ -363,12 +369,14 @@ typedef _BubbleBuilder =
       NostrEvent event,
       Widget Function(double, TimelineMessage) child, {
       Widget Function(Widget)? wrapMessage,
+      Widget? trailing,
       double avatarGutter,
     });
 
 class _ReactionBubble extends HookConsumerWidget {
   final Color strokeColor;
   final Widget Function(Widget)? wrapMessage;
+  final Widget? trailing;
   final double avatarGutter;
 
   const _ReactionBubble({
@@ -376,6 +384,7 @@ class _ReactionBubble extends HookConsumerWidget {
     required this.live,
     required this.wrapMessage,
     required this.avatarGutter,
+    this.trailing,
     required this.channelId,
     required this.message,
     required this.onReact,
@@ -432,6 +441,7 @@ class _ReactionBubble extends HookConsumerWidget {
         ? ReactionRow.entranceLayoutCurve.transform(progress)
         : 1.0;
     final bubble = Align(
+      widthFactor: 1,
       alignment: own ? Alignment.centerRight : Alignment.centerLeft,
       child: GestureDetector(
         excludeFromSemantics: true,
@@ -448,7 +458,9 @@ class _ReactionBubble extends HookConsumerWidget {
         ),
       ),
     );
-    return MessageFooterLayout(
+    final footer = MessageFooterLayout(
+      trailing: own ? trailing : null,
+      footerEndPadding: own ? avatarGutter + Grid.xxs : 0,
       animateSize: entrance == null,
       overlap: Grid.xs * space,
       footer: reactions.isEmpty
@@ -456,6 +468,7 @@ class _ReactionBubble extends HookConsumerWidget {
           : Align(
               heightFactor: space,
               alignment: own ? Alignment.topRight : Alignment.topLeft,
+              widthFactor: 1,
               child: Padding(
                 padding: EdgeInsets.only(
                   left: own ? 0 : avatarGutter + Grid.xxs,
@@ -463,6 +476,7 @@ class _ReactionBubble extends HookConsumerWidget {
                 ),
                 child: ReactionRow(
                   combined: true,
+                  combinedBottomSpacing: trailing != null ? 0 : Grid.xxs,
                   enteringEmoji: entrance?.emoji,
                   strokeColor: strokeColor,
                   enteringCapsule: entrance?.previous.isEmpty ?? false,
@@ -489,6 +503,12 @@ class _ReactionBubble extends HookConsumerWidget {
             ),
       child: wrapMessage?.call(bubble) ?? bubble,
     );
+    if (own || trailing == null) return footer;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [footer, trailing!],
+    );
   }
 }
 
@@ -496,17 +516,23 @@ class _ChannelRecap extends StatelessWidget {
   const _ChannelRecap({
     this.sender,
     this.senderTitle,
+    required this.messages,
+    required this.showSenderAvatars,
     required this.reactionBubble,
     this.exchange,
     required this.source,
     required this.item,
+    required this.avatar,
     required this.footer,
   });
   final Widget? sender, exchange;
   final String? senderTitle;
+  final List<NostrEvent> messages;
+  final bool showSenderAvatars;
   final _BubbleBuilder reactionBubble;
-  final String source;
+  final String? source;
   final CatchUpEntry item;
+  final Widget Function(String author, {required double size}) avatar;
   final Widget footer;
 
   @override
@@ -519,8 +545,9 @@ class _ChannelRecap extends StatelessWidget {
       letterSpacing: messageBodyTextStyle.letterSpacing,
       color: ink,
     );
-    final multipleAuthors =
-        item.channelMessages.map((e) => e.pubkey).toSet().length > 1;
+
+    final avatarSize = _cardMessageAvatarSize(context);
+    final multipleAuthors = messages.map((e) => e.pubkey).toSet().length > 1;
     Widget bubble(NostrEvent event) => reactionBubble(
       item.channel.id,
       event,
@@ -545,12 +572,33 @@ class _ChannelRecap extends StatelessWidget {
           ),
         ),
       ),
+      avatarGutter: showSenderAvatars ? avatarSize + Grid.xxs : 0,
+      wrapMessage: showSenderAvatars
+          ? (content) => Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                ExcludeSemantics(child: avatar(event.pubkey, size: avatarSize)),
+                const SizedBox(width: Grid.xxs),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _CardByline(author: event.pubkey, at: event.createdAt),
+                      content,
+                    ],
+                  ),
+                ),
+              ],
+            )
+          : null,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(source, style: typography.copyWith(fontWeight: FontWeight.w600)),
-        const SizedBox(height: Grid.xs),
+        if (source case final label?) ...[
+          Text(label, style: typography.copyWith(fontWeight: FontWeight.w600)),
+          const SizedBox(height: Grid.xs),
+        ],
         if (sender != null) ...[sender!, const SizedBox(height: Grid.twelve)],
         if (senderTitle case final title?) ...[
           Semantics(
@@ -567,6 +615,8 @@ class _ChannelRecap extends StatelessWidget {
           ),
           const SizedBox(height: Grid.twelve),
         ],
+        if (source != null || sender != null || senderTitle != null)
+          const SizedBox(height: Grid.xxs),
         if (exchange != null)
           exchange!
         else if (sender == null)
@@ -577,9 +627,9 @@ class _ChannelRecap extends StatelessWidget {
             style: typography,
           )
         else if (item.channelMessages.isNotEmpty)
-          for (final (index, event) in item.channelMessages.indexed) ...[
+          for (final (index, event) in messages.indexed) ...[
             if (index > 0) const SizedBox(height: Grid.twelve),
-            if (multipleAuthors)
+            if (multipleAuthors && !showSenderAvatars)
               _CardByline(author: event.pubkey, at: event.createdAt),
             bubble(event),
           ]
@@ -623,270 +673,11 @@ class _CardByline extends ConsumerWidget {
   }
 }
 
-class _ThreadExchange extends ConsumerWidget {
-  const _ThreadExchange({
-    required this.item,
-    required this.avatar,
-    required this.openThread,
-    required this.reactionBubble,
-  });
-  final CatchUpEntry item;
-  final ValueChanged<String> openThread;
-  final Widget Function(String author, {required double size}) avatar;
-  final _BubbleBuilder reactionBubble;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final me = ref.watch(myPubkeyProvider);
-    Widget message(NostrEvent event, double avatarSize, {bool opener = false}) {
-      final author = event.pubkey;
-      final at = event.createdAt;
-      final own = author == me;
-      final palette = ChatColors.of(context);
-      final strong = own && !opener;
-      final fill = strong
-          ? palette.outgoing
-          : own
-          ? palette.subtle ?? context.colors.surface
-          : context.colors.surface;
-      final ink = strong ? palette.foreground : context.colors.onSurface;
-      final card = reactionBubble(
-        item.channel.id,
-        event,
-        (bottomInset, effective) => Container(
-          padding: EdgeInsets.fromLTRB(
-            Grid.xs,
-            Grid.twelve,
-            Grid.xs,
-            Grid.twelve + bottomInset,
-          ),
-          decoration: BoxDecoration(
-            color: fill,
-            borderRadius: _messageBubbleCorners,
-          ),
-          child: _ExpandableHomeCard(
-            color: fill,
-            previewHeight: opener
-                ? 2 *
-                      MediaQuery.textScalerOf(
-                        context,
-                      ).scale(messageBodyTextStyle.fontSize!) *
-                      messageBodyTextStyle.height!
-                : null,
-            controlColor: own ? ink : null,
-            child: _CardMessage(
-              effective.content,
-              channelId: item.channel.id,
-              tags: effective.tags,
-              own: strong,
-              style: messageBodyTextStyle.copyWith(color: ink),
-            ),
-          ),
-        ),
-        avatarGutter: opener ? 0 : avatarSize + Grid.xxs,
-        wrapMessage: (bubble) => Row(
-          textDirection: own ? TextDirection.rtl : TextDirection.ltr,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (!opener) ...[
-              avatar(author, size: avatarSize),
-              const SizedBox(width: Grid.xxs),
-            ],
-            Flexible(
-              child: Column(
-                crossAxisAlignment: own
-                    ? CrossAxisAlignment.end
-                    : CrossAxisAlignment.start,
-                children: [
-                  _CardByline(author: author, at: at),
-                  bubble,
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
-      if (!opener) return card;
-      // Below the reactions, which overlap the bottom of the bubble's row.
-      return Column(
-        crossAxisAlignment: own
-            ? CrossAxisAlignment.end
-            : CrossAxisAlignment.start,
-        children: [
-          card,
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Grid.twelve),
-            child: _OpenerThreadLink(
-              item: item,
-              opener: event,
-              own: own,
-              onPressed: () => openThread(event.id),
-            ),
-          ),
-        ],
-      );
-    }
-
-    if (item.channelMessages.isNotEmpty) {
-      return Column(
-        children: [
-          for (final (index, event) in item.channelMessages.indexed) ...[
-            if (index > 0) const SizedBox(height: Grid.twelve),
-            message(event, messageAvatarSize),
-          ],
-        ],
-      );
-    }
-
-    final reply = _recapEvent(item);
-    // Stable instances let a reloading parent skip rebuilding the reply.
-    late final smallReply = message(reply, messageAvatarSize);
-    late final largeReply = message(reply, 64);
-    // A followed reply in someone else's nested exchange may show its opener.
-    // Reading both at once keeps them in one history request and one
-    // reactions batch.
-    final readsOpener =
-        item.section == 'Thread replies' &&
-        item.author != me &&
-        item.replyRootId != item.replyHeadId;
-    return _VisibleHomeValue<({NostrEvent? parent, NostrEvent? root})>(
-      key: ValueKey((item.channel.id, item.replyHeadId)),
-      initial: (parent: null, root: null),
-      requireCurrentRoute: true,
-      read: (ref) => (
-        parent: ref
-            .watch(
-              catchUpParentProvider((
-                channelId: item.channel.id,
-                messageId: item.replyHeadId,
-              )),
-            )
-            .value,
-        root: readsOpener
-            ? ref
-                  .watch(
-                    catchUpParentProvider((
-                      channelId: item.channel.id,
-                      messageId: item.replyRootId,
-                    )),
-                  )
-                  .value
-            : null,
-      ),
-      builder: (loaded) {
-        final (:parent, :root) = loaded;
-        if (parent != null) {
-          ref.read(userCacheProvider.notifier).requestLinked([parent.pubkey]);
-        }
-        final compact =
-            item.section == 'Thread replies' &&
-            (parent != null && parent.pubkey != me && item.author != me);
-        final size = compact ? messageAvatarSize : 64.0;
-        final opener = compact && item.replyRootId != parent.id ? root : null;
-        if (opener != null) {
-          ref.read(userCacheProvider.notifier).requestLinked([opener.pubkey]);
-        }
-        return Column(
-          children: [
-            if (opener != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: Grid.twelve),
-                child: message(opener, size, opener: true),
-              ),
-            if (parent == null)
-              const SizedBox.shrink()
-            else
-              Padding(
-                padding: const EdgeInsets.only(bottom: Grid.twelve),
-                child: message(
-                  parent,
-                  size,
-                  opener: compact && item.replyRootId == parent.id,
-                ),
-              ),
-            compact ? smallReply : largeReply,
-          ],
-        );
-      },
-    );
-  }
-}
-
 ButtonStyle _secondaryActionStyle(BuildContext context) => TextButton.styleFrom(
   shape: const StadiumBorder(),
   backgroundColor: context.colors.surface,
   foregroundColor: context.colors.onSurface,
 );
-
-/// Links a thread opener to its full thread, counting replies outside the
-/// preview when the relay has a settled count.
-class _OpenerThreadLink extends StatelessWidget {
-  const _OpenerThreadLink({
-    required this.item,
-    required this.opener,
-    required this.own,
-    required this.onPressed,
-  });
-  final CatchUpEntry item;
-  final NostrEvent opener;
-  final bool own;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final direction = own ? TextDirection.rtl : TextDirection.ltr;
-    return _VisibleHomeValue<ThreadSummary?>(
-      initial: null,
-      requireCurrentRoute: true,
-      // Channel windows serve stream messages only, so forum openers skip the
-      // lookup and show View thread.
-      read: (ref) => EventKind.channelWindowPageKinds.contains(opener.kind)
-          ? ref
-                .watch(
-                  homeThreadSummaryProvider((
-                    channelId: item.channel.id,
-                    messageId: opener.id,
-                    createdAt: opener.createdAt,
-                    newestReply: item.messageId,
-                  )),
-                )
-                .value
-          : null,
-      builder: (summary) {
-        final visibleReplies = {item.replyHeadId, item.messageId}
-          ..remove(opener.id);
-        final older = (summary?.replyCount ?? 0) - visibleReplies.length;
-        final label = summary == null || summary.isCountPending || older <= 0
-            ? 'View thread'
-            : '$older${summary.isLowerBound ? '+' : ''} older ${older == 1 && !summary.isLowerBound ? 'reply' : 'replies'}';
-        return TextButton(
-          onPressed: onPressed,
-          style: TextButton.styleFrom(
-            padding: EdgeInsets.zero,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            minimumSize: const Size(44, 44),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            textDirection: direction,
-            children: [
-              CustomPaint(
-                size: const Size(Grid.twelve, 44),
-                painter: ReplyConnectorPainter(
-                  context.colors.outlineVariant,
-                  direction,
-                  0,
-                ),
-              ),
-              const SizedBox(width: Grid.xxs),
-              Flexible(child: Text(label)),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
 
 class _SecondaryButton extends StatelessWidget {
   const _SecondaryButton({required this.label, required this.onPressed});
