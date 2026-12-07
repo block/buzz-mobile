@@ -142,7 +142,8 @@ class ForumPostsView extends HookConsumerWidget {
                       top: topInset,
                       left: Grid.gutter,
                       right: Grid.gutter,
-                      bottom: Grid.xs,
+                      bottom:
+                          MediaQuery.viewPaddingOf(context).bottom + Grid.xs,
                     ),
                     itemCount: posts.length,
                     separatorBuilder: (_, _) =>

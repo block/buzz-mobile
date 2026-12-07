@@ -8100,6 +8100,11 @@ void main() {
       var playerCount = 0;
       String? sentContent;
       List<List<String>> sentMediaTags = const [];
+      // The recorder's gutters follow the device's own bottom inset.
+      tester.view.viewPadding = FakeViewPadding(
+        bottom: 34 * tester.view.devicePixelRatio,
+      );
+      addTearDown(tester.view.resetViewPadding);
 
       await tester.pumpWidget(
         _buildComposeBar(

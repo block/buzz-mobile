@@ -947,8 +947,12 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               isArchived: resolvedChannel.isArchived,
                               appBarTitleContentHeight:
                                   appBarTitleContentHeight,
+                              // A read-only DM has no notice below to clear
+                              // the bottom safe area, so its timeline does.
                               composerBottomInset: showsComposer
                                   ? composerDockHeight.value
+                                  : resolvedChannel.isDm
+                                  ? MediaQuery.viewPaddingOf(context).bottom
                                   : 0,
                               composerFocusNode: showsComposer
                                   ? composerFocusNode

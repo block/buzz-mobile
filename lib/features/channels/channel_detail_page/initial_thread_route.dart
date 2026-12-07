@@ -93,7 +93,7 @@ extension on _MessageList {
             : null;
         final route = column != null
             ? CenteredConversationRoute(builder: (_) => thread)
-            : MaterialPageRoute<void>(builder: (_) => thread);
+            : ConversationPageRoute<void>(builder: (_) => thread);
         final navigator = column?.navigator ?? Navigator.of(context);
         switch (initialThreadRouteBehavior) {
           case InitialThreadRouteBehavior.push:

@@ -37,6 +37,7 @@ import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -182,21 +183,89 @@ void main() {
     final pane = tester
         .widget<AdaptiveConversationPane>(find.byType(AdaptiveConversationPane))
         .controller;
+    // Stands in for a voice note or pending attachments.
+    var keepsWork = false;
     Future<void> open() async {
-      pane.open('sample', (_) => const Scaffold(body: Text('Conversation')));
+      pane.open(
+        'sample',
+        (_) => HookBuilder(
+          builder: (context) {
+            usePinPopGuard(context, () => keepsWork);
+            return const Scaffold(body: Text('Conversation'));
+          },
+        ),
+      );
       await tester.pumpAndSettle();
     }
 
     await open();
     expect(find.text('Conversation'), findsOneWidget);
     expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    // The chat's bottom inset clears the bar.
+    final chat = tester.element(find.text('Conversation'));
+    expect(
+      874 - MediaQuery.viewPaddingOf(chat).bottom,
+      lessThan(tester.getRect(find.byType(MessagesNavigationBar)).top),
+    );
+    // A sheet over the chat isn't left beneath the bar.
+    unawaited(
+      showModalBottomSheet<void>(
+        context: chat,
+        builder: (_) => const Text('Sheet'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsNothing);
+    Navigator.of(tester.element(find.text('Sheet'))).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    // A thread keeps the bar and its clearance; a details page doesn't.
+    final chatNavigator = Navigator.of(chat);
+    unawaited(
+      chatNavigator.push(
+        ConversationPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('Thread')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    expect(
+      MediaQuery.viewPaddingOf(tester.element(find.text('Thread'))).bottom,
+      MediaQuery.viewPaddingOf(chat).bottom,
+    );
+    chatNavigator.pop();
+    await tester.pumpAndSettle();
+    unawaited(
+      chatNavigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('Details')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsNothing);
+    chatNavigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    // Leaving for Home would discard work in progress, so the chat stays.
+    keepsWork = true;
+    await select(MobileTab.home);
+    expect(find.text('Conversation'), findsOneWidget);
+    expect(bar().selectedTab, MobileTab.messages);
+    keepsWork = false;
     // Home covers a chat opened in Messages, and Messages brings it back.
     await select(MobileTab.home);
     expect(find.byType(CatchUpPage), findsOneWidget);
     expect(pane.selectedId, 'sample');
     await select(MobileTab.messages);
     expect(find.text('Conversation'), findsOneWidget);
-    // Tapping Messages again returns to its list.
+    // Tapping Messages again returns to its list, unless leaving would
+    // discard work in progress.
+    keepsWork = true;
+    await select(MobileTab.messages);
+    expect(find.text('Conversation'), findsOneWidget);
+    keepsWork = false;
     await select(MobileTab.messages);
     expect(pane.selectedId, isNull);
     expect(find.text('Conversation'), findsNothing);

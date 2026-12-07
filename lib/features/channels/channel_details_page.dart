@@ -359,7 +359,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
           Navigator.of(context)
             ..pop()
             ..push(
-              MaterialPageRoute<void>(
+              ConversationPageRoute<void>(
                 builder: (_) => ChannelDetailPage(
                   channel: dm,
                   placement: ChannelRoutePlacement.ordinary,
