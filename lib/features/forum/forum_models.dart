@@ -187,13 +187,11 @@ class ThreadReply {
   List<String> get addressedPubkeys => readMentionTags(tags).mentions;
 }
 
-/// Reads the evidence for cross-signer edits among the events about to be
-/// formatted: verified owners by author, and the relay's signing key.
-///
-/// Readers pass one only for windows served over HTTPS. Standard-filter and
-/// plain-HTTP reads keep only edits signed by the target's own signer before
-/// formatting, so they pass none.
-typedef ForumEditAuthority = EditAuthority Function(List<NostrEvent> events);
+/// Supplies verified owner keys and the relay's trusted signing key for edits
+/// signed by someone other than the original message's signer. Forum readers
+/// use this callback for HTTPS windows.
+typedef ReadForumEditAuthority =
+    EditAuthority Function(List<NostrEvent> events);
 
 /// Shared loading and completeness signals for forum readers.
 abstract interface class ForumReadResponse {
@@ -253,11 +251,11 @@ class ForumPostsResponse implements ForumReadResponse {
   /// Applies chat's edit/deletion semantics to mixed-kind root pages.
   ///
   /// [editAuthority] supplies the evidence for edits signed by someone other
-  /// than the post's signer (see [ForumEditAuthority]). Without it, only the
+  /// than the post's signer (see [ReadForumEditAuthority]). Without it, only the
   /// signer's own edits apply.
   factory ForumPostsResponse.fromWindow(
     ChannelWindowStore store, {
-    ForumEditAuthority? editAuthority,
+    ReadForumEditAuthority? editAuthority,
     bool isLoadingMore = false,
     Object? loadMoreError,
     Object? refreshError,
@@ -402,15 +400,14 @@ class ForumThreadResponse implements ForumReadResponse {
     );
   }
 
-  /// Applies auxiliary events while retaining the original reply ancestry.
-  ///
-  /// [editAuthority] is as for [ForumPostsResponse.fromWindow]; the events it
-  /// receives include [root].
+  /// Applies edits and deletions to the thread while preserving which post
+  /// each reply belongs to. The [editAuthority] callback receives the root
+  /// post, the replies, and related events such as edits and deletions.
   factory ForumThreadResponse.fromWindow({
     required NostrEvent root,
     required ChannelWindowStore store,
     required Set<String> verifiedReplyIds,
-    ForumEditAuthority? editAuthority,
+    ReadForumEditAuthority? editAuthority,
     bool isLoadingMore = false,
     Object? loadMoreError,
     Object? refreshError,

@@ -211,7 +211,7 @@ class _ThreadSource implements ForumSource<ForumThreadResponse> {
     this.read,
   ) : ancestry = ForumAncestry(root);
 
-  bool get _servedOverHttps => Uri.parse(relayUrl).scheme == 'https';
+  bool get _relayUsesHttps => Uri.parse(relayUrl).scheme == 'https';
 
   @override
   Future<ChannelWindowPage> fetch(ChannelPageCursor? cursor) async {
@@ -245,7 +245,7 @@ class _ThreadSource implements ForumSource<ForumThreadResponse> {
     );
     checkActive();
     ancestry = next;
-    if (_servedOverHttps) return page;
+    if (_relayUsesHttps) return page;
     // Signed bounds authenticate pagination, not HTTP response provenance.
     var unconfirmed = false;
     final targets = {
@@ -290,10 +290,10 @@ class _ThreadSource implements ForumSource<ForumThreadResponse> {
     root: root,
     store: store,
     verifiedReplyIds: ancestry.verified,
-    // Plain-HTTP pages hold just the edits their target's signer made. Over
-    // HTTPS, owners come from the profiles cached at each render, and the
-    // relay key is the one that authenticated this thread's bounds.
-    editAuthority: _servedOverHttps
+    // Plain HTTP reads keep only edits signed by the original message's
+    // signer. For HTTPS threads, use the relay key that verified the thread's
+    // signed pagination metadata.
+    editAuthority: _relayUsesHttps
         ? (events) => (
             owners: readEditAuthority(read, events).owners,
             relayKey: relayAuthor,

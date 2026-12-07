@@ -481,7 +481,8 @@ void main() {
         expect(warm.unconfirmed, isFalse);
       });
 
-      test('$path ignores an edit by an unrelated signer', () async {
+      test('$path ignores an edit from a different signer without verified '
+          'ownership', () async {
         final (:container, :rootId) = open(owned: false);
         expect((await read(container, rootId)).content, 'original');
         await container.read(userCacheProvider.notifier).preload([agent]);
