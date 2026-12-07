@@ -57,10 +57,10 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
 
   ProviderSubscription<String?>? _relayKeySubscription;
 
-  /// The relay signing key trusted now for this relay and identity. A call
-  /// without a watch starts one, and the loaded posts are rendered again
-  /// whenever the key changes. The watch ends when no loaded edit needs the
-  /// key or the list is reopened.
+  /// Returns the trusted signing key for the current relay and identity, if
+  /// available. Starts watching the key if it isn't already watched and
+  /// requests a re-render when it changes. The watch ends when no loaded edit
+  /// needs the key or the list is reopened.
   String? _watchRelayKey() {
     final watch = _relayKeySubscription ??= ref.listen(editRelayKeyProvider, (
       previous,

@@ -65,24 +65,26 @@ class _Reader extends ForumReader<_Response> {
 final _reader = AsyncNotifierProvider<_Reader, _Response>(_Reader.new);
 
 void main() {
-  test('evidence that changes after a failed reload keeps the error and '
-      'shows nothing from the scope read before it', () async {
-    final c = ProviderContainer();
-    addTearDown(c.dispose);
-    final sub = c.listen(_reader, (_, _) {});
-    addTearDown(sub.close);
-    expect((await c.read(_reader.future)).scope, 'first');
+  test(
+    'a render request after a failed reload leaves the error in place',
+    () async {
+      final c = ProviderContainer();
+      addTearDown(c.dispose);
+      final sub = c.listen(_reader, (_, _) {});
+      addTearDown(sub.close);
+      expect((await c.read(_reader.future)).scope, 'first');
 
-    c.read(_scope.notifier).set('second');
-    await expectLater(c.read(_reader.future), throwsStateError);
-    expect(c.read(_reader).hasError, isTrue);
+      c.read(_scope.notifier).set('second');
+      await expectLater(c.read(_reader.future), throwsStateError);
+      expect(c.read(_reader).hasError, isTrue);
 
-    c.read(_reader.notifier).evidenceChanged();
+      c.read(_reader.notifier).evidenceChanged();
 
-    final state = c.read(_reader);
-    expect(state.hasError, isTrue);
-    expect(state, isNot(isA<AsyncData<_Response>>()));
-  });
+      final state = c.read(_reader);
+      expect(state.hasError, isTrue);
+      expect(state, isNot(isA<AsyncData<_Response>>()));
+    },
+  );
 
   test('evidence that changes after a successful read renders again', () async {
     final c = ProviderContainer();
