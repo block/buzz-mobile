@@ -6,7 +6,7 @@ import 'package:nostr/nostr.dart' as nostr;
 
 import '../../shared/relay/relay.dart';
 import '../../shared/crypto/event_signing.dart';
-import 'channel_window.dart';
+import '../../shared/relay/channel_window.dart';
 
 /// The complete request scope authenticated by a NIP-CW thread bound.
 class ThreadWindowRequest {

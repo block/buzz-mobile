@@ -182,8 +182,8 @@ Future<void> _openHome(
           forumThreadProvider((
             channelId: 'mobile',
             eventId: root,
-          )).overrideWith(
-            (ref) async => const ForumThreadResponse(
+          )).overrideWithBuild(
+            (ref, notifier) async => const ForumThreadResponse(
               post: ForumPost(
                 eventId: root,
                 pubkey: author,

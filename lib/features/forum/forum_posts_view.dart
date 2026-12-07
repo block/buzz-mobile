@@ -151,8 +151,14 @@ class ForumPostsView extends HookConsumerWidget {
                       bottom: Grid.xs,
                     ),
                     itemCount: posts.length + 2,
-                    separatorBuilder: (_, _) =>
-                        const SizedBox(height: Grid.xxs),
+                    // The notice row is empty unless there is something to
+                    // say, so it adds no gap above the first post.
+                    separatorBuilder: (_, index) =>
+                        index == 0 &&
+                            !response.hasUnconfirmedHistory &&
+                            response.refreshError == null
+                        ? const SizedBox.shrink()
+                        : const SizedBox(height: Grid.xxs),
                     itemBuilder: (context, index) {
                       if (index == 0) {
                         return Column(

@@ -1,5 +1,5 @@
 import '../../shared/relay/relay.dart';
-import '../channels/channel_window.dart';
+import '../../shared/relay/channel_window.dart';
 import 'forum_auxiliary.dart';
 
 final _editEventId = RegExp(r'^[0-9a-fA-F]{64}$');

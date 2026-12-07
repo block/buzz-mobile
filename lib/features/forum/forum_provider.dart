@@ -2,7 +2,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/relay_author_provider.dart';
-import '../channels/channel_window.dart';
+import '../../shared/relay/channel_window.dart';
 import '../channels/thread_window.dart';
 import '../channels/channel_management_provider.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';

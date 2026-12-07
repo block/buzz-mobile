@@ -2,8 +2,8 @@ import 'package:flutter/foundation.dart';
 
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
-import '../channels/channel_event_order.dart';
-import '../channels/channel_window.dart';
+import '../../shared/relay/channel_event_order.dart';
+import '../../shared/relay/channel_window.dart';
 import '../channels/thread_window.dart';
 import '../channels/timeline_message.dart';
 import 'forum_window.dart';

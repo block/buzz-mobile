@@ -1,7 +1,7 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
-import '../channels/channel_window.dart';
+import '../../shared/relay/channel_window.dart';
 import 'forum_models.dart';
 import 'forum_window.dart';
 
