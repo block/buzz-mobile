@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
@@ -99,6 +100,24 @@ abstract class ForumReader<T extends ForumReadResponse>
     } finally {
       if (generation == _generation) _busy = false;
     }
+  }
+
+  /// Renders the loaded history again without reading the relay, for when
+  /// evidence a render depends on changes. Older pages stay loaded.
+  @protected
+  void renderAgain() {
+    final source = _source;
+    final response = state.value;
+    // A reload renders with the current evidence when it completes.
+    if (source == null || response == null || state.isLoading) return;
+    state = AsyncData(
+      source.render(
+        _store,
+        loadingMore: response.isLoadingMore,
+        loadMoreError: response.loadMoreError,
+        refreshError: response.refreshError,
+      ),
+    );
   }
 
   /// Continues from the last validated cursor. Failures keep it retryable.

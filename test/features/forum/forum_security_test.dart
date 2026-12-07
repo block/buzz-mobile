@@ -153,14 +153,20 @@ class _Config extends RelayConfigNotifier {
   RelayConfig build() => const RelayConfig(baseUrl: _relay);
 }
 
-ProviderContainer _container(_Session session, {String relayUrl = _relay}) {
+ProviderContainer _container(
+  _Session session, {
+  String relayUrl = _relay,
+  Future<String?> Function()? relayAuthor,
+}) {
   final c = ProviderContainer(
     retry: (_, _) => null,
     overrides: [
       relayConfigProvider.overrideWith(_Config.new),
       relaySessionProvider.overrideWith(() => session),
       myPubkeyProvider.overrideWithValue(_author),
-      relayAuthorProvider(relayUrl).overrideWith((ref) async => _author),
+      relayAuthorProvider(
+        relayUrl,
+      ).overrideWith((ref) => relayAuthor?.call() ?? Future.value(_author)),
     ],
   );
   if (relayUrl != _relay) {
@@ -626,6 +632,86 @@ void main() {
       'older updated',
     ]);
     expect(after.hasUnconfirmedHistory, isTrue);
+  });
+
+  test("a head refresh retries the relay key an older post's edit still "
+      'needs', () async {
+    final head = _event(9, 100, content: 'head');
+    // The relay signed the older post for the [_second] key, which then
+    // edits it. The edit counts only once the relay's signing key is known.
+    final older = _event(
+      9,
+      10,
+      content: 'older original',
+      tags: [
+        ['actor', derivePublicKeyHex(_second)],
+      ],
+    );
+    final edit = _signedAs(40003, 30, _second, [
+      ['e', older.id],
+    ], 'older updated');
+    final session = _Session(
+      (f) => f.until == null
+          ? _window(f, [head], next: head)
+          : _window(f, [older], aux: [edit]),
+    );
+    var fail = true;
+    final c = _container(
+      session,
+      relayAuthor: () async =>
+          fail ? throw StateError('relay information unavailable') : _author,
+    );
+    addTearDown(c.dispose);
+    final provider = forumPostsProvider(_channel);
+    await c.read(provider.future);
+    await c.read(provider.notifier).loadMore();
+    await pumpEventQueue();
+    expect((await c.read(provider.future)).posts.map((post) => post.content), [
+      'head',
+      'older original',
+    ]);
+
+    // The refreshed head page holds no edit that needs the key.
+    fail = false;
+    await c.read(provider.notifier).refresh();
+    await pumpEventQueue();
+    final after = await c.read(provider.future);
+    expect(after.posts.map((post) => post.content), ['head', 'older updated']);
+    expect(after.refreshError, isNull);
+    expect(after.hasUnconfirmedHistory, isFalse);
+  });
+
+  test("the post list follows the relay's current signing key", () async {
+    final root = _event(
+      9,
+      10,
+      content: 'original',
+      tags: [
+        ['actor', derivePublicKeyHex(_second)],
+      ],
+    );
+    final edit = _signedAs(40003, 30, _second, [
+      ['e', root.id],
+    ], 'updated');
+    final session = _Session((f) => _window(f, [root], aux: [edit]));
+    // The key learned first did not sign the post, so the post is not
+    // recognized as relay-signed.
+    var key = derivePublicKeyHex(_second);
+    final c = _container(session, relayAuthor: () async => key);
+    addTearDown(c.dispose);
+    final provider = forumPostsProvider(_channel);
+    await c.read(provider.future);
+    await pumpEventQueue();
+    expect((await c.read(provider.future)).posts.single.content, 'original');
+
+    key = _author;
+    // The relay now reports a different key, as after a reconnect.
+    c.invalidate(relayAuthorProvider(_relay));
+    await c.read(relayAuthorProvider(_relay).future);
+    await pumpEventQueue();
+    expect((await c.read(provider.future)).posts.single.content, 'updated');
+    // The list was not read again for the new key.
+    expect(session.filters.where((f) => f.until == null).length, 1);
   });
 
   test(

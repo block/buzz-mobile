@@ -43,11 +43,57 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
       }
     }
 
+    _relayKey?.close();
+    _relayKey = null;
     return _PostsSource(
       ForumRootReader(session, channelId, config.baseUrl, checkScope),
       ref.read,
-      () => ref.read(relayAuthorProvider(config.baseUrl).future),
+      _watchRelayKey,
+      () => _retryRelayKey(config.baseUrl),
+      () => _loadRelayKey(config.baseUrl),
     );
+  }
+
+  ProviderSubscription<String?>? _relayKey;
+
+  /// The relay signing key trusted now for this relay and identity. The
+  /// first call starts watching it, and the loaded posts are rendered again
+  /// whenever it changes.
+  String? _watchRelayKey() {
+    final watch = _relayKey ??= ref.listen(editRelayKeyProvider, (
+      previous,
+      next,
+    ) {
+      if (previous != next) renderAgain();
+    });
+    return watch.read();
+  }
+
+  /// Waits for the relay's answer when no key is held yet, so a page read
+  /// with an edit that needs the key can show it at once. A failed request
+  /// leaves the edit unapplied; [_retryRelayKey] repeats it on later reads.
+  Future<void> _loadRelayKey(String relayUrl) async {
+    if (_watchRelayKey() != null) return;
+    if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
+      return;
+    }
+    try {
+      await ref.read(relayAuthorProvider(relayUrl).future);
+    } catch (_) {
+      // The list stays readable without the key.
+    }
+  }
+
+  /// Asks the relay for its key again when a loaded edit still waits for one
+  /// and the last request ended without it.
+  void _retryRelayKey(String relayUrl) {
+    final watch = _relayKey;
+    if (watch == null || watch.read() != null) return;
+    if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
+      return;
+    }
+    final lookup = relayAuthorProvider(relayUrl);
+    if (!ref.read(lookup).isLoading) ref.invalidate(lookup);
   }
 }
 
@@ -128,35 +174,40 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
   final ForumRootReader reader;
   final _Read read;
 
-  /// Asks the relay for its signing key, as thread reads do.
-  final Future<String?> Function() readRelayKey;
+  /// Reads the shared relay signing key, and keeps the list following it.
+  final String? Function() watchRelayKey;
+
+  /// Repeats a relay key request that ended without a key.
+  final void Function() retryRelayKey;
+
+  /// Waits for the relay key request in flight, if no key is held yet.
+  final Future<void> Function() loadRelayKey;
 
   /// A channel window page has been read, so the store may hold edits the
   /// relay served under its own authorization.
   bool _servedWindow = false;
-  String? _relayKey;
 
-  _PostsSource(this.reader, this.read, this.readRelayKey);
+  _PostsSource(
+    this.reader,
+    this.read,
+    this.watchRelayKey,
+    this.retryRelayKey,
+    this.loadRelayKey,
+  );
 
   @override
   Future<ChannelWindowPage> fetch(ChannelPageCursor? cursor) async {
     final page = await reader.fetch(cursor);
+    retryRelayKey();
     if (reader.usesLegacyFilters) return page;
     _servedWindow = true;
-    // An edit of a relay-signed post by the author it names counts only once
-    // the relay's signing key is known. Ask for the key when a page first
-    // holds such an edit; a failed lookup is retried on the next page read.
-    if (_relayKey == null &&
-        editAuthorityNeeds([
-          for (final row in page.rows) row.event,
-          ...page.aux,
-        ]).relayKey) {
-      try {
-        _relayKey = await readRelayKey();
-      } catch (_) {
-        // Without the key the edit stays unapplied, as for any signer the
-        // app cannot verify.
-      }
+    // Renders decide from every loaded post whether the key is needed. This
+    // wait only lets a page that brings such an edit show it straight away.
+    if (editAuthorityNeeds([
+      for (final row in page.rows) row.event,
+      ...page.aux,
+    ]).relayKey) {
+      await loadRelayKey();
     }
     return page;
   }
@@ -169,21 +220,19 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
     Object? refreshError,
   }) => ForumPostsResponse.fromWindow(
     store,
-    // Channel windows are served over HTTPS only. Fallback pages hold just
-    // the edits their target's signer made, which need no evidence, and a
-    // fallback read replaces the edits of the posts it reads. Posts kept
-    // from before a switch to fallback, and not read again since, keep the
-    // edits they were served with. Each render reads the profiles cached by then, so an owner's
-    // edit can appear on a later refresh, once the author's signed profile
-    // has arrived.
+    // Posts read as channel windows keep the HTTPS edit check, including
+    // after a switch to fallback. A fallback read filters edits before
+    // rendering and replaces the edits of the posts it reads. Each render
+    // uses the cached profiles and the relay's current signing key, so an
+    // edit can appear after either one loads.
     editAuthority: _servedWindow
-        ? (events) {
-            final cached = readEditAuthority(read, events);
-            return (
-              owners: cached.owners,
-              relayKey: _relayKey ?? cached.relayKey,
-            );
-          }
+        ? (events) => (
+            owners: readEditAuthority(read, events).owners,
+            // Watched only while a loaded edit needs it.
+            relayKey: editAuthorityNeeds(events).relayKey
+                ? watchRelayKey()
+                : null,
+          )
         : null,
     isLoadingMore: loadingMore,
     loadMoreError: loadMoreError,

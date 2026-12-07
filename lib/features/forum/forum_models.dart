@@ -196,6 +196,7 @@ typedef ReadForumEditAuthority =
 /// Shared loading and completeness signals for forum readers.
 abstract interface class ForumReadResponse {
   bool get hasMore;
+  bool get isLoadingMore;
   Object? get loadMoreError;
   Object? get refreshError;
 }
@@ -210,6 +211,7 @@ class ForumPostDeleted implements Exception {
 class ForumPostsResponse implements ForumReadResponse {
   final List<ForumPost> posts;
   final ChannelPageCursor? nextCursor;
+  @override
   final bool isLoadingMore;
   @override
   final Object? loadMoreError;
@@ -362,6 +364,7 @@ class ForumThreadResponse implements ForumReadResponse {
       refreshError != null ||
       hasUnconfirmedHistory;
   final ChannelPageCursor? nextCursor;
+  @override
   final bool isLoadingMore;
   @override
   final Object? loadMoreError;
