@@ -6,7 +6,7 @@ import '../../shared/relay/relay_author_provider.dart';
 import '../../shared/relay/channel_window.dart';
 import '../../shared/relay/thread_window.dart';
 import '../channels/channel_management_provider.dart';
-import '../channels/edit_authority.dart';
+import '../../shared/channels/edit_authority.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import 'forum_models.dart';

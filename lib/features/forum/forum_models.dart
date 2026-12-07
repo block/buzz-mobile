@@ -5,7 +5,7 @@ import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_event_order.dart';
 import '../../shared/relay/channel_window.dart';
 import '../../shared/relay/thread_window.dart';
-import '../channels/edit_authority.dart';
+import '../../shared/channels/edit_authority.dart';
 import '../channels/timeline_message.dart';
 import 'forum_window.dart';
 

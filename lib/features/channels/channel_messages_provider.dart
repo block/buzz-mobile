@@ -8,7 +8,7 @@ import '../../shared/community/community_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_event_order.dart';
 import 'channel_open_timing.dart';
-import 'edit_authority.dart';
+import '../../shared/channels/edit_authority.dart';
 import 'pending_local_messages_provider.dart';
 import 'saved_channel_page.dart';
 import '../../shared/relay/channel_window.dart';

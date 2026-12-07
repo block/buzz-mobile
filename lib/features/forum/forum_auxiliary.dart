@@ -1,23 +1,12 @@
+import '../../shared/channels/edit_authorization.dart';
 import '../../shared/relay/relay.dart';
-
-final _eventId = RegExp(r'^[0-9a-fA-F]{64}$');
 
 /// The message an edit applies to: the first `e` tag holding a 64-character
 /// hex event id, lowercased. The relay authorizes this target and the
 /// timeline formatter applies the edit to it. Later `e` tags are ignored:
 /// they give the edit no authority over the events they name and leave no
 /// gap in the history shown.
-String? forumEditTarget(NostrEvent event) {
-  for (final tag in event.tags) {
-    if (tag.length >= 2 &&
-        tag[0] == 'e' &&
-        tag[1].length == 64 &&
-        _eventId.hasMatch(tag[1])) {
-      return tag[1].toLowerCase();
-    }
-  }
-  return null;
-}
+String? forumEditTarget(NostrEvent event) => firstEditTarget(event.tags);
 
 /// Checks effects without relay authority against known targets' authors.
 /// An edit must target a known event signed by the edit's own signer.

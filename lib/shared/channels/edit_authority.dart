@@ -4,14 +4,14 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
 
-import '../../shared/channels/saved_message_store.dart';
-import '../../shared/profile/user_cache_provider.dart';
-import '../../shared/profile/verified_profile_owner.dart';
-import '../../shared/relay/relay.dart';
-import '../../shared/relay/relay_author_provider.dart';
-import 'timeline_message.dart';
+import '../profile/user_cache_provider.dart';
+import '../profile/verified_profile_owner.dart';
+import '../relay/relay.dart';
+import '../relay/relay_author_provider.dart';
+import 'edit_authorization.dart';
+import 'saved_message_store.dart';
 
-/// The signed evidence [formatTimeline] judges cross-signer edits with:
+/// The signed evidence the timeline formatter judges cross-signer edits with:
 /// verified owners by author, and the relay's trusted signing key.
 typedef EditAuthority = ({Map<String, String> owners, String? relayKey});
 

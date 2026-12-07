@@ -10,7 +10,7 @@ import 'dart:ui' as ui;
 
 import '../channels/message_content.dart';
 import '../channels/message_actions.dart';
-import '../channels/edit_authority.dart';
+import '../../shared/channels/edit_authority.dart';
 import '../channels/channels_provider.dart';
 import '../channels/channel_messages_provider.dart';
 import '../../shared/relay/thread_reference.dart';
