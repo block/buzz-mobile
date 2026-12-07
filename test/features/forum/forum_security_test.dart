@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:buzz/features/forum/forum_provider.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/relay/relay_author_provider.dart';
 import 'package:crypto/crypto.dart';
@@ -122,6 +123,9 @@ List<NostrEvent> _window(
 class _Session extends RelaySessionNotifier {
   final FutureOr<List<NostrEvent>> Function(NostrFilter) answer;
   final filters = <NostrFilter>[];
+
+  /// Signed profiles the relay holds, served to the user cache.
+  final profiles = <NostrEvent>[];
   _Session(this.answer);
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -133,6 +137,15 @@ class _Session extends RelaySessionNotifier {
     this.filters.addAll(filters);
     return answer(filters.single);
   }
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [
+    for (final profile in profiles)
+      if (filter.authors?.contains(profile.pubkey) ?? false) profile,
+  ];
 }
 
 class _Config extends RelayConfigNotifier {
@@ -180,6 +193,32 @@ NostrEvent _signedAs(
       )
       as Map<String, dynamic>,
 );
+
+/// A profile for the [_second] key whose signed attestation names [_author]
+/// as its owner.
+NostrEvent _ownedProfile() {
+  final agent = derivePublicKeyHex(_second);
+  final sig = signSchnorrHex(
+    secretKey: _secret,
+    messageHex: sha256
+        .convert(utf8.encode('nostr:agent-auth:$agent:'))
+        .toString(),
+  );
+  return NostrEvent.fromJson(
+    jsonDecode(
+          signNostrEvent(
+            kind: 0,
+            createdAt: 1,
+            secretKey: _second,
+            content: jsonEncode({'name': 'Agent'}),
+            tags: [
+              ['auth', _author, '', sig],
+            ],
+          ).toJson(),
+        )
+        as Map<String, dynamic>,
+  );
+}
 
 void main() {
   for (final path in ['channel', 'thread', 'fallback']) {
@@ -319,23 +358,20 @@ void main() {
 
   for (final path in ['channel', 'thread', 'fallback', 'HTTP']) {
     test(
-      '$path preserves a consistent edit with uppercase first target',
+      "$path applies the author's edit to an uppercase-only target",
       () async {
-        final window = path == 'channel' || path == 'thread';
-        final root = _signedAs(
-          9,
-          10,
-          window ? _second : _secret,
-          [],
-          'original',
+        final root = _event(9, 10, content: 'original');
+        // The first valid target is matched whatever its case; the malformed
+        // reference before it is skipped.
+        final edit = _event(
+          40003,
+          30,
+          content: 'updated',
+          tags: [
+            ['e', 'not-an-id'],
+            ['e', root.id.toUpperCase()],
+          ],
         );
-        // Served windows retain relay-authorized owner edits. Standard filters
-        // and HTTP threads require the event's own author instead.
-        final edit = _signedAs(40003, 30, _secret, [
-          ['e', 'not-an-id'],
-          ['e', root.id.toUpperCase()],
-          ['e', root.id],
-        ], 'updated');
         final thread = path == 'thread' || path == 'HTTP';
         final session = _Session((f) {
           if (f.ids != null) return [root];
@@ -362,12 +398,105 @@ void main() {
         } else {
           final r = await c.read(forumPostsProvider(_channel).future);
           expect(r.posts.single.content, 'updated');
-          if (window) {
+          if (path == 'channel') {
             expect(r.hasUnconfirmedHistory, isFalse);
           }
         }
       },
     );
+  }
+
+  // An edit signed by a different key than its target. [_author] is the
+  // verified owner of the [_second] key only when the relay serves
+  // [_ownedProfile].
+  for (final path in ['channel', 'thread', 'fallback', 'HTTP']) {
+    final served = path == 'channel' || path == 'thread';
+    final thread = path == 'thread' || path == 'HTTP';
+    final agent = derivePublicKeyHex(_second);
+    ({ProviderContainer container, String rootId}) open({required bool owned}) {
+      final root = _signedAs(9, 10, _second, [], 'original');
+      final edit = _event(
+        40003,
+        30,
+        content: 'updated',
+        tags: [
+          ['e', root.id],
+        ],
+      );
+      final session = _Session((f) {
+        if (f.ids != null) return [root];
+        if (path == 'fallback') {
+          if (f.extensions.isNotEmpty) return [];
+          if (!f.tags.containsKey('#e')) return [root];
+          return f.until == null && f.tags['#e']!.contains(root.id)
+              ? [edit]
+              : [];
+        }
+        return _window(f, thread ? [] : [root], thread: thread, aux: [edit]);
+      });
+      if (owned) session.profiles.add(_ownedProfile());
+      final c = _container(
+        session,
+        relayUrl: path == 'HTTP' ? 'http://relay.example' : _relay,
+      );
+      addTearDown(c.dispose);
+      return (container: c, rootId: root.id);
+    }
+
+    Future<({String content, bool unconfirmed})> read(
+      ProviderContainer c,
+      String rootId, {
+      bool refresh = false,
+    }) async {
+      if (thread) {
+        final p = forumThreadProvider((channelId: _channel, eventId: rootId));
+        if (refresh) await c.read(p.notifier).refresh();
+        final r = await c.read(p.future);
+        return (content: r.post.content, unconfirmed: r.hasUnconfirmedHistory);
+      }
+      final p = forumPostsProvider(_channel);
+      if (refresh) await c.read(p.notifier).refresh();
+      final r = await c.read(p.future);
+      return (
+        content: r.posts.single.content,
+        unconfirmed: r.hasUnconfirmedHistory,
+      );
+    }
+
+    if (served) {
+      test("$path applies a verified owner's edit on the refresh after the "
+          "author's signed profile is cached", () async {
+        final (:container, :rootId) = open(owned: true);
+        // Nothing is cached yet: the first read shows the original and asks
+        // for the author's profile.
+        final cold = await read(container, rootId);
+        expect(cold.content, 'original');
+        expect(cold.unconfirmed, isFalse);
+        await container.read(userCacheProvider.notifier).preload([agent]);
+        expect(container.read(userCacheProvider)[agent]?.ownerPubkey, _author);
+        final warm = await read(container, rootId, refresh: true);
+        expect(warm.content, 'updated');
+        expect(warm.unconfirmed, isFalse);
+      });
+
+      test('$path ignores an edit by an unrelated signer', () async {
+        final (:container, :rootId) = open(owned: false);
+        expect((await read(container, rootId)).content, 'original');
+        await container.read(userCacheProvider.notifier).preload([agent]);
+        final later = await read(container, rootId, refresh: true);
+        expect(later.content, 'original');
+        expect(later.unconfirmed, isFalse);
+      });
+    } else {
+      test("$path excludes a verified owner's edit", () async {
+        final (:container, :rootId) = open(owned: true);
+        await container.read(userCacheProvider.notifier).preload([agent]);
+        expect(container.read(userCacheProvider)[agent]?.ownerPubkey, _author);
+        final r = await read(container, rootId);
+        expect(r.content, 'original');
+        expect(r.unconfirmed, isTrue);
+      });
+    }
   }
 
   test(

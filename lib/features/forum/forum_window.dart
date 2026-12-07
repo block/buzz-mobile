@@ -2,8 +2,6 @@ import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_window.dart';
 import 'forum_auxiliary.dart';
 
-final _editEventId = RegExp(r'^[0-9a-fA-F]{64}$');
-
 /// Maximum retained history, including rows merged by periodic head refreshes.
 const forumPageLimit = 200;
 const _maxRows = forumPageLimit * 50;
@@ -117,10 +115,11 @@ ChannelWindowStore mergeForumWindow(
     final last = event.tags
         .where((tag) => tag.length >= 2 && tag[0] == 'e')
         .lastOrNull;
-    // Both the relay-authorized and formatter-applied targets may be stale.
+    // The edit is left out, so both events it names may be stale: the first
+    // valid target it would apply to, and the one its last reference names.
     // Capture their uncertainty on receipt, so retained raw aux cannot revive
     // warnings after each affected row has been reread or removed.
-    for (final target in [_firstEditTarget(event), last?[1].toLowerCase()]) {
+    for (final target in [forumEditTarget(event), last?[1].toLowerCase()]) {
       if (target != null && rowIds.contains(target)) {
         incompletePostIds.add(target);
       } else {
@@ -164,18 +163,6 @@ ChannelWindowStore mergeForumWindow(
     liveAux: const [],
     liveThreadSummaries: const {},
   );
-}
-
-String? _firstEditTarget(NostrEvent event) {
-  for (final tag in event.tags) {
-    if (tag.length >= 2 &&
-        tag[0] == 'e' &&
-        tag[1].length == 64 &&
-        _editEventId.hasMatch(tag[1])) {
-      return tag[1].toLowerCase();
-    }
-  }
-  return null;
 }
 
 int _order(NostrEvent a, NostrEvent b) {

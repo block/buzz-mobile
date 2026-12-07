@@ -5,6 +5,7 @@ import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_event_order.dart';
 import '../../shared/relay/channel_window.dart';
 import '../../shared/relay/thread_window.dart';
+import '../channels/edit_authority.dart';
 import '../channels/timeline_message.dart';
 import 'forum_window.dart';
 import 'forum_auxiliary.dart';
@@ -187,6 +188,14 @@ class ThreadReply {
   List<String> get addressedPubkeys => readMentionTags(tags).mentions;
 }
 
+/// Reads the evidence for cross-signer edits among the events about to be
+/// formatted: verified owners by author, and the relay's signing key.
+///
+/// Readers pass one only for windows served over HTTPS. Standard-filter and
+/// plain-HTTP reads keep only edits signed by the target's own signer before
+/// formatting, so they pass none.
+typedef ForumEditAuthority = EditAuthority Function(List<NostrEvent> events);
+
 /// Shared loading and completeness signals for forum readers.
 abstract interface class ForumReadResponse {
   bool get hasMore;
@@ -243,17 +252,25 @@ class ForumPostsResponse implements ForumReadResponse {
   }
 
   /// Applies chat's edit/deletion semantics to mixed-kind root pages.
+  ///
+  /// [editAuthority] supplies the evidence for edits signed by someone other
+  /// than the post's signer (see [ForumEditAuthority]). Without it, only the
+  /// signer's own edits apply.
   factory ForumPostsResponse.fromWindow(
     ChannelWindowStore store, {
+    ForumEditAuthority? editAuthority,
     bool isLoadingMore = false,
     Object? loadMoreError,
     Object? refreshError,
     bool hasUnconfirmedContinuation = false,
   }) {
     final events = _forumDisplayEvents(store);
+    final authority = editAuthority?.call(events);
     final display = {
       for (final message in formatTimeline(
         events,
+        agentOwners: authority?.owners ?? const {},
+        relayPubkey: authority?.relayKey,
         contentKinds: NostrFilters.forumRootKinds,
       ))
         message.id: message,
@@ -390,19 +407,26 @@ class ForumThreadResponse implements ForumReadResponse {
   }
 
   /// Applies auxiliary events while retaining the original reply ancestry.
+  ///
+  /// [editAuthority] is as for [ForumPostsResponse.fromWindow]; the events it
+  /// receives include [root].
   factory ForumThreadResponse.fromWindow({
     required NostrEvent root,
     required ChannelWindowStore store,
     required Set<String> verifiedReplyIds,
+    ForumEditAuthority? editAuthority,
     bool isLoadingMore = false,
     Object? loadMoreError,
     Object? refreshError,
   }) {
     final events = _forumDisplayEvents(store, root: root)
       ..sort(compareChannelTimelineEventsChronologically);
+    final authority = editAuthority?.call(events);
     final display = {
       for (final message in formatTimeline(
         events,
+        agentOwners: authority?.owners ?? const {},
+        relayPubkey: authority?.relayKey,
         contentKinds: EventKind.channelMessageEventKinds,
       ))
         message.id: message,

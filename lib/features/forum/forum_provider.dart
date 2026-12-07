@@ -1,10 +1,12 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
 
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/relay_author_provider.dart';
 import '../../shared/relay/channel_window.dart';
 import '../../shared/relay/thread_window.dart';
 import '../channels/channel_management_provider.dart';
+import '../channels/edit_authority.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import 'forum_models.dart';
@@ -42,6 +44,7 @@ class ForumPostsNotifier extends ForumReader<ForumPostsResponse> {
 
     return _PostsSource(
       ForumRootReader(session, channelId, config.baseUrl, checkScope),
+      ref.read,
     );
   }
 }
@@ -111,13 +114,18 @@ class ForumThreadNotifier extends ForumReader<ForumThreadResponse> {
       reader,
       relayAuthor,
       checkScope,
+      ref.read,
     );
   }
 }
 
+/// `ref.read` of the notifier that owns a source.
+typedef _Read = T Function<T>(ProviderListenable<T> provider);
+
 class _PostsSource implements ForumSource<ForumPostsResponse> {
   final ForumRootReader reader;
-  _PostsSource(this.reader);
+  final _Read read;
+  _PostsSource(this.reader, this.read);
 
   @override
   Future<ChannelWindowPage> fetch(ChannelPageCursor? cursor) =>
@@ -131,6 +139,13 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
     Object? refreshError,
   }) => ForumPostsResponse.fromWindow(
     store,
+    // Channel windows are served over HTTPS only. Fallback pages hold just
+    // the edits their target's signer made, which need no evidence. Each
+    // render reads the profiles cached by then, so an owner's edit appears
+    // on the first refresh after the author's signed profile arrives.
+    editAuthority: reader.usesLegacyFilters
+        ? null
+        : (events) => readEditAuthority(read, events),
     isLoadingMore: loadingMore,
     loadMoreError: loadMoreError,
     refreshError: refreshError,
@@ -145,6 +160,7 @@ class _ThreadSource implements ForumSource<ForumThreadResponse> {
   final String reader;
   final String relayAuthor;
   final void Function() checkActive;
+  final _Read read;
   ForumAncestry ancestry;
 
   _ThreadSource(
@@ -154,7 +170,10 @@ class _ThreadSource implements ForumSource<ForumThreadResponse> {
     this.reader,
     this.relayAuthor,
     this.checkActive,
+    this.read,
   ) : ancestry = ForumAncestry(root);
+
+  bool get _servedOverHttps => Uri.parse(relayUrl).scheme == 'https';
 
   @override
   Future<ChannelWindowPage> fetch(ChannelPageCursor? cursor) async {
@@ -188,7 +207,7 @@ class _ThreadSource implements ForumSource<ForumThreadResponse> {
     );
     checkActive();
     ancestry = next;
-    if (Uri.parse(relayUrl).scheme == 'https') return page;
+    if (_servedOverHttps) return page;
     // Signed bounds authenticate pagination, not HTTP response provenance.
     var unconfirmed = false;
     final targets = {
@@ -233,6 +252,15 @@ class _ThreadSource implements ForumSource<ForumThreadResponse> {
     root: root,
     store: store,
     verifiedReplyIds: ancestry.verified,
+    // Plain-HTTP pages hold just the edits their target's signer made. Over
+    // HTTPS, owners come from the profiles cached at each render, and the
+    // relay key is the one that authenticated this thread's bounds.
+    editAuthority: _servedOverHttps
+        ? (events) => (
+            owners: readEditAuthority(read, events).owners,
+            relayKey: relayAuthor,
+          )
+        : null,
     isLoadingMore: loadingMore,
     loadMoreError: loadMoreError,
     refreshError: refreshError,
