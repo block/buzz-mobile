@@ -98,7 +98,9 @@ abstract base class ExtensionHost {
   /// before trusting an author. With [verified], the app drops every event
   /// whose id does not match its content or whose signature does not match
   /// its id and pubkey, so a delivered event's [ExtensionEvent.pubkey] is
-  /// its author.
+  /// its author. It guarantees that what arrives is authentic, not that
+  /// nothing is missing: repeats are dropped by id before verification, so
+  /// a forged event that reuses a real event's id can hide the real one.
   ///
   /// [onStoredEventsDelivered] is called once, after the relay has sent
   /// every stored match (its EOSE) and those events have been emitted, so an
