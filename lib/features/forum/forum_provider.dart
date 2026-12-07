@@ -183,8 +183,8 @@ class _PostsSource implements ForumSource<ForumPostsResponse> {
   /// Waits for the relay key request in flight, if no key is held yet.
   final Future<void> Function() loadRelayKey;
 
-  /// A channel window page has been read, so the store may hold edits the
-  /// relay served under its own authorization.
+  /// A channel window page has been read, so the loaded posts may have
+  /// edits that the HTTPS edit check applies.
   bool _servedWindow = false;
 
   _PostsSource(

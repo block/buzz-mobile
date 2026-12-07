@@ -19,10 +19,10 @@ class ForumWindowPage extends ChannelWindowPage {
   /// Unconfirmed root/page effects without a retained row to mark.
   final bool hasUnconfirmedRootEffects;
 
-  /// Where the head read that this history hangs from stopped. Everything
-  /// from there down to [nextCursor] is loaded, so a later head read that
-  /// stops at or below it connects to this history, rows or no rows.
-  final ChannelPageCursor? headCursor;
+  /// Where the newest-page read that connects to this history stopped. A
+  /// refresh that reaches this cursor or goes farther back connects to the
+  /// loaded history, even if either read returned no posts.
+  final ChannelPageCursor? headPageEndCursor;
 
   /// This page's edits were admitted only when signed by their target's
   /// signer, so for the rows it read they are the complete admitted set.
@@ -38,7 +38,7 @@ class ForumWindowPage extends ChannelWindowPage {
     this.incompletePostIds = const {},
     this.auxiliaryTargets = const {},
     this.hasUnconfirmedRootEffects = false,
-    this.headCursor,
+    this.headPageEndCursor,
     this.replacesEdits = false,
   });
 }
@@ -94,17 +94,18 @@ ChannelWindowStore mergeForumWindow(
             .first
             .event;
   final next = page.nextCursor;
-  final headCursor = current.pages
+  final headPageEndCursor = current.pages
       .whereType<ForumWindowPage>()
       .firstOrNull
-      ?.headCursor;
-  // Visible rows cannot show overlap when the pages read so far were empty,
-  // or when every retained row is below the head page. The earlier head
-  // read's stopping point can: a head that stops no higher covers nothing new.
+      ?.headPageEndCursor;
+  // Visible posts may give no evidence of overlap. If the refresh reaches the
+  // previous newest-page cursor or goes farther back, the fetched ranges
+  // still touch. Keep the current cursor for loading older history.
   final connected =
       next == null ||
       (oldNewest != null && !isOlderThanChannelCursor(oldNewest, next)) ||
-      (headCursor != null && !isChannelCursorOlder(headCursor, next));
+      (headPageEndCursor != null &&
+          !isChannelCursorOlder(headPageEndCursor, next));
   if (refresh) {
     previous.removeWhere(
       (id, row) =>
@@ -164,10 +165,10 @@ ChannelWindowStore mergeForumWindow(
         auxiliaryTargets: auxiliaryTargets,
         // A continuation or a connected refresh keeps the higher stopping
         // point; a first read or a gap starts from this page's.
-        headCursor: next == null && refresh
+        headPageEndCursor: next == null && refresh
             ? null
             : page.startCursor != null || (refresh && connected)
-            ? headCursor ?? next
+            ? headPageEndCursor ?? next
             : next,
         hasUnconfirmedRootEffects:
             hasUnconfirmedRootEffects ||
