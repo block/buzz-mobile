@@ -33,7 +33,10 @@ private class ImeInsetsRefreshCallback(private val decorView: View) :
 
     override fun onEnd(animation: WindowInsetsAnimation) {
         if (animation.typeMask and WindowInsets.Type.ime() == 0) return
-        // Posted so it runs after the engine's own end-of-animation re-send.
-        decorView.post { decorView.requestApplyInsets() }
+        // The request only schedules a traversal. Android runs the insets
+        // animation phase before the traversal phase of the same frame, so the
+        // current insets are applied after the engine's synchronous re-send
+        // and before Flutter's next frame.
+        decorView.requestApplyInsets()
     }
 }

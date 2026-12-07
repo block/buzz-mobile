@@ -8,6 +8,9 @@ bool _androidMediaPickerOpen(_AttachmentSurface surface) =>
 /// Height of the conversation fade behind the composer with the keyboard up.
 const _keyboardUpBackdropHeight = 100.0;
 
+/// Compact offset the recording composer's side gutters are derived from.
+const _recordingGutterVerticalOffset = Grid.twelve + Grid.quarter;
+
 class _ComposerDockFrame extends HookWidget {
   final Animation<double> expansionAnimation;
   final bool forceFullWidth;
@@ -56,11 +59,12 @@ class _ComposerDockFrame extends HookWidget {
         defaultTargetPlatform == TargetPlatform.android
         ? Grid.xxs
         : Grid.twelve + Grid.quarter;
+    // Uses the shared offset so the recording composer keeps its width on Android.
     final visibleBottomGutter = math.max(
       Grid.twelve,
       MediaQuery.viewPaddingOf(context).bottom +
           Grid.xxs -
-          compactVerticalOffset,
+          _recordingGutterVerticalOffset,
     );
     final recordingGutterDelta = visibleBottomGutter - Grid.twelve;
     final appView = View.of(context);

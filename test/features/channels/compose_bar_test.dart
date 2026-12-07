@@ -8161,13 +8161,13 @@ void main() {
       final recordingWidth = tester
           .getSize(find.byKey(const ValueKey('composer-width-transition')))
           .width;
-      expect(recordingWidth, closeTo(732, 0.5));
+      expect(recordingWidth, closeTo(744, 0.5));
       final recordingOuterGutter = tester.widget<Padding>(
         find.byKey(const ValueKey('composer-recording-outer-gutter')),
       );
       expect(
         recordingOuterGutter.padding,
-        const EdgeInsets.symmetric(horizontal: 22),
+        const EdgeInsets.symmetric(horizontal: 16),
       );
       final recordingPosition = tester.widget<Transform>(
         find.byKey(const ValueKey('composer-position-transition')),
