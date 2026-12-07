@@ -1363,6 +1363,32 @@ void main() {
     expect(findRichText('Older chat'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('a repeated message id renders once through live arrivals', (
+    tester,
+  ) async {
+    NostrEvent row(int i) => _textMsg(
+      id: 'row-$i',
+      pubkey: 'agent',
+      content: 'Row $i ok',
+      createdAt: 1000 + i,
+    );
+    // A misbehaving relay can repeat an event; the list keys rows by id.
+    final history = [for (var i = 0; i < 30; i++) row(i), row(28)]
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final messagesNotifier = _FakeMessagesNotifier(history);
+    await tester.pumpWidget(
+      _buildTestable(messages: const [], messagesNotifier: messagesNotifier),
+    );
+    await tester.pumpAndSettle();
+    expect(findRichText('Row 28 ok'), findsOneWidget);
+
+    messagesNotifier.setMessages([...history, row(30), row(31)]);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    for (final i in [28, 29, 30, 31]) {
+      expect(findRichText('Row $i ok'), findsOneWidget);
+    }
+  });
   for (final hasHistory in [true, false]) {
     testWidgets('a saved Bestie welcome stays at the start of its chat: '
         'history=$hasHistory', (tester) async {
