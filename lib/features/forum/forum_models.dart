@@ -4,7 +4,7 @@ import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_event_order.dart';
 import '../../shared/relay/channel_window.dart';
-import '../channels/thread_window.dart';
+import '../../shared/relay/thread_window.dart';
 import '../channels/timeline_message.dart';
 import 'forum_window.dart';
 import 'forum_auxiliary.dart';

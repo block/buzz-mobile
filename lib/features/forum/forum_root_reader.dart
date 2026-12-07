@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_window.dart';
-import '../channels/thread_window.dart';
+import '../../shared/relay/thread_window.dart';
 import 'forum_ancestry.dart';
 import 'forum_auxiliary.dart';
 import 'forum_window.dart';
