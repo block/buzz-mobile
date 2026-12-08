@@ -258,10 +258,11 @@ bool isAppInUse(AppLifecycleState? state) =>
 /// the route coming back to the front. The wait is cancelled while
 /// [active] is false. [onDwell] reads the current state when it runs.
 ///
-/// Returns a callback that runs the wait again, without a rebuild, once the
-/// last one has finished, for a dwell that found the rows unreadable, such as
-/// while the keyboard moved them. A wait still pending is left alone.
-VoidCallback useReadingDwell({
+/// Returns callbacks that hold dwells off while the rows move without
+/// publishing positions, such as while the keyboard drops, and that resume
+/// once the next frame has laid the rows out and published their positions.
+/// The resume runs the wait again, without a rebuild, unless one is pending.
+({VoidCallback pause, VoidCallback resume}) useReadingDwell({
   required ValueListenable<Object?> positions,
   required bool active,
   required VoidCallback onDwell,
@@ -270,6 +271,9 @@ VoidCallback useReadingDwell({
   final callback = useRef(onDwell);
   callback.value = onDwell;
   final resumeWait = useRef<VoidCallback?>(null);
+  final paused = useRef(false);
+  // Each pause or resume replaces a resume still waiting for its frame.
+  final resumes = useRef(0);
   useEffect(() {
     if (!active) return null;
     Timer? timer;
@@ -277,7 +281,7 @@ VoidCallback useReadingDwell({
       timer?.cancel();
       timer = Timer(readingDwell, () {
         timer = null;
-        callback.value();
+        if (!paused.value) callback.value();
       });
     }
 
@@ -295,5 +299,21 @@ VoidCallback useReadingDwell({
       if (resumeWait.value == resume) resumeWait.value = null;
     };
   }, [positions, active, ...keys]);
-  return useCallback(() => resumeWait.value?.call(), const []);
+  return useMemoized(
+    () => (
+      pause: () {
+        paused.value = true;
+        resumes.value++;
+      },
+      resume: () {
+        final resume = ++resumes.value;
+        // Post-frame callbacks publish positions; this runs after them.
+        WidgetsBinding.instance.endOfFrame.then((_) {
+          if (resumes.value != resume) return;
+          paused.value = false;
+          resumeWait.value?.call();
+        });
+      },
+    ),
+  );
 }

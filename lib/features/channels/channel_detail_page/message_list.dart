@@ -647,10 +647,9 @@ class _MessageList extends HookConsumerWidget {
           entries.isEmpty) {
         return;
       }
-      // Rows hidden under the app bar, the composer or the keyboard are not
-      // read. The keyboard covers rows even when the list does not follow
-      // the latest message, so this uses the whole covered height, not the
-      // list's own bottom inset.
+      // Rows under the app bar, the composer or the keyboard are not read.
+      // The keyboard covers rows even off the tail, so this uses the whole
+      // covered height, not the list's own bottom inset.
       final bottomEdge =
           (navigationBottomInset / viewportHeight).clamp(0.0, 1.0) - 0.01;
       final topEdge =
@@ -704,7 +703,7 @@ class _MessageList extends HookConsumerWidget {
       }
     }
 
-    final resumeReadingDwell = useReadingDwell(
+    final readingDwell = useReadingDwell(
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleRows,
@@ -726,8 +725,9 @@ class _MessageList extends HookConsumerWidget {
 
     useImeMetricsSettle(
       view: appView,
-      // The drop moves only the list's layout, not this page's state.
+      // The drop moves only the list's layout; reads wait for the settle.
       onAndroidImeDropping: () {
+        readingDwell.pause();
         if (settledImeBottomInset.value >= 0.5) imeDropped.value = true;
       },
       onMetricsSettled: () {
@@ -739,7 +739,7 @@ class _MessageList extends HookConsumerWidget {
         if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
           settledImeBottomInset.value = nextInset;
         }
-        resumeReadingDwell();
+        readingDwell.resume();
       },
       keys: [appView, itemScrollController],
     );

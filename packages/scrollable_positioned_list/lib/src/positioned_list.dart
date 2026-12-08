@@ -172,7 +172,9 @@ class _PositionedListState extends State<PositionedList> {
 
   // The item lists, kept while only padding, cache extent or alignment
   // change, so a new bottom padding lays out the built items again without
-  // rebuilding each one.
+  // rebuilding each one. Builders compare by identity, so a caller passes the
+  // same closures until its rows change; a tear-off kept across builds would
+  // keep stale rows.
   List<Object?>? _listInputs;
   List<Widget?> _lists = const [];
 

@@ -5386,6 +5386,78 @@ void main() {
       }
     });
 
+    testWidgets('a cancelled keyboard close reads only the rows shown', (
+      tester,
+    ) async {
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        tester.view.physicalSize = const Size(400, 800);
+        tester.view.devicePixelRatio = 1;
+        tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+        addTearDown(tester.view.reset);
+        final readState = _SynchronousReadStateNotifier(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {},
+            version: 0,
+          ),
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              for (var i = 0; i < 40; i++)
+                _textMsg(
+                  id: 'm$i',
+                  pubkey: 'alice',
+                  content: 'Message $i',
+                  createdAt: 1000 + i,
+                ),
+            ],
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            },
+            readStateNotifier: readState,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Message'));
+        await tester.pump();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+        await tester.pump();
+        await tester.pump(androidImeMetricsSettleDelay);
+        await tester.pumpAndSettle();
+
+        // A quick Back swipe is cancelled, so the keyboard returns to its
+        // settled height while the list is still laid out closed and painted
+        // a lift higher. A dwell that ends before the settle, or between the
+        // settle and the frame that lays the list out again, must not read
+        // the rows above the header.
+        for (final (step, hold) in [
+          (const Duration(milliseconds: 50), Duration.zero),
+          (const Duration(milliseconds: 16), const Duration(milliseconds: 300)),
+        ]) {
+          readState.forgetMarks();
+          for (final inset in <double>[295, 290, 285, 290, 295, 300]) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(step);
+          }
+          await tester.pump(hold);
+          for (var i = 0; i < 10; i++) {
+            await tester.pump(step);
+          }
+          // Nothing new came into view, so nothing new is read.
+          expect(
+            readState.markedContexts.keys.where((id) => id.startsWith('msg:')),
+            isEmpty,
+          );
+        }
+      } finally {
+        debugDefaultTargetPlatformOverride = previousPlatform;
+      }
+    });
+
     testWidgets(
       'a thread tail behind the Android keyboard is not read at the bottom',
       (tester) async {

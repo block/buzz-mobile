@@ -12,6 +12,12 @@ BSD-3-Clause license in `LICENSE`).
      `itemKeyBuilder` and `findItemIndex` and pass `findChildIndexCallback` to
      the leading and trailing `SliverList` delegates so prepended items keep
      existing row elements mounted when their indices shift.
+2. **Kept item lists**: `PositionedList` keeps its three `SliverList` widgets
+   while only padding, cache extent or alignment change, so a padding change,
+   such as the Android keyboard's, lays out the built rows again without
+   rebuilding each one. The lists are rebuilt when a builder, the item count,
+   the positioned index or a list flag changes. Builders compare by identity,
+   so callers must pass new closures when their rows change.
 
 Upstream's default 2-viewport cache extent and `_startScroll` fade behavior are
 kept unchanged. Smaller cache extents and clamped fade legs were intentionally

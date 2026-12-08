@@ -828,7 +828,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       }
     }
 
-    final resumeReadingDwell = useReadingDwell(
+    final readingDwell = useReadingDwell(
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleReplies,
@@ -965,6 +965,7 @@ class ThreadDetailPage extends HookConsumerWidget {
           dropped: imeDropped,
           settled: settledImeBottomInset,
           shift: settleImeShift,
+          reading: readingDwell,
         );
     useImeMetricsSettle(
       view: appView,
@@ -972,7 +973,6 @@ class ThreadDetailPage extends HookConsumerWidget {
       onMetricsSettled: () {
         if (usesFixedAndroidImeViewport) {
           settleImeAt(androidPageImeInset(context));
-          resumeReadingDwell();
         } else {
           realignThreadTailAfterMetricsChange();
         }

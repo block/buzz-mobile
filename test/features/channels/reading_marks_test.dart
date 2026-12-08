@@ -662,7 +662,7 @@ void main() {
               active: true,
               onDwell: () => fired++,
               keys: [value],
-            );
+            ).resume;
             return const SizedBox();
           },
         ),
