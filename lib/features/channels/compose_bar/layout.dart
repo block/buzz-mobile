@@ -212,7 +212,7 @@ class _ComposeBarLayout extends HookWidget {
         ],
         // Keep the inactive state outside the focus system.
         if (isExpanded && keyboardToolbar)
-          _IosEditingContent(
+          _MobileEditingContent(
             textStyle: textStyle,
             attachmentStrip: attachmentStrip,
             errorLabel: errorLabel,
@@ -409,7 +409,7 @@ class _ComposeBarLayout extends HookWidget {
         )!;
         // iOS and Android share this layout and its controls. iOS paints the
         // native glass surface behind it; Android paints a Material fill.
-        final usesIosConcentricSurface = _usesMobileComposer;
+        final usesConcentricSurface = _usesMobileComposer;
         final paintsGlass = defaultTargetPlatform == TargetPlatform.iOS;
         final voiceNoteInsetProgress = hasVoiceNoteAttachment
             ? 1.0
@@ -417,16 +417,16 @@ class _ComposeBarLayout extends HookWidget {
         // Both draft presentations include four points around the text.
         final size = MediaQuery.sizeOf(context);
         final landscapeVoiceNote =
-            usesIosConcentricSurface &&
+            usesConcentricSurface &&
             hasVoiceNoteAttachment &&
             size.width > size.height;
         final messageInsets =
-            !usesIosConcentricSurface &&
+            !usesConcentricSurface &&
             (hasDraft || (!keyboardToolbar && isExpanded)) &&
             voiceNoteRecorder == null &&
             voiceNoteInsetProgress == 0;
-        final showIosControls =
-            usesIosConcentricSurface &&
+        final showMobileControls =
+            usesConcentricSurface &&
             voiceNoteRecorder == null &&
             recordingTransition.value <= 0.001;
         final composer = KeyedSubtree(
@@ -434,7 +434,7 @@ class _ComposeBarLayout extends HookWidget {
           child: Container(
             key: const ValueKey('composer-surface'),
             decoration: BoxDecoration(
-              color: usesIosConcentricSurface && paintsGlass
+              color: paintsGlass
                   ? Colors.transparent
                   : context.colors.surfaceContainerHighest,
               borderRadius: radius,
@@ -452,12 +452,12 @@ class _ComposeBarLayout extends HookWidget {
               vertical:
                   (messageInsets
                       ? messageBubbleVerticalInset - Grid.half - 1
-                      : usesIosConcentricSurface
+                      : usesConcentricSurface
                       ? 5
                       : Grid.xxs) +
                   (landscapeVoiceNote ? 0 : Grid.half * voiceNoteInsetProgress),
             ),
-            child: showIosControls
+            child: showMobileControls
                 ? _MobileComposerControls(
                     isExpanded: isExpanded,
                     expansion: progress,
@@ -486,7 +486,7 @@ class _ComposeBarLayout extends HookWidget {
                 : child,
           ),
         );
-        if (!usesIosConcentricSurface) {
+        if (!usesConcentricSurface) {
           return _withRemoveAction(context, composer);
         }
         final transcribing = voiceNoteRecorder is ComposerTranscribingLabel;
@@ -674,8 +674,8 @@ class _ComposeBarLayout extends HookWidget {
 
 /// Size to the draft, allowing scrolling earlier when a landscape keyboard
 /// leaves too little room for the editor and its controls.
-class _IosEditingContent extends HookWidget {
-  const _IosEditingContent({
+class _MobileEditingContent extends HookWidget {
+  const _MobileEditingContent({
     required this.textStyle,
     required this.attachmentStrip,
     required this.errorLabel,
@@ -699,15 +699,8 @@ class _IosEditingContent extends HookWidget {
         view: view,
         onKeyboardShown: () {},
         onKeyboardHidden: () {},
-        onKeyboardInsetChanged: (pixels) {
-          final inset = pixels / view.devicePixelRatio;
-          // Android's keyboard slides closed; holding its height keeps a tall
-          // draft from growing into the space it leaves.
-          keyboardInset.value =
-              defaultTargetPlatform == TargetPlatform.android && inset > 0
-              ? math.max(keyboardInset.value, inset)
-              : inset;
-        },
+        onKeyboardInsetChanged: (pixels) =>
+            keyboardInset.value = pixels / view.devicePixelRatio,
       );
       WidgetsBinding.instance.addObserver(observer);
       return () {
@@ -723,25 +716,36 @@ class _IosEditingContent extends HookWidget {
         ? math.max(safeTop, FrostedScaffold.visibleHeaderHeightOf(context))
         : safeTop;
     final available = size.height - keyboardInset.value - top - gutter;
-    const stackedInsets = 44 + _iosComposerRowGap;
+    const stackedInsets = 44 + _composerRowGap;
     final scaler = MediaQuery.textScalerOf(context);
     final direction = Directionality.of(context);
-    final minEditor = useMemoized(() {
+    double lineHeight(TextStyle style) {
       final line = TextPainter(
-        text: TextSpan(text: 'M', style: textStyle),
+        text: TextSpan(text: 'M', style: style),
         textScaler: scaler,
         textDirection: direction,
       )..layout();
-      final height = line.height.ceilToDouble() + 2 * Grid.half + 2;
+      final height = line.height.ceilToDouble();
       line.dispose();
       return height;
-    }, [scaler, direction, textStyle]);
+    }
+
+    final minEditor = useMemoized(
+      () => lineHeight(textStyle) + 2 * Grid.half + 2,
+      [scaler, direction, textStyle],
+    );
+    // An upload error keeps its first line however tight the space.
+    final errorLine = useMemoized(() => lineHeight(messageCaptionTextStyle), [
+      scaler,
+      direction,
+    ]);
     final keyboardOpen = keyboardInset.value > 0;
+    final minHeight = minEditor + (errorLabel == null ? 0 : errorLine);
     final maxHeight = !keyboardOpen && !landscape
         ? double.infinity
         : landscape
-        ? math.max(minEditor, available - stackedInsets)
-        : math.max(minEditor, available / 2 - stackedInsets);
+        ? math.max(minHeight, available - stackedInsets)
+        : math.max(minHeight, available / 2 - stackedInsets);
     final inlineAttachment =
         keyboardOpen &&
         attachmentStrip != null &&

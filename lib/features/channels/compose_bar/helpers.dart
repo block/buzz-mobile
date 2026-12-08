@@ -395,6 +395,7 @@ void _expandComposer({
     focusNode.requestFocus();
     // A tap on the collapsed composer places no caret, so it shows no
     // handle. On Android one would cover the controls while they move.
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final editor = focusNode.context;
       if (editor == null || !editor.mounted) return;

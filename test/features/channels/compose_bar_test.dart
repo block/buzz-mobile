@@ -6913,6 +6913,28 @@ void main() {
       expect(find.textContaining('upload failed'), findsOneWidget);
       expect(find.text('Keep this draft'), findsOneWidget);
       expect(find.byTooltip('Remove attachment'), findsOneWidget);
+
+      // A short phone with the keyboard up still shows the error's first
+      // line; the rest scrolls.
+      await tester.tap(find.byTooltip('Remove attachment'));
+      tester.view.physicalSize = const Size(360, 560);
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 402);
+      addTearDown(tester.view.reset);
+      await tester.pumpAndSettle();
+      final error = find.textContaining('upload failed');
+      expect(error, findsOneWidget);
+      expect(
+        tester
+            .getSize(
+              find.ancestor(
+                of: error,
+                matching: find.byType(SingleChildScrollView),
+              ),
+            )
+            .height,
+        greaterThanOrEqualTo(tester.getSize(error).height / 2),
+      );
     });
 
     testWidgets('shows a failed upload connection error with its name', (

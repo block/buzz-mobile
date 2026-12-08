@@ -1,8 +1,8 @@
 part of '../compose_bar.dart';
 
-const _iosComposerRowGap = 4.0;
+const _composerRowGap = 4.0;
 
-/// Actions share the glass surface with the message field.
+/// Actions share the composer surface with the message field.
 class _MobileComposerControls extends StatelessWidget {
   const _MobileComposerControls({
     required this.isExpanded,
@@ -96,7 +96,7 @@ class _MobileComposerControls extends StatelessWidget {
               padding: EdgeInsets.only(
                 left: stacked ? 0 : leading,
                 right: stacked ? 0 : trailing,
-                bottom: (buttonWidth + _iosComposerRowGap) * rowProgress,
+                bottom: (buttonWidth + _composerRowGap) * rowProgress,
               ),
               child: Transform.translate(
                 offset: Offset(stacked ? leading * (1 - rowProgress) : 0, 0),
