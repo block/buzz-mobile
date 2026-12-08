@@ -286,7 +286,8 @@ VoidCallback useReadingDwell({
     return () {
       timer?.cancel();
       positions.removeListener(restart);
-      restartWait.value = null;
+      // A key change starts the next effect before this one is disposed.
+      if (restartWait.value == restart) restartWait.value = null;
     };
   }, [positions, active, ...keys]);
   return useCallback(() => restartWait.value?.call(), const []);

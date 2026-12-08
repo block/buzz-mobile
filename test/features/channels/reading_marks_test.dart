@@ -640,4 +640,40 @@ void main() {
     }
     expect(fired, 1);
   });
+
+  testWidgets('a restart after a key change waits a fresh dwell', (
+    tester,
+  ) async {
+    // The keyboard drop changes a key before the keyboard settles; the
+    // settle's restart must then still reach the new wait.
+    final positions = ValueNotifier<Object?>(null);
+    addTearDown(positions.dispose);
+    final inset = ValueNotifier<double>(300);
+    addTearDown(inset.dispose);
+    var fired = 0;
+    late VoidCallback restart;
+    await tester.pumpWidget(
+      ValueListenableBuilder<double>(
+        valueListenable: inset,
+        builder: (_, value, _) => HookBuilder(
+          builder: (_) {
+            restart = useReadingDwell(
+              positions: positions,
+              active: true,
+              onDwell: () => fired++,
+              keys: [value],
+            );
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    inset.value = 0;
+    await tester.pump();
+    await tester.pump(readingDwell);
+    expect(fired, 1);
+    restart();
+    await tester.pump(readingDwell);
+    expect(fired, 2);
+  });
 }
