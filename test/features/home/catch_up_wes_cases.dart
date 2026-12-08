@@ -345,23 +345,23 @@ void _wesRegressionTests() {
           category: 'activity',
         ),
     ]);
-    final inbox = ValueNotifier(replies(3));
+    final inbox = ValueNotifier(replies(2));
     addTearDown(inbox.dispose);
     final relay = _ReactionRelay(serveThreadWindow: true);
     await _openHome(tester, liveInbox: inbox, relay: relay);
     await tester.tap(find.text('1 thread reply'));
     await tester.pumpAndSettle();
-    expect(find.text('2 more replies'), findsOneWidget);
+    expect(find.text('3 more replies'), findsOneWidget);
     final refresh = Completer<int>();
     relay.nextDescendantCount = refresh.future;
-    inbox.value = replies(4);
+    inbox.value = replies(3);
     await tester.pumpAndSettle();
-    expect(find.text('Reply 3'), findsOneWidget);
-    expect(find.text('2 more replies'), findsOneWidget);
-    expect(find.text('See all replies'), findsNothing);
-    refresh.complete(6);
-    await tester.pumpAndSettle();
+    expect(find.text('Reply 2'), findsOneWidget);
     expect(find.text('3 more replies'), findsOneWidget);
+    expect(find.text('See all replies'), findsNothing);
+    refresh.complete(7);
+    await tester.pumpAndSettle();
+    expect(find.text('4 more replies'), findsOneWidget);
   });
   testWidgets('Unreads keeps replies usable when a mounted opener is deleted', (
     tester,
