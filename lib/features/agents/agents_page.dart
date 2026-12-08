@@ -977,7 +977,9 @@ class _AgentsWorkspace extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => chromePlatform != TargetPlatform.iOS
+  // The split follows the device's layout, not the chrome style.
+  Widget build(BuildContext context) =>
+      defaultTargetPlatform != TargetPlatform.iOS
       ? child
       : AdaptiveConversationDestination(
           emptyLabel: 'Select an agent',
