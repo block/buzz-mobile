@@ -8,6 +8,7 @@ import '../../shared/widgets/navigation_button_surface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
@@ -159,6 +160,77 @@ class MessagesNavigationBar extends StatelessWidget {
         ),
       );
     }
+    if (!vertical) {
+      return ValueListenableBuilder(
+        valueListenable: liquidGlassTrial,
+        builder: (context, liquid, capsule) =>
+            liquid ? _liquidGlassTabs(context, stretch: stretch) : capsule!,
+        child: _capsule(context, tab, vertical: false),
+      );
+    }
+    return _capsule(context, tab, vertical: vertical);
+  }
+
+  /// Glass trial: liquid_glass_widgets' tab bar, whose glass selection
+  /// bubble slides, stretches and can be dragged between tabs.
+  Widget _liquidGlassTabs(BuildContext context, {required bool stretch}) {
+    void select(int index) {
+      final destination = _capsuleOrder[index];
+      if (destination != selectedTab) {
+        unawaited(HapticFeedback.selectionClick());
+      }
+      selectTab(destination);
+    }
+
+    Widget icon(Widget glyph, {bool badge = false}) => badge
+        ? Badge(
+            smallSize: Grid.xxs,
+            backgroundColor: context.colors.primary,
+            child: glyph,
+          )
+        : glyph;
+    return SizedBox(
+      width: stretch ? null : _tabWidth * _capsuleOrder.length,
+      height: mobileTabBarHeight,
+      child: GlassTabBar.bottom(
+        selectedIndex: _capsuleOrder.indexOf(selectedTab),
+        onTabSelected: select,
+        horizontalPadding: 0,
+        verticalPadding: 0,
+        barHeight: mobileTabBarHeight,
+        tabWidth: stretch ? null : _tabWidth,
+        iconSize: buzzNavigationIconSize,
+        selectedIconColor: context.colors.onSurface,
+        unselectedIconColor: context.buzz.textNavigation,
+        tabs: [
+          GlassTab(
+            icon: icon(const Icon(BuzzIcons.house300)),
+            semanticLabel: 'Home',
+          ),
+          GlassTab(
+            icon: icon(const Icon(BuzzIcons.bell), badge: activityUnread),
+            semanticLabel: activityUnread
+                ? 'Activity, unread items'
+                : 'Activity',
+          ),
+          GlassTab(
+            icon: icon(const Icon(BuzzIcons.messageCircle)),
+            semanticLabel: 'Messages',
+          ),
+          GlassTab(
+            icon: icon(const AgentNavigationIcon(size: buzzNavigationIconSize)),
+            semanticLabel: 'Agents',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _capsule(
+    BuildContext context,
+    Widget Function(String, Widget, MobileTab, {bool badge}) tab, {
+    required bool vertical,
+  }) {
     final index = _capsuleOrder.indexOf(selectedTab);
     return NavigationButtonSurface(
       capsule: true,

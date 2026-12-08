@@ -69,6 +69,7 @@ dependencies:
   sentry_flutter: ^10.5.0
   sqlite3: 3.9.1
   glass: ^3.0.1
+  liquid_glass_widgets: ^1.26.1
 
 dev_dependencies:
   leak_tracker: ^11.0.2
