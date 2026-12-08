@@ -262,6 +262,21 @@ void main() {
     expect(failed.phase, HuddleSessionPhase.failed);
     expect(failed.error, 'Huddle authorization is temporarily unavailable.');
     expect(transport.connectCalls, 6);
+
+    // A refusal that can't clear fails the join before it returns, even
+    // though the transport announces it as a failed state first, so a caller
+    // that just started the Huddle sees the failure and rolls it back.
+    transport
+      ..refusals = 1
+      ..refusalError = const HuddleTransportError(
+        code: HuddleTransportErrorCode.relayRejected,
+        message: 'not a member',
+      );
+    await notifier.join(_parameters());
+    final rejected = container.read(huddleSessionProvider);
+    expect(rejected.phase, HuddleSessionPhase.failed);
+    expect(rejected.error, 'not a member');
+    expect(transport.connectCalls, 7);
   });
 
   test('leaving ends a pending admission retry at once', () async {
@@ -654,6 +669,12 @@ final class _FakeTransport implements HuddleTransportClient {
   /// authorization, before one succeeds.
   var refusals = 0;
 
+  /// The error each refusal fails with.
+  var refusalError = const HuddleTransportError(
+    code: HuddleTransportErrorCode.temporarilyUnavailable,
+    message: 'Huddle authorization is temporarily unavailable.',
+  );
+
   /// Holds each connect until completed, as a slow relay answer does.
   Future<void>? connectGate;
   HuddleTransportState _state = HuddleTransportState.idle();
@@ -704,10 +725,7 @@ final class _FakeTransport implements HuddleTransportClient {
     if (connectGate case final gate?) await gate;
     if (refusals > 0) {
       refusals -= 1;
-      const error = HuddleTransportError(
-        code: HuddleTransportErrorCode.temporarilyUnavailable,
-        message: 'Huddle authorization is temporarily unavailable.',
-      );
+      final error = refusalError;
       _state = HuddleTransportState(
         phase: HuddleTransportPhase.failed,
         error: error,
