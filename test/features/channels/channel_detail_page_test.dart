@@ -11073,34 +11073,64 @@ void main() {
             huddleTransportFactory: (_) {
               transportCount++;
               return _HuddleTestTransport(
-                connectError: transportCount == 1
-                    ? const HuddleTransportError(
-                        code: HuddleTransportErrorCode.relayRejected,
-                        message: 'not a member',
-                      )
-                    : null,
+                connectError: switch (transportCount) {
+                  1 || 3 => const HuddleTransportError(
+                    code: HuddleTransportErrorCode.relayRejected,
+                    message: 'not a member',
+                  ),
+                  2 => const HuddleTransportError(
+                    code: HuddleTransportErrorCode.handshakeTimeout,
+                    message: 'Timed out waiting for Huddle room admission.',
+                  ),
+                  _ => null,
+                },
               );
             },
           ),
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+        Future<void> joinStaleHuddle() async {
+          await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+          await tester.pumpAndSettle();
+
+          expect(
+            find.text('This Huddle is no longer available.'),
+            findsOneWidget,
+          );
+          expect(find.byTooltip('Start a new Huddle'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('huddle-retry')),
+              matching: find.byIcon(BuzzIcons.refreshCw),
+            ),
+            findsNothing,
+          );
+        }
+
+        await joinStaleHuddle();
+
+        // A replacement that fails to start is rolled back, so its call page
+        // closes instead of showing a call that no longer exists.
+        await tester.tap(find.byKey(const ValueKey('huddle-retry')));
+        await tester.pump(const Duration(seconds: 1));
         await tester.pumpAndSettle();
 
+        expect(relaySession.publishedKinds.take(3), [
+          9007,
+          EventKind.huddleStarted,
+          EventKind.huddleEnded,
+        ]);
+        expect(find.byKey(const ValueKey('huddle-retry')), findsNothing);
         expect(
-          find.text('This Huddle is no longer available.'),
+          find.text('Timed out waiting for Huddle room admission.'),
           findsOneWidget,
         );
-        expect(find.byTooltip('Start a new Huddle'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byKey(const ValueKey('huddle-retry')),
-            matching: find.byIcon(BuzzIcons.refreshCw),
-          ),
-          findsNothing,
-        );
+        relaySession.publishedKinds.clear();
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
 
+        await joinStaleHuddle();
         await tester.tap(find.byKey(const ValueKey('huddle-retry')));
         await tester.pumpAndSettle();
 

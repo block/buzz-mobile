@@ -674,7 +674,14 @@ Future<void> _startReplacementHuddle({
     );
   } catch (error) {
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showFeedbackSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    // A rolled-back start leaves no session, so this call page has nothing
+    // left to show.
+    if (ref.read(huddleSessionProvider).phase == HuddleSessionPhase.idle) {
+      ref.read(mobileHuddlePresentationProvider.notifier).hide();
+      Navigator.of(context, rootNavigator: true).pop();
+    }
+    messenger.showFeedbackSnackBar(
       SnackBar(content: Text(_huddleActionError(error))),
       kind: ToastKind.error,
     );
