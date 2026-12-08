@@ -435,15 +435,17 @@ class _SliverChannelsList extends HookConsumerWidget {
     }
 
     bool visible(String group, Channel channel) {
+      // Unreads lists what needs you, muted or not: muting quiets a
+      // channel's general activity, never a mention or reply to you.
+      if (quickFilter == _QuickFilter.unreads) {
+        return promotedIds.contains(channel.id) ||
+            selectedChannel.value == channel.id;
+      }
       if (display.messages &&
           ((quickFilter == _QuickFilter.all &&
                   pinnedIds.contains(channel.id)) ||
               mutedChannelIds.contains(channel.id))) {
         return false;
-      }
-      if (quickFilter == _QuickFilter.unreads) {
-        return promotedIds.contains(channel.id) ||
-            selectedChannel.value == channel.id;
       }
       final evidence = activity[channel.id];
       return channelMatchesFilter(
