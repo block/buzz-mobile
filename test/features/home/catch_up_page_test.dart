@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:flutter/semantics.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
@@ -112,6 +114,7 @@ Future<void> _openHome(
   bool includeDm = false,
   bool groupDm = false,
   List<InboxItem>? inbox,
+  ValueNotifier<List<InboxItem>>? liveInbox,
   List<NostrEvent> history = const [],
   List<NostrEvent>? timeline,
   String viewer = 'reader',
@@ -142,6 +145,13 @@ Future<void> _openHome(
           ),
       ]),
   ];
+  List<InboxItem> readInbox(Ref ref) {
+    if (liveInbox == null) return rows;
+    liveInbox.addListener(ref.invalidateSelf);
+    ref.onDispose(() => liveInbox.removeListener(ref.invalidateSelf));
+    return liveInbox.value;
+  }
+
   if (existingPrefs == null) SharedPreferences.setMockInitialValues({});
   final prefs = existingPrefs ?? await SharedPreferences.getInstance();
   await tester.pumpWidget(
@@ -253,8 +263,8 @@ Future<void> _openHome(
         ),
         readStateProvider.overrideWith(_Reads.new),
         userCacheProvider.overrideWith(_Profiles.new),
-        observedInboxItemsProvider.overrideWithValue(rows),
-        inboxItemsProvider.overrideWithValue(rows),
+        observedInboxItemsProvider.overrideWith(readInbox),
+        inboxItemsProvider.overrideWith(readInbox),
       ],
       child: MaterialApp(
         theme: dark ? AppTheme.dark() : AppTheme.light(),
@@ -1990,6 +2000,10 @@ void main() {
       );
       if (long) {
         expect(countLink, findsNothing);
+        expect(
+          find.descendant(of: card, matching: find.text('See all replies')),
+          findsOneWidget,
+        );
         return;
       }
       final link = find.ancestor(
@@ -2062,7 +2076,7 @@ void main() {
     expect(find.byType(AndroidExpandingMenuButton), findsNothing);
   });
 
-  testWidgets('a forum opener omits the loop without known hidden replies', (
+  testWidgets('a forum opener links to all replies without a summary lookup', (
     tester,
   ) async {
     final relay = _ReactionRelay();
@@ -2094,8 +2108,8 @@ void main() {
       matching: find.byType(Card),
     );
     expect(
-      find.descendant(of: card, matching: find.textContaining('more repl')),
-      findsNothing,
+      find.descendant(of: card, matching: find.text('See all replies')),
+      findsOneWidget,
     );
     expect(
       relay.queries

@@ -28,13 +28,18 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     final palette = ChatColors.of(context);
     Color bubbleFill(String author) =>
         author == me ? palette.outgoing : context.colors.surface;
-    Widget message(NostrEvent event, {bool opener = false, Key? avatarKey}) {
+    Widget message(
+      NostrEvent event, {
+      bool opener = false,
+      Key? avatarKey,
+      Widget Function(Widget?)? layout,
+    }) {
       final author = event.pubkey;
       final at = event.createdAt;
       final own = author == me;
       final fill = bubbleFill(author);
       final ink = own ? palette.foreground : context.colors.onSurface;
-      final card = reactionBubble(
+      return reactionBubble(
         item.channel.id,
         event,
         (bottomInset, effective) => Container(
@@ -56,6 +61,21 @@ class _UnreadThreadExchange extends HookConsumerWidget {
             style: messageBodyTextStyle.copyWith(color: ink),
           ),
         ),
+        layout: opener
+            ? (bubble) {
+                final aligned = bubble == null
+                    ? null
+                    : Align(
+                        alignment: own
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: bubble,
+                      );
+                return layout?.call(aligned) ??
+                    aligned ??
+                    const SizedBox.shrink();
+              }
+            : null,
         avatarGutter: avatarSize + Grid.xxs,
         wrapMessage: (bubble) => Row(
           mainAxisSize: opener ? MainAxisSize.min : MainAxisSize.max,
@@ -82,12 +102,6 @@ class _UnreadThreadExchange extends HookConsumerWidget {
           ],
         ),
       );
-      return opener
-          ? Align(
-              alignment: own ? Alignment.centerRight : Alignment.centerLeft,
-              child: card,
-            )
-          : card;
     }
 
     final replyWidgets = <Widget>[
@@ -134,22 +148,25 @@ class _UnreadThreadExchange extends HookConsumerWidget {
             if (opener != null && replies.isEmpty)
               message(opener, opener: true),
             if (opener != null && replies.isNotEmpty)
-              _UnreadReplyCount(
-                item: item,
-                visibleReplies: replies.length,
-                openerWidget: message(
-                  opener,
-                  opener: true,
-                  avatarKey: openerAvatar,
-                ),
-                openerAvatar: openerAvatar,
-                next: replyWidgets.first,
-                cachedPreview: cachedPreview,
-                countRow: countRow,
-                nextAvatar: nextAvatar,
-                opener: opener,
-                own: opener.pubkey == me,
-                onPressed: () => openThread(opener.id),
+              message(
+                opener,
+                opener: true,
+                avatarKey: openerAvatar,
+                layout: (bubble) => bubble == null
+                    ? replyWidgets.first
+                    : _UnreadReplyCount(
+                        item: item,
+                        visibleReplies: replies.length,
+                        openerWidget: bubble,
+                        openerAvatar: openerAvatar,
+                        next: replyWidgets.first,
+                        cachedPreview: cachedPreview,
+                        countRow: countRow,
+                        nextAvatar: nextAvatar,
+                        opener: opener,
+                        own: opener.pubkey == me,
+                        onPressed: () => openThread(opener.id),
+                      ),
               ),
             ...replyWidgets.skip(opener == null ? 0 : 1),
           ],
@@ -252,7 +269,7 @@ class _ThreadLoopPainter extends CustomPainter {
   bool shouldRepaint(_ThreadLoopPainter old) => true;
 }
 
-class _UnreadReplyCount extends StatelessWidget {
+class _UnreadReplyCount extends HookWidget {
   const _UnreadReplyCount({
     required this.item,
     required this.cachedPreview,
@@ -280,11 +297,12 @@ class _UnreadReplyCount extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _VisibleHomeValue<ThreadSummary?>(
+    final lastConfirmedHidden = useRef<int?>(null);
+    return _VisibleHomeValue<AsyncValue<ThreadSummary?>?>(
       initial: null,
       requireCurrentRoute: true,
       // Channel windows serve stream messages only, so forum openers skip the
-      // lookup and use the replies already known to the preview.
+      // lookup and use the generic thread link.
       read: (ref) {
         if (opener.id != item.replyRootId ||
             !EventKind.channelWindowPageKinds.contains(opener.kind)) {
@@ -297,16 +315,21 @@ class _UnreadReplyCount extends StatelessWidget {
           newestReply: item.channelMessages.last.id,
         ));
         if (cachedPreview && !ref.exists(provider)) return null;
-        return ref.watch(provider).value;
+        return ref.watch(provider);
       },
-      builder: (summary) {
-        final summaryCount = summary == null || summary.isCountPending
-            ? 0
-            : summary.replyCount;
-        final hidden =
-            math.max(item.channelMessages.length, summaryCount) -
-            visibleReplies;
-        if (hidden <= 0) {
+      builder: (lookup) {
+        if (lookup?.isLoading != true) {
+          final summary = lookup?.value;
+          lastConfirmedHidden.value =
+              summary != null &&
+                  !summary.isCountPending &&
+                  !summary.isLowerBound &&
+                  summary.replyCount >= item.channelMessages.length
+              ? summary.replyCount - visibleReplies
+              : null;
+        }
+        final hidden = lastConfirmedHidden.value;
+        if (hidden == 0) {
           return Column(
             children: [
               openerWidget,
@@ -315,7 +338,9 @@ class _UnreadReplyCount extends StatelessWidget {
             ],
           );
         }
-        final label = '$hidden more ${hidden == 1 ? 'reply' : 'replies'}';
+        final label = hidden == null
+            ? 'See all replies'
+            : '$hidden more ${hidden == 1 ? 'reply' : 'replies'}';
         return CustomPaint(
           painter: _ThreadLoopPainter(
             Color.lerp(context.colors.surface, context.colors.onSurface, 0.08)!,

@@ -358,6 +358,7 @@ typedef _BubbleBuilder =
       NostrEvent event,
       Widget Function(double, TimelineMessage) child, {
       Widget Function(Widget)? wrapMessage,
+      Widget Function(Widget?)? layout,
       Widget? trailing,
       double avatarGutter,
     });
