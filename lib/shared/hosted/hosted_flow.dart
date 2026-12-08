@@ -50,7 +50,6 @@ enum HostedFlowProblem {
   differentAccount,
   identityUnreadable,
   backupUnavailable,
-  unsupportedPlatform,
   invalidResponse,
   requestRejected,
   identityRefused,
@@ -552,8 +551,6 @@ class HostedFlow extends ChangeNotifier {
       await _continueCommunities(generation, session.subject, '');
       return;
     }
-    final canSealBackup = await HpkeBackup.supportsSealing();
-    if (_disposed || generation != _generation) return;
     var resolved = await identity.resolve(
       isCurrent: _isCurrent(generation),
       selectedPubkey: selectedPubkey ?? _pairedPubkey,
@@ -590,12 +587,7 @@ class HostedFlow extends ChangeNotifier {
         (resolved.state == HostedIdentityState.needsSetup ||
             (createNew &&
                 resolved.state == HostedIdentityState.needsSelection));
-    if (creatable && createNew && !canSealBackup) {
-      _set(HostedFlowStage.blocked, HostedFlowProblem.unsupportedPlatform);
-      return;
-    }
     if (creatable &&
-        canSealBackup &&
         (target is! NostrBindDeepLink || createNew) &&
         !_importRequested) {
       // Recheck authoritative absence in the service before generating. Never
@@ -625,7 +617,6 @@ class HostedFlow extends ChangeNotifier {
           resolved,
           session.subject,
           generation,
-          canSealBackup,
           approvedBackup: approvedBackup,
         )) {
       return;
@@ -637,7 +628,6 @@ class HostedFlow extends ChangeNotifier {
           resolved,
           session.subject,
           generation,
-          canSealBackup,
           approvedBackup: approvedBackup,
         )) {
           return;

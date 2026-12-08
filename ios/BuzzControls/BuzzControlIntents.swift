@@ -5,7 +5,6 @@ import Foundation
 // the extension; the app runs them, handing the matching Home Screen quick
 // action to Flutter.
 
-@available(iOS 18.0, *)
 struct NewChatControlIntent: AppIntent {
   static var title: LocalizedStringResource = "New chat"
   static var description = IntentDescription("Opens Buzz to a new Solo chat.")
@@ -19,7 +18,6 @@ struct NewChatControlIntent: AppIntent {
   }
 }
 
-@available(iOS 18.0, *)
 struct MessageBestieControlIntent: AppIntent {
   static var title: LocalizedStringResource = "Message my Bestie"
   static var description = IntentDescription("Opens Buzz to your DM with your Bestie.")
