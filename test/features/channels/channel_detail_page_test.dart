@@ -8923,6 +8923,49 @@ void main() {
       );
     }
 
+    testWidgets('Android tail moves once on a quick keyboard open', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 20; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: 'alice',
+                content: 'Message $i',
+                createdAt: 1000 + i * 1000,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final latest = find.byKey(const ValueKey('channel-message-group-msg19'));
+      final bottoms = {tester.getBottomLeft(latest).dy.round()};
+
+      await tester.tap(find.text('Message'));
+      await tester.pump();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      for (var frame = 0; frame < 40; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        bottoms.add(tester.getBottomLeft(latest).dy.round());
+      }
+
+      expect(bottoms, hasLength(2));
+      expect(
+        tester.getBottomLeft(latest).dy,
+        closeTo(
+          tester
+              .getTopLeft(find.byKey(const ValueKey('channel-composer-dock')))
+              .dy,
+          1,
+        ),
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
     testWidgets(
       'keeps the followed tail anchored through composer and keyboard resize',
       (tester) async {
@@ -22164,6 +22207,8 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pump();
       await tester.pump(androidImeMetricsSettleDelay);
+      // The settled inset lands with the dock, one frame after the settle.
+      await tester.pump();
       await tester.pump();
 
       expect(

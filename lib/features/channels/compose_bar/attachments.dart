@@ -888,7 +888,7 @@ class _AttachmentStrip extends StatelessWidget {
                             // Squeezed beside the text on a short screen, the
                             // tile drops its icon to keep the name readable.
                             child: LayoutBuilder(
-                              builder: (context, constraints) {
+                              builder: (context, tile) {
                                 final full =
                                     constraints.maxHeight >= thumbHeight;
                                 final name = Text(
@@ -926,7 +926,10 @@ class _AttachmentStrip extends StatelessWidget {
                                         : FittedBox(
                                             fit: BoxFit.scaleDown,
                                             child: SizedBox(
-                                              width: thumbWidth - 2 * Grid.half,
+                                              width: math.max(
+                                                0.0,
+                                                tile.maxWidth - 2 * Grid.half,
+                                              ),
                                               child: name,
                                             ),
                                           ),

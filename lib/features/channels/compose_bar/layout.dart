@@ -693,33 +693,16 @@ class _MobileEditingContent extends HookWidget {
       view.viewInsets.bottom / view.devicePixelRatio,
     );
     useEffect(() {
-      Timer? settle;
       // Scaffold consumes the inherited IME inset before laying out its body.
       final observer = _ComposerKeyboardMetricsObserver(
         view: view,
         onKeyboardShown: () {},
         onKeyboardHidden: () {},
-        onKeyboardInsetChanged: (pixels) {
-          settle?.cancel();
-          final inset = pixels / view.devicePixelRatio;
-          // Android reports every frame of the keyboard's slide. Make room as
-          // it rises, but give back the space it frees only once it settles,
-          // so a tall draft resizes the dock once rather than every frame.
-          if (defaultTargetPlatform != TargetPlatform.android ||
-              inset >= keyboardInset.value) {
-            keyboardInset.value = inset;
-            return;
-          }
-          settle = Timer(
-            androidImeMetricsSettleDelay,
-            () => keyboardInset.value =
-                view.viewInsets.bottom / view.devicePixelRatio,
-          );
-        },
+        onKeyboardInsetChanged: (pixels) =>
+            keyboardInset.value = pixels / view.devicePixelRatio,
       );
       WidgetsBinding.instance.addObserver(observer);
       return () {
-        settle?.cancel();
         WidgetsBinding.instance.removeObserver(observer);
         observer.dispose();
       };

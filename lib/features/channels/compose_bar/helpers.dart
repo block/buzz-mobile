@@ -141,6 +141,24 @@ void _useComposerExpansionMotion({
     }
     return null;
   }, [isExpanded.value, androidImeTransitionStarted.value, reducedMotion]);
+  // A keyboard that settles first finishes the spring, so the page and dock
+  // move once together.
+  useEffect(() {
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    final observer = ImeMetricsSettleObserver(
+      onMetricsSettled: () {
+        if (!controller.isAnimating) return;
+        controller.value = isExpanded.value && androidImeTransitionStarted.value
+            ? 1.0
+            : 0.0;
+      },
+    );
+    WidgetsBinding.instance.addObserver(observer);
+    return () {
+      WidgetsBinding.instance.removeObserver(observer);
+      observer.dispose();
+    };
+  }, [controller]);
 }
 
 // iOS only: whether the clipboard holds an image, for the paste action.

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -24,7 +22,6 @@ class ComposerDockSizeReporter extends HookWidget {
   Widget build(BuildContext context) {
     final sizeKey = useMemoized(GlobalKey.new);
     final lastHeight = useRef<double?>(null);
-    final keyboardMotion = useMemoized(_KeyboardMotion.new);
 
     final revision = useRef(0);
     void reportHeight() {
@@ -46,9 +43,10 @@ class ComposerDockSizeReporter extends HookWidget {
           return;
         }
         if (defaultTargetPlatform != TargetPlatform.iOS) {
-          // Android's page moves once when the keyboard settles; the dock
-          // joins that move instead of relaying out the page mid-slide.
-          if (!keyboardMotion.moving) publish();
+          // Android's page moves once when the keyboard settles, after the
+          // composer has finished its keyboard layout; the dock joins that
+          // move instead of relaying out the page mid-slide.
+          if (!ImeMetricsSettleObserver.isSettling) publish();
           return;
         }
         // While the iOS surface animates, a new layout invalidates the
@@ -58,17 +56,20 @@ class ComposerDockSizeReporter extends HookWidget {
       });
     }
 
-    keyboardMotion.onSettled = () {
-      reportHeight();
-      WidgetsBinding.instance.scheduleFrame();
-    };
+    final latestReport = useRef(reportHeight)..value = reportHeight;
     useEffect(() {
       reportHeight();
       if (defaultTargetPlatform == TargetPlatform.iOS) return null;
-      WidgetsBinding.instance.addObserver(keyboardMotion);
+      final observer = ImeMetricsSettleObserver(
+        onMetricsSettled: () {
+          latestReport.value();
+          WidgetsBinding.instance.scheduleFrame();
+        },
+      );
+      WidgetsBinding.instance.addObserver(observer);
       return () {
-        WidgetsBinding.instance.removeObserver(keyboardMotion);
-        keyboardMotion.dispose();
+        WidgetsBinding.instance.removeObserver(observer);
+        observer.dispose();
       };
     }, const []);
 
@@ -82,23 +83,4 @@ class ComposerDockSizeReporter extends HookWidget {
       ),
     );
   }
-}
-
-/// Tracks whether Android's viewport metrics are still changing.
-class _KeyboardMotion with WidgetsBindingObserver {
-  bool moving = false;
-  VoidCallback onSettled = () {};
-  Timer? _settle;
-
-  @override
-  void didChangeMetrics() {
-    moving = true;
-    _settle?.cancel();
-    _settle = Timer(androidImeMetricsSettleDelay, () {
-      moving = false;
-      onSettled();
-    });
-  }
-
-  void dispose() => _settle?.cancel();
 }

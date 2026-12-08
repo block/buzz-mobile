@@ -66,7 +66,7 @@ import 'channel.dart';
 import 'channel_management_provider.dart';
 import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
-import 'ime_metrics_settle_observer.dart' show androidImeMetricsSettleDelay;
+import 'ime_metrics_settle_observer.dart';
 import 'timeline_message.dart';
 import '../../shared/custom_emoji/custom_emoji_render.dart';
 import '../../shared/emoji/emoji_data_provider.dart';

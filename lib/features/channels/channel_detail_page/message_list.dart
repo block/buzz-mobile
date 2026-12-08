@@ -727,11 +727,17 @@ class _MessageList extends HookConsumerWidget {
             realignLatestAfterLayoutChange();
             return;
           }
-          final nextInset =
-              appView.viewInsets.bottom / appView.devicePixelRatio;
-          if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
-            settledImeBottomInset.value = nextInset;
-          }
+          // Apply after the composer's settled layout, alongside the dock
+          // height it publishes, so the page moves once.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted) return;
+            final nextInset =
+                appView.viewInsets.bottom / appView.devicePixelRatio;
+            if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
+              settledImeBottomInset.value = nextInset;
+            }
+          });
+          WidgetsBinding.instance.scheduleFrame();
         },
       );
       WidgetsBinding.instance.addObserver(observer);
