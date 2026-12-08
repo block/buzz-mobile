@@ -10,10 +10,12 @@ import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/invites/invite_join_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
+import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +23,7 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../helpers/fake_relay.dart';
 import '../../helpers/widget_helpers.dart';
 import '../../shared/community/community_storage_test.dart';
 
@@ -154,36 +157,75 @@ void main() {
     expect(destination.link, same(next));
   });
 
-  testWidgets('opens a DM joined since the channel list was loaded', (
+  testWidgets('opens DMs started since the channel list was saved', (
     tester,
   ) async {
-    // A notification for a DM someone started while the app was closed.
-    const link = MessageDeepLink(channelId: 'new-dm', messageId: 'message-1');
-    final dm = Channel(
-      id: 'new-dm',
-      name: 'friend',
-      channelType: 'dm',
-      visibility: 'private',
-      description: '',
-      createdBy: 'friend',
-      createdAt: DateTime(2026),
-      memberCount: 2,
-      isMember: true,
+    // A friend starts a DM while the app is closed, and its notification
+    // launches the app. The saved channel list predates the DM.
+    const general = '11111111-1111-4111-8111-111111111111';
+    const firstDm = '44444444-4444-4444-8444-444444444444';
+    const secondDm = '55555555-5555-4555-8555-555555555555';
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    var version = 0;
+    List<NostrEvent> joined(String id, String name, String type) => [
+      relay.sign(
+        kind: 39002,
+        createdAt: 1700000000 + ++version,
+        tags: [
+          ['d', id],
+          ['p', relay.pubkey],
+        ],
+      ),
+      relay.sign(
+        kind: 39000,
+        createdAt: 1700000000 + ++version,
+        tags: [
+          ['d', id],
+          ['name', name],
+          ['t', type],
+          if (type == 'dm') ['private'] else ['public'],
+        ],
+      ),
+    ];
+    final storage = ChannelListSnapshotStorage(prefs);
+    await storage.write(
+      storage.capture(relay.pubkey, 'https://relay.test'),
+      ChannelListSnapshot(
+        channels: [
+          Channel(
+            id: general,
+            name: 'general',
+            channelType: 'stream',
+            visibility: 'open',
+            description: '',
+            createdBy: relay.pubkey,
+            createdAt: DateTime(2026),
+            memberCount: 1,
+            isMember: true,
+          ).toJson(),
+        ],
+        hiddenDmIds: const {},
+      ),
     );
-    final pending = _RecordingPendingDeepLinkNotifier(link);
-    final session = _MetadataRelaySession(const []);
+    relay.seed([
+      ...joined(general, 'general', 'stream'),
+      ...joined(firstDm, 'friend', 'dm'),
+    ]);
+    final links = StreamController<Uri>();
+    PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
+    addTearDown(() async {
+      PendingDeepLinkNotifier.debugUriStreamOverride = null;
+      await links.close();
+    });
+    final auth = relay.holdAuth();
 
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          pendingDeepLinkProvider.overrideWith(() => pending),
-          relaySessionProvider.overrideWith(() => session),
-          channelsProvider.overrideWith(
-            () => _FakeChannelsNotifier(
-              Future.value([_channel]),
-              fresh: [_channel, dm],
-            ),
-          ),
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
         ],
         child: MaterialApp(
           home: DeepLinkDispatcher(
@@ -194,63 +236,26 @@ void main() {
         ),
       ),
     );
+    links.add(Uri.parse('buzz://channel/$firstDm'));
+    await tester.pump();
+    auth.complete();
     await tester.pumpAndSettle();
 
-    expect(pending.consumeCalls, 1);
-    final destination = tester.widget<_CapturedDestination>(
-      find.byType(_CapturedDestination),
-    );
-    expect(destination.channel.id, 'new-dm');
-    expect(destination.link, same(link));
-    expect(find.text('Conversation not found here'), findsNothing);
-  });
-
-  testWidgets('opens a new DM when a cold start retires its membership read', (
-    tester,
-  ) async {
-    // On a cold start the app's own refresh on connect retires the
-    // dispatcher's membership read; the DM arrives in that refresh's list.
-    const link = ChannelDeepLink(channelId: 'new-dm');
-    final dm = Channel(
-      id: 'new-dm',
-      name: 'friend',
-      channelType: 'dm',
-      visibility: 'private',
-      description: '',
-      createdBy: 'friend',
-      createdAt: DateTime(2026),
-      memberCount: 2,
-      isMember: true,
-    );
-    final pending = _RecordingPendingDeepLinkNotifier(link);
-    final session = _MetadataRelaySession(const []);
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          pendingDeepLinkProvider.overrideWith(() => pending),
-          relaySessionProvider.overrideWith(() => session),
-          channelsProvider.overrideWith(
-            () => _RetiringChannelsNotifier([_channel], newer: [_channel, dm]),
-          ),
-        ],
-        child: MaterialApp(
-          home: DeepLinkDispatcher(
-            destinationBuilder: (channel, link) =>
-                _CapturedDestination(channel: channel, link: link),
-            child: const Scaffold(body: SizedBox()),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(pending.consumeCalls, 1);
-    final destination = tester.widget<_CapturedDestination>(
-      find.byType(_CapturedDestination),
-    );
-    expect(destination.channel.id, 'new-dm');
+    String opened() => tester
+        .widget<_CapturedDestination>(find.byType(_CapturedDestination).last)
+        .channel
+        .id;
+    expect(opened(), firstDm);
     expect(find.text('Could not open the conversation'), findsNothing);
+
+    // While the app is open, another friend starts a DM. Its notification
+    // arrives before any list change notice does.
+    relay.seed(joined(secondDm, 'other friend', 'dm'));
+    links.add(Uri.parse('buzz://message?channel=$secondDm&id=${'c' * 64}'));
+    await tester.pumpAndSettle();
+
+    expect(opened(), secondDm);
+    expect(find.text('Conversation not found here'), findsNothing);
   });
 
   for (final visibility in ['open', 'private']) {
@@ -1856,42 +1861,16 @@ class _MetadataRelaySession extends RelaySessionNotifier {
 }
 
 class _FakeChannelsNotifier extends ChannelsNotifier {
-  _FakeChannelsNotifier(this.channels, {this.fresh});
+  _FakeChannelsNotifier(this.channels);
 
   final Future<List<Channel>> channels;
-
-  /// What a membership re-read finds; the loaded list when null.
-  final List<Channel>? fresh;
 
   @override
   Future<List<Channel>> build() => channels;
 
+  /// A membership re-read finds the loaded list.
   @override
-  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) async =>
-      fresh ?? await channels;
-}
-
-/// Its first membership read is retired by a newer request, which installs
-/// [newer].
-class _RetiringChannelsNotifier extends ChannelsNotifier {
-  _RetiringChannelsNotifier(this.loaded, {required this.newer});
-
-  final List<Channel> loaded;
-  final List<Channel> newer;
-  var _retired = false;
-
-  @override
-  Future<List<Channel>> build() async => loaded;
-
-  @override
-  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) async {
-    if (!_retired) {
-      _retired = true;
-      state = AsyncData(newer);
-      throw const StaleChannelRefresh();
-    }
-    return newer;
-  }
+  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) => channels;
 }
 
 class _DeferredInviteJoinRecovery implements InviteJoinRecovery {
