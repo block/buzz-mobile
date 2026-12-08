@@ -102,7 +102,13 @@ void main() {
             const {},
             diagnostics,
           ),
-          throwsA(isA<StateError>()),
+          throwsA(
+            isA<RelayEntryRefused>().having(
+              (error) => (error.failure, error.closeCode),
+              'how the connection ended',
+              (null, 1005),
+            ),
+          ),
         );
 
         expect(diagnostics.operations, [DiagnosticOperation.relayFrame]);

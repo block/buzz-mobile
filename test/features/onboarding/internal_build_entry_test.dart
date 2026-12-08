@@ -4,12 +4,15 @@ import 'package:buzz/features/onboarding/self_hosted_entry_sheet.dart';
 import 'package:buzz/features/settings/settings_page.dart';
 import 'package:buzz/onboarding_app_entry.dart';
 import 'package:buzz/shared/auth/auth.dart';
+import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/hosted/account_identity_store.dart';
 import 'package:buzz/shared/hosted/browser_auth.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/device_identity_source.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
+import 'package:buzz/shared/hosted/self_hosted_entry.dart';
 import 'package:buzz/shared/hosted/organization_environment.dart';
+import 'package:buzz/shared/hosted/organization_join_failure.dart';
 import 'package:buzz/shared/hosted/organization_sign_in.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
@@ -168,7 +171,9 @@ void main() {
   );
 
   // Each row starts signed out with [stored] communities on other relays,
-  // which an internal build keeps but hides.
+  // which an internal build keeps but hides. A failed join shows only its
+  // message and sends one report naming the step and the request's own cause.
+  const failed = 'Couldn’t connect to your organization. Try again.';
   final rows =
       <
         ({
@@ -177,6 +182,9 @@ void main() {
           bool backedUp,
           String? expectedError,
           bool picks,
+          int? identityStatus,
+          Object? refusal,
+          String? report,
         })
       >[
         (
@@ -185,6 +193,9 @@ void main() {
           backedUp: false,
           expectedError: null,
           picks: false,
+          identityStatus: null,
+          refusal: null,
+          report: null,
         ),
         (
           name: 'bound to a key only in the organization backup recovers it',
@@ -192,6 +203,9 @@ void main() {
           backedUp: true,
           expectedError: null,
           picks: false,
+          identityStatus: null,
+          refusal: null,
+          report: null,
         ),
         (
           name: 'bound to a key with no backup says it cannot restore',
@@ -201,6 +215,9 @@ void main() {
               'Couldn’t restore your organization identity on this device. '
               'Sign in on a device that has it, then try again.',
           picks: false,
+          identityStatus: null,
+          refusal: null,
+          report: 'keyRecovery noMatchingBackup',
         ),
         (
           name: 'unbound with saved keys offers them, then joins',
@@ -208,6 +225,39 @@ void main() {
           backedUp: false,
           expectedError: null,
           picks: true,
+          identityStatus: null,
+          refusal: null,
+          report: null,
+        ),
+        (
+          name: 'an unavailable account reports the status it answered with',
+          bound: (stored) => stored.public,
+          backedUp: false,
+          expectedError: failed,
+          picks: false,
+          identityStatus: 503,
+          refusal: null,
+          report: 'identityLookup account.unavailable.http503',
+        ),
+        (
+          name: 'a relay that refuses entry reports how the connection ended',
+          bound: (stored) => stored.public,
+          backedUp: false,
+          expectedError: failed,
+          picks: false,
+          identityStatus: null,
+          refusal: RelayEntryRefused(failure: NetworkFailure.authRefused),
+          report: 'communityPrepare relay.authRefused',
+        ),
+        (
+          name: 'a relay that closes reports its close code',
+          bound: (stored) => stored.public,
+          backedUp: false,
+          expectedError: failed,
+          picks: false,
+          identityStatus: null,
+          refusal: RelayEntryRefused(closeCode: 4403),
+          report: 'communityPrepare relay.closed4403',
         ),
       ];
   for (final row in rows) {
@@ -222,15 +272,33 @@ void main() {
           nsec: stored.nsec,
         ),
       ]);
-      final tenant = _Tenant()..bound = row.bound(stored);
+      final tenant = _Tenant()
+        ..bound = row.bound(stored)
+        ..identityStatus = row.identityStatus;
       if (row.backedUp) tenant.backups[_otherKey.public] = _otherKey.secret;
-      final harness = _Harness(tester, tenant);
+      final harness = _Harness(tester, tenant)..refusal = row.refusal;
       await harness.open();
       await harness.signIn();
 
       if (row.picks) {
         await tester.tap(find.bySemanticsLabel(RegExp('^Use ')));
         await tester.pumpAndSettle();
+      }
+      expect(
+        harness.reports.map(
+          (failure) => '${failure.step.name} ${failure.cause}',
+        ),
+        [?row.report],
+      );
+      // Until the bound key is known, only the account names the member.
+      for (final failure in harness.reports) {
+        expect(
+          failure.pubkey,
+          failure.step == OrganizationJoinStep.identityLookup
+              ? null
+              : tenant.bound,
+        );
+        expect(failure.subject, 'member');
       }
       if (row.expectedError != null) {
         expect(find.text(row.expectedError!), findsOneWidget);
@@ -292,6 +360,7 @@ final _otherKey = nostr.Keys.generate();
 /// It holds each backup as the secret key hex that the app sealed for it.
 class _Tenant {
   String? bound;
+  int? identityStatus;
   final backups = <String, String>{};
   String? sealed;
   var enrollments = 0;
@@ -310,6 +379,8 @@ class _Tenant {
         };
       case '/v1/auth/me':
         result = {'subject': 'member', 'expires_at': expiry.toIso8601String()};
+      case '/v1/buzz/nostr-identities/current' when identityStatus != null:
+        return http.Response('{}', identityStatus!);
       case '/v1/buzz/nostr-identities/current':
         result = {
           'identity': bound == null ? null : {'pubkey_hex': bound},
@@ -387,6 +458,10 @@ class _Harness {
   final browserUrls = <Uri>[];
   final probes = <({Community community, Map<String, String> headers})>[];
   final accounts = <BuilderlabAccountClient>[];
+  final reports = <OrganizationJoinFailure>[];
+
+  /// Thrown by the relay check instead of admitting the member.
+  Object? refusal;
 
   Future<List<Community>> saved() => CommunityStorage().loadAll();
 
@@ -448,10 +523,11 @@ class _Harness {
             signIn.initialize();
             return signIn;
           }),
-          relayProbeProvider.overrideWithValue(
-            (community, headers) async =>
-                probes.add((community: community, headers: headers)),
-          ),
+          relayProbeProvider.overrideWithValue((community, headers) async {
+            if (refusal case final refusal?) throw refusal;
+            probes.add((community: community, headers: headers));
+          }),
+          diagnosticReporterProvider.overrideWithValue(_Reports(reports)),
           authProvider.overrideWith(_Auth.new),
           communityStorageProvider.overrideWithValue(CommunityStorage()),
         ],
@@ -549,5 +625,21 @@ class _Auth extends AuthNotifier {
     }
     final storage = CommunityStorage();
     await storage.saveAll([...await storage.loadAll(), community]);
+  }
+}
+
+class _Reports extends NoopDiagnosticReporter {
+  _Reports(this.reports);
+  final List<OrganizationJoinFailure> reports;
+
+  @override
+  void reportError(
+    Object error,
+    StackTrace? stackTrace, {
+    required DiagnosticOperation operation,
+  }) {
+    if (operation == DiagnosticOperation.organizationJoin) {
+      reports.add(error as OrganizationJoinFailure);
+    }
   }
 }

@@ -9,8 +9,10 @@ import 'features/pairing/pairing_page.dart';
 import 'shared/auth/auth_provider.dart';
 import 'shared/community/community.dart';
 import 'shared/community/community_provider.dart';
+import 'shared/diagnostics/diagnostic_reporter.dart';
 import 'shared/hosted/account_identity_store.dart';
 import 'shared/hosted/hosted_relay_auth.dart';
+import 'shared/hosted/organization_join_failure.dart';
 import 'shared/hosted/organization_environment.dart';
 import 'shared/hosted/organization_sign_in.dart';
 import 'shared/hosted/organization_identity.dart';
@@ -39,13 +41,34 @@ class OrganizationAppEntry extends HookConsumerWidget {
       final entry = ref.read(selfHostedEntryProvider);
       final account = ref.read(organizationAccountProvider)!;
       final storage = ref.read(communityStorageProvider);
+      var step = OrganizationJoinStep.identityLookup;
+      String? bound;
+      // Reports name the request that failed during this attempt, not before.
+      account.lastUnavailableCause = null;
+      account.lastRejectedRequest = null;
+      void report(String cause, [StackTrace? stackTrace]) {
+        ref
+            .read(diagnosticReporterProvider)
+            .reportError(
+              OrganizationJoinFailure(
+                step: step,
+                cause: cause,
+                pubkey: bound,
+                subject: account.account?.subject,
+              ),
+              stackTrace ?? StackTrace.current,
+              operation: DiagnosticOperation.organizationJoin,
+            );
+      }
+
       try {
-        final bound = await organizationBoundPubkey(account);
+        bound = await organizationBoundPubkey(account);
         if (!current()) return;
         Community community;
         if (bound != null) {
           // The relay admits only the bound key: use this device's copy, or
           // the organization's backup of it. Never offer or create another.
+          step = OrganizationJoinStep.communityPrepare;
           try {
             community = await entry.prepare(
               relay: relay,
@@ -55,12 +78,19 @@ class OrganizationAppEntry extends HookConsumerWidget {
             );
           } on AccountIdentityFailure catch (error) {
             if (error != AccountIdentityFailure.absent) rethrow;
+            step = OrganizationJoinStep.keyRecovery;
             final nsec = await recoverOrganizationKey(account, bound);
             if (!current()) return;
             if (nsec == null) {
+              report(
+                account.lastRejectedRequest == null
+                    ? 'noMatchingBackup'
+                    : OrganizationJoinFailure.rejectedCause(account),
+              );
               joinFailed.value = _JoinFailure.notRestored;
               return;
             }
+            step = OrganizationJoinStep.communityPrepare;
             community = await entry.prepare(
               relay: relay,
               name: '',
@@ -69,6 +99,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
             );
           }
         } else {
+          step = OrganizationJoinStep.communityPrepare;
           try {
             community = await entry.prepare(
               relay: relay,
@@ -87,6 +118,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
           }
         }
         if (!current()) return;
+        step = OrganizationJoinStep.admission;
         await ref
             .read(authProvider.notifier)
             .authenticateWithCommunity(community, shouldContinue: current);
@@ -98,9 +130,12 @@ class OrganizationAppEntry extends HookConsumerWidget {
         )) {
           await entry.complete(community);
         }
-      } catch (error) {
+      } catch (error, stackTrace) {
         debugPrint('Organization community entry failed: $error');
-        if (context.mounted) joinFailed.value = _JoinFailure.failed;
+        if (context.mounted) {
+          report(OrganizationJoinFailure.causeOf(error, account), stackTrace);
+          joinFailed.value = _JoinFailure.failed;
+        }
       } finally {
         if (context.mounted) joining.value = false;
       }
