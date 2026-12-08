@@ -11210,6 +11210,77 @@ void main() {
       expect(find.byIcon(BuzzIcons.headphoneOff), findsNothing);
     });
 
+    testWidgets('a Huddle that fails to start is ended and can start again', (
+      tester,
+    ) async {
+      final dm = Channel(
+        id: _channelId,
+        name: 'DM',
+        description: '',
+        channelType: 'dm',
+        visibility: 'private',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        participants: const ['Self', 'Alice'],
+        participantPubkeys: const ['self', 'alice'],
+        isMember: true,
+      );
+      final relay = _VoiceDmRelaySession();
+      final archived = <String>[];
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: dm,
+          signingPubkey: 'self',
+          relayConfigNotifier: _HuddleRelayConfigNotifier(),
+          relaySessionNotifier: relay,
+          huddleCurrentPubkey: 'self',
+          huddleMediaFactory: _HuddleTestMedia.new,
+          huddleTransportFactory: (_) => _HuddleTestTransport(
+            connectError: const HuddleTransportError(
+              code: HuddleTransportErrorCode.handshakeTimeout,
+              message: 'Timed out waiting for Huddle room admission.',
+            ),
+          ),
+          createChannelActions: (ref) => _FakeChannelActions(
+            ref,
+            onArchiveChannel: (channelId) async => archived.add(channelId),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pumpAndSettle();
+
+      // The failed start is ended for everyone and its room archived.
+      expect(relay.publishedKinds, [
+        9007,
+        EventKind.huddleStarted,
+        EventKind.huddleEnded,
+      ]);
+      expect(archived, hasLength(1));
+      expect(
+        find.text('Timed out waiting for Huddle room admission.'),
+        findsOneWidget,
+      );
+
+      // The header offers a new Huddle rather than reopening the ended one.
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Start Huddle'), findsOneWidget);
+      expect(find.byTooltip('Open Huddle'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Start a Huddle?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+    });
+
     testWidgets('failed admission cannot publish Huddle leave lifecycle', (
       tester,
     ) async {
@@ -25843,6 +25914,11 @@ class _FakeChannelActions extends ChannelActions {
   }
 
   @override
+  Future<void> archiveHuddleBackingChannel(String channelId) async {
+    await onArchiveChannel?.call(channelId);
+  }
+
+  @override
   Future<void> updateChannel({
     required String channelId,
     String? name,
@@ -26112,7 +26188,15 @@ final class _HuddleTestTransport implements HuddleTransportClient {
   Future<void> connect({bool freshDiscovery = true}) async {
     connectCalls += 1;
     if (connectGate case final gate?) await gate;
-    if (connectError case final error?) throw error;
+    if (connectError case final error?) {
+      // The real transport announces the failure before connect throws.
+      _state = HuddleTransportState(
+        phase: HuddleTransportPhase.failed,
+        error: error,
+      );
+      _states.add(_state);
+      throw error;
+    }
     _state = HuddleTransportState(
       phase: HuddleTransportPhase.connected,
       localPeerIndex: 2,

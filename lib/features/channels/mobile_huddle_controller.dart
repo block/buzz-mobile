@@ -254,15 +254,31 @@ final class MobileHuddleController extends Notifier<bool> {
           }
         }
         try {
-          await actions.archiveChannel(backingChannelId);
+          await actions.archiveHuddleBackingChannel(backingChannelId);
         } catch (_) {
           // The original start failure is more useful to the caller.
         }
+        _clearRolledBackSession(admissionEpoch, backingChannelId);
       }
       rethrow;
     } finally {
       if (generation == _generation) state = false;
     }
+  }
+
+  /// Drops a failed session that still points at a Huddle [_start] just
+  /// rolled back, so the parent offers a new Huddle instead of reopening the
+  /// archived one. A denied microphone keeps its failed state for the
+  /// Settings recovery, and a newer start or join keeps its own session.
+  void _clearRolledBackSession(int admissionEpoch, String backingChannelId) {
+    if (!ref.mounted || admissionEpoch != _admissionEpoch) return;
+    final session = ref.read(huddleSessionProvider);
+    if (session.phase != HuddleSessionPhase.failed ||
+        session.ephemeralChannelId != backingChannelId ||
+        session.microphonePermissionRequired) {
+      return;
+    }
+    ref.read(huddleSessionProvider.notifier).clearFailure();
   }
 
   Future<void> join({

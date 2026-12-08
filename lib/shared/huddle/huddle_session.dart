@@ -404,6 +404,14 @@ final class HuddleSessionNotifier extends Notifier<HuddleSessionState> {
     }
   }
 
+  /// Returns a failed session to idle. Failure has already released its
+  /// resources, so this only drops the failed call's state.
+  void clearFailure() {
+    if (state.phase != HuddleSessionPhase.failed) return;
+    ++_generation;
+    state = HuddleSessionState.idle;
+  }
+
   Future<void> leave() async {
     if (state.phase == HuddleSessionPhase.idle ||
         state.phase == HuddleSessionPhase.leaving) {
