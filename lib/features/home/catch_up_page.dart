@@ -518,7 +518,7 @@ class CatchUpPage extends HookConsumerWidget {
                   child: _ScrollFade(
                     offset: ordered.isEmpty ? 0 : constraints.scrollOffset,
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Semantics(
                           header: true,

@@ -1282,9 +1282,15 @@ void main() {
     expect(find.text('Hey'), findsOneWidget);
     expect(find.text('You’re all caught up.'), findsNothing);
     expect(find.text('You have 0 updates.'), findsNothing);
+    final greetingX = tester.getTopLeft(find.text('Hey')).dx;
     incomplete.value = true;
     await tester.pump(const Duration(seconds: 4));
     expect(find.text(staleNotice), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text(staleNotice)).dx,
+      closeTo(greetingX, .01),
+    );
+    expect(tester.getTopLeft(find.text('Hey')).dx, closeTo(greetingX, .01));
     expect(find.text(incompleteCopy), findsNothing);
     expect(find.text('You’re all caught up.'), findsNothing);
     expect(find.byType(SkeletonShimmer), findsNothing);
