@@ -821,8 +821,8 @@ class _AttachmentStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final thumbWidth = 72.0;
-    final thumbHeight = 72.0;
+    const thumbWidth = 72.0;
+    const thumbHeight = 72.0;
 
     return SizedBox(
       height: thumbHeight,
@@ -887,28 +887,35 @@ class _AttachmentStrip extends StatelessWidget {
                             color: context.colors.surface,
                             child: Padding(
                               padding: const EdgeInsets.all(Grid.xxs),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    BuzzIcons.file,
-                                    color: context.colors.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(height: Grid.quarter),
-                                  Flexible(
-                                    child: Text(
-                                      attachment.file.name.isEmpty
-                                          ? 'File'
-                                          : attachment.file.name,
-                                      maxLines: 2,
-                                      textAlign: TextAlign.center,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: messageBylineTextStyle.copyWith(
-                                        color: context.colors.onSurfaceVariant,
+                              // A strip squeezed beside the text on a short
+                              // screen shrinks the tile, keeping its name.
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      BuzzIcons.file,
+                                      color: context.colors.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(height: Grid.quarter),
+                                    SizedBox(
+                                      width: thumbWidth - 2 * Grid.xxs,
+                                      child: Text(
+                                        attachment.file.name.isEmpty
+                                            ? 'File'
+                                            : attachment.file.name,
+                                        maxLines: 2,
+                                        textAlign: TextAlign.center,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: messageBylineTextStyle.copyWith(
+                                          color:
+                                              context.colors.onSurfaceVariant,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),

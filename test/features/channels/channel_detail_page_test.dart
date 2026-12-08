@@ -55,7 +55,8 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show
@@ -8799,6 +8800,20 @@ void main() {
             greaterThanOrEqualTo(tester.getRect(header).bottom),
           );
           expect(find.byTooltip('Send').hitTestable(), findsOneWidget);
+
+          // A window that shrinks around the keyboard keeps the caret in view.
+          tester.view.physicalSize = Size(size.width, size.height - 100);
+          await tester.pumpAndSettle();
+          final state = tester.state<EditableTextState>(editor);
+          final caret = MatrixUtils.transformRect(
+            state.renderEditable.getTransformTo(null),
+            state.renderEditable.getLocalRectForCaret(
+              state.textEditingValue.selection.extent,
+            ),
+          );
+          final visible = tester.getRect(editor);
+          expect(caret.top, greaterThanOrEqualTo(visible.top - 1));
+          expect(caret.bottom, lessThanOrEqualTo(visible.bottom + 1));
         },
         variant: TargetPlatformVariant({
           TargetPlatform.android,
@@ -21958,6 +21973,32 @@ void main() {
         );
       },
     );
+
+    testWidgets('Android linked reply stays where the reader scrolled it', (
+      tester,
+    ) async {
+      await openLandscapeLinkedReply(
+        tester,
+        size: const Size(390, 844),
+        linked: 'reply-17',
+        imeOnFocus: 300,
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      final row = find.text('Reply 17');
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      pointer.hover(tester.getCenter(row));
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, -60)));
+      await tester.pumpAndSettle();
+      final scrolledTo = tester.getRect(row).top;
+      await tester.enterText(
+        find.byType(TextField).last,
+        List.filled(5, 'Line').join('\n'),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(row).top, closeTo(scrolledTo, 1));
+    });
 
     for (final (label, size, linked, ime) in const [
       ('portrait', Size(390, 844), 'reply-19', 300.0),

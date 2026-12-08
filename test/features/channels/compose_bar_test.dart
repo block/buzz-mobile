@@ -6972,7 +6972,17 @@ void main() {
               ),
             )
             .height,
-        greaterThanOrEqualTo(tester.getSize(error).height / 2),
+        greaterThanOrEqualTo(
+          tester
+              .renderObject<RenderParagraph>(error)
+              .getBoxesForSelection(
+                const TextSelection(baseOffset: 0, extentOffset: 1),
+              )
+              .first
+              .toRect()
+              .height
+              .floorToDouble(),
+        ),
       );
     });
 

@@ -76,10 +76,28 @@ class ComposeBar extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sendSurfaceKey = useMemoized(GlobalKey.new);
-    final controller = useMemoized(_MarkdownEditingController.new);
+    final draftKey = _composeEditorKey(channelId, threadHeadId, queuedEditText);
+    final controller = useMemoized(() {
+      final controller = _MarkdownEditingController();
+      // Open with the saved draft already in place, so the first frame has
+      // its width, height and Send. The draft lifecycle takes over from here.
+      final saved = queuedEditText == null
+          ? ref.read(composeDraftsProvider.notifier).draftFor(draftKey)
+          : null;
+      if (saved != null && saved.text.isNotEmpty) {
+        controller.replaceDraft(
+          TextEditingValue(
+            text: saved.text,
+            selection: TextSelection.collapsed(offset: saved.text.length),
+          ),
+          mentions: controller.restoredMentions(saved),
+          mentionsInvalid: saved.mentionsInvalid,
+        );
+      }
+      return controller;
+    });
     final draftText = useListenableSelector(controller, () => controller.text);
     useEffect(() => controller.dispose, [controller]);
-    final draftKey = _composeEditorKey(channelId, threadHeadId, queuedEditText);
     final draftRevision = useRef(0);
     final draftIdentity = _composerDraftIdentity(ref);
     final isComposerExpanded = useState(queuedEditText != null);
@@ -1083,24 +1101,9 @@ class ComposeBar extends HookConsumerWidget {
       ),
     );
     final turns = _useDictationTurns(voiceNote, reducedMotion);
-    // A saved draft restores just after the first frame. Size the dock for it
-    // from the start so opening a conversation doesn't widen the composer.
-    final mounted = useRef(false);
-    final firstBuild = !mounted.value;
-    mounted.value = true;
-    final restoringDraft =
-        firstBuild &&
-        (ref
-                .read(composeDraftsProvider.notifier)
-                .draftFor(draftKey)
-                ?.text
-                .isNotEmpty ??
-            false);
     return _ComposerDockFrame(
       expansionAnimation: composerExpansionController,
-      hasDraft:
-          (draftText.isNotEmpty || restoringDraft) &&
-          !voiceNote.usesInactiveWidth,
+      hasDraft: draftText.isNotEmpty && !voiceNote.usesInactiveWidth,
       mediaPickerOpen: _androidMediaPickerOpen(attachmentSurface.value),
       forceFullWidth: _voiceNoteFullWidth(voiceNote, attachments.value),
       child: _ComposerInputTray(

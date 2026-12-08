@@ -762,10 +762,31 @@ class _MobileEditingContent extends HookWidget {
         : landscape
         ? math.max(minHeight, available - stackedInsets)
         : math.max(minHeight, available / 2 - stackedInsets);
+    // Any tight cap moves the attachment beside the text, with a keyboard or
+    // without (a hardware keyboard or a short window).
     final inlineAttachment =
-        keyboardOpen &&
+        maxHeight.isFinite &&
         attachmentStrip != null &&
         (landscape || maxHeight < minEditor * 2 + 80);
+    // Flutter reveals the caret only when the keyboard rises. A window that
+    // shrinks around an open keyboard shortens the editor too.
+    final previousMaxHeight = usePrevious(maxHeight);
+    if (previousMaxHeight != null && maxHeight < previousMaxHeight) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final focused = FocusManager.instance.primaryFocus?.context;
+        if (!context.mounted || focused == null || !focused.mounted) return;
+        var inside = false;
+        focused.visitAncestorElements((element) {
+          inside = element == context;
+          return !inside;
+        });
+        if (!inside) return;
+        final editor = focused.findAncestorStateOfType<EditableTextState>();
+        final selection = editor?.textEditingValue.selection;
+        if (selection == null || !selection.isValid) return;
+        editor!.bringIntoView(selection.extent);
+      });
+    }
     final errorBudget = math.max(
       0.0,
       maxHeight -

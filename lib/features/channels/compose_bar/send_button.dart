@@ -4,19 +4,21 @@ class _SendButton extends StatelessWidget {
   final bool isSending;
   final bool isDisabled;
   final VoidCallback onTap;
+  final double dimension;
   static const size = 36.0;
 
   const _SendButton({
     required this.isSending,
     required this.onTap,
     this.isDisabled = false,
+    this.dimension = size,
   });
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: size,
-      height: size,
+      width: dimension,
+      height: dimension,
       child: IconButton(
         tooltip: 'Send',
         onPressed: (isSending || isDisabled)

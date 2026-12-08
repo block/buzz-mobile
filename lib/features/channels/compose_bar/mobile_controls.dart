@@ -190,12 +190,20 @@ class _MobileComposerControls extends StatelessWidget {
                         opacity: animation,
                         child: ScaleTransition(scale: animation, child: child),
                       ),
-                      child: showSend
-                          ? IosGlassNavigationButton(
+                      child: !showSend
+                          ? const SizedBox.shrink()
+                          // Android's Material button shows press and focus
+                          // feedback the glass fallback would cover.
+                          : defaultTargetPlatform == TargetPlatform.android
+                          ? _SendButton(
+                              dimension: buttonWidth,
+                              isSending: isSending,
+                              isDisabled: onSend == null,
+                              onTap: () => onSend?.call(),
+                            )
+                          : IosGlassNavigationButton(
                               icon: IosGlassNavigationIcon.send,
-                              semanticLabel: isSending
-                                  ? 'Sending message'
-                                  : 'Send',
+                              semanticLabel: 'Send',
                               width: buttonWidth,
                               height: buttonWidth,
                               controlSize: buttonWidth,
@@ -207,15 +215,8 @@ class _MobileComposerControls extends StatelessWidget {
                                   ? ChatColors.of(context).foreground
                                   : context.colors.onSurfaceVariant,
                               isBusy: isSending,
-                              // iOS's native control gives its own feedback.
-                              onPressed:
-                                  onSend == null ||
-                                      defaultTargetPlatform !=
-                                          TargetPlatform.android
-                                  ? onSend
-                                  : () => _runComposerAction(onSend!),
-                            )
-                          : const SizedBox.shrink(),
+                              onPressed: onSend,
+                            ),
                     ),
                   ),
                 ),

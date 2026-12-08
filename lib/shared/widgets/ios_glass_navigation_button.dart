@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../theme/theme.dart';
-import 'buzz_loading_indicator.dart';
 
 /// The navigation glyph displayed by [IosGlassNavigationButton].
 enum IosGlassNavigationIcon {
@@ -140,9 +139,7 @@ class IosGlassNavigationButton extends HookWidget {
             onPressed: onPressed,
             icon: Semantics(
               label: semanticLabel,
-              // Like the native control, only a selected button says so.
-              selected: isSelected ? true : null,
-              liveRegion: isBusy ? true : null,
+              selected: isSelected,
               child: ExcludeSemantics(child: _buildFallback(context)),
             ),
           )
@@ -296,8 +293,7 @@ class IosGlassNavigationButton extends HookWidget {
       container: true,
       button: true,
       enabled: enabled,
-      selected: isSelected ? true : null,
-      liveRegion: isBusy ? true : null,
+      selected: isSelected,
       label: semanticLabel,
       onTap: onPressed,
       child: ExcludeSemantics(
@@ -327,8 +323,8 @@ class IosGlassNavigationButton extends HookWidget {
                     ? Center(
                         child: SizedBox.square(
                           dimension: 22,
-                          child: BuzzLoadingIndicator(
-                            size: 22,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
                             color: effectiveForeground,
                           ),
                         ),

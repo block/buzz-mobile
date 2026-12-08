@@ -12,9 +12,11 @@ void _useKeepLinkedReplyVisible({
   required ObjectRef<bool> userScrolled,
 }) {
   final context = useContext();
-  // The inset the row was last placed above. The composer's height settles
-  // after the keyboard does, so a taller composer places the row again.
+  // The inset the row was last placed above, and where that left it. The
+  // composer's height settles after the keyboard does, so a taller composer
+  // places the row again, unless the list has moved since.
   final placedInset = useRef<double?>(null);
+  final placedEdge = useRef<double?>(null);
   useEffect(() {
     final placed = placedInset.value;
     if ((placed != null && bottomInset <= placed) ||
@@ -34,9 +36,18 @@ void _useKeepLinkedReplyVisible({
       final position = positions.itemPositions.value
           .where((p) => p.index == target)
           .firstOrNull;
+      final edge = placedEdge.value;
+      // A wheel, keyboard or assistive scroll moves the row as well.
+      if (edge != null &&
+          (position == null ||
+              (position.itemLeadingEdge - edge).abs() * height >= 0.5)) {
+        placedInset.value = double.infinity;
+        return;
+      }
       final top = _threadHeaderHeight(context);
       final bottom = height - bottomInset - Grid.xs;
       placedInset.value = bottomInset;
+      placedEdge.value = position?.itemLeadingEdge;
       // Moving a row that cannot fit between the header and the composer
       // would show only its edge, and would put its neighbours where they
       // are read without being seen.
@@ -50,10 +61,9 @@ void _useKeepLinkedReplyVisible({
       final rowHeight =
           (position.itemTrailingEdge - position.itemLeadingEdge) * height;
       final rowTop = bottom - rowHeight > top ? bottom - rowHeight : top;
-      controller.jumpTo(
-        index: target,
-        alignment: (rowTop / height).clamp(0.0, 1.0),
-      );
+      final alignment = (rowTop / height).clamp(0.0, 1.0);
+      placedEdge.value = alignment;
+      controller.jumpTo(index: target, alignment: alignment);
     });
     return () => cancelled = true;
   }, [enabled, target, height, bottomInset]);

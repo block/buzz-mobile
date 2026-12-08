@@ -204,8 +204,15 @@ _ComposerOutbox _useComposeDraftLifecycle({
     final saved = ref.read(composeDraftsProvider.notifier).draftFor(draftKey);
     // Text and bindings restore from one persisted snapshot, together.
     final restored = controller.restoredMentions(saved);
+    // A restored draft keeps its caret at the end; an empty one keeps no
+    // selection, as on main.
     void hydrate(String text) => controller.replaceDraft(
-      TextEditingValue(text: text),
+      text.isEmpty
+          ? TextEditingValue.empty
+          : TextEditingValue(
+              text: text,
+              selection: TextSelection.collapsed(offset: text.length),
+            ),
       mentions: restored,
       mentionsInvalid: saved?.mentionsInvalid ?? false,
     );
