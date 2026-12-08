@@ -366,7 +366,7 @@ class _RowChevron extends StatelessWidget {
   }
 }
 
-/// Trial switch between the `glass` package's liquid glass and Buzz's
+/// Trial switch between liquid_glass_widgets' glass and Buzz's
 /// frosted blur on floating chrome.
 class _GlassTrialSetting extends StatelessWidget {
   const _GlassTrialSetting();

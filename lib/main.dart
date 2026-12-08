@@ -4,7 +4,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:glass/glass.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -36,8 +35,7 @@ Future<void> androidPushWakeMain() => runAndroidPushWake();
 
 Future<void> runBuzzApp(Widget app) async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Glass trial: load the liquid glass shader before the first frame.
-  await LiquidGlass.precache();
+  // Glass trial: warm the liquid glass shaders before the first frame.
   await LiquidGlassWidgets.initialize();
   await runWithDiagnostics(
     destination: reportingDestination,

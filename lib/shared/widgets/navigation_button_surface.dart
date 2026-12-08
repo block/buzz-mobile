@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:glass/glass.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../theme/theme.dart';
 import 'concentric_sheet_surface.dart';
@@ -64,22 +64,23 @@ class NavigationButtonSurface extends StatelessWidget {
     );
   }
 
-  /// The `glass` package's liquid glass, tinted with Buzz's glass color:
-  /// a bending edge, a lit rim and the preset's soft shadow.
-  Widget _liquidGlass(BuzzTokens tokens) =>
-      Material(
+  /// liquid_glass_widgets' glass, the same material as its tab bar.
+  Widget _liquidGlass(BuzzTokens tokens) => LayoutBuilder(
+    builder: (context, constraints) => GlassContainer(
+      useOwnLayer: true,
+      shape: LiquidRoundedSuperellipse(
+        borderRadius: constraints.biggest.shortestSide / 2,
+      ),
+      clipBehavior: Clip.antiAlias,
+      color: backgroundColor,
+      child: Material(
         type: MaterialType.transparency,
         shape: const StadiumBorder(),
         clipBehavior: Clip.antiAlias,
         child: child,
-      ).asGlass(
-        clipper: const _StadiumClipper(),
-        liquid: LiquidGlass.regular.copyWith(
-          tintColor: (backgroundColor ?? tokens.glassFloating).withValues(
-            alpha: 1,
-          ),
-        ),
-      );
+      ),
+    ),
+  );
 
   /// Frosted glass: a light tint over a heavy saturated blur, a lit rim, and
   /// a smooth stacked lift.
@@ -101,19 +102,6 @@ class NavigationButtonSurface extends StatelessWidget {
       ),
     );
   }
-}
-
-class _StadiumClipper extends CustomClipper<RRect> {
-  const _StadiumClipper();
-
-  @override
-  RRect getClip(Size size) => RRect.fromRectAndRadius(
-    Offset.zero & size,
-    Radius.circular(size.shortestSide / 2),
-  );
-
-  @override
-  bool shouldReclip(_StadiumClipper oldClipper) => false;
 }
 
 /// Uses the shared native navigation glass instead of a separate surface.
