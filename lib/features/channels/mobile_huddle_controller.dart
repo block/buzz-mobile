@@ -288,14 +288,19 @@ final class MobileHuddleController extends Notifier<bool> {
     ref.read(huddleSessionProvider.notifier).clearFailure();
   }
 
+  /// Whether [ephemeralChannelId] belongs to a start that has not finished,
+  /// including one being rolled back after a Leave. Only that start may join
+  /// it.
+  bool ownsPendingStart(String ephemeralChannelId) =>
+      ephemeralChannelId == _startBackingChannelId;
+
   Future<void> join({
     required String parentChannelId,
     required String ephemeralChannelId,
     required String startedBy,
     required String startedEventId,
   }) async {
-    // The pending start owns its own Huddle, including rolling it back.
-    if (state && ephemeralChannelId == _startBackingChannelId) return;
+    if (ownsPendingStart(ephemeralChannelId)) return;
     ++_generation;
     // Any other join supersedes a pending start, as [leave] does.
     state = false;

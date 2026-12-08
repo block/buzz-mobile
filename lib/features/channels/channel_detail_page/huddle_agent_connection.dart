@@ -21,6 +21,12 @@ Future<void> _openMobileHuddle({
     _showMobileHuddleCall(context: context, ref: ref, invite: invite);
     return;
   }
+  // A start that is still finishing, or rolling back, owns its Huddle.
+  if (ref
+      .read(mobileHuddleControllerProvider.notifier)
+      .ownsPendingStart(invite.ephemeralChannelId)) {
+    return;
+  }
 
   try {
     final channel = ref.read(channelByIdProvider(invite.parentChannelId));

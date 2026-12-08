@@ -11284,6 +11284,8 @@ void main() {
       final secondArchiveGate = Completer<void>();
       final thirdStartGate = Completer<void>();
       final thirdArchiveGate = Completer<void>();
+      final fourthStartGate = Completer<void>();
+      final fourthArchiveGate = Completer<void>();
       final messages = _FakeMessagesNotifier(const []);
       await tester.pumpWidget(
         _buildTestable(
@@ -11299,6 +11301,7 @@ void main() {
             connectGate: switch (++transportCount) {
               2 => secondStartGate.future,
               3 => thirdStartGate.future,
+              4 => fourthStartGate.future,
               _ => null,
             },
             connectError: const HuddleTransportError(
@@ -11312,6 +11315,7 @@ void main() {
               final gate = switch (archived.length) {
                 1 => secondArchiveGate.future,
                 2 => thirdArchiveGate.future,
+                3 => fourthArchiveGate.future,
                 _ => null,
               };
               if (gate != null) await gate;
@@ -11419,6 +11423,49 @@ void main() {
       );
       expect(container.read(mobileHuddleControllerProvider), isFalse);
       expect(archived, hasLength(3));
+
+      // Leaving a start that is rolling back does not hand its card back:
+      // the card cannot join the Huddle being ended.
+      messages.setMessages(const []);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final leaving = container.read(huddleSessionProvider);
+      messages.setMessages([
+        _huddleMsg(
+          id: leaving.startedEventId!,
+          kind: EventKind.huddleStarted,
+          pubkey: 'self',
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ephemeralChannelId: leaving.ephemeralChannelId!,
+        ),
+      ]);
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      fourthStartGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byKey(const ValueKey('huddle-leave')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(transportCount, 4);
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      fourthArchiveGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(archived, hasLength(4));
+      expect(container.read(mobileHuddleControllerProvider), isFalse);
+
       // Start again from the header, with the timeline card out of the way.
       messages.setMessages(const []);
       await tester.pumpAndSettle();
@@ -11427,7 +11474,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      expect(relay.publishedKinds.where((kind) => kind == 9007), hasLength(4));
+      expect(relay.publishedKinds.where((kind) => kind == 9007), hasLength(5));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
     });
