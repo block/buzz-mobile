@@ -366,13 +366,11 @@ final channelThreadPreviewAuxProvider = Provider.autoDispose
       ], ref.watch(_messageLiveAuxProvider(target)).values);
     });
 
-final channelThreadPreviewParentProvider = Provider.autoDispose
-    .family<NostrEvent?, CatchUpReactionTarget>((ref, target) {
-      final snapshot = ref.watch(
-        channelThreadPreviewSnapshotProvider(target.channelId),
-      );
+/// Deletions known from unread tracking, the cached window, or live delivery.
+final catchUpParentDeletedProvider = Provider.autoDispose
+    .family<bool, CatchUpReactionTarget>((ref, target) {
       final channels = ref.watch(channelsProvider.notifier);
-      final deleted = ref.watch(
+      final inUnread = ref.watch(
         channelsProvider.select(
           (_) => channels.isUnreadDeleted(
             target.messageId,
@@ -380,9 +378,42 @@ final channelThreadPreviewParentProvider = Provider.autoDispose
           ),
         ),
       );
-      if (deleted ||
-          snapshot.denied ||
-          snapshot.deleted.contains(target.messageId)) {
+      final inWindow = ref.watch(
+        channelThreadPreviewSnapshotProvider(
+          target.channelId,
+        ).select((snapshot) => snapshot.deleted.contains(target.messageId)),
+      );
+      if (inUnread || inWindow) return true;
+      bool deletesParent(NostrEvent event) =>
+          (event.kind == EventKind.deletion ||
+              event.kind == EventKind.nip29DeleteEvent) &&
+          event.tags.any(
+            (tag) =>
+                tag.length > 1 &&
+                tag.first == 'e' &&
+                tag[1] == target.messageId,
+          );
+      final live = ref.watch(
+        _messageLiveAuxProvider(
+          target,
+        ).select((events) => events.values.any(deletesParent)),
+      );
+      final history = catchUpReactionHistoryProvider(target);
+      return live ||
+          (ref.exists(history) &&
+              ref.watch(
+                history.select(
+                  (result) => result.value?.any(deletesParent) ?? false,
+                ),
+              ));
+    });
+
+final channelThreadPreviewParentProvider = Provider.autoDispose
+    .family<NostrEvent?, CatchUpReactionTarget>((ref, target) {
+      final snapshot = ref.watch(
+        channelThreadPreviewSnapshotProvider(target.channelId),
+      );
+      if (snapshot.denied || ref.watch(catchUpParentDeletedProvider(target))) {
         return null;
       }
       final retained = snapshot.events[target.messageId];

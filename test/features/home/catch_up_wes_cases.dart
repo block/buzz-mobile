@@ -402,7 +402,8 @@ void _wesRegressionTests() {
     expect(tester.takeException(), isNull);
     await tester.pumpAndSettle();
     expect(opener, findsNothing);
-    expect(find.text('See all replies'), findsNothing);
+    expect(find.text('Original message was deleted.'), findsOneWidget);
+    expect(find.text('See all replies'), findsOneWidget);
     final reply = find.text('Reply 3');
     await tester.ensureVisible(reply);
     await tester.tap(reply);

@@ -24,6 +24,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     final openerAvatar = useMemoized(GlobalKey.new);
     final nextAvatar = useMemoized(GlobalKey.new);
     final nextBubble = useMemoized(GlobalKey.new);
+    final nextByline = useMemoized(GlobalKey.new);
     final countRow = useMemoized(GlobalKey.new);
     final me = ref.watch(myPubkeyProvider);
     final palette = ChatColors.of(context);
@@ -96,7 +97,11 @@ class _UnreadThreadExchange extends HookConsumerWidget {
                     ? CrossAxisAlignment.end
                     : CrossAxisAlignment.start,
                 children: [
-                  _CardByline(author: author, at: at),
+                  _CardByline(
+                    author: author,
+                    at: at,
+                    metaKey: bubbleKey == null ? null : nextByline,
+                  ),
                   if (bubbleKey == null)
                     bubble
                   else
@@ -130,61 +135,98 @@ class _UnreadThreadExchange extends HookConsumerWidget {
         ),
       ],
     ];
-    return _VisibleHomeValue<NostrEvent?>(
-      key: ValueKey((item.channel.id, item.replyRootId)),
-      initial: null,
+    final target = (channelId: item.channel.id, messageId: item.replyRootId);
+    return _VisibleHomeValue<
+      ({NostrEvent? parent, bool loading, bool deleted})
+    >(
+      key: ValueKey(target),
+      initial: (parent: null, loading: false, deleted: false),
       requireCurrentRoute: true,
-      read: (ref) => cachedPreview
-          ? ref.watch(
-              channelThreadPreviewParentProvider((
-                channelId: item.channel.id,
-                messageId: item.replyRootId,
-              )),
-            )
-          : ref
-                .watch(
-                  catchUpParentProvider((
-                    channelId: item.channel.id,
-                    messageId: item.replyRootId,
-                  )),
-                )
-                .value,
-      builder: (loaded) {
-        final opener =
-            loaded ??
-            (item.section == 'Mentions' && item.messageId == item.replyRootId
-                ? _recapEvent(item)
-                : null);
+      read: (ref) {
+        final deleted = ref.watch(catchUpParentDeletedProvider(target));
+        if (cachedPreview || deleted) {
+          return (
+            parent: deleted
+                ? null
+                : ref.watch(channelThreadPreviewParentProvider(target)),
+            loading: false,
+            deleted: deleted,
+          );
+        }
+        final parent = ref.watch(catchUpParentProvider(target));
+        return (
+          parent: parent.value,
+          loading: parent.isLoading,
+          deleted: false,
+        );
+      },
+      builder: (state) {
+        final opener = state.deleted
+            ? null
+            : state.parent ??
+                  (item.section == 'Mentions' &&
+                          item.messageId == item.replyRootId
+                      ? _recapEvent(item)
+                      : null);
         if (opener != null) {
           ref.read(userCacheProvider.notifier).requestLinked([opener.pubkey]);
         }
+        Widget exchange(Widget? bubble) {
+          final placeholder = bubble == null;
+          return _UnreadReplyCount(
+            item: item,
+            visibleReplies: replies.length,
+            openerWidget:
+                bubble ??
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    key: openerAvatar,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: messageBubbleHorizontalInset,
+                      vertical: Grid.twelve,
+                    ),
+                    decoration: BoxDecoration(
+                      color: context.colors.surface,
+                      borderRadius: _messageBubbleCorners,
+                    ),
+                    child: Text(
+                      state.deleted
+                          ? 'Original message was deleted.'
+                          : state.loading
+                          ? 'Loading original message…'
+                          : 'Original message unavailable.',
+                      style: messageBodyTextStyle.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+            openerAvatar: openerAvatar,
+            next: replyWidgets.first,
+            cachedPreview: cachedPreview,
+            countRow: countRow,
+            nextAvatar: nextAvatar,
+            nextBubble: nextBubble,
+            nextByline: nextByline,
+            opener: opener,
+            own: !placeholder && opener?.pubkey == me,
+            onPressed: () => openThread(item.replyRootId),
+          );
+        }
+
         return Column(
           children: [
-            if (opener != null && replies.isEmpty)
-              message(opener, opener: true),
-            if (opener != null && replies.isNotEmpty)
+            if (opener != null)
               message(
                 opener,
                 opener: true,
                 avatarKey: openerAvatar,
-                layout: (bubble) => bubble == null
-                    ? replyWidgets.first
-                    : _UnreadReplyCount(
-                        item: item,
-                        visibleReplies: replies.length,
-                        openerWidget: bubble,
-                        openerAvatar: openerAvatar,
-                        next: replyWidgets.first,
-                        cachedPreview: cachedPreview,
-                        countRow: countRow,
-                        nextAvatar: nextAvatar,
-                        nextBubble: nextBubble,
-                        opener: opener,
-                        own: opener.pubkey == me,
-                        onPressed: () => openThread(opener.id),
-                      ),
-              ),
-            ...replyWidgets.skip(opener == null ? 0 : 1),
+                layout: replies.isEmpty ? null : exchange,
+              )
+            else if (replies.isNotEmpty)
+              exchange(null),
+            ...replyWidgets.skip(1),
           ],
         );
       },
@@ -200,11 +242,13 @@ class _ThreadLoopPainter extends CustomPainter {
     this.countRow,
     this.nextAvatar,
     this.nextBubble,
+    this.nextByline,
   );
   final GlobalKey openerAvatar;
   final GlobalKey countRow;
   final GlobalKey nextAvatar;
   final GlobalKey nextBubble;
+  final GlobalKey nextByline;
   final Color color;
   final bool own;
 
@@ -233,15 +277,23 @@ class _ThreadLoopPainter extends CustomPainter {
     final bubbleTop = bubble.localToGlobal(Offset.zero, ancestor: painter);
     final start = upperEdge.dy;
     final opposite = (upperEdge.dx - lowerEdge.dx).abs() >= 1;
-    final end = opposite ? bubbleTop.dy : lowerEdge.dy;
+    final stemX = upperEdge.dx + avatar.size.width / 2;
+    const strokeWidth = 2.5;
+    var end = opposite ? bubbleTop.dy : lowerEdge.dy;
+    final byline = anchor(nextByline);
+    if (opposite && byline != null) {
+      final origin = byline.localToGlobal(Offset.zero, ancestor: painter);
+      if (stemX + strokeWidth / 2 >= origin.dx &&
+          stemX - strokeWidth / 2 <= origin.dx + byline.size.width) {
+        end = origin.dy;
+      }
+    }
     canvas.save();
     if (own) {
       canvas.translate(size.width, 0);
       canvas.scale(-1, 1);
     }
-    final stemX = upperEdge.dx + upper.size.width / 2;
     canvas.translate((own ? size.width - stemX : stemX) - 4, 0);
-    const strokeWidth = 2.5;
     final inset = math.min(8 + strokeWidth / 2, (end - start) / 5);
     final radius = math.min(12.0, (end - start - 2 * inset) / 2);
     final loopCenter = rowTop + row.size.height / 2;
@@ -302,10 +354,11 @@ class _UnreadReplyCount extends HookWidget {
     required this.countRow,
     required this.nextAvatar,
     required this.nextBubble,
+    required this.nextByline,
   });
   final CatchUpEntry item;
   final bool cachedPreview;
-  final NostrEvent opener;
+  final NostrEvent? opener;
   final bool own;
   final VoidCallback onPressed;
   final int visibleReplies;
@@ -315,6 +368,7 @@ class _UnreadReplyCount extends HookWidget {
   final GlobalKey countRow;
   final GlobalKey nextAvatar;
   final GlobalKey nextBubble;
+  final GlobalKey nextByline;
 
   @override
   Widget build(BuildContext context) {
@@ -325,6 +379,18 @@ class _UnreadReplyCount extends HookWidget {
       // Channel windows serve stream messages only, so forum openers skip the
       // lookup and use the generic thread link.
       read: (ref) {
+        final opener = this.opener;
+        if (opener == null) {
+          final cache = channelThreadSummariesProvider((
+            channelId: item.channel.id,
+            personal: false,
+          ));
+          if (!ref.exists(cache)) return null;
+          final summary = ref.watch(
+            cache.select((values) => values[item.replyRootId]),
+          );
+          return AsyncData(threadSummaryFromRelay(item.replyRootId, summary));
+        }
         if (opener.id != item.replyRootId ||
             !EventKind.channelWindowPageKinds.contains(opener.kind)) {
           return null;
@@ -370,6 +436,7 @@ class _UnreadReplyCount extends HookWidget {
             countRow,
             nextAvatar,
             nextBubble,
+            nextByline,
           ),
           child: Column(
             children: [

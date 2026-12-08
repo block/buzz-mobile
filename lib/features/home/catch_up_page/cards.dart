@@ -633,7 +633,8 @@ class _ChannelRecap extends StatelessWidget {
 }
 
 class _CardByline extends ConsumerWidget {
-  const _CardByline({required this.author, required this.at});
+  const _CardByline({required this.author, required this.at, this.metaKey});
+  final Key? metaKey;
   final String author;
   final int at;
 
@@ -648,6 +649,7 @@ class _CardByline extends ConsumerWidget {
         bottom: Grid.quarter,
       ),
       child: MessageAuthorMeta(
+        key: metaKey,
         mainAxisSize: MainAxisSize.min,
         timestampGap: Grid.half,
         displayName: own ? 'You' : profile?.label ?? shortPubkey(author),

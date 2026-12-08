@@ -4,6 +4,7 @@ class _ReactionRelay extends RelaySessionNotifier {
   _ReactionRelay({this.serveThreadWindow = false});
   final bool serveThreadWindow;
   Future<int>? nextDescendantCount;
+  Future<List<NostrEvent>>? parentResponse;
 
   void setStatus(SessionStatus status) => state = SessionState(status: status);
   final parentEvents = <NostrEvent>[];
@@ -71,7 +72,7 @@ class _ReactionRelay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     parents.add(filter);
-    return parentEvents;
+    return await parentResponse ?? parentEvents;
   }
 
   void deliver(String channel, NostrEvent event) {
