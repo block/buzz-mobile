@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
+import 'navigation_button_surface.dart';
 
 /// Shared geometry for page and sheet navigation chrome.
 const double buzzNavigationRowHeight = 56;
@@ -22,7 +23,19 @@ const double duoCoverRailActionSize = 48;
 ///
 /// The same size, glyph size and surface as iOS's glass controls, so one
 /// layout serves both platforms.
-ButtonStyle androidNavigationButtonStyle(BuildContext context) =>
+ButtonStyle androidNavigationButtonStyle(BuildContext context) {
+  final style = _materialNavigationButtonStyle(context);
+  if (!liquidGlassTrial.value) return style;
+  // Glass trial: the same glass as the tab bar behind the button's ink.
+  return style.copyWith(
+    backgroundColor: const WidgetStatePropertyAll(Colors.transparent),
+    side: const WidgetStatePropertyAll(BorderSide.none),
+    backgroundBuilder: (context, states, child) =>
+        liquidGlassSurface(child: child ?? const SizedBox.shrink()),
+  );
+}
+
+ButtonStyle _materialNavigationButtonStyle(BuildContext context) =>
     IconButton.styleFrom(
       backgroundColor: context.buzz.surfaceApp,
       foregroundColor: context.buzz.textNavigation,

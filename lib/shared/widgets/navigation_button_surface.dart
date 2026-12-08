@@ -37,19 +37,21 @@ class NavigationButtonSurface extends StatelessWidget {
             ? BorderSide(color: tokens.rimLit)
             : context.navigationControlStroke,
       );
-      if (!floating) {
-        return Material(
-          // Desktop's quiet app gray, shared with the header controls.
-          color: backgroundColor ?? tokens.surfaceApp,
-          shape: shape,
-          clipBehavior: Clip.antiAlias,
-          child: child,
-        );
-      }
       return ValueListenableBuilder(
         valueListenable: liquidGlassTrial,
-        builder: (context, liquid, _) =>
-            liquid ? _liquidGlass(tokens) : _frostedGlass(tokens, shape),
+        builder: (context, liquid, _) {
+          if (liquid) return _liquidGlass();
+          if (!floating) {
+            return Material(
+              // Desktop's quiet app gray, shared with the header controls.
+              color: backgroundColor ?? tokens.surfaceApp,
+              shape: shape,
+              clipBehavior: Clip.antiAlias,
+              child: child,
+            );
+          }
+          return _frostedGlass(tokens, shape);
+        },
       );
     }
     return ConcentricSheetSurface(
@@ -65,20 +67,13 @@ class NavigationButtonSurface extends StatelessWidget {
   }
 
   /// liquid_glass_widgets' glass, the same material as its tab bar.
-  Widget _liquidGlass(BuzzTokens tokens) => LayoutBuilder(
-    builder: (context, constraints) => GlassContainer(
-      useOwnLayer: true,
-      shape: LiquidRoundedSuperellipse(
-        borderRadius: constraints.biggest.shortestSide / 2,
-      ),
+  Widget _liquidGlass() => liquidGlassSurface(
+    color: backgroundColor,
+    child: Material(
+      type: MaterialType.transparency,
+      shape: const StadiumBorder(),
       clipBehavior: Clip.antiAlias,
-      color: backgroundColor,
-      child: Material(
-        type: MaterialType.transparency,
-        shape: const StadiumBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: child,
-      ),
+      child: child,
     ),
   );
 
@@ -103,6 +98,16 @@ class NavigationButtonSurface extends StatelessWidget {
     );
   }
 }
+
+/// The glass trial's round or capsule glass for navigation controls.
+Widget liquidGlassSurface({required Widget child, Color? color}) =>
+    GlassContainer(
+      useOwnLayer: true,
+      shape: const LiquidOval(),
+      clipBehavior: Clip.antiAlias,
+      color: color,
+      child: child,
+    );
 
 /// Uses the shared native navigation glass instead of a separate surface.
 class NavigationGlassGroup extends InheritedWidget {

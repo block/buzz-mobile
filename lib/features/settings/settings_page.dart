@@ -388,7 +388,11 @@ class _GlassTrialSetting extends StatelessWidget {
             BuzzSettingMenuOption(label: 'Liquid (trial)', value: true),
             BuzzSettingMenuOption(label: 'Frosted', value: false),
           ],
-          onSelected: (value) => liquidGlassTrial.value = value,
+          onSelected: (value) {
+            liquidGlassTrial.value = value;
+            // Header button styles read the switch when built.
+            WidgetsBinding.instance.reassembleApplication();
+          },
         ),
       ],
     ),
