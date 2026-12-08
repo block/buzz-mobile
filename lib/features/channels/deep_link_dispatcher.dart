@@ -373,6 +373,12 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       _maybeDispatch(ref.read(pendingDeepLinkProvider));
       return;
     }
+    if (failure is StaleChannelRefresh) {
+      // A newer list request, such as the one a cold start makes on connect,
+      // owns the refresh. Retry against its list instead of dropping the link.
+      _maybeDispatch(link);
+      return;
+    }
     if (failure != null) {
       final connected = _watchSession().status == SessionStatus.connected;
       if (!connected || _lookupInterrupted) {

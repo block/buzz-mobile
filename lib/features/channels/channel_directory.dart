@@ -114,8 +114,9 @@ Future<List<NostrEvent>> _fetchChannelDirectoryMetas(
 ///
 /// Callers must treat this as "write nothing": a newer request or scope now
 /// owns the installed list and its related cache, subscription, and load state.
-class _StaleChannelRefresh implements Exception {
-  const _StaleChannelRefresh();
+/// The newer request's list arrives through the provider's state.
+class StaleChannelRefresh implements Exception {
+  const StaleChannelRefresh();
 
   @override
   String toString() =>
@@ -132,7 +133,7 @@ abstract interface class _DirectoryLoadFence {
   /// Relay-and-identity scope that started the load.
   String get scope;
 
-  /// Throws [_StaleChannelRefresh] once the load must write nothing.
+  /// Throws [StaleChannelRefresh] once the load must write nothing.
   void ensureCurrent();
 }
 
@@ -153,7 +154,7 @@ class _DirectoryOnlyFence implements _DirectoryLoadFence {
   @override
   void ensureCurrent() {
     if (!_coordinator.isMounted() || scope != _coordinator.currentScope()) {
-      throw const _StaleChannelRefresh();
+      throw const StaleChannelRefresh();
     }
   }
 }
@@ -174,13 +175,13 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
       _generation == _coordinator.generation &&
       scope == _coordinator.currentScope();
 
-  /// Throws [_StaleChannelRefresh] once this refresh has been retired.
+  /// Throws [StaleChannelRefresh] once this refresh has been retired.
   ///
   /// Call after every await and immediately before every write to metadata,
   /// cache, load status, subscriptions or provider state.
   @override
   void ensureCurrent() {
-    if (!isCurrent) throw const _StaleChannelRefresh();
+    if (!isCurrent) throw const StaleChannelRefresh();
   }
 }
 
@@ -190,7 +191,7 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
 /// request-ordered rather than subscription-completion-ordered. The subscription
 /// generation remains a second lifecycle check for disconnect and disposal.
 ///
-/// A retired catch-up returns rather than throwing [_StaleChannelRefresh]:
+/// A retired catch-up returns rather than throwing [StaleChannelRefresh]:
 /// nothing awaits it, so a throw would only surface as an unhandled error.
 ///
 /// An extension in this part file rather than a method on the notifier because
@@ -217,7 +218,7 @@ Future<T> _fenced<T>(_ChannelRefreshFence fence, Future<T> future) async {
   try {
     value = await future;
   } catch (_) {
-    if (!fence.isCurrent) throw const _StaleChannelRefresh();
+    if (!fence.isCurrent) throw const StaleChannelRefresh();
     rethrow;
   }
   fence.ensureCurrent();
@@ -907,7 +908,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     final saved = await storage?.read();
     try {
       fence.ensureCurrent();
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       return false;
     }
     // A load that finished meanwhile is newer than the file.
@@ -1046,7 +1047,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
         }
         _installDirectory(merged, fence.scope, readStartedAt: read.startedAt);
       }
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       return;
     }
     _mergeDirectoryIntoList();
@@ -1085,7 +1086,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
       );
       if (read == null) return null;
       _installFullRead(read, fence.scope);
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       return null;
     }
     final previous = current();

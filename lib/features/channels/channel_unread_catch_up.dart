@@ -93,7 +93,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
   /// membership refresh a join performs and the reconnect backstop, so the
   /// token is unconditional rather than tied to discovery. A retired refresh
   /// returns instead of throwing: nothing awaits this future, so a thrown
-  /// [_StaleChannelRefresh] would only surface as an unhandled error.
+  /// [StaleChannelRefresh] would only surface as an unhandled error.
   ///
   /// The request fence and subscription generation are passed from the refresh
   /// that installed [channels], preserving request ownership after detachment.

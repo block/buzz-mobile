@@ -205,6 +205,54 @@ void main() {
     expect(find.text('Conversation not found here'), findsNothing);
   });
 
+  testWidgets('opens a new DM when a cold start retires its membership read', (
+    tester,
+  ) async {
+    // On a cold start the app's own refresh on connect retires the
+    // dispatcher's membership read; the DM arrives in that refresh's list.
+    const link = ChannelDeepLink(channelId: 'new-dm');
+    final dm = Channel(
+      id: 'new-dm',
+      name: 'friend',
+      channelType: 'dm',
+      visibility: 'private',
+      description: '',
+      createdBy: 'friend',
+      createdAt: DateTime(2026),
+      memberCount: 2,
+      isMember: true,
+    );
+    final pending = _RecordingPendingDeepLinkNotifier(link);
+    final session = _MetadataRelaySession(const []);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pendingDeepLinkProvider.overrideWith(() => pending),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _RetiringChannelsNotifier([_channel], newer: [_channel, dm]),
+          ),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(pending.consumeCalls, 1);
+    final destination = tester.widget<_CapturedDestination>(
+      find.byType(_CapturedDestination),
+    );
+    expect(destination.channel.id, 'new-dm');
+    expect(find.text('Could not open the conversation'), findsNothing);
+  });
+
   for (final visibility in ['open', 'private']) {
     testWidgets('resolves an unlisted $visibility channel from the relay', (
       tester,
@@ -1821,6 +1869,29 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   @override
   Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) async =>
       fresh ?? await channels;
+}
+
+/// Its first membership read is retired by a newer request, which installs
+/// [newer].
+class _RetiringChannelsNotifier extends ChannelsNotifier {
+  _RetiringChannelsNotifier(this.loaded, {required this.newer});
+
+  final List<Channel> loaded;
+  final List<Channel> newer;
+  var _retired = false;
+
+  @override
+  Future<List<Channel>> build() async => loaded;
+
+  @override
+  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) async {
+    if (!_retired) {
+      _retired = true;
+      state = AsyncData(newer);
+      throw const StaleChannelRefresh();
+    }
+    return newer;
+  }
 }
 
 class _DeferredInviteJoinRecovery implements InviteJoinRecovery {
