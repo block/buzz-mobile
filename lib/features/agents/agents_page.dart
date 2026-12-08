@@ -732,8 +732,11 @@ class AgentsPage extends HookConsumerWidget {
             titleStyle: headerStyle,
             bottomHeight: portrait ? 0 : Grid.xxs,
           );
+    // The cards scroll under the floating tab bar, ending above it, rather
+    // than stopping short of a blank band.
     final body = SafeArea(
       top: false,
+      bottom: false,
       child: Material(
         color: Colors.transparent,
         child: BeeRefreshIndicator(
@@ -838,6 +841,9 @@ class AgentsPage extends HookConsumerWidget {
                         : 'Manage on desktop',
                   );
                 },
+              ),
+              SliverToBoxAdapter(
+                child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
               ),
             ],
           ),

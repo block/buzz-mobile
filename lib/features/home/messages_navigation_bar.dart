@@ -72,39 +72,43 @@ class MessagesNavigationBar extends StatelessWidget {
         selectTab(destination);
       }
 
-      // Desktop sidebar: the accent fill carries its own ink.
+      // The selected tab sits on a quiet neutral fill.
       final glyph = IconTheme.merge(
         data: IconThemeData(
           color: selected
-              ? context.buzz.textNavigationSelected
+              ? context.colors.onSurface
               : context.buzz.textNavigation,
         ),
         child: icon,
       );
-      final item = Semantics(
-        label: label,
-        selected: selected,
-        button: true,
-        onTap: select,
-        child: InkWell(
-          excludeFromSemantics: true,
-          customBorder: const StadiumBorder(),
+      final item = _PressSpring(
+        enabled: !_reduceShortcutMotion(context),
+        child: Semantics(
+          label: label,
+          selected: selected,
+          button: true,
           onTap: select,
-          // A rail turns each tab on its side: as tall as a bar tab is wide.
-          child: SizedBox(
-            width: vertical ? _tabHeight : (stretch ? null : _tabWidth),
-            height: vertical ? _tabWidth : _tabHeight,
-            child: Center(
-              child: badge
-                  ? Badge(
-                      smallSize: Grid.xxs,
-                      // On the accent fill, the dot takes the fill's ink.
-                      backgroundColor: selected
-                          ? context.buzz.textNavigationSelected
-                          : context.colors.primary,
-                      child: glyph,
-                    )
-                  : glyph,
+          child: InkWell(
+            excludeFromSemantics: true,
+            customBorder: const StadiumBorder(),
+            // The sliding fill is the tap's feedback; a ripple under it would
+            // be a second effect fighting the first.
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
+            onTap: select,
+            // A rail turns each tab on its side: as tall as a bar tab is wide.
+            child: SizedBox(
+              width: vertical ? _tabHeight : (stretch ? null : _tabWidth),
+              height: vertical ? _tabWidth : _tabHeight,
+              child: Center(
+                child: badge
+                    ? Badge(
+                        smallSize: Grid.xxs,
+                        backgroundColor: context.colors.primary,
+                        child: glyph,
+                      )
+                    : glyph,
+              ),
             ),
           ),
         ),
@@ -182,15 +186,15 @@ class MessagesNavigationBar extends StatelessWidget {
                         ),
                   duration: _reduceShortcutMotion(context)
                       ? Duration.zero
-                      : const Duration(milliseconds: 280),
-                  curve: Curves.easeInOut,
+                      : BuzzMotion.selection,
+                  curve: BuzzMotion.selectionCurve,
                   child: FractionallySizedBox(
                     widthFactor: vertical ? 1 : 1 / _capsuleOrder.length,
                     heightFactor: vertical ? 1 / _capsuleOrder.length : 1,
                     child: DecoratedBox(
                       decoration: ShapeDecoration(
                         shape: const StadiumBorder(),
-                        color: context.buzz.surfaceNavigationSelected,
+                        color: context.buzz.affordanceFloatingSelected,
                       ),
                     ),
                   ),
@@ -293,6 +297,42 @@ class _IosHomeTabs extends HookWidget {
       creationParams: appearance,
       onPlatformViewCreated: (id) =>
           bridge.value = MethodChannel('buzz/home_tabs/$id'),
+    );
+  }
+}
+
+/// Squeezes a tab slightly while pressed and springs it back on release, the
+/// pill's press response in place of a ripple.
+class _PressSpring extends StatefulWidget {
+  const _PressSpring({required this.enabled, required this.child});
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  State<_PressSpring> createState() => _PressSpringState();
+}
+
+class _PressSpringState extends State<_PressSpring> {
+  var _pressed = false;
+
+  void _set(bool pressed) {
+    if (_pressed != pressed) setState(() => _pressed = pressed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    return Listener(
+      onPointerDown: (_) => _set(true),
+      onPointerUp: (_) => _set(false),
+      onPointerCancel: (_) => _set(false),
+      child: AnimatedScale(
+        scale: _pressed ? 0.88 : 1,
+        duration: BuzzMotion.selection,
+        curve: BuzzMotion.pressCurve,
+        child: widget.child,
+      ),
     );
   }
 }

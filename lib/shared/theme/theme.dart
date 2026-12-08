@@ -19,5 +19,6 @@ export 'utility_surface_theme.dart';
 export 'mobile_appearance.dart';
 export 'chat_colors.dart';
 export 'onboarding_typography.dart';
+export 'buzz_motion.dart';
 export 'chrome_platform.dart';
 export 'buzz_tokens.dart';

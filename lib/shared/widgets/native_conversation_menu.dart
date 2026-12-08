@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/gestures.dart' show kTouchSlop;
@@ -121,5 +120,3 @@ class IosConversationMenuRow extends HookWidget {
     );
   }
 }
-
-bool get usesAndroidConversationMenu => Platform.isAndroid && !useBuzzChrome;

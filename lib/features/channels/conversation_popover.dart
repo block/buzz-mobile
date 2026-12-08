@@ -36,7 +36,7 @@ Future<bool?> showConversationPopover({
 }) {
   final box = anchorContext.findRenderObject() as RenderBox;
   final rect = box.localToGlobal(Offset.zero) & box.size;
-  final native = nativeSession != null || usesAndroidConversationMenu;
+  final native = nativeSession != null;
   final content = HookConsumer(
     builder: (context, ref, _) {
       final members =
