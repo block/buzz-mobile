@@ -47,6 +47,7 @@ import 'package:flutter_test/flutter_test.dart';
 part 'catch_up_page_review_cases.dart';
 part 'catch_up_page_fixtures.dart';
 part 'catch_up_wes_cases.dart';
+part 'catch_up_thread_loop_cases.dart';
 
 const author =
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -291,6 +292,7 @@ Future<void> _openHome(
 void main() {
   _reviewRegressionTests();
   _wesRegressionTests();
+  _threadLoopTests();
   testWidgets('with animations disabled, revealed cards accept taps', (
     tester,
   ) async {

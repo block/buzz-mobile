@@ -377,7 +377,9 @@ class _UnreadReplyCount extends HookWidget {
       initial: null,
       requireCurrentRoute: true,
       // Channel windows serve stream messages only, so forum openers skip the
-      // lookup and use the generic thread link.
+      // lookup and use the generic thread link. A card that already omits
+      // unread replies uses it too, so busy threads don't query the relay on
+      // every live reply.
       read: (ref) {
         final opener = this.opener;
         if (opener == null) {
@@ -391,7 +393,8 @@ class _UnreadReplyCount extends HookWidget {
           );
           return AsyncData(threadSummaryFromRelay(item.replyRootId, summary));
         }
-        if (opener.id != item.replyRootId ||
+        if (item.channelMessages.length > visibleReplies ||
+            opener.id != item.replyRootId ||
             !EventKind.channelWindowPageKinds.contains(opener.kind)) {
           return null;
         }
