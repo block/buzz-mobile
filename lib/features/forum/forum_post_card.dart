@@ -160,15 +160,23 @@ class ForumPostCard extends HookConsumerWidget {
                 SizedBox(
                   width: 24,
                   height: 24,
-                  child: IconButton(
-                    onPressed: () => _showActions(context),
-                    icon: Icon(
-                      BuzzIcons.ellipsis,
-                      size: 16,
-                      color: context.colors.onSurfaceVariant,
+                  // A hold here must still open post actions; the tooltip
+                  // still names the button and shows on hover.
+                  child: TooltipTheme(
+                    data: TooltipTheme.of(
+                      context,
+                    ).copyWith(triggerMode: TooltipTriggerMode.manual),
+                    child: IconButton(
+                      onPressed: () => _showActions(context),
+                      tooltip: 'Post actions',
+                      icon: Icon(
+                        BuzzIcons.ellipsis,
+                        size: 16,
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
                     ),
-                    padding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
                   ),
                 ),
               ],

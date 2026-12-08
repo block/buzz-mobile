@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
 
-class ThreadCountBadge extends StatelessWidget {
-  const ThreadCountBadge({super.key, required this.count});
+class UnreadCountBadge extends StatelessWidget {
+  const UnreadCountBadge({super.key, required this.count});
   final int count;
 
   @override
@@ -25,7 +25,7 @@ class ThreadCountBadge extends StatelessWidget {
         child: Text(
           label,
           maxLines: 1,
-          semanticsLabel: '$label unread ${count == 1 ? 'thread' : 'threads'}',
+          semanticsLabel: '$label unread ${count == 1 ? 'update' : 'updates'}',
           style: navigationChatTitleTextStyle.copyWith(
             color: context.colors.onPrimary,
             fontSize: 13,

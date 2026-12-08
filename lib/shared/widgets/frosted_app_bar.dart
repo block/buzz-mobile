@@ -221,6 +221,7 @@ class FrostedAppBar extends StatelessWidget {
   /// Shows a refresh bar in the native iOS title capsule.
   final bool nativeTitleRefreshing;
   final VoidCallback? onNativeTitlePressed;
+  final String? nativeTitleAccessibilityLabel;
 
   /// Whether UIKit should expand the title at the top of the page.
   final bool nativeLargeTitle;
@@ -271,6 +272,7 @@ class FrostedAppBar extends StatelessWidget {
     this.nativeTitlePresenceColor,
     this.nativeTitleRefreshing = false,
     this.onNativeTitlePressed,
+    this.nativeTitleAccessibilityLabel,
     this.nativeLargeTitle = false,
     this.nativeLargeTitleWithActions = false,
     this.alignLargeTitleWithActions = false,
@@ -484,6 +486,7 @@ class FrostedAppBar extends StatelessWidget {
         titlePresenceColor: nativeTitlePresenceColor,
         titleRefreshing: nativeTitleRefreshing,
         onTitlePressed: onNativeTitlePressed,
+        titleAccessibilityLabel: nativeTitleAccessibilityLabel,
         largeTitle: nativeLargeTitle,
         alwaysFrosted: alwaysFrosted || strip != null,
         foregroundColor: iconColor,

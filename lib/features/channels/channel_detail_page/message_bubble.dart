@@ -166,7 +166,7 @@ class _MessageBubble extends HookConsumerWidget {
             onTap: (!hasReplies && !hasLocalReplies) || readAllMessages == null
                 ? null
                 : () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
+                    ConversationPageRoute<void>(
                       builder: (_) => ThreadDetailPage(
                         threadHead: message,
                         allMessages: readAllMessages!(),
@@ -374,7 +374,7 @@ class _MessageBubble extends HookConsumerWidget {
                                             : () {
                                                 if (!context.mounted) return;
                                                 Navigator.of(context).push(
-                                                  MaterialPageRoute<void>(
+                                                  ConversationPageRoute<void>(
                                                     builder: (_) =>
                                                         ThreadDetailPage(
                                                           threadHead: message,

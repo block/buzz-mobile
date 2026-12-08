@@ -1,4 +1,5 @@
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -19,7 +20,7 @@ Future<void> openChannelLink({
   if (targetChannel == null || !context.mounted) return;
 
   Navigator.of(context).push(
-    MaterialPageRoute<void>(
+    ConversationPageRoute<void>(
       builder: (_) => ChannelDetailPage(channel: targetChannel),
     ),
   );

@@ -4,7 +4,7 @@ class _ChannelTile extends ConsumerWidget {
   final Channel channel;
   final bool isUnread;
   final bool boldUnread;
-  final int threadCount;
+  final int unreadCount;
 
   /// Whether unread thread replies or mentions need attention, including
   /// replies also sent to the channel from the reader's threads. They show as
@@ -25,7 +25,7 @@ class _ChannelTile extends ConsumerWidget {
     required this.boldUnread,
     required this.currentPubkey,
     this.hasAttention = false,
-    this.threadCount = 0,
+    this.unreadCount = 0,
     this.hasActivityTarget = false,
     required this.onTap,
     this.isMuted = false,
@@ -36,6 +36,7 @@ class _ChannelTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final messages = MessagesSectionOptions.active(context);
     final showAttention =
+        !channel.isDm &&
         hasAttention &&
         !hasActivityTarget &&
         (!isMuted ||
@@ -44,7 +45,7 @@ class _ChannelTile extends ConsumerWidget {
                 (state) => state.confirmedMutedChannelIds.contains(channel.id),
               ),
             ));
-    final hasStatus = threadCount > 1 || showAttention;
+    final hasStatus = unreadCount > 1 || showAttention;
     final contentColor = isMuted
         ? navigationMetadataForeground(context)
         : channelNavigationForeground(context, unread: boldUnread);
@@ -81,6 +82,8 @@ class _ChannelTile extends ConsumerWidget {
               selected: selected,
               value: hasAttention || hasActivityTarget
                   ? 'Needs your attention'
+                  : isUnread
+                  ? 'Unread'
                   : null,
               child: InkWell(
                 borderRadius: BorderRadius.circular(Radii.container),
@@ -183,10 +186,10 @@ class _ChannelTile extends ConsumerWidget {
                                 ),
                               ),
                             ],
-                            if (threadCount > 1)
+                            if (unreadCount > 1)
                               InventoryStatusSlot(
                                 trailingInset: Grid.gutter - Grid.xxs,
-                                child: ThreadCountBadge(count: threadCount),
+                                child: UnreadCountBadge(count: unreadCount),
                               )
                             else if (showAttention) ...[
                               const SizedBox(width: Grid.xxs),
@@ -341,7 +344,7 @@ class _DmAvatar extends HookConsumerWidget {
 
     // Trigger fetches if not cached yet.
     if (otherPubkey != null && profile == null) {
-      ref.read(userCacheProvider.notifier).preload([otherPubkey]);
+      ref.read(userCacheProvider.notifier).requestLinked([otherPubkey]);
     }
 
     final avatarUrl = profile?.avatarUrl;

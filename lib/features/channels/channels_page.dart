@@ -1,4 +1,5 @@
-import '../../shared/widgets/thread_count_badge.dart';
+import '../../shared/widgets/pin_shortcut_grid.dart' show usesPhonePinLayout;
+import '../../shared/widgets/unread_count_badge.dart';
 import '../../shared/widgets/inventory_status_slot.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
 import '../../shared/outbox/text_outbox_store.dart';
@@ -81,7 +82,6 @@ import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
 import '../../shared/widgets/skeleton.dart';
-import '../profile/profile_provider.dart';
 import '../profile/presence_cache_provider.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
@@ -155,13 +155,16 @@ const double _kTopSectionBottomPadding = Grid.xxs;
 const double _kTopSectionInset = Grid.twelve;
 const double _kHeaderFrostScrollDistance = Grid.xxl;
 
-typedef ChannelThreadsPageBuilder =
-    Widget Function({required String channelId, VoidCallback? onGoToChannel});
+typedef ChannelUnreadsPageBuilder =
+    Widget Function({
+      required String channelId,
+      required WidgetBuilder channelPageBuilder,
+    });
 
 class ChannelsPage extends HookConsumerWidget {
   const ChannelsPage({
     required this.settingsPageBuilder,
-    required this.threadsPageBuilder,
+    required this.unreadsPageBuilder,
     this.onSearch,
     this.messagesActionsBuilder,
     this.soloSliver,
@@ -178,7 +181,7 @@ class ChannelsPage extends HookConsumerWidget {
   });
 
   final WidgetBuilder settingsPageBuilder;
-  final ChannelThreadsPageBuilder threadsPageBuilder;
+  final ChannelUnreadsPageBuilder unreadsPageBuilder;
 
   /// Builds Home's Messages header actions. Without it, the page uses the
   /// standalone Channels header.
@@ -227,10 +230,8 @@ class ChannelsPage extends HookConsumerWidget {
     );
     final channelsAsync = ref.read(channelsProvider);
     final sessionState = ref.watch(relaySessionProvider);
-    final currentPubkey = ref
-        .watch(profileProvider)
-        .whenData((value) => value?.pubkey)
-        .value;
+    // The signing key is known before any profile loads; a fresh join has none.
+    final currentPubkey = ref.watch(currentPubkeyProvider);
     final messages = messagesActionsBuilder != null;
     final headerTitleStyle = context.textTheme.titleMedium?.copyWith(
       fontSize: messages ? 17 : 22,
@@ -714,7 +715,7 @@ class ChannelsPage extends HookConsumerWidget {
                   manager.refresh(),
               ]);
             },
-            threadsPageBuilder: threadsPageBuilder,
+            unreadsPageBuilder: unreadsPageBuilder,
             onSelectChannel: openChannel,
             stepper: conversationStepper,
           );

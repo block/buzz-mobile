@@ -1,3 +1,4 @@
+import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:flutter/semantics.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
@@ -27,8 +28,6 @@ import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
-import 'package:buzz/shared/agents/agent_avatar_catalog.dart';
-import 'package:buzz/shared/widgets/preset_agent_avatar.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
@@ -66,13 +65,9 @@ class _ConnectingRelay extends RelaySessionNotifier {
 }
 
 class _Profiles extends UserCacheNotifier {
-  _Profiles([this.extra = const {}]);
-  final Map<String, UserProfile> extra;
-
   @override
   Map<String, UserProfile> build() => {
     author: const UserProfile(pubkey: author, displayName: 'Honey'),
-    ...extra,
   };
 
   @override
@@ -90,7 +85,7 @@ List<InboxItem> inboxRows(String mentionBody) => buildInboxItems([
       channelId: 'mobile',
       channelName: 'mobile',
       tags: [
-        ['e', root, '', 'reply'],
+        if (!mention) ['e', root, '', 'reply'],
         if (mention && mentionBody.contains('@Honey')) ['p', author],
       ],
       category: mention ? 'mention' : 'activity',
@@ -113,9 +108,6 @@ Future<void> _openHome(
   ValueNotifier<List<CatchUpEntry>>? liveFeed,
   Widget page = const CatchUpPage(),
   bool extraChannel = false,
-  List<String> olderMobileAuthors = const [],
-  Map<String, UserProfile> profiles = const {},
-  bool unreadSnapshot = false,
   bool forum = false,
   bool includeDm = false,
   bool groupDm = false,
@@ -253,8 +245,6 @@ Future<void> _openHome(
         channelsProvider.overrideWith(
           () => _Channels(
             extraChannel: extraChannel,
-            olderMobileAuthors: olderMobileAuthors,
-            unreadSnapshot: unreadSnapshot,
             forum: forum,
             includeDm: includeDm,
             groupDm: groupDm,
@@ -262,7 +252,7 @@ Future<void> _openHome(
           ),
         ),
         readStateProvider.overrideWith(_Reads.new),
-        userCacheProvider.overrideWith(() => _Profiles(profiles)),
+        userCacheProvider.overrideWith(_Profiles.new),
         observedInboxItemsProvider.overrideWithValue(rows),
         inboxItemsProvider.overrideWithValue(rows),
       ],
@@ -283,260 +273,7 @@ Future<void> _openHome(
   if (settle) await tester.pumpAndSettle();
 }
 
-void _expectThreadClearance(
-  WidgetTester tester,
-  Finder card,
-  Finder nextBody, {
-  required bool endsAtAvatar,
-}) {
-  final avatars = find.descendant(of: card, matching: find.byType(AvatarImage));
-  final exchange = find
-      .ancestor(
-        of: avatars.first,
-        matching: find.byWidgetPredicate(
-          (w) => w is CustomPaint && w.key is GlobalKey && w.painter != null,
-        ),
-      )
-      .first;
-  final canvas = TestRecordingCanvas();
-  tester
-      .widget<CustomPaint>(exchange)
-      .painter!
-      .paint(canvas, tester.getSize(exchange));
-  final calls = canvas.invocations.map((call) => call.invocation);
-  final origin =
-      tester.getTopLeft(exchange).dy +
-      (calls
-              .firstWhere((call) => call.memberName == #translate)
-              .positionalArguments[1]
-          as double);
-  final args = calls
-      .singleWhere((call) => call.memberName == #drawPath)
-      .positionalArguments;
-  final bounds = (args[0] as Path).getBounds().inflate(
-    (args[1] as Paint).strokeWidth / 2,
-  );
-  final target = endsAtAvatar
-      ? avatars.at(1)
-      : find
-            .ancestor(
-              of: nextBody,
-              matching: find.byWidgetPredicate(
-                (w) => w is Container && w.decoration is BoxDecoration,
-              ),
-            )
-            .first;
-  expect(
-    origin + bounds.top - tester.getBottomLeft(avatars.first).dy,
-    closeTo(8, 0.01),
-  );
-  expect(
-    tester.getTopLeft(target).dy - origin - bounds.bottom,
-    closeTo(8, 0.01),
-  );
-}
-
 void main() {
-  testWidgets(
-    'channel Threads lists conversations and offers the channel when cleared',
-    (tester) async {
-      const replyId =
-          'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
-      const retainedId =
-          'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
-      await tester.binding.setSurfaceSize(const Size(440, 1500));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final inbox = buildInboxItems([
-        for (final (id, head, time) in [
-          ('older', root, 90),
-          (replyId, root, 100),
-          ('other', author, 95),
-          ('removed-reply', retainedId, 90),
-        ])
-          FeedItem(
-            id: id,
-            kind: 9,
-            pubkey: author,
-            content: id,
-            createdAt: time,
-            channelId: 'mobile',
-            channelName: 'mobile',
-            tags: [
-              ['e', head, '', 'reply'],
-            ],
-            category: 'activity',
-          ),
-      ]);
-      bool? goToChannel;
-      final relay = _ReactionRelay();
-      final staleParent = NostrEvent(
-        id: root,
-        pubkey: author,
-        createdAt: 40,
-        kind: 9,
-        tags: const [
-          ['h', 'mobile'],
-        ],
-        content: 'Deleted parent',
-        sig: '',
-      );
-      await _openHome(
-        tester,
-        inbox: inbox,
-        relay: relay,
-        timeline: [
-          for (final head in [root, author, retainedId])
-            NostrEvent(
-              id: head,
-              pubkey: author,
-              createdAt: 40,
-              kind: 9,
-              tags: const [
-                ['h', 'mobile'],
-              ],
-              content: head == root ? 'Deleted parent' : 'Original parent',
-              sig: '',
-            ),
-          for (final (target, kind, content) in [
-            (root, EventKind.deletion, ''),
-            ('removed-reply', EventKind.deletion, ''),
-            (author, EventKind.streamMessageEdit, 'Corrected parent'),
-            (replyId, EventKind.streamMessageEdit, 'Corrected reply'),
-          ])
-            NostrEvent(
-              id: 'change-$target',
-              pubkey: author,
-              createdAt: 110,
-              kind: kind,
-              tags: [
-                ['e', target],
-                ['h', 'mobile'],
-              ],
-              content: content,
-              sig: '',
-            ),
-        ],
-        page: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () async {
-                goToChannel = await Navigator.of(context).push<bool>(
-                  MaterialPageRoute(
-                    builder: (_) => ProviderScope(
-                      // The directory can still supply the parent while its
-                      // message preview already sees the deletion.
-                      overrides: [
-                        channelThreadPreviewParentProvider((
-                          channelId: 'mobile',
-                          messageId: root,
-                        )).overrideWithValue(staleParent),
-                      ],
-                      child: const ChannelThreadsPage(channelId: 'mobile'),
-                    ),
-                  ),
-                );
-                if (goToChannel == true && context.mounted) {
-                  final channel = ProviderScope.containerOf(
-                    context,
-                    listen: false,
-                  ).read(channelByIdProvider('mobile'))!;
-                  await Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ChannelDetailPage(channel: channel),
-                    ),
-                  );
-                }
-              },
-              child: const Text('Open threads'),
-            ),
-          ),
-        ),
-      );
-      final scope = ProviderScope.containerOf(
-        tester.element(find.text('Open threads')),
-      );
-      final timeline = channelMessagesProvider('mobile');
-      final warm = scope.listen(timeline, (_, _) {});
-      final notifier = scope.read(timeline.notifier) as _LoadedTimeline;
-      warm.close();
-      await tester.pump(const Duration(seconds: 31));
-      final resumes = notifier.resumes;
-      await tester.tap(find.text('Open threads'));
-      await tester.pumpAndSettle();
-      final context = tester.element(find.byType(ChannelThreadsPage));
-      final container = ProviderScope.containerOf(context);
-      final cards = container.read(channelThreadCardsProvider('mobile'));
-      for (final card in cards) {
-        expect(
-          container.exists(
-            catchUpParentProvider((
-              channelId: 'mobile',
-              messageId: card.replyHeadId,
-            )),
-          ),
-          isFalse,
-        );
-        expect(
-          container.exists(
-            catchUpReactionHistoryProvider((
-              channelId: 'mobile',
-              messageId: card.messageId,
-            )),
-          ),
-          isFalse,
-        );
-      }
-      expect(cards.map((c) => c.messageId), [
-        replyId,
-        'other',
-        'removed-reply',
-      ]);
-      expect(tester.takeException(), isNull);
-      expect(find.text('removed-reply'), findsNothing);
-      expect(
-        relay.queries
-            .expand((q) => q)
-            .where((f) => f.extensions['include_summaries'] == true),
-        isEmpty,
-      );
-      relay.setStatus(SessionStatus.reconnecting);
-      await tester.pumpAndSettle();
-      relay.setStatus(SessionStatus.connected);
-      await tester.pumpAndSettle();
-      expect(notifier.resumes, resumes);
-      expect(find.text('Deleted parent'), findsNothing);
-      expect(find.text('View thread'), findsNWidgets(2));
-      expect(find.text('Original parent'), findsOneWidget);
-      expect(find.text('Corrected parent'), findsOneWidget);
-      expect(find.text('Corrected reply'), findsOneWidget);
-      expect(find.text('other'), findsOneWidget);
-      await tester.tap(find.text('other'));
-      await tester.pumpAndSettle();
-      expect(find.byType(ThreadDetailPage), findsOneWidget);
-      await tester.pump(const Duration(seconds: 31));
-      final beforeBack = notifier.resumes;
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      expect(find.byType(ChannelThreadsPage), findsOneWidget);
-      expect(notifier.resumes, beforeBack);
-      for (final card in cards) {
-        for (final mark in card.marks.entries) {
-          container
-              .read(readStateProvider.notifier)
-              .markContextRead('msg:${mark.key}', mark.value);
-        }
-        await tester.pumpAndSettle();
-      }
-      expect(goToChannel, isNull);
-      expect(find.text('You’re all caught up.'), findsOneWidget);
-      expect(find.text('No unread threads'), findsOneWidget);
-      await tester.pump(const Duration(seconds: 31));
-      await tester.tap(find.text('Go to channel'));
-      await tester.pumpAndSettle();
-      expect(goToChannel, isTrue);
-      expect(find.byType(ChannelDetailPage), findsOneWidget);
-    },
-  );
   _reviewRegressionTests();
   _wesRegressionTests();
   testWidgets('with animations disabled, revealed cards accept taps', (
@@ -627,10 +364,32 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         expect(
-          find.descendant(of: card, matching: find.text('DM with Honey')),
+          find.descendant(
+            of: card,
+            matching: find.text(
+              card == thread ? 'Thread in DM with Honey' : 'DM with Honey',
+            ),
+          ),
           findsOneWidget,
         );
       }
+      final heading = find.descendant(
+        of: top,
+        matching: find.text('DM with Honey'),
+      );
+      final avatar = find.descendant(
+        of: top,
+        matching: find.byType(AvatarImage),
+      );
+      expect(
+        find.descendant(of: top, matching: find.byType(Card)),
+        findsOneWidget,
+      );
+      expect(
+        tester.getBottomLeft(avatar).dy,
+        lessThan(tester.getTopLeft(heading).dy),
+      );
+      expect(tester.widget<Text>(heading).style?.fontSize, 32);
       final earlier = find.descendant(
         of: top,
         matching: find.text('Earlier DM message'),
@@ -913,7 +672,7 @@ void main() {
     );
     final more = find.text('See more');
     expect(more, findsOneWidget);
-    final card = find.ancestor(of: more, matching: find.byType(Card));
+    final card = find.byKey(const ValueKey('mention'));
     final cardElement = tester.element(card);
     final limit = MediaQuery.sizeOf(cardElement).height / 3;
     final collapsedHeight = tester.getSize(card).height;
@@ -976,13 +735,15 @@ void main() {
       viewer: author,
       mentionBody: '**Review** with @Honey',
     );
-    final card = find.ancestor(
-      of: find.byType(MessageMentionPill),
-      matching: find.byType(Card),
-    );
+    final card = find.byKey(const ValueKey('mention'));
     expect(card, findsOneWidget);
     final pill = tester.widget<MessageMentionPill>(
       find.byType(MessageMentionPill),
+    );
+    expect(find.text('Honey mentioned you'), findsOneWidget);
+    expect(
+      find.descendant(of: card, matching: find.byType(Card)),
+      findsOneWidget,
     );
     expect(pill.pubkey, author);
     expect(pill.label, 'Honey');
@@ -1016,8 +777,8 @@ void main() {
     'cards scroll over the greeting beneath the untitled navigation bar',
     (tester) async {
       await _openHome(tester);
-      final intro = find.text('You have 4 updates.');
-      final card = find.byType(Card).first;
+      final intro = find.text('You have 3 updates.');
+      final card = find.byKey(const ValueKey('mention'));
       final viewport = find.byType(CustomScrollView);
       final top = tester.getTopLeft(viewport).dy;
       expect(top, lessThan(tester.getTopLeft(find.text('Hey')).dy));
@@ -1115,7 +876,9 @@ void main() {
       );
       expect(
         tester.getBottomLeft(summary).dy,
-        lessThanOrEqualTo(tester.getTopLeft(find.byType(Card).first).dy),
+        lessThanOrEqualTo(
+          tester.getTopLeft(find.byKey(ValueKey(entries.first.id))).dy,
+        ),
       );
     },
   );
@@ -1152,7 +915,7 @@ void main() {
     tester,
   ) async {
     await _openHome(tester);
-    expect(find.text('You have 4 updates.'), findsOneWidget);
+    expect(find.text('You have 3 updates.'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
 
     int? readCount(String reader, {bool ready = false}) {
@@ -1171,329 +934,92 @@ void main() {
       }
     }
 
-    expect(readCount('reader'), 4);
+    expect(readCount('reader'), 3);
     expect(readCount('another-reader'), isNull);
     expect(readCount('reader', ready: true), 0);
     expect(readCount('reader'), 0);
   });
 
-  testWidgets(
-    'unread channels show their incoming messages in separate cards',
-    (tester) async {
-      await _openHome(tester, extraChannel: true, reactions: _Reactions());
-      for (final channel in ['mobile', 'design']) {
-        await tester.scrollUntilVisible(
-          find.text('Update in $channel'),
-          280,
-          scrollable: find.byType(Scrollable).first,
-        );
-        final card = find.ancestor(
-          of: find.text('Update in $channel'),
-          matching: find.byType(Card),
-        );
-        if (channel == 'mobile') {
-          final text = find.text('Update in mobile');
-          final bubble = find
-              .ancestor(of: text, matching: find.byType(GestureDetector))
-              .first;
-          final sender = find
-              .descendant(of: card, matching: find.byType(AvatarImage))
-              .first;
-          expect(tester.getSize(sender).height, tester.getSize(bubble).height);
-        }
-        expect(
-          find.descendant(of: card, matching: find.text('#$channel')),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(of: card, matching: find.text('Reply')),
-          findsOneWidget,
-        );
-      }
-      final design = find.ancestor(
-        of: find.text('Update in design'),
-        matching: find.byType(Card),
-      );
-      final earlier = find.descendant(
-        of: design,
-        matching: find.text('Earlier design message'),
-      );
-      final avatar = find
-          .descendant(of: design, matching: find.byType(AvatarImage))
-          .first;
-      final bubble = find
-          .ancestor(of: earlier, matching: find.byType(GestureDetector))
-          .first;
-      final reactions = find.descendant(
-        of: design,
-        matching: find.byType(ReactionRow),
-      );
-      expect(tester.getSize(avatar), const Size.square(47));
-      expect(
-        tester.getBottomLeft(avatar).dy,
-        closeTo(tester.getBottomLeft(bubble).dy, 0.001),
-      );
-      expect(
-        tester.getBottomLeft(reactions).dy,
-        greaterThan(tester.getBottomLeft(avatar).dy),
-      );
-      expect(
-        tester.getTopLeft(earlier).dy,
-        lessThan(tester.getTopLeft(find.text('Update in design')).dy),
-      );
-      expect(find.text('Channels Summary'), findsNothing);
-    },
-  );
-
-  for (final hidden in [
-    ['a'],
-    ['a', 'a'],
-    ['a', 'b'],
-    ['a', 'b', 'c'],
-    ['a', 'b', 'c', 'd'],
-    ['a', 'b', 'c', 'd', 'e'],
-  ]) {
-    testWidgets('channel overflow represents hidden authors $hidden', (
-      tester,
-    ) async {
-      await tester.binding.setSurfaceSize(const Size(500, 4000));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await _openHome(
-        tester,
-        olderMobileAuthors: [...hidden, 'shown-a', 'shown-b'],
-      );
-      final label = find.descendant(
-        of: find.byKey(const ValueKey('source:mobile')),
-        matching: find.text(
-          '${hidden.length} other ${hidden.length == 1 ? 'reply' : 'replies'}',
-        ),
-      );
-      expect(label, findsOneWidget);
-      expect(find.text('Earlier post 0'), findsNothing);
-      expect(find.text('Earlier post ${hidden.length}'), findsOneWidget);
-      final row = find.ancestor(of: label, matching: find.byType(Row)).first;
-      final authors = hidden.toSet().length;
-      final portraits = find.descendant(
-        of: row,
-        matching: find.byType(AvatarImage),
-      );
-      expect(portraits, findsNWidgets(authors > 4 ? 4 : authors));
-      if (authors > 1) {
-        final cluster = find.descendant(
-          of: row,
-          matching: find.byKey(const ValueKey('typing-avatar-cluster')),
-        );
-        final bounds = tester.getRect(cluster);
-        expect(bounds.size, const Size.square(47));
-        final previous = <Rect>[];
-        expect(
-          find.descendant(
-            of: cluster,
-            matching: find.byKey(const ValueKey('typing-avatar-overflow')),
-          ),
-          findsNothing,
-        );
-        for (final portrait in portraits.evaluate()) {
-          final box = portrait.renderObject! as RenderBox;
-          final rect = MatrixUtils.transformRect(
-            box.getTransformTo(null),
-            Offset.zero & box.size,
-          );
-          expect(rect.width, closeTo(22.5, .01));
-          for (final other in previous) {
-            expect(other.inflate(1.99).overlaps(rect), isFalse);
-          }
-          previous.add(rect);
-          expect(bounds.inflate(.01).contains(rect.topLeft), isTrue);
-          expect(bounds.inflate(.01).contains(rect.bottomRight), isTrue);
-        }
-        if (authors == 2) {
-          expect(previous.first.topLeft, bounds.topLeft);
-          expect(previous.last.bottomRight, bounds.bottomRight);
-        }
-      }
-    });
-  }
-
-  testWidgets('channel overflow draws preset authors as still posters', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(500, 4000));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final preset = agentAvatarCatalog.first.url;
-    await _openHome(
-      tester,
-      olderMobileAuthors: ['hidden-agent', 'shown-agent', 'shown-b'],
-      profiles: {
-        for (final agent in ['hidden-agent', 'shown-agent'])
-          agent: UserProfile(
-            pubkey: agent,
-            displayName: agent,
-            avatarUrl: preset,
-            ownerPubkey: author,
-          ),
-      },
-    );
-    final card = find.byKey(const ValueKey('source:mobile'));
-    final label = find.descendant(
-      of: card,
-      matching: find.text('1 other reply'),
-    );
-    final row = find.ancestor(of: label, matching: find.byType(Row)).first;
-    expect(
-      find.descendant(of: row, matching: find.byType(PresetAgentAvatar)),
-      findsNothing,
-    );
-    expect(
-      find.descendant(of: row, matching: find.byType(AvatarImageContent)),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: card, matching: find.byType(PresetAgentAvatar)),
-      findsOneWidget,
-    );
-  });
-
-  testWidgets('channel overflow authors are reused until the channel changes', (
-    tester,
-  ) async {
-    await _openHome(
-      tester,
-      olderMobileAuthors: ['a', 'b', 'shown-a', 'shown-b'],
-      unreadSnapshot: true,
-    );
+  testWidgets('ordinary unread channel posts stay off Home', (tester) async {
+    await _openHome(tester, extraChannel: true);
     final container = ProviderScope.containerOf(
       tester.element(find.byType(CatchUpPage)),
     );
-    List<String> overflow() => container
-        .read(catchUpFeedProvider)
-        .singleWhere((entry) => entry.id == 'source:mobile')
-        .overflowAuthors;
-    final feed = container.read(catchUpFeedProvider);
-    final first = overflow();
-    expect(first, ['b', 'a']);
-    (container.read(channelsProvider.notifier) as _Channels).reemit();
-    await tester.pump();
-    expect(container.read(catchUpFeedProvider), isNot(same(feed)));
-    expect(overflow(), same(first));
+    expect(
+      container.read(catchUpFeedProvider).map((entry) => entry.section),
+      unorderedEquals(['Mentions', 'Solo', 'Thread replies']),
+    );
   });
 
-  testWidgets(
-    'source view groups channel digests, mentions, Solo and thread replies',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(500, 1200));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final pane = ConversationPaneController();
-      await _openHome(tester, pane: pane);
-      expect(find.text('You have 4 updates.'), findsOneWidget);
-      final summaryPositions = [
-        '1 mention',
-        '1 Solo update',
-        '1 thread reply',
-        '1 unread channel',
-      ].map((label) => tester.getTopLeft(find.text(label)).dy).toList();
-      expect(
-        summaryPositions,
-        orderedEquals(summaryPositions.toList()..sort()),
-      );
-      await tester.tap(find.text('1 unread channel'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Update in mobile'));
-      await tester.pumpAndSettle();
-      final page =
-          pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
-              as ChannelDetailPage;
-      expect(page.initialMessageId, 'mobile');
-      expect(page.initialThreadRootId, isNull);
-      expect(page.channel.id, 'mobile');
-      pane.clear();
-      final digestRow = find.byKey(const ValueKey('source:mobile'));
-      final scroll = tester
-          .widget<CustomScrollView>(find.byType(CustomScrollView))
-          .controller!;
-      final startOffset = scroll.offset;
-      final diagonal = await tester.startGesture(tester.getCenter(digestRow));
-      await diagonal.moveBy(const Offset(-24, 12));
-      await tester.pump();
-      await diagonal.moveBy(const Offset(-5, 36));
-      await tester.pump();
-      await diagonal.moveBy(const Offset(-25, 80));
-      await diagonal.up();
-      await tester.pumpAndSettle();
-      expect(scroll.offset, lessThan(startOffset));
-      expect(find.text('Update in mobile'), findsOneWidget);
-      scroll.jumpTo(startOffset);
-      await tester.pumpAndSettle();
-      await tester.drag(
-        digestRow,
-        Offset(-tester.getSize(digestRow).width * .8, 0),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Update in mobile'), findsNothing);
-      tester
-          .widget<CustomScrollView>(find.byType(CustomScrollView))
-          .controller!
-          .jumpTo(0);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('1 Solo update'));
-      await tester.pumpAndSettle();
-      final swipe = find.byKey(const ValueKey('source:Walkthrough prep'));
-      final card = find.descendant(of: swipe, matching: find.byType(Card));
-      final earlier = find.descendant(
-        of: card,
-        matching: find.text('Earlier Walkthrough prep message'),
-      );
-      final latest = find.descendant(
-        of: card,
-        matching: find.text('Update in Walkthrough prep'),
-      );
-      expect(earlier, findsNothing);
-      final summary = find.descendant(
-        of: card,
-        matching: find.text('1 other reply'),
-      );
-      expect(summary, findsNothing);
-      expect(latest, findsOneWidget);
-      expect(
-        find.descendant(of: card, matching: find.byType(MessageAuthorMeta)),
-        findsOneWidget,
-      );
-      final before = tester.getRect(card);
-      final drag = await tester.startGesture(before.center);
-      await drag.moveBy(const Offset(-25, 0));
-      await tester.pump();
-      await drag.moveBy(const Offset(-100, 0));
-      await tester.pump();
-      final indicator = find.descendant(
-        of: swipe,
-        matching: find.byType(CircularProgressIndicator),
-      );
-      final initialProgress = tester
-          .widget<CircularProgressIndicator>(indicator)
-          .value!;
-      expect(initialProgress, inExclusiveRange(0, 1));
-      final indicatorX = tester.getCenter(indicator).dx;
-      final partial = tester.getRect(card);
-      await drag.moveBy(const Offset(-90, 0));
-      await tester.pump();
-      expect(tester.getRect(card).left, lessThan(partial.left));
-      expect(
-        tester.widget<CircularProgressIndicator>(indicator).value!,
-        greaterThan(initialProgress),
-      );
-      expect(tester.getCenter(indicator).dx, closeTo(indicatorX, .01));
-      expect(tester.getSize(indicator), const Size.square(44));
-      await drag.moveBy(const Offset(-260, 0));
-      await tester.pump();
-      expect(tester.widget<CircularProgressIndicator>(indicator).value, 1);
-      await drag.up();
-      await tester.pumpAndSettle();
-      expect(pane.selectedId, isNull);
-      expect(find.text('Update in mobile'), findsNothing);
-      expect(find.text('Update in Walkthrough prep'), findsNothing);
-      expect(find.text('Earlier Walkthrough prep message'), findsOneWidget);
-    },
-  );
+  testWidgets('source view groups mentions, Solo and thread replies', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(500, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final pane = ConversationPaneController();
+    await _openHome(tester, pane: pane);
+    expect(find.text('You have 3 updates.'), findsOneWidget);
+    final summaryPositions = [
+      '1 mention',
+      '1 Solo update',
+      '1 thread reply',
+    ].map((label) => tester.getTopLeft(find.text(label)).dy).toList();
+    expect(summaryPositions, orderedEquals(summaryPositions.toList()..sort()));
+    await tester.tap(find.text('1 Solo update'));
+    await tester.pumpAndSettle();
+    final swipe = find.byKey(const ValueKey('source:Walkthrough prep'));
+    final card = find.descendant(of: swipe, matching: find.byType(Card));
+    final earlier = find.descendant(
+      of: card,
+      matching: find.text('Earlier Walkthrough prep message'),
+    );
+    final latest = find.descendant(
+      of: card,
+      matching: find.text('Update in Walkthrough prep'),
+    );
+    expect(earlier, findsNothing);
+    expect(latest, findsOneWidget);
+    final reads = ProviderScope.containerOf(tester.element(card));
+    final before = tester.getRect(card);
+    final drag = await tester.startGesture(before.center);
+    await drag.moveBy(const Offset(-25, 0));
+    await tester.pump();
+    await drag.moveBy(const Offset(-100, 0));
+    await tester.pump();
+    final indicator = find.descendant(
+      of: swipe,
+      matching: find.byType(CircularProgressIndicator),
+    );
+    final initialProgress = tester
+        .widget<CircularProgressIndicator>(indicator)
+        .value!;
+    expect(initialProgress, inExclusiveRange(0, 1));
+    final indicatorX = tester.getCenter(indicator).dx;
+    final partial = tester.getRect(card);
+    await drag.moveBy(const Offset(-90, 0));
+    await tester.pump();
+    expect(tester.getRect(card).left, lessThan(partial.left));
+    expect(
+      tester.widget<CircularProgressIndicator>(indicator).value!,
+      greaterThan(initialProgress),
+    );
+    expect(tester.getCenter(indicator).dx, closeTo(indicatorX, .01));
+    expect(tester.getSize(indicator), const Size.square(44));
+    await drag.moveBy(const Offset(-260, 0));
+    await tester.pump();
+    expect(tester.widget<CircularProgressIndicator>(indicator).value, 1);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(
+      reads
+          .read(readStateProvider)
+          .effectiveTimestamp(activityContextKey('Walkthrough prep')),
+      100,
+    );
+    expect(pane.selectedId, isNull);
+    expect(find.text('Update in mobile'), findsNothing);
+    expect(find.text('Update in Walkthrough prep'), findsNothing);
+  });
 
   for (final (message, id, channel, thread) in [
     (
@@ -1503,10 +1029,9 @@ void main() {
       null,
     ),
     ('Keep the wide shot.', 'reply', 'mobile', root),
-    ('Which frame?', 'mention', 'mobile', root),
+    ('Which frame?', 'mention', 'mobile', null),
     ('Update in DM', 'DM', 'DM', null),
     ('Here is my reply', 'dm-reply', 'DM', root),
-    ('Update in design', 'design', 'design', null),
   ]) {
     testWidgets('Reply opens the conversation at $id with composer focus', (
       tester,
@@ -1517,7 +1042,6 @@ void main() {
         pane: pane,
         includeDm: channel == 'DM',
         viewer: channel == 'DM' ? root : 'reader',
-        extraChannel: channel == 'design',
       );
       final card = find.ancestor(
         of: find.text(message),
@@ -2046,15 +1570,6 @@ void main() {
       250,
       scrollable: find.byType(Scrollable).first,
     );
-    final avatar = find
-        .descendant(of: card, matching: find.byType(AvatarImage))
-        .first;
-    expect(tester.getSize(avatar), const Size.square(64));
-    final fallback = tester.widget<AvatarImage>(avatar).fallback;
-    expect(
-      ((fallback as Center).child! as Text).textScaler,
-      TextScaler.noScaling,
-    );
     final button = find.descendant(
       of: card,
       matching: find.widgetWithText(TextButton, 'Reply'),
@@ -2074,6 +1589,8 @@ void main() {
         find.descendant(of: home, matching: find.byType(Scaffold)).first,
       );
       expect(scaffold.backgroundColor, theme.colorScheme.surface);
+      await tester.tap(find.text('1 thread reply'));
+      await tester.pumpAndSettle();
       final cards = tester.widgetList<Card>(
         find.descendant(of: home, matching: find.byType(Card)),
       );
@@ -2086,60 +1603,6 @@ void main() {
       }
     },
   );
-
-  testWidgets('Threads uses native Back to return to its originating page', (
-    tester,
-  ) async {
-    await _openHome(tester);
-    final nav = Navigator.of(tester.element(find.byType(CatchUpPage)));
-    nav.push<bool>(
-      MaterialPageRoute(
-        builder: (_) => const ChannelThreadsPage(channelId: 'mobile'),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final header = tester.widget<IosNavigationBar>(
-      find.descendant(
-        of: find.byType(ChannelThreadsPage),
-        matching: find.byType(IosNavigationBar),
-      ),
-    );
-    expect(header.leading, isNull);
-    expect(header.onBack, isNotNull);
-    header.onBack!();
-    await tester.pumpAndSettle();
-    expect(find.byType(ChannelThreadsPage), findsNothing);
-    expect(find.byType(CatchUpPage), findsOneWidget);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
-
-  for (final dark in [false, true]) {
-    testWidgets(
-      'Threads matches Home surfaces in ${dark ? 'dark' : 'light'} mode',
-      (tester) async {
-        await _openHome(tester, dark: dark);
-        final background = tester
-            .widget<Scaffold>(find.byType(Scaffold).first)
-            .backgroundColor;
-        final cardColor = tester.widget<Card>(find.byType(Card).first).color;
-        Navigator.of(tester.element(find.byType(CatchUpPage))).push<bool>(
-          MaterialPageRoute(
-            builder: (_) => const ChannelThreadsPage(channelId: 'mobile'),
-          ),
-        );
-        await tester.pumpAndSettle();
-        final threads = find.byType(ChannelThreadsPage);
-        final scaffold = find.descendant(
-          of: threads,
-          matching: find.byType(Scaffold),
-        );
-        final cards = find.descendant(of: threads, matching: find.byType(Card));
-        expect(tester.widget<Scaffold>(scaffold).backgroundColor, background);
-        expect(cards, findsOneWidget);
-        expect(tester.widget<Card>(cards).color, cardColor);
-        expect(cardColor, isNot(background));
-      },
-    );
-  }
 
   testWidgets(
     'first reaction opens bubble padding and the emoji peaks before the capsule appears',
@@ -2408,79 +1871,46 @@ void main() {
     });
   }
 
-  for (final viewer in [
-    'reader',
-    'later-participant',
-    'reply-author',
-    'both',
-  ]) {
+  for (final viewer in ['reader', 'later-participant']) {
     testWidgets('thread exchange avatar size for $viewer', (tester) async {
-      await _openHome(
-        tester,
-        viewer: viewer == 'both' ? 'reader' : viewer,
-        inbox: viewer == 'both'
-            ? buildInboxItems([
-                const FeedItem(
-                  id: 'reply',
-                  kind: 9,
-                  pubkey: 'reader',
-                  content: 'Keep the wide shot.',
-                  createdAt: 100,
-                  channelId: 'mobile',
-                  channelName: 'mobile',
-                  tags: [
-                    ['e', root, '', 'reply'],
-                  ],
-                  category: 'activity',
-                ),
-              ])
-            : null,
-      );
+      final large = viewer == 'later-participant';
+      tester.platformDispatcher.textScaleFactorTestValue = large ? 2 : 1;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(500, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _openHome(tester, viewer: viewer);
       await tester.tap(find.text('1 thread reply'));
       await tester.pumpAndSettle();
       final card = find.ancestor(
         of: find.text('Keep the wide shot.'),
         matching: find.byType(Card),
       );
-      expect(
-        find.descendant(of: card, matching: find.text('View thread')),
-        findsOneWidget,
-      );
       final avatars = find.descendant(
         of: card,
         matching: find.byType(AvatarImage),
       );
       expect(avatars, findsNWidgets(2));
-      _expectThreadClearance(
-        tester,
-        card,
-        find.text('Keep the wide shot.'),
-        endsAtAvatar: viewer == 'later-participant',
-      );
       for (final avatar in avatars.evaluate()) {
         expect(
           tester.getSize(find.byElementPredicate((e) => e == avatar)),
-          const Size.square(47),
+          Size.square(large ? 64 : 47),
         );
+        final fallback = (avatar.widget as AvatarImage).fallback as Center;
+        expect((fallback.child as Text).textScaler, TextScaler.noScaling);
       }
     });
   }
 
-  for (final scenario in [
-    'reader',
-    'crowded',
-    'observer',
-    'reacted observer',
+  for (final (viewer, scale) in [
+    ('reader', 1.0),
+    ('reader', 2.0),
+    ('observer', 1.0),
   ]) {
-    final crowded = scenario == 'crowded';
-    final viewer = crowded
-        ? 'reader'
-        : scenario == 'reacted observer'
-        ? 'observer'
-        : scenario;
-    testWidgets('compact nested thread starts with its opener for $scenario', (
+    testWidgets('nested thread opener for $viewer at ${scale}x', (
       tester,
     ) async {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final long = viewer == 'observer';
       final body = long
           ? 'Which shot should we keep? ' * 16
@@ -2489,38 +1919,36 @@ void main() {
       await _openHome(
         tester,
         viewer: viewer,
-        history: [
-          if (viewer == 'reader' || scenario == 'reacted observer')
-            for (final emoji in [
-              '🌱',
-              if (crowded) ...[
-                '🥳',
-                '🎉',
-                '✅',
-                '👏',
-                '✨',
-                '👍',
-                '🔥',
-                '👋',
-                '🎶',
-              ],
-            ])
-              NostrEvent(
-                id: 'root-reaction-$emoji',
-                pubkey: author,
-                createdAt: 101,
-                kind: EventKind.reaction,
-                tags: const [
-                  ['e', root],
-                ],
-                content: emoji,
-                sig: '',
-              ),
-        ],
         pane: pane,
         openerBody: body,
+        history: const [
+          NostrEvent(
+            id: 'opener-reaction',
+            pubkey: author,
+            createdAt: 110,
+            kind: EventKind.reaction,
+            tags: [
+              ['e', root],
+            ],
+            content: '👍',
+            sig: '',
+          ),
+        ],
         relay: _ReactionRelay(serveThreadWindow: !long),
         inbox: buildInboxItems([
+          const FeedItem(
+            id: 'earlier-reply',
+            kind: 9,
+            pubkey: 'earlier-author',
+            content: 'I like the wide one.',
+            createdAt: 75,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: [
+              ['e', root, '', 'reply'],
+            ],
+            category: 'activity',
+          ),
           const FeedItem(
             id: 'nested-reply',
             kind: 9,
@@ -2541,104 +1969,75 @@ void main() {
       await tester.pumpAndSettle();
       final opener = find.text(body.trim());
       expect(opener, findsOneWidget);
+      final earlier = find.text('I like the wide one.');
+      final later = find.text('Keep the wide shot.');
+      final card = find.ancestor(of: opener, matching: find.byType(Card));
+      expect(find.text('Thread in #mobile'), findsOneWidget);
+      expect(find.text('The wide one?'), findsNothing);
       expect(
         tester.getTopLeft(opener).dy,
-        lessThan(tester.getTopLeft(find.text('The wide one?')).dy),
+        lessThan(tester.getTopLeft(earlier).dy),
       );
-      final row = find.ancestor(of: opener, matching: find.byType(Row)).first;
       expect(
-        find.descendant(of: row, matching: find.byType(AvatarImage)),
-        findsOneWidget,
-      );
-      final bubble = find
-          .ancestor(
-            of: opener,
-            matching: find.byWidgetPredicate(
-              (w) => w is Container && w.decoration is BoxDecoration,
-            ),
-          )
-          .first;
-      final context = tester.element(bubble);
-      final decoration =
-          tester.widget<Container>(bubble).decoration! as BoxDecoration;
-      expect(
-        decoration.color,
-        viewer == 'reader'
-            ? ChatColors.of(context).outgoing
-            : Theme.of(context).colorScheme.surface,
-      );
-      final card = find.ancestor(of: opener, matching: find.byType(Card));
-      expect(
-        tester.widget<Row>(row).textDirection,
-        viewer == 'reader' ? TextDirection.rtl : TextDirection.ltr,
-      );
-      _expectThreadClearance(
-        tester,
-        card,
-        find.text('The wide one?'),
-        endsAtAvatar: viewer == 'observer',
+        tester.getTopLeft(earlier).dy,
+        lessThan(tester.getTopLeft(later).dy),
       );
       final more = find.descendant(of: card, matching: find.text('See more'));
       if (long) {
-        final before = tester.getTopLeft(find.text('The wide one?')).dy;
+        final before = tester.getTopLeft(earlier).dy;
         await tester.ensureVisible(more);
         await tester.tap(more);
         await tester.pumpAndSettle();
         expect(find.text('Show less'), findsOneWidget);
-        expect(
-          tester.getTopLeft(find.text('The wide one?')).dy,
-          greaterThan(before),
-        );
+        expect(tester.getTopLeft(earlier).dy, greaterThan(before));
       } else {
         expect(more, findsNothing);
       }
       final countLink = find.descendant(
         of: card,
-        matching: find.text(long ? 'View thread' : '5 replies'),
+        matching: find.text(long ? 'View thread' : 'See all replies'),
       );
-      if (viewer == 'reader') {
+      if (!long) {
+        final link = find.ancestor(
+          of: countLink,
+          matching: find.byType(TextButton),
+        );
+        expect(tester.getSize(link).height, kMinInteractiveDimension);
+        final loop = find.ancestor(
+          of: countLink,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is CustomPaint &&
+                widget.painter.runtimeType.toString() == '_ThreadLoopPainter',
+          ),
+        );
         expect(
           find.descendant(of: card, matching: find.byType(ReactionRow)),
-          findsWidgets,
+          findsOneWidget,
         );
-      }
-      final bubbleBounds = tester.getRect(bubble);
-      final linkBounds = tester.getRect(countLink);
-      final footer = find.descendant(
-        of: card,
-        matching: find.byType(ReactionRow),
-      );
-      final messageBottom = crowded || scenario == 'reacted observer'
-          ? tester
-                .getBottomLeft(
-                  find.descendant(
-                    of: footer.first,
-                    matching: find.byKey(
-                      const ValueKey('combined-reaction-tray'),
-                    ),
-                  ),
-                )
-                .dy
-          : bubbleBounds.bottom;
-      expect(linkBounds.top - messageBottom, closeTo(8, 0.001));
-      expect(
-        viewer == 'reader'
-            ? tester.getRect(opener).right - linkBounds.right
-            : linkBounds.left - tester.getRect(opener).left,
-        closeTo(0, 0.01),
-      );
-      if (viewer == 'reader') {
-        final capsule = find.descendant(
-          of: footer.first,
-          matching: find.byKey(const ValueKey('combined-reaction-tray')),
+        final canvas = TestRecordingCanvas();
+        tester
+            .widget<CustomPaint>(loop)
+            .painter!
+            .paint(canvas, tester.getSize(loop));
+        final stroke = canvas.invocations
+            .singleWhere((call) => call.invocation.memberName == #drawPath)
+            .invocation
+            .positionalArguments;
+        final path = stroke.first as Path;
+        final paint = stroke.last as Paint;
+        final strokeTop =
+            tester.getTopLeft(loop).dy +
+            path.getBounds().top -
+            paint.strokeWidth / 2;
+        final avatar = find
+            .descendant(of: card, matching: find.byType(AvatarImage))
+            .first;
+        expect(strokeTop - tester.getBottomLeft(avatar).dy, closeTo(8, 0.01));
+        expect(
+          tester.getBottomLeft(loop).dy,
+          greaterThan(tester.getBottomLeft(earlier).dy),
         );
-        await tester.ensureVisible(capsule);
-        final rect = tester.getRect(capsule);
-        await tester.tapAt(rect.bottomCenter - const Offset(0, 2));
-        await tester.pumpAndSettle();
-        expect(find.text('Reactions'), findsWidgets);
-        Navigator.of(tester.element(find.text('Reactions').last)).pop();
-        await tester.pumpAndSettle();
       }
       await tester.ensureVisible(countLink);
       await tester.tap(countLink);
@@ -2661,61 +2060,13 @@ void main() {
     expect(find.text('Honey · #mobile'), findsNothing);
     expect(find.text('Reply'), findsWidgets);
     final count = find.text('1 thread reply');
-    final total = find.text('You have 4 updates.');
+    final total = find.text('You have 3 updates.');
     expect(tester.widget<Text>(count).style?.fontSize, 16);
     expect(tester.getTopLeft(count).dx, tester.getTopLeft(total).dx);
     await tester.tap(count);
     await tester.pumpAndSettle();
     expect(find.text('Keep the wide shot.').hitTestable(), findsOneWidget);
     expect(find.byType(AndroidExpandingMenuButton), findsNothing);
-  });
-
-  testWidgets('a nested parent cannot request a root summary', (tester) async {
-    final relay = _ReactionRelay();
-    relay.parentEvents.add(
-      NostrEvent(
-        id: nestedParentId,
-        pubkey: author,
-        createdAt: 50,
-        kind: 9,
-        tags: [
-          ['h', 'mobile'],
-        ],
-        content: 'Parent only',
-        sig: '',
-      ),
-    );
-    await _openHome(
-      tester,
-      relay: relay,
-      relayParents: true,
-      inbox: buildInboxItems([
-        const FeedItem(
-          id: 'reply',
-          kind: 9,
-          pubkey: 'reply-author',
-          content: 'Nested reply',
-          createdAt: 100,
-          channelId: 'mobile',
-          channelName: 'mobile',
-          tags: [
-            ['e', root, '', 'root'],
-            ['e', nestedParentId, '', 'reply'],
-          ],
-          category: 'activity',
-        ),
-      ]),
-    );
-    await tester.tap(find.text('1 thread reply'));
-    await tester.pumpAndSettle();
-    expect(find.text('Parent only'), findsOneWidget);
-    expect(find.text('View thread'), findsOneWidget);
-    expect(
-      relay.queries
-          .expand((q) => q)
-          .where((f) => f.extensions['include_summaries'] == true),
-      isEmpty,
-    );
   });
 
   testWidgets('a forum opener shows View thread without a count lookup', (
@@ -2761,7 +2112,7 @@ void main() {
     );
   });
 
-  testWidgets('a nested opener shares the parent history and reactions reads', (
+  testWidgets('Home loads the root and omits the already-seen nested parent', (
     tester,
   ) async {
     final relay = _ReactionRelay();
@@ -2806,17 +2157,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Which shot should we keep?'), findsOneWidget);
     final histories = [for (final filter in relay.parents) ?filter.ids];
-    expect(histories.single, unorderedEquals([nestedParentId, root]));
+    expect(histories.single, orderedEquals([root]));
     final reactionReads = [
       for (final filters in relay.queries)
         for (final filter in filters)
           if (filter.tags['#h']?.contains('mobile') ?? false)
             ?filter.tags['#e'],
     ];
-    // The reply mounts first; its opener and parent then share one read.
-    expect(
-      reactionReads.where((ids) => ids.contains(root)).single,
-      contains(nestedParentId),
-    );
+    // The seen parent has no bubble or reaction lookup.
+    expect(reactionReads.expand((ids) => ids), isNot(contains(nestedParentId)));
   });
 }

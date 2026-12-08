@@ -262,8 +262,9 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
           ..sort(compareChannelTimelineEventsChronologically);
     if (preceding.isEmpty) return false;
     _legacyHistoryCursor = _nextCursor(preceding, oldest, 'Channel history');
-    final currentIds = _historyState.value?.map((e) => e.id).toSet() ?? {};
-    final deduped = preceding.where((e) => !currentIds.contains(e.id)).toList();
+    final seenIds = _historyState.value?.map((e) => e.id).toSet() ?? {};
+    // A relay can repeat an event within one page, not just across pages.
+    final deduped = preceding.where((e) => seenIds.add(e.id)).toList();
     // Advance even when a page consists entirely of previously retained rows.
     _historyState = _historyState.whenData((events) {
       final merged = [...deduped, ...events];

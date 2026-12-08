@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_transcription_control.dart';
 import '../../shared/widgets/native_route_controls.dart';
@@ -139,10 +140,19 @@ class HomePage extends HookConsumerWidget {
             (!wide && conversations.selectedId != null && !openedOnHome.value));
     final showWorkspaceNavigation =
         expandHome || wide || conversations.selectedId == null;
-    final phoneNavigation = strip == null && !wide && showWorkspaceNavigation;
-    final heldTabBarReserve = strip == null && !wide && !phoneNavigation
+    // The phone tab bar stays up in conversations and threads, so the list is
+    // always one tap away.
+    final phoneNavigation = strip == null && !wide;
+    final tabBarReserve = phoneNavigation
         ? mobileTabBarHeight + mobileTabBarBottomGap
         : 0.0;
+    final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
+    final barBottom = mobileTabBarBottom(context);
+    final barTop = barBottom + mobileTabBarHeight;
+    // A chat under the bar treats it as a taller home indicator: its composer
+    // rests above it and the keyboard slides over it. One fixed value, so
+    // nothing in the chat relays out while the keyboard moves.
+    final conversationClearance = barTop + Grid.sm;
     final homeCommunityAvatar = useMemoized(GlobalKey.new);
     final messagesLayout = useRef<(double, double, EdgeInsets)?>(null);
     // Read by the memoized Messages page, which a tab switch doesn't rebuild.
@@ -328,7 +338,7 @@ class HomePage extends HookConsumerWidget {
     Widget buildMessages() {
       final solo = mePageBuilder?.call(context, newChat, newWorkspace);
       return ChannelsPage(
-        threadsPageBuilder: ChannelThreadsPage.new,
+        unreadsPageBuilder: ChannelUnreadsPage.new,
         onSearch: openSearch,
         settingsPageBuilder: settingsPageBuilder,
         communitySwitcherAction: communitySwitcher,
@@ -489,6 +499,8 @@ class HomePage extends HookConsumerWidget {
                       : DuoToolbarScope(
                           strip: pane.strip,
                           active: pane.active,
+                          showsAdjacentConversation:
+                              pane.showsAdjacentConversation,
                           contentInsets: heldInsets,
                           leadingSlots: pane.leadingSlots,
                           child: messages,
@@ -507,17 +519,12 @@ class HomePage extends HookConsumerWidget {
             enabled: homeSelected,
             // Home has no text field, so it ignores the keyboard instead of
             // rebuilding on every keyboard frame. Rotation still applies.
-            // A phone conversation drops the tab bar reserve; holding it keeps
-            // hidden Home from relaying out on every open and close.
             child: MediaQueryOverride(
               transform: (media) {
-                final inset = media.viewPadding.copyWith(
-                  bottom: media.viewPadding.bottom + heldTabBarReserve,
-                );
                 return media.copyWith(
                   viewInsets: EdgeInsets.zero,
-                  padding: inset,
-                  viewPadding: inset,
+                  padding: media.viewPadding,
+                  viewPadding: media.viewPadding,
                 );
               },
               // Folding keeps the same wrapper, so the feed keeps its scroll.
@@ -533,22 +540,42 @@ class HomePage extends HookConsumerWidget {
           ),
       ],
     );
-    final bottom = mobileTabBarBottom(context);
-    Widget navigationBar(Axis axis) => MessagesNavigationBar(
-      axis: axis,
-      selectedTab: homeSelected ? MobileTab.home : MobileTab.messages,
-      selectTab: (selected) {
-        selectedTab.value = selected;
-      },
-    );
+    final chatShown = conversations.selectedId != null && !wide && !expandHome;
+    // [gateContext] already depends on Home's route, so looking the route up
+    // on a tap doesn't subscribe HomePage to every later push and pop.
+    Widget navigationBar(BuildContext gateContext, Axis axis) =>
+        MessagesNavigationBar(
+          axis: axis,
+          selectedTab: homeSelected ? MobileTab.home : MobileTab.messages,
+          selectTab: (tab) {
+            // Tapping the tab under an open chat returns to that tab's root,
+            // as does leaving a chat opened from Home for Messages. A chat
+            // opened in Messages stays behind Home until Messages is tapped
+            // again.
+            final shown = homeSelected ? MobileTab.home : MobileTab.messages;
+            final route = chatShown && gateContext.mounted
+                ? ModalRoute.of(gateContext)
+                : null;
+            if (route != null) {
+              // Work in progress, such as a voice note, keeps the chat, and
+              // so does a page that refuses to close.
+              if (compactConversationHoldsWork(route)) return;
+              if ((tab == shown || openedOnHome.value) &&
+                  !popCompactConversationDestination(route)) {
+                return;
+              }
+            }
+            selectedTab.value = tab;
+          },
+        );
     // Destinations from compiled-in extensions sit after Home and Messages,
     // and scroll when more than fit beside them.
-    Widget tabBar() => extensionDestinations.isEmpty
-        ? navigationBar(Axis.horizontal)
+    Widget tabBar(BuildContext gateContext) => extensionDestinations.isEmpty
+        ? navigationBar(gateContext, Axis.horizontal)
         : Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              navigationBar(Axis.horizontal),
+              navigationBar(gateContext, Axis.horizontal),
               Flexible(
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
@@ -629,7 +656,7 @@ class HomePage extends HookConsumerWidget {
                           ),
                         ],
                         const Spacer(),
-                        navigationBar(Axis.vertical),
+                        navigationBar(railContext, Axis.vertical),
                       ],
                     ),
                   ),
@@ -644,15 +671,25 @@ class HomePage extends HookConsumerWidget {
         extendBody: true,
         bottomNavigationBar: phoneNavigation
             ? Padding(
-                padding: EdgeInsets.only(bottom: bottom),
+                padding: EdgeInsets.only(bottom: barBottom),
                 child: SizedBox(
                   height: mobileTabBarHeight,
-                  child: _NativeControlsGate(
-                    builder: (_, nativeControlsVisible) =>
-                        (defaultTargetPlatform != TargetPlatform.iOS ||
-                            nativeControlsVisible)
-                        ? Center(child: tabBar())
-                        : const SizedBox.shrink(),
+                  // The bar stays with a chat and its threads, and steps aside
+                  // for a sheet, viewer or other page opened over them.
+                  child: ValueListenableBuilder(
+                    valueListenable: conversations.detailCovered,
+                    builder: (_, detailCovered, _) => detailCovered && chatShown
+                        ? const SizedBox.shrink()
+                        : _HiddenUnderKeyboard(
+                            child: _NativeControlsGate(
+                              builder: (gateContext, nativeControlsVisible) =>
+                                  (defaultTargetPlatform !=
+                                          TargetPlatform.iOS ||
+                                      nativeControlsVisible)
+                                  ? Center(child: tabBar(gateContext))
+                                  : const SizedBox.shrink(),
+                            ),
+                          ),
                   ),
                 ),
               )
@@ -670,23 +707,23 @@ class HomePage extends HookConsumerWidget {
                 ),
               ),
             ?backgroundHost,
+            // Scaffold takes the safe area off a body under its bar. The pane
+            // gets it back, so a chat and its sheets lay out as they would
+            // on the full screen.
             MediaQueryOverride(
-              transform: (media) => media.copyWith(
-                padding: media.padding.copyWith(
-                  bottom:
-                      media.padding.bottom +
-                      (phoneNavigation
-                          ? mobileTabBarHeight + mobileTabBarBottomGap
-                          : 0),
-                ),
-                viewPadding: media.viewPadding.copyWith(
-                  bottom:
-                      media.viewPadding.bottom +
-                      (phoneNavigation
-                          ? mobileTabBarHeight + mobileTabBarBottomGap
-                          : 0),
-                ),
-              ),
+              transform: (media) => !phoneNavigation
+                  ? media
+                  : media.copyWith(
+                      viewPadding: media.viewPadding.copyWith(
+                        bottom: safeBottom,
+                      ),
+                      padding: media.padding.copyWith(
+                        bottom: math.max(
+                          0,
+                          safeBottom - media.viewInsets.bottom,
+                        ),
+                      ),
+                    ),
               child: Opacity(
                 key: const Key('home-community-surface-visibility'),
                 // The switcher uses a transparent route for its avatar flight.
@@ -695,6 +732,9 @@ class HomePage extends HookConsumerWidget {
                 child: AdaptiveConversationPane(
                   controller: conversations,
                   pauseCoveredList: false,
+                  detailBottomClearance: phoneNavigation
+                      ? conversationClearance
+                      : 0,
                   strip: strip,
                   preferredListWidth: sidebarWidth,
                   expandList: expandHome,
@@ -726,13 +766,19 @@ class HomePage extends HookConsumerWidget {
                         children: [
                           // A leaf reads the pane's MediaQuery, so the bar
                           // below doesn't rebuild on each keyboard frame.
+                          // The list keeps the insets it was tuned with
+                          // beneath the bar.
                           MediaQueryOverride(
                             transform: (paneMedia) => paneMedia.copyWith(
                               padding: paneMedia.padding.copyWith(
-                                bottom: paneMedia.padding.bottom + footer,
+                                bottom: phoneNavigation
+                                    ? barTop + tabBarReserve
+                                    : paneMedia.padding.bottom + footer,
                               ),
                               viewPadding: paneMedia.viewPadding.copyWith(
-                                bottom: paneMedia.viewPadding.bottom + footer,
+                                bottom: phoneNavigation
+                                    ? tabBarReserve
+                                    : paneMedia.viewPadding.bottom + footer,
                               ),
                             ),
                             child: destinations,
@@ -782,11 +828,11 @@ class HomePage extends HookConsumerWidget {
                                 // Only iOS hides its native controls under a
                                 // covering route; Android's New menu opens
                                 // from this button.
-                                builder: (_, nativeControlsVisible) =>
+                                builder: (gateContext, nativeControlsVisible) =>
                                     defaultTargetPlatform !=
                                             TargetPlatform.iOS ||
                                         nativeControlsVisible
-                                    ? Center(child: tabBar())
+                                    ? Center(child: tabBar(gateContext))
                                     : const SizedBox.shrink(),
                               ),
                             ),
@@ -885,5 +931,22 @@ class _NativeControlsGate extends HookWidget {
   @override
   Widget build(BuildContext context) {
     return builder(context, useNativeRouteControlsVisible(context));
+  }
+}
+
+/// Keeps a bar the keyboard covers out of screen reader and keyboard focus
+/// traversal. Only this leaf rebuilds as the keyboard moves.
+class _HiddenUnderKeyboard extends StatelessWidget {
+  const _HiddenUnderKeyboard({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final covered = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return ExcludeSemantics(
+      excluding: covered,
+      child: ExcludeFocus(excluding: covered, child: child),
+    );
   }
 }

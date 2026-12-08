@@ -1,4 +1,4 @@
-import 'package:buzz/shared/widgets/thread_count_badge.dart';
+import 'package:buzz/shared/widgets/unread_count_badge.dart';
 import 'package:buzz/shared/widgets/inventory_status_slot.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,7 +21,7 @@ void main() {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 for (final count in counts)
-                  InventoryStatusSlot(child: ThreadCountBadge(count: count)),
+                  InventoryStatusSlot(child: UnreadCountBadge(count: count)),
                 const InventoryStatusSlot(
                   child: SizedBox.square(key: Key('dot'), dimension: 6),
                 ),
@@ -36,7 +36,7 @@ void main() {
         final text = find.text(count == 1000 ? '1,000' : '$count');
         final badge = find.ancestor(
           of: text,
-          matching: find.byType(ThreadCountBadge),
+          matching: find.byType(UnreadCountBadge),
         );
         final bounds = tester.getRect(badge);
         expect(bounds.center.dx, axis);
@@ -55,7 +55,7 @@ void main() {
       await tester.pumpAndSettle();
       final label = find.text('22');
       final scaled = tester.getRect(
-        find.ancestor(of: label, matching: find.byType(ThreadCountBadge)),
+        find.ancestor(of: label, matching: find.byType(UnreadCountBadge)),
       );
       expect(scaled.height, greaterThan(28));
       expect(scaled.height, greaterThan(tester.getSize(label).height));

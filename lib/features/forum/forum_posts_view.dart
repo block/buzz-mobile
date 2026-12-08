@@ -1,3 +1,4 @@
+import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -43,9 +44,12 @@ class ForumPostsView extends HookConsumerWidget {
     final providerContainer = ProviderScope.containerOf(context, listen: false);
     final forumDelivery = ForumEventDelivery.capture(providerContainer);
 
+    final paneShown = ConversationPaneScope.isShownOf(context);
     // Periodic refresh (every 15s, matching desktop). A settled deadline
     // pauses polling; reopening the forum is the explicit retry.
     useEffect(() {
+      // A conversation hidden behind another tab doesn't poll.
+      if (!paneShown) return null;
       final provider = forumPostsProvider(channel.id);
       // Only a deadline already settled when this surface mounts is a
       // reopen; a first load that fails after mounting is not retried.
@@ -61,7 +65,7 @@ class ForumPostsView extends HookConsumerWidget {
         }
       });
       return timer.cancel;
-    }, [channel.id]);
+    }, [channel.id, paneShown]);
 
     final topInset = headerHeight ?? frostedAppBarHeight(context);
     final canPost = channel.isMember && !channel.isArchived;
@@ -142,7 +146,8 @@ class ForumPostsView extends HookConsumerWidget {
                       top: topInset,
                       left: Grid.gutter,
                       right: Grid.gutter,
-                      bottom: Grid.xs,
+                      bottom:
+                          MediaQuery.viewPaddingOf(context).bottom + Grid.xs,
                     ),
                     itemCount: posts.length,
                     separatorBuilder: (_, _) =>

@@ -49,16 +49,16 @@ class SoloChatTile extends ConsumerWidget {
     required this.channel,
     this.onTap,
     this.hasActivityTarget = false,
-    this.unreadThread = false,
-    this.threadCount = 0,
+    this.inUnreadSection = false,
+    this.unreadCount = 0,
   });
   final VoidCallback? onTap;
   final Channel channel;
 
   /// The row represents a mention or reply in Messages.
   final bool hasActivityTarget;
-  final bool unreadThread;
-  final int threadCount;
+  final bool inUnreadSection;
+  final int unreadCount;
 
   static void showActions(
     BuildContext context,
@@ -113,8 +113,8 @@ class SoloChatTile extends ConsumerWidget {
               child: _MeChatRow(
                 channelId: channel.id,
                 name: channel.name,
-                isUnread: isUnread || unreadThread,
-                threadCount: threadCount,
+                isUnread: isUnread || inUnreadSection,
+                unreadCount: unreadCount,
                 onLongPress: () => openConversationListDetails(
                   context,
                   channel,
@@ -151,12 +151,12 @@ class _MeChatRow extends ConsumerWidget {
     required this.onTap,
     required this.onLongPress,
     required this.isUnread,
-    this.threadCount = 0,
+    this.unreadCount = 0,
   });
   final String channelId;
   final String name;
   final bool isUnread;
-  final int threadCount;
+  final int unreadCount;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
 
@@ -168,7 +168,7 @@ class _MeChatRow extends ConsumerWidget {
     final status = working.isEmpty ? '' : ', ${working.join(', ')} working';
     return Semantics(
       label:
-          '${isUnread ? '$name, unread' : name}$status${threadCount > 1 ? ', $threadCount unread threads' : ''}',
+          '${isUnread ? '$name, unread' : name}$status${unreadCount > 1 ? ', $unreadCount unread updates' : ''}',
       onTap: onTap,
       onLongPress: onLongPress,
       excludeSemantics: true,
@@ -221,11 +221,11 @@ class _MeChatRow extends ConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    if (threadCount > 1 && working.isNotEmpty)
+                    if (unreadCount > 1 && working.isNotEmpty)
                       SoloWorkingDots(color: color),
                     InventoryStatusSlot(
-                      child: threadCount > 1
-                          ? ThreadCountBadge(count: threadCount)
+                      child: unreadCount > 1
+                          ? UnreadCountBadge(count: unreadCount)
                           : working.isNotEmpty
                           ? SoloWorkingDots(color: color)
                           : const SizedBox.shrink(),
