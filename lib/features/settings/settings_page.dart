@@ -189,7 +189,7 @@ class SettingsPage extends HookConsumerWidget {
                 useNativeNavigation: !portrait,
                 alignWithStatusRegion: portrait,
                 centerTitle: portrait,
-                title: portrait ? const Text('Settings') : null,
+                title: avatarFirst ? null : const Text('Settings'),
                 nativeTitle: avatarFirst ? '' : 'Settings',
                 railOnly: avatarFirst,
                 nativeLeading: IosNavigationAction(
