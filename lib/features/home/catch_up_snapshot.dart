@@ -88,10 +88,9 @@ final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
   snapshot.storage.addListener(ref.invalidateSelf);
   ref.onDispose(() => snapshot.storage.removeListener(ref.invalidateSelf));
   final cards = snapshot.storage.read(snapshot.token);
-  if (cards == null) return null;
+  if (cards == null || cards.isEmpty) return null;
   final channels = ref.watch(channelsProvider).asData?.value;
   if (channels == null) return null;
-  if (cards.isEmpty) return const [];
   final joined = {
     for (final channel in channels)
       if (channel.isMember && !channel.isArchived) channel.id: channel,
@@ -99,11 +98,12 @@ final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
   final reads = ref.watch(readStateProvider);
   final local = ref.watch(inboxLocalStateProvider);
   final directory = ref.watch(channelsProvider.notifier);
-  return [
+  final restored = [
     for (final card in cards)
       if (joined[card.channelId] case final channel?)
         ?_restoreHomeCard(card, channel, directory, reads, local),
-  ]..sort(_compareHomeCards);
+  ];
+  return restored.isEmpty ? null : (restored..sort(_compareHomeCards));
 });
 
 final homeVisibleFeedProvider = Provider<List<CatchUpEntry>>(

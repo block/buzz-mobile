@@ -20,6 +20,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final cached = _HomeVisibility.cachedOf(context);
     final avatarSize = _cardMessageAvatarSize(context);
     final openerAvatar = useMemoized(GlobalKey.new);
     final nextAvatar = useMemoized(GlobalKey.new);
@@ -116,7 +117,9 @@ class _UnreadThreadExchange extends HookConsumerWidget {
       key: ValueKey((item.channel.id, item.replyRootId)),
       initial: null,
       requireCurrentRoute: true,
-      read: (ref) => cachedPreview
+      read: (ref) => cached
+          ? null
+          : cachedPreview
           ? ref.watch(
               channelThreadPreviewParentProvider((
                 channelId: item.channel.id,
@@ -297,13 +300,15 @@ class _UnreadReplyCount extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cached = _HomeVisibility.cachedOf(context);
     return _VisibleHomeValue<ThreadSummary?>(
       initial: null,
       requireCurrentRoute: true,
       // Channel windows serve stream messages only, so forum openers skip the
       // lookup and show View thread.
       read: (ref) {
-        if (omittedUnread ||
+        if (cached ||
+            omittedUnread ||
             opener.id != item.replyRootId ||
             !EventKind.channelWindowPageKinds.contains(opener.kind)) {
           return null;

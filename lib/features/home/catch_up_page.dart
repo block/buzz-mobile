@@ -551,9 +551,7 @@ class CatchUpPage extends HookConsumerWidget {
                                           'Some updates couldn’t be loaded.',
                                           style: heading,
                                         )
-                                      else if (!feedPending &&
-                                          total != null &&
-                                          !(cached && total == 0))
+                                      else if (!feedPending && total != null)
                                         _LoadingTransition(
                                           child: caughtUp
                                               ? Text(headline, style: heading)

@@ -53,8 +53,7 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
         if (home != null) {
           final pubkey = pubkeyFromNsec(active.nsec);
           if (pubkey != null) {
-            final token = home.capture(pubkey, active.relayUrl);
-            if (home.read(token) == null) await home.load(token);
+            home.load(home.capture(pubkey, active.relayUrl)).ignore();
           }
         }
         await syncCommunitySnapshot(ref, communities);

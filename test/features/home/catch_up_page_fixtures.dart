@@ -35,6 +35,7 @@ class _ReactionRelay extends RelaySessionNotifier {
   void setStatus(SessionStatus status, {int reconnectAttempt = 0}) =>
       state = SessionState(status: status, reconnectAttempt: reconnectAttempt);
   final parentEvents = <NostrEvent>[];
+  final auxHistory = <NostrEvent>[];
   final parents = <NostrFilter>[];
   final queries = <List<NostrFilter>>[];
   final observers = <void Function(NostrEvent)>[];
@@ -96,7 +97,18 @@ class _ReactionRelay extends RelaySessionNotifier {
         ], '{"has_more":false,"next_cursor":null}'),
       ];
     }
-    return const [];
+    return [
+      for (final event in auxHistory)
+        if (filter.kinds.contains(event.kind) &&
+            (filter.tags['#h']?.contains(event.channelId) ?? false) &&
+            (filter.tags['#e']?.any(
+                  (id) => event.tags.any(
+                    (tag) => tag.length > 1 && tag[0] == 'e' && tag[1] == id,
+                  ),
+                ) ??
+                false))
+          event,
+    ];
   }
 
   @override

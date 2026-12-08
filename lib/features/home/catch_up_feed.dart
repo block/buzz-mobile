@@ -176,6 +176,7 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
         return const [];
       }
       final index = ref.watch(_homeAuxIndexProvider);
+      final snapshotScope = ref.read(homeFeedSnapshotScopeProvider);
       final keep = ref.keepAlive();
       index.reading++;
       try {
@@ -196,6 +197,14 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
         };
         for (final id in targeted.keys) {
           index.auxTargets[id] = target;
+        }
+        if (snapshotScope != null &&
+            ref.mounted &&
+            ref.read(homeFeedSnapshotScopeProvider) == snapshotScope &&
+            targeted.values.any(
+              (event) => event.kind == EventKind.streamMessageEdit,
+            )) {
+          pruneHomeFeedTargets(ref, {target.messageId});
         }
         return [
           ...targeted.values,

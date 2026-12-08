@@ -88,8 +88,27 @@ class _Snapshot {
   Future<void>? loaded;
   List<HomeFeedSnapshotCard>? cards;
   final invalidated = <String>{};
+  final recentTargets = <String>{};
   String? digest;
   Object? pending;
+
+  List<HomeFeedSnapshotCard> pruneCards(
+    List<HomeFeedSnapshotCard> cards,
+    Set<String> targets,
+  ) {
+    if (targets.isNotEmpty) {
+      invalidated.addAll(_eventIds(cards).where(targets.contains));
+    }
+    return _pruneCards(cards, invalidated);
+  }
+}
+
+Iterable<String> _eventIds(List<HomeFeedSnapshotCard> cards) sync* {
+  for (final card in cards) {
+    for (final event in card.events) {
+      yield event.id;
+    }
+  }
 }
 
 /// The last settled feed, under the app's private, non-backed-up cache root.
@@ -128,9 +147,9 @@ class HomeFeedSnapshotStorage extends ChangeNotifier {
         if (_epochs[token.key] != token.epoch || saved == null) return;
         snapshot.invalidated.addAll(saved.invalidated);
         snapshot.digest = saved.digest;
-        final cards = snapshot.cards = _pruneCards(
+        final cards = snapshot.cards = snapshot.pruneCards(
           saved.cards,
-          snapshot.invalidated,
+          snapshot.recentTargets,
         );
         if (cards.length != saved.cards.length) {
           _persist(token, snapshot).ignore();
@@ -152,7 +171,10 @@ class HomeFeedSnapshotStorage extends ChangeNotifier {
     if (snapshot == null) return;
     await load(token);
     if (_epochs[token.key] != token.epoch) return;
-    snapshot.cards = _pruneCards(cards, snapshot.invalidated);
+    if (snapshot.invalidated.isNotEmpty) {
+      snapshot.invalidated.retainAll(_eventIds(cards));
+    }
+    snapshot.cards = snapshot.pruneCards(cards, snapshot.recentTargets);
     await _persist(token, snapshot);
   }
 
@@ -161,23 +183,22 @@ class HomeFeedSnapshotStorage extends ChangeNotifier {
     if (targets.isEmpty) return;
     final snapshot = _snapshot(token);
     if (snapshot == null) return;
-    final count = snapshot.invalidated.length;
-    // Retain a bounded overflow sentinel. If the set cannot fit, discard the
-    // snapshot instead of letting an older edit or deletion be saved again.
+    // Keep recent targets for the next write, but persist only IDs that
+    // actually suppress a card. Reaction removals cannot fill the file.
     for (final id in targets) {
-      if (snapshot.invalidated.length > _maxInvalidated) break;
-      if (id.isNotEmpty && id.length <= 64) snapshot.invalidated.add(id);
+      if (id.isEmpty || id.length > 64 || !snapshot.recentTargets.add(id)) {
+        continue;
+      }
+      if (snapshot.recentTargets.length > _maxInvalidated) {
+        snapshot.recentTargets.remove(snapshot.recentTargets.first);
+      }
     }
-    final overflow = snapshot.invalidated.length > _maxInvalidated;
-    if (!overflow && snapshot.invalidated.length == count) return;
     await load(token);
     if (_epochs[token.key] != token.epoch) return;
     final previous = snapshot.cards;
     if (previous == null) return;
-    final cards = overflow
-        ? const <HomeFeedSnapshotCard>[]
-        : _pruneCards(previous, snapshot.invalidated);
-    if (!overflow && cards.length == previous.length) return;
+    final cards = snapshot.pruneCards(previous, targets);
+    if (cards.length == previous.length) return;
     snapshot.cards = cards;
     notifyListeners();
     await _persist(token, snapshot);

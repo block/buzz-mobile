@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
@@ -1027,6 +1028,7 @@ void main() {
       HomeFeedSnapshotStorage? storage,
       List<CatchUpReactionTarget>? auxLoads,
       bool preload = true,
+      bool relayParents = false,
     }) async {
       await tester.pumpWidget(const SizedBox.shrink());
       final snapshots = storage ?? coldStorage;
@@ -1050,6 +1052,7 @@ void main() {
         liveReady: readiness,
         liveIncomplete: incomplete,
         auxLoads: auxLoads,
+        relayParents: relayParents,
         page: page,
         settle: false,
         inbox: inboxRows(
@@ -1181,6 +1184,146 @@ void main() {
     expect(find.text('First community mention'), findsNothing);
     expect(find.text('Keep the wide shot.'), findsNothing);
 
+    await tester.runAsync(() async {
+      await reopenedRevisions.prune(aToken, {
+        for (var i = 0; i < 5000; i++) i.toRadixString(16).padLeft(64, '0'),
+      });
+      await reopenedRevisions.write(aToken, originals);
+    });
+    final boundedStore = _HomeSnapshotWrites(revisedRoot, io);
+    await openSaved(a, storage: boundedStore);
+    expect(find.text('Update in Walkthrough prep'), findsOneWidget);
+    final revisedFile = File(
+      '${revisedCache.path}/${fileFor(a).uri.pathSegments.last}',
+    );
+    expect(jsonDecode(revisedFile.readAsStringSync())['invalidated'], [
+      'mention',
+      'reply',
+    ]);
+    await tester.runAsync(
+      () => boundedStore.write(aToken, [
+        originals.singleWhere((card) => card.section == 'Solo'),
+      ]),
+    );
+    expect(jsonDecode(revisedFile.readAsStringSync())['invalidated'], isNull);
+
+    const opener = NostrEvent(
+      id: root,
+      pubkey: author,
+      createdAt: 50,
+      kind: EventKind.streamMessage,
+      tags: [
+        ['h', 'mobile'],
+      ],
+      content: 'Original opener text',
+      sig: '',
+    );
+    final thread = originals.singleWhere((card) => card.id == 'thread:$root');
+    final historyRoot = Directory('${path.path}/history');
+    final historyStore = _HomeSnapshotWrites(historyRoot, io);
+    await tester.runAsync(
+      () => historyStore.write(historyStore.capture(root, a), [
+        (
+          id: thread.id,
+          channelId: thread.channelId,
+          section: 'Mentions',
+          source: thread.source,
+          primaryId: opener.id,
+          threadId: null,
+          events: [opener, ...thread.events],
+          mentionIds: {opener.id},
+        ),
+      ]),
+    );
+    final historyRelay = _ReactionRelay(serveThreadWindow: true)
+      ..parentEvents.add(opener);
+    historyRelay.auxHistory.add(
+      const NostrEvent(
+        id: 'history-edit',
+        pubkey: author,
+        kind: EventKind.streamMessageEdit,
+        createdAt: 150,
+        tags: [
+          ['h', 'mobile'],
+          ['e', root],
+        ],
+        content: 'Edited while the app was closed',
+        sig: '',
+      ),
+    );
+    await openSaved(
+      a,
+      session: historyRelay,
+      storage: historyStore,
+      restoreChannels: false,
+      relayParents: true,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Original opener text'), findsOneWidget);
+    expect(
+      historyRelay.queries
+          .expand((filters) => filters)
+          .where((filter) => filter.extensions['include_summaries'] == true),
+      isEmpty,
+    );
+    incomplete.value = true;
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => historyStore.written);
+    expect(find.text('Edited while the app was closed'), findsOneWidget);
+    expect(
+      historyRelay.queries
+          .expand((filters) => filters)
+          .any(
+            (filter) =>
+                filter.kinds.contains(EventKind.streamMessageEdit) &&
+                (filter.tags['#e']?.contains(root) ?? false),
+          ),
+      isTrue,
+    );
+    incomplete.value = false;
+    await openSaved(a, storage: HomeFeedSnapshotStorage(historyRoot));
+    expect(find.text('Original opener text'), findsNothing);
+    expect(find.byType(SkeletonShimmer), findsWidgets);
+
+    final threadRelay = _ReactionRelay(serveThreadWindow: true)
+      ..parentEvents.addAll(historyRelay.parentEvents);
+    await openSaved(
+      a,
+      session: threadRelay,
+      restoreChannels: false,
+      relayParents: true,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Keep the wide shot.'), findsOneWidget);
+    expect(
+      threadRelay.parents.where(
+        (filter) => filter.ids?.contains(root) ?? false,
+      ),
+      isEmpty,
+    );
+    expect(
+      threadRelay.queries
+          .expand((filters) => filters)
+          .where((filter) => filter.extensions['include_summaries'] == true),
+      isEmpty,
+    );
+    // Take over with live results without waiting for the debounced save.
+    incomplete.value = true;
+    await tester.pumpAndSettle();
+    expect(
+      threadRelay.parents.where(
+        (filter) => filter.ids?.contains(root) ?? false,
+      ),
+      isNotEmpty,
+    );
+    expect(
+      threadRelay.queries
+          .expand((filters) => filters)
+          .where((filter) => filter.extensions['include_summaries'] == true),
+      isNotEmpty,
+    );
+    incomplete.value = false;
+
     final members = channels.read(root, a)!;
     final memberToken = channels.capture(root, a);
     await channels.write(
@@ -1199,11 +1342,10 @@ void main() {
       ),
     );
     await openSaved(a);
-    expect(find.text('Hey'), findsOneWidget);
     expect(find.text('You’re all caught up.'), findsNothing);
     expect(find.text('First community mention'), findsNothing);
     expect(find.text('Walkthrough prep'), findsNothing);
-    expect(find.byType(SkeletonShimmer), findsNothing);
+    expect(find.byType(SkeletonShimmer), findsWidgets);
     await channels.write(memberToken, members);
 
     // A saved feed without a channel list cannot supply the first frame.
@@ -1273,28 +1415,19 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.runAsync(() => coldStorage.written);
 
-    // An empty saved feed leaves the greeting neutral until live sync.
+    // An empty saved feed uses the normal first-load view until live sync.
     await tester.runAsync(
       () => coldStorage.write(coldStorage.capture(root, b), []),
     );
     readiness.value = false;
     await openSaved(b);
-    expect(find.text('Hey'), findsOneWidget);
     expect(find.text('You’re all caught up.'), findsNothing);
     expect(find.text('You have 0 updates.'), findsNothing);
-    final greetingX = tester.getTopLeft(find.text('Hey')).dx;
-    incomplete.value = true;
     await tester.pump(const Duration(seconds: 4));
-    expect(find.text(staleNotice), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text(staleNotice)).dx,
-      closeTo(greetingX, .01),
-    );
-    expect(tester.getTopLeft(find.text('Hey')).dx, closeTo(greetingX, .01));
+    expect(find.text(staleNotice), findsNothing);
     expect(find.text(incompleteCopy), findsNothing);
     expect(find.text('You’re all caught up.'), findsNothing);
-    expect(find.byType(SkeletonShimmer), findsNothing);
-    incomplete.value = false;
+    expect(find.byType(SkeletonShimmer), findsWidgets);
 
     final liveRelay = _ReactionRelay(initialStatus: SessionStatus.connecting);
     await openSaved(
