@@ -10,10 +10,12 @@ import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/invites/invite_join_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
+import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +23,7 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../helpers/fake_relay.dart';
 import '../../helpers/widget_helpers.dart';
 import '../../shared/community/community_storage_test.dart';
 
@@ -152,6 +155,119 @@ void main() {
     );
     expect(destination.channel.id, 'channel-1');
     expect(destination.link, same(next));
+  });
+
+  testWidgets('opens DMs started since the channel list was saved', (
+    tester,
+  ) async {
+    // A friend starts a DM while the app is closed, and its notification
+    // launches the app. The saved channel list predates the DM.
+    const general = '11111111-1111-4111-8111-111111111111';
+    const firstDm = '44444444-4444-4444-8444-444444444444';
+    const secondDm = '55555555-5555-4555-8555-555555555555';
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    var version = 0;
+    List<NostrEvent> joined(String id, String name, String type) => [
+      relay.sign(
+        kind: 39002,
+        createdAt: 1700000000 + ++version,
+        tags: [
+          ['d', id],
+          ['p', relay.pubkey],
+        ],
+      ),
+      relay.sign(
+        kind: 39000,
+        createdAt: 1700000000 + ++version,
+        tags: [
+          ['d', id],
+          ['name', name],
+          ['t', type],
+          if (type == 'dm') ['private'] else ['public'],
+        ],
+      ),
+    ];
+    final storage = ChannelListSnapshotStorage(prefs);
+    await storage.write(
+      storage.capture(relay.pubkey, 'https://relay.test'),
+      ChannelListSnapshot(
+        channels: [
+          Channel(
+            id: general,
+            name: 'general',
+            channelType: 'stream',
+            visibility: 'open',
+            description: '',
+            createdBy: relay.pubkey,
+            createdAt: DateTime(2026),
+            memberCount: 1,
+            isMember: true,
+          ).toJson(),
+        ],
+        hiddenDmIds: const {},
+      ),
+    );
+    relay.seed([
+      ...joined(general, 'general', 'stream'),
+      ...joined(firstDm, 'friend', 'dm'),
+    ]);
+    final links = StreamController<Uri>();
+    PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
+    addTearDown(() async {
+      PendingDeepLinkNotifier.debugUriStreamOverride = null;
+      await links.close();
+    });
+    final auth = relay.holdAuth();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
+      ),
+    );
+    links.add(Uri.parse('buzz://channel/$firstDm'));
+    await tester.pump();
+    auth.complete();
+    await tester.pumpAndSettle();
+
+    String opened() => tester
+        .widget<_CapturedDestination>(find.byType(_CapturedDestination).last)
+        .channel
+        .id;
+    expect(opened(), firstDm);
+    expect(find.text('Could not open the conversation'), findsNothing);
+
+    // While the app is open, another friend starts a DM. Its notification
+    // arrives before any list change notice does.
+    relay.seed(joined(secondDm, 'other friend', 'dm'));
+    final readsBefore = relay.queries.length;
+    links.add(Uri.parse('buzz://message?channel=$secondDm&id=${'c' * 64}'));
+    await tester.pumpAndSettle();
+
+    expect(opened(), secondDm);
+    // Opening it reads the new DM's latest message, not the listed channels'.
+    // (Unread catch-up reads, which carry `since`, are a separate concern.)
+    final latestRead = {
+      for (final filters in relay.queries.skip(readsBefore))
+        for (final filter in filters)
+          if (filter['kinds'] case final List<dynamic> kinds
+              when kinds.contains(EventKind.streamMessage) &&
+                  !filter.containsKey('since'))
+            ...?(filter['#h'] as List<dynamic>?),
+    };
+    expect(latestRead, {secondDm});
+    expect(find.text('Conversation not found here'), findsNothing);
   });
 
   for (final visibility in ['open', 'private']) {
@@ -1763,6 +1879,13 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
 
   @override
   Future<List<Channel>> build() => channels;
+
+  /// A membership re-read finds the loaded list.
+  @override
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) => channels;
 }
 
 class _DeferredInviteJoinRecovery implements InviteJoinRecovery {

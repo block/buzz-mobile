@@ -404,6 +404,14 @@ final class HuddleSessionNotifier extends Notifier<HuddleSessionState> {
     }
   }
 
+  /// Returns a failed session to idle. Failure has already released its
+  /// resources, so this only drops the failed call's state.
+  void clearFailure() {
+    if (state.phase != HuddleSessionPhase.failed) return;
+    ++_generation;
+    state = HuddleSessionState.idle;
+  }
+
   Future<void> leave() async {
     if (state.phase == HuddleSessionPhase.idle ||
         state.phase == HuddleSessionPhase.leaving) {
@@ -480,14 +488,16 @@ final class HuddleSessionNotifier extends Notifier<HuddleSessionState> {
           issue: null,
           error: null,
         );
-      } else if (transportState.phase == HuddleTransportPhase.failed) {
-        final message =
-            transportState.error?.message ?? 'Huddle connection failed.';
-        if (_wasConnected) {
-          _scheduleReconnect(transport, generation, message);
-        } else if (!_admissionRetryable(transportState.error)) {
-          unawaited(_fail(message, generation));
-        }
+      } else if (transportState.phase == HuddleTransportPhase.failed &&
+          _wasConnected) {
+        // Before the first admission, [join] owns the failure, since the same
+        // failure also fails its connect. Failing here first would let [join]
+        // return while the session still reads as connecting.
+        _scheduleReconnect(
+          transport,
+          generation,
+          transportState.error?.message ?? 'Huddle connection failed.',
+        );
       }
     });
     _peerEventSubscription = transport.peerEvents.listen((event) {

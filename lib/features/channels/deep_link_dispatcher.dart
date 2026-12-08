@@ -353,9 +353,16 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     Channel? channel;
     Object? failure;
     try {
-      channel = await ref
-          .read(channelsProvider.notifier)
-          .fetchOpenChannel(channelId);
+      final notifier = ref.read(channelsProvider.notifier);
+      // The cached list can predate a channel the link names, such as a DM
+      // someone started while the app was closed, whose notification opened
+      // it. Membership reads first, since only they list private channels.
+      // Only memberships are needed, so listed channels' latest messages are
+      // not read again; a newly listed one still gets its latest message.
+      final members = await notifier.fetchFresh(fetchLastMessage: false);
+      channel =
+          members.where((c) => c.id == channelId).firstOrNull ??
+          await notifier.fetchOpenChannel(channelId);
     } catch (error) {
       failure = error;
     } finally {
@@ -367,6 +374,12 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     if (ref.read(pendingDeepLinkProvider) != link) {
       // The guard above held back whatever replaced this link meanwhile.
       _maybeDispatch(ref.read(pendingDeepLinkProvider));
+      return;
+    }
+    if (failure is StaleChannelRefresh) {
+      // A newer list request, such as the one a cold start makes on connect,
+      // owns the refresh. Retry against its list instead of dropping the link.
+      _maybeDispatch(link);
       return;
     }
     if (failure != null) {
