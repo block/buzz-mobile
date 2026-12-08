@@ -402,8 +402,13 @@ class _SliverChannelsList extends HookConsumerWidget {
       for (final channel in [...visibleChannels, ...soloChannels]) {
         final id = channel.id;
         if (!sectionKeyOf.containsKey(id)) continue;
-        // One rule for unread: what needs you, as Activity counts it.
-        if (targets.containsKey(id)) promotedIds.add(id);
+        // One rule for unread: what needs you, as Activity counts it. A
+        // reply in your Solo chat needs you too; Solo's own unread state
+        // also covers older Solo chats Activity can't identify.
+        if (targets.containsKey(id) ||
+            (isSoloRow(channel) && soloUnreadIds.contains(id))) {
+          promotedIds.add(id);
+        }
       }
     }
 
@@ -679,8 +684,11 @@ class _SliverChannelsList extends HookConsumerWidget {
           row(c, key, onTap, unreadsOnly && targets.containsKey(c.id));
       if (key == 'solo') {
         if (!unreadsOnly) return soloSliver;
+        // A Solo chat filed in a project or Favorites stays there.
         final unreadSolo = soloChannels
-            .where((c) => promotedIds.contains(c.id))
+            .where(
+              (c) => sectionKeyOf[c.id] == 'solo' && promotedIds.contains(c.id),
+            )
             .toList();
         if (unreadSolo.isEmpty) return null;
         return _ChannelSection(
