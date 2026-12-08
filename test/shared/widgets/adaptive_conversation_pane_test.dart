@@ -96,47 +96,116 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('wide chat switches show the new header and reset chat state', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1000, 800);
-    addTearDown(tester.view.reset);
-    final controller = ConversationPaneController();
-    addTearDown(controller.dispose);
-    await tester.pumpWidget(
-      ProviderScope(
-        child: MaterialApp(
-          home: AdaptiveConversationPane(
-            controller: controller,
-            list: const Text('Chats'),
+  testWidgets(
+    'wide chat switches retain the native header but reset chat state',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1000, 800);
+      addTearDown(tester.view.reset);
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (_) async => null,
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
+      final controller = ConversationPaneController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: AdaptiveConversationPane(
+              controller: controller,
+              list: const Text('Chats'),
+            ),
           ),
         ),
-      ),
-    );
-    Widget chat(String title) => FrostedScaffold(
-      appBar: FrostedAppBar(title: Text(title), alwaysFrosted: true),
-      body: const Center(child: TextField()),
-    );
-    controller.open('one', (_) => chat('One'));
-    await tester.pumpAndSettle();
-    expect(find.text('One'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'First chat draft');
-    controller.open('two', (_) => chat('Two'));
-    await tester.pumpAndSettle();
-    expect(find.text('Two'), findsOneWidget);
-    expect(find.text('One'), findsNothing);
-    expect(find.text('First chat draft'), findsNothing);
-    Navigator.of(
-      tester.element(find.byType(TextField)),
-    ).push(MaterialPageRoute<void>(builder: (_) => chat('Thread')));
-    await tester.pumpAndSettle();
-    expect(find.text('Thread'), findsOneWidget);
-    controller.open('three', (_) => chat('Three'));
-    await tester.pumpAndSettle();
-    expect(find.text('Three'), findsOneWidget);
-    expect(find.text('Thread'), findsNothing);
-  });
+      );
+      Widget chat(String title) => FrostedScaffold(
+        appBar: FrostedAppBar(
+          nativeTitle: title,
+          title: Text(title),
+          alwaysFrosted: true,
+        ),
+        body: const Center(child: TextField()),
+      );
+      controller.open('one', (_) => chat('One'));
+      await tester.pumpAndSettle();
+      final header = tester.element(find.byType(IosNavigationBar));
+      final native = tester.element(find.byType(UiKitView));
+      await tester.enterText(find.byType(TextField), 'First chat draft');
+      controller.open('two', (_) => chat('Two'));
+      await tester.pumpAndSettle();
+      expect(tester.element(find.byType(IosNavigationBar)), same(header));
+      expect(tester.element(find.byType(UiKitView)), same(native));
+      expect(
+        tester.widget<IosNavigationBar>(find.byType(IosNavigationBar)).title,
+        'Two',
+      );
+      expect(find.text('First chat draft'), findsNothing);
+      Navigator.of(
+        tester.element(find.byType(TextField)),
+      ).push(MaterialPageRoute<void>(builder: (_) => chat('Thread')));
+      await tester.pumpAndSettle();
+      controller.open('three', (_) => chat('Three'));
+      await tester.pumpAndSettle();
+      expect(tester.element(find.byType(IosNavigationBar)), same(header));
+      expect(tester.element(find.byType(UiKitView)), same(native));
+      expect(
+        tester.widget<IosNavigationBar>(find.byType(IosNavigationBar)).title,
+        'Three',
+      );
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'wide Android chat switches show the new header and reset chat state',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1000, 800);
+      addTearDown(tester.view.reset);
+      final controller = ConversationPaneController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: AdaptiveConversationPane(
+              controller: controller,
+              list: const Text('Chats'),
+            ),
+          ),
+        ),
+      );
+      Widget chat(String title) => FrostedScaffold(
+        appBar: FrostedAppBar(title: Text(title), alwaysFrosted: true),
+        body: const Center(child: TextField()),
+      );
+      controller.open('one', (_) => chat('One'));
+      await tester.pumpAndSettle();
+      expect(find.text('One'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'First chat draft');
+      controller.open('two', (_) => chat('Two'));
+      await tester.pumpAndSettle();
+      expect(find.text('Two'), findsOneWidget);
+      expect(find.text('One'), findsNothing);
+      expect(find.text('First chat draft'), findsNothing);
+      Navigator.of(
+        tester.element(find.byType(TextField)),
+      ).push(MaterialPageRoute<void>(builder: (_) => chat('Thread')));
+      await tester.pumpAndSettle();
+      expect(find.text('Thread'), findsOneWidget);
+      controller.open('three', (_) => chat('Three'));
+      await tester.pumpAndSettle();
+      expect(find.text('Three'), findsOneWidget);
+      expect(find.text('Thread'), findsNothing);
+    },
+  );
 
   testWidgets('reopening a deep link resets its route after thread Back', (
     tester,
@@ -396,14 +465,19 @@ void main() {
       expect(tester.getRect(find.byType(BottomSheet)).left, 0);
       expect(tester.getRect(find.byType(BottomSheet)).right, 951);
       expect(tester.getRect(find.text('Sheet content')).right, lessThan(875));
-      // Close stays in the sheet's header, as on phones, not the strip.
+      final close = find.byKey(
+        const ValueKey('duo-toolbar-Close Channel actions'),
+      );
+      expect(close, findsOneWidget);
       expect(
-        find.byKey(const ValueKey('duo-toolbar-Close Channel actions')),
+        find.byKey(const ValueKey('buzz-sheet-ios-glass-close')),
         findsNothing,
       );
-      final close = find.byTooltip('Close sheet').hitTestable();
-      expect(tester.getRect(close).right, lessThanOrEqualTo(875));
-      await tester.tap(close);
+      expect(tester.getRect(close).center.dx, greaterThan(875));
+      final railBar = tester.widget<IosNavigationBar>(
+        find.descendant(of: close, matching: find.byType(IosNavigationBar)),
+      );
+      railBar.leading!.onPressed!();
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('detail-surface')), findsOneWidget);
       expect(controller.selectedId, 'settings');

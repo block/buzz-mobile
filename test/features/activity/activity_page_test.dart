@@ -1,5 +1,8 @@
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
+import 'package:buzz/shared/widgets/ios_message_create_button.dart';
+import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 
 import 'dart:async';
 import 'dart:io';
@@ -191,7 +194,90 @@ void main() {
     );
   }
 
-  testWidgets('expanded Activity keeps Close inline beside its title', (
+  testWidgets(
+    'unfolded portrait aligns Activity and Close beside the status cluster',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(669, 951);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        IosNavigationMetricsHost(
+          child: await buildTestable(
+            mediaPadding: const EdgeInsets.only(top: 82),
+          ),
+        ),
+      );
+      IosNavigationMetrics.updatePortraitHeader(
+        tester.element(find.byType(ActivityPage)),
+        [669, 951, 0, 20, 535, 56],
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(find.byTooltip('Close activity')).dy, 48);
+      expect(tester.getCenter(find.text('Activity')).dy, 48);
+      expect(
+        tester.getSize(find.byKey(const ValueKey('activity-filters'))).width,
+        669,
+      );
+      await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  for (final hasRail in [true, false]) {
+    testWidgets(
+      'expanded iOS Activity Close is in the rail only when present ($hasRail)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(951, 669);
+        tester.view.viewPadding = FakeViewPadding(right: hasRail ? 76 : 0);
+        addTearDown(tester.view.reset);
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await tester.pumpWidget(await buildTestable(withPane: true));
+        await tester.pumpAndSettle();
+        final railClose = find.byKey(
+          const ValueKey('duo-toolbar-Close activity'),
+        );
+        final inlineClose = find.byTooltip('Close activity');
+        final nativeHeader = find.byType(FrostedAppBar);
+        final title = find.text('Activity');
+        expect(title, findsOneWidget);
+        if (hasRail) {
+          expect(railClose, findsOneWidget);
+          final bar = tester.widget<IosNavigationBar>(
+            find.descendant(
+              of: railClose,
+              matching: find.byType(IosNavigationBar),
+            ),
+          );
+          expect(bar.leading!.label, 'Close activity');
+          expect(bar.leading!.symbol, 'xmark');
+          expect(inlineClose, findsNothing);
+          final header = tester.widget<FrostedAppBar>(nativeHeader);
+          expect(header.railOnly, isTrue);
+          expect(header.nativeTitle, isEmpty);
+          expect(tester.getRect(title).left, Grid.gutter);
+        } else {
+          expect(railClose, findsNothing);
+          expect(nativeHeader, findsNothing);
+          expect(inlineClose, findsOneWidget);
+          expect(
+            tester.getRect(title).left,
+            greaterThan(tester.getRect(inlineClose).right),
+          );
+        }
+        final titleStyle = tester.widget<Text>(title).style!;
+        expect(titleStyle.fontSize, 22);
+        expect(titleStyle.fontWeight, FontWeight.w600);
+        await tester.pumpWidget(const SizedBox());
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+  }
+
+  testWidgets('expanded Android Activity keeps Close inline beside its title', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -267,11 +353,14 @@ void main() {
       );
       expect(row.top, safeTop + headerTop);
       expect(tester.getRect(title).center.dy, row.center.dy);
-      // Close stays inline, level with the title, at every width.
-      expect(
-        tester.getRect(find.byTooltip('Close activity')).center.dy,
-        row.center.dy,
-      );
+      final inlineClose = find.byTooltip('Close activity');
+      if (platform == TargetPlatform.iOS && size.width >= 600) {
+        // Close moves to the rail in the wide iOS layout.
+        expect(inlineClose, findsNothing);
+      } else {
+        // Android keeps Close inline at every width.
+        expect(tester.getRect(inlineClose).center.dy, row.center.dy);
+      }
       await tester.pumpWidget(const SizedBox());
       debugDefaultTargetPlatformOverride = null;
     });

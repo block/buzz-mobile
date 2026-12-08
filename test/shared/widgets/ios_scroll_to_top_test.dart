@@ -85,6 +85,37 @@ void main() {
     await tapStatusBar(tester);
     expect(controller.offset, 900);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets('status tap expands a pinned title and returns its list to top', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _testApp(
+        home: FrostedScaffold(
+          nativePinnedBody: true,
+          appBar: const FrostedAppBar(
+            title: Text('Title'),
+            nativeLargeTitle: true,
+          ),
+          body: ListView.builder(
+            itemCount: 100,
+            itemBuilder: (_, index) =>
+                SizedBox(height: 60, child: Text('Pinned $index')),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -900));
+    await tester.pumpAndSettle();
+    final nested = tester.state<NestedScrollViewState>(
+      find.byType(NestedScrollView),
+    );
+    expect(nested.innerController.offset, greaterThan(0));
+    await tapStatusBar(tester);
+    expect(nested.innerController.offset, 0);
+    expect(nested.outerController.offset, 0);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('status tap leaves an inactive tab alone', (tester) async {
     final controllers = [ScrollController(), ScrollController()];
     addTearDown(() {

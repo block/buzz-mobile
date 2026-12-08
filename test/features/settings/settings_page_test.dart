@@ -1,6 +1,6 @@
-import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -144,8 +144,7 @@ void main() {
     await tester.tap(find.text('Edit photo'));
     await tester.pumpAndSettle();
     expect(find.text('Photo editor'), findsOneWidget);
-    // The in-pane Back is tappable, not covered by the pane.
-    await tester.tap(find.byTooltip('Back to profile'));
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Edit photo'), findsOneWidget);
     await tester.tap(find.text('Edit photo'));
@@ -184,9 +183,30 @@ void main() {
     await tester.tap(find.text('Edit photo'));
     await tester.pumpAndSettle();
     expect(find.text('Photo editor'), findsOneWidget);
-    // Going back is a device gesture, so it still closes the pushed editor
-    // and leaves Profile underneath.
-    await tester.binding.handlePopRoute();
+    expect(
+      find.byKey(const ValueKey('duo-toolbar-Close settings')),
+      findsOneWidget,
+    );
+    final closeSettings = find.byKey(
+      const ValueKey('duo-toolbar-Close settings'),
+    );
+    final backToProfile = find.byKey(
+      const ValueKey('duo-toolbar-Back to profile'),
+    );
+    expect(backToProfile, findsOneWidget);
+    expect(
+      tester.getRect(closeSettings).overlaps(tester.getRect(backToProfile)),
+      isFalse,
+    );
+    tester
+        .widget<IosNavigationBar>(
+          find.descendant(
+            of: backToProfile,
+            matching: find.byType(IosNavigationBar),
+          ),
+        )
+        .leading!
+        .onPressed!();
     await tester.pumpAndSettle();
     expect(find.text('Edit photo'), findsOneWidget);
     expect(find.text('Set status'), findsNothing);
@@ -568,7 +588,9 @@ void main() {
     expect(opened, ['status', 'name', 'description']);
   });
 
-  testWidgets('Settings shows Close and no Edit action on iOS', (tester) async {
+  testWidgets('uses native navigation with Close and no Edit action on iOS', (
+    tester,
+  ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     SharedPreferences.setMockInitialValues({});
@@ -580,37 +602,32 @@ void main() {
         overrides: [savedPrefsProvider.overrideWithValue(prefs)],
         child: MaterialApp(
           theme: AppTheme.light(),
-          home: Builder(
-            builder: (context) => TextButton(
-              onPressed: () => Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => SettingsPage(
-                    profileHeader: const SizedBox.shrink(),
-                    identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
-                  ),
-                ),
-              ),
-              child: const Text('Open settings'),
-            ),
+          home: SettingsPage(
+            profileHeader: const SizedBox.shrink(),
+            identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
           ),
         ),
       ),
     );
-    await tester.tap(find.text('Open settings'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Settings'), findsOneWidget);
+    final nativeViews = tester.widgetList<UiKitView>(find.byType(UiKitView));
+    final nativeBar = nativeViews.singleWhere(
+      (view) => view.viewType == 'buzz/ios_navigation_bar',
+    );
     expect(find.text('Follow-up behavior'), findsOneWidget);
     expect(find.text('Composer'), findsNothing);
-    expect(find.text('Edit'), findsNothing);
-    // Close is the platform's glass button, which UIKit taps; call its action.
-    tester
-        .widget<IosGlassNavigationButton>(
-          find.byKey(const ValueKey('settings-ios-glass-close')),
-        )
-        .onPressed!();
-    await tester.pumpAndSettle();
-    expect(find.byType(SettingsPage), findsNothing);
+    expect(
+      nativeViews.any((view) => view.viewType == 'buzz/navigation_glass'),
+      isTrue,
+    );
+    expect(nativeBar.viewType, 'buzz/ios_navigation_bar');
+    final params = nativeBar.creationParams! as Map<String, Object?>;
+    expect(params['title'], 'Settings');
+    expect(params['largeTitle'], isFalse);
+    expect(params['leading'], containsPair('symbol', 'xmark'));
+    expect(params['leading'], containsPair('label', 'Close settings'));
+    expect(params['actions'], isEmpty);
 
     debugDefaultTargetPlatformOverride = null;
   });

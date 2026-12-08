@@ -1,4 +1,6 @@
+import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/concentric_sheet_surface.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/modal_presentation.dart';
@@ -9,80 +11,124 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('open sheet follows folding without losing its draft or Close', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    for (final startWide in [true, false]) {
-      void posture(bool wide) {
-        tester.view.physicalSize = wide
-            ? const Size(951, 669)
-            : const Size(390, 844);
-        tester.view.padding = wide
-            ? const FakeViewPadding(right: 76)
-            : const FakeViewPadding(bottom: 34);
-        tester.view.viewPadding = tester.view.padding;
-      }
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    testWidgets(
+      'open sheet follows folding without losing its draft or Close on ${platform.name}',
+      (tester) async {
+        final ios = platform == TargetPlatform.iOS;
+        debugDefaultTargetPlatformOverride = platform;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        for (final startWide in [true, false]) {
+          void posture(bool wide) {
+            tester.view.physicalSize = wide
+                ? const Size(951, 669)
+                : const Size(390, 844);
+            tester.view.padding = wide
+                ? const FakeViewPadding(right: 76)
+                : const FakeViewPadding(bottom: 34);
+            tester.view.viewPadding = tester.view.padding;
+          }
 
-      posture(startWide);
-      await tester.pumpWidget(
-        ProviderScope(
-          child: MaterialApp(
-            theme: AppTheme.light(),
-            home: Builder(
-              builder: (context) => Scaffold(
-                body: TextButton(
-                  onPressed: () => showBuzzModalBottomSheet<void>(
-                    context: context,
-                    title: 'Draft',
-                    useSafeArea: true,
-                    isDismissible: false,
-                    enableDrag: false,
-                    builder: (_) => const SizedBox(
-                      height: 200,
-                      child: TextField(key: ValueKey('fold-draft')),
+          posture(startWide);
+          await tester.pumpWidget(
+            ProviderScope(
+              child: MaterialApp(
+                theme: AppTheme.light(),
+                home: Builder(
+                  builder: (context) => Scaffold(
+                    body: TextButton(
+                      onPressed: () => showBuzzModalBottomSheet<void>(
+                        context: context,
+                        title: 'Draft',
+                        useSafeArea: true,
+                        isDismissible: false,
+                        enableDrag: false,
+                        builder: (_) => const SizedBox(
+                          height: 200,
+                          child: TextField(key: ValueKey('fold-draft')),
+                        ),
+                      ),
+                      child: const Text('Open'),
                     ),
                   ),
-                  child: const Text('Open'),
                 ),
               ),
             ),
-          ),
-        ),
-      );
-      await tester.tap(find.text('Open'));
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey('fold-draft')),
-        'Keep this edit',
-      );
-      for (final wide in [!startWide, startWide]) {
-        posture(wide);
-        await tester.pumpAndSettle();
-        expect(find.text('Keep this edit'), findsOneWidget);
-        expect(find.byTooltip('Close sheet'), findsOneWidget);
-        if (wide) {
-          // The sheet stays clear of the 76-point rail on the open display.
-          final draft = tester.getRect(
-            find.byKey(const ValueKey('fold-draft')),
           );
-          expect(draft.right, lessThanOrEqualTo(951 - 76));
-          expect(draft.width, greaterThan(400));
+          await tester.tap(find.text('Open'));
+          await tester.pumpAndSettle();
+          await tester.enterText(
+            find.byKey(const ValueKey('fold-draft')),
+            'Keep this edit',
+          );
+          for (final wide in [!startWide, startWide]) {
+            posture(wide);
+            await tester.pumpAndSettle();
+            expect(find.text('Keep this edit'), findsOneWidget);
+            if (ios) {
+              expect(
+                find.byKey(const ValueKey('duo-toolbar-Close Draft')),
+                wide ? findsOneWidget : findsNothing,
+              );
+              expect(
+                find.byKey(const ValueKey('buzz-sheet-ios-glass-close')),
+                wide ? findsNothing : findsOneWidget,
+              );
+              if (wide) {
+                expect(
+                  tester
+                      .getSize(find.byKey(const ValueKey('fold-draft')))
+                      .width,
+                  greaterThan(800),
+                );
+              }
+            } else {
+              expect(find.byTooltip('Close sheet'), findsOneWidget);
+              if (wide) {
+                // The sheet stays clear of the 76-point rail on the open display.
+                final draft = tester.getRect(
+                  find.byKey(const ValueKey('fold-draft')),
+                );
+                expect(draft.right, lessThanOrEqualTo(951 - 76));
+                expect(draft.width, greaterThan(400));
+              }
+            }
+          }
+          FocusManager.instance.primaryFocus?.unfocus();
+          await tester.pumpAndSettle();
+          if (!ios) {
+            await tester.tap(find.byTooltip('Close sheet'));
+          } else if (startWide) {
+            tester
+                .widget<IosNavigationBar>(
+                  find.descendant(
+                    of: find.byKey(const ValueKey('duo-toolbar-Close Draft')),
+                    matching: find.byType(IosNavigationBar),
+                  ),
+                )
+                .leading!
+                .onPressed!();
+          } else {
+            tester
+                .widget<IosGlassNavigationButton>(
+                  find.byKey(const ValueKey('buzz-sheet-ios-glass-close')),
+                )
+                .onPressed!();
+          }
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('fold-draft')),
+            findsNothing,
+            reason: 'startWide=$startWide',
+          );
+          await tester.pumpWidget(const SizedBox());
         }
-      }
-      FocusManager.instance.primaryFocus?.unfocus();
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Close sheet'));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('fold-draft')),
-        findsNothing,
-        reason: 'startWide=$startWide',
-      );
-      await tester.pumpWidget(const SizedBox());
-    }
-  });
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+  }
 
   for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
     for (final titled in [false, true]) {
@@ -501,6 +547,103 @@ void main() {
       );
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         viewChannel,
+        null,
+      );
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('native titled sheets leave the concentric surface unobscured', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    const surfaceChannel = MethodChannel('buzz/concentric_sheet_surface');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      surfaceChannel,
+      (call) async => call.method == 'isSupported' ? true : null,
+    );
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => FilledButton(
+                onPressed: () => showBuzzModalBottomSheet<void>(
+                  context: context,
+                  title: 'Members',
+                  builder: (sheetContext) => ColoredBox(
+                    key: const ValueKey('sheet-container-surface'),
+                    color: Theme.of(
+                      sheetContext,
+                    ).colorScheme.surfaceContainerHighest,
+                    child: const Text('Sheet body'),
+                  ),
+                ),
+                child: const Text('Open sheet'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open sheet'));
+      await tester.pumpAndSettle();
+
+      final nativeSurface = tester.widget<UiKitView>(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is UiKitView &&
+              widget.viewType == 'buzz/concentric_sheet_surface',
+        ),
+      );
+      expect(
+        nativeSurface.creationParams,
+        containsPair(
+          'color',
+          lightColorScheme.surfaceContainerHighest.toARGB32(),
+        ),
+      );
+      expect(
+        tester
+            .widget<ColoredBox>(
+              find.byKey(const ValueKey('sheet-container-surface')),
+            )
+            .color,
+        lightColorScheme.surface,
+      );
+      expect(nativeSurface.creationParams, isNot(contains('headerGradient')));
+      expect(
+        find.byKey(const ValueKey('buzz-sheet-header-gradient')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('buzz-sheet-surface-clip')),
+        findsNothing,
+      );
+      final contentClip = tester.widget<ClipRSuperellipse>(
+        find.byKey(const ValueKey('concentric-sheet-content-clip')),
+      );
+      expect(
+        contentClip.borderRadius,
+        const BorderRadius.vertical(
+          top: Radius.circular(ConcentricSheetSurface.sheetTopRadius),
+          bottom: Radius.circular(Radii.dialog * 2),
+        ),
+      );
+      expect((nativeSurface.creationParams as Map)['topRadius'], 40.0);
+      expect(contentClip.clipBehavior, Clip.antiAlias);
+      expect(find.text('Members'), findsOneWidget);
+      final nativeClose = tester.widget<UiKitView>(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is UiKitView && widget.viewType == 'buzz/navigation_glass',
+        ),
+      );
+      expect(nativeClose.creationParams, containsPair('icon', 'close'));
+    } finally {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        surfaceChannel,
         null,
       );
       debugDefaultTargetPlatformOverride = null;

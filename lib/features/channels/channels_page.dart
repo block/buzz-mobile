@@ -864,9 +864,7 @@ class ChannelsPage extends HookConsumerWidget {
                   ),
                 )
               : null,
-          actions: largeMessagesTitle && strip != null
-              ? [_MessagesOptionsButton(onPressed: displayOptions)]
-              : messages
+          actions: messages
               ? [
                   // Display options sit left of the header's other actions.
                   _MessagesOptionsButton(onPressed: displayOptions),

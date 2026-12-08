@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/ios_navigation_metrics.dart';
+import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:flutter/services.dart';
 import 'package:buzz/shared/hosted/hosted_environment.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
@@ -55,6 +57,57 @@ void main() {
   });
 
   testWidgets(
+    'portrait iOS Agents uses the shared inline title with Add visible',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(669, 951);
+      tester.view.viewPadding = tester.view.padding = const FakeViewPadding(
+        top: 82,
+      );
+      addTearDown(tester.view.reset);
+      try {
+        final h = await AgentsHarness.create();
+        await h.open(tester, directory: [existing]);
+        IosNavigationMetrics.updatePortraitHeader(
+          tester.element(find.byType(AgentsPage)),
+          [669, 951, 0, 20, 535, 56],
+        );
+        await tester.pumpAndSettle();
+        final title = find.text('Agents').first;
+        expect(tester.getSemantics(title).headingLevel, 1);
+        final add = find.byWidgetPredicate(
+          (w) =>
+              w is IosGlassNavigationButton && w.semanticLabel == 'Add agent',
+        );
+        if (HostedEnvironment.enabled) {
+          final close = find.byWidgetPredicate(
+            (w) =>
+                w is IosGlassNavigationButton &&
+                w.semanticLabel == 'Close agents',
+          );
+          final midpoint =
+              (tester.getRect(close).right + tester.getRect(add).left) / 2;
+          expect(tester.getCenter(title), Offset(midpoint, 48));
+          expect(tester.getCenter(add).dy, 48);
+          expect(
+            tester.getRect(title).right,
+            lessThan(tester.getRect(add).left),
+          );
+        } else {
+          expect(tester.getCenter(title), const Offset(334.5, 48));
+          expect(add, findsNothing);
+        }
+        final label = tester.widget<Text>(title);
+        expect(label.style, isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  testWidgets(
     'Duo keeps agent directory beside profile and Back clears detail',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -102,9 +155,7 @@ void main() {
               .height,
           greaterThan(500),
         );
-        // Back stays in the profile's header, as on phones, not the strip.
-        expect(find.byTooltip('Back').hitTestable(), findsOneWidget);
-        expect(find.byType(DuoToolbarPortal), findsNothing);
+        expect(find.byKey(const ValueKey('duo-toolbar-Back')), findsOneWidget);
         final profileElement = tester.element(profile);
         tester.view.physicalSize = const Size(669, 951);
         tester.view.padding = const FakeViewPadding(top: 82, bottom: 34);
@@ -145,15 +196,30 @@ void main() {
         );
         expect(tester.getRect(sheetArtwork).left, 0);
         expect(tester.getRect(sheetArtwork).right, 466);
-        // The sheet's Close stays in its header, as on phones, not the strip.
         expect(
-          find.byKey(const ValueKey('duo-toolbar-Close sheet')),
+          find.byKey(const ValueKey('duo-toolbar-Close agents')),
           findsNothing,
         );
-        await tester.tap(find.byTooltip('Close sheet').hitTestable());
+        expect(
+          find.byKey(const ValueKey('duo-toolbar-Close sheet')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('buzz-sheet-ios-glass-close')),
+          findsNothing,
+        );
+        final sheetPortal = tester
+            .widgetList<DuoToolbarPortal>(find.byType(DuoToolbarPortal))
+            .singleWhere(
+              (portal) => portal.actions.any((a) => a.label == 'Close sheet'),
+            );
+        sheetPortal.actions.single.onPressed!();
         await tester.pumpAndSettle();
         expect(find.byType(UserProfileSheet), findsNothing);
-        expect(find.byTooltip('Close agents').hitTestable(), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('duo-toolbar-Close agents')),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
       } finally {
         debugDefaultTargetPlatformOverride = null;

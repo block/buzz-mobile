@@ -1,5 +1,6 @@
 import 'package:buzz/features/agents/agents_page.dart';
 import 'dart:io';
+import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
@@ -130,43 +131,78 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        // Home draws its own header on every platform, so Settings opens
-        // from the same Community menu.
-        await tester.tap(find.byTooltip('Community menu'));
+        if (platform == TargetPlatform.iOS) {
+          tester
+              .widget<IosMessageCreateButton>(
+                find.byWidgetPredicate(
+                  (w) =>
+                      w is IosMessageCreateButton &&
+                      w.accessibilityLabel == 'Community menu',
+                ),
+              )
+              .actions
+              .firstWhere((action) => action.label == 'Settings')
+              .onPressed!();
+        } else {
+          await tester.tap(find.byTooltip('Community menu'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Settings'));
+        }
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Settings'));
-        await tester.pumpAndSettle();
-        expect(find.byType(HomePage), findsNothing);
-        expect(find.byType(HomePage, skipOffstage: false), findsOneWidget);
-        await tester.tap(find.byKey(const ValueKey('settings-presence-menu')));
-        await tester.pumpAndSettle();
-        final online = find.byKey(const ValueKey('settings-presence-online'));
-        expect(online.hitTestable(), findsOneWidget);
-        final fade = tester.widget<FadeTransition>(
-          find.byKey(const ValueKey('activity-popover-fade')),
-        );
-        expect(fade.opacity.value, 1);
-        final menu = tester.getRect(
-          find.byKey(const ValueKey('settings-presence-popover')),
-        );
-        final anchor = tester.getRect(
-          find.byKey(const ValueKey('settings-presence-target')),
-        );
-        expect(menu.center.dx, closeTo(anchor.center.dx, 0.1));
-        expect(menu.top, closeTo(anchor.bottom + Grid.half, 0.1));
-        expect(menu.bottom, lessThanOrEqualTo(810));
-        await _capture(tester, '${platform.name}-availability');
-        await tester.tapAt(const Offset(20, 700));
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('settings-presence-popover')),
-          findsNothing,
-        );
-        expect(presence.selected, isEmpty);
-        await tester.tap(find.byKey(const ValueKey('settings-presence-menu')));
-        await tester.pumpAndSettle();
-        await tester.tap(online);
-        await tester.pumpAndSettle();
+        if (platform == TargetPlatform.iOS) {
+          expect(find.byType(HomePage), findsNothing);
+          expect(find.byType(HomePage, skipOffstage: false), findsOneWidget);
+          final menu = tester.widget<UiKitView>(
+            find.byKey(const ValueKey('settings-presence-menu')),
+          );
+          expect(menu.viewType, 'buzz/presence_menu');
+          expect(menu.creationParams, containsPair('presence', 'offline'));
+          final nativeMenu = nativeChannels.singleWhere(
+            (channel) => channel.name.startsWith('buzz/presence_menu/'),
+          );
+          await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+            nativeMenu.name,
+            const StandardMethodCodec().encodeMethodCall(
+              const MethodCall('selected', 'online'),
+            ),
+            (_) {},
+          );
+          await tester.pumpAndSettle();
+        } else {
+          await tester.tap(
+            find.byKey(const ValueKey('settings-presence-menu')),
+          );
+          await tester.pumpAndSettle();
+          final online = find.byKey(const ValueKey('settings-presence-online'));
+          expect(online.hitTestable(), findsOneWidget);
+          final fade = tester.widget<FadeTransition>(
+            find.byKey(const ValueKey('activity-popover-fade')),
+          );
+          expect(fade.opacity.value, 1);
+          final menu = tester.getRect(
+            find.byKey(const ValueKey('settings-presence-popover')),
+          );
+          final anchor = tester.getRect(
+            find.byKey(const ValueKey('settings-presence-target')),
+          );
+          expect(menu.center.dx, closeTo(anchor.center.dx, 0.1));
+          expect(menu.top, closeTo(anchor.bottom + Grid.half, 0.1));
+          expect(menu.bottom, lessThanOrEqualTo(810));
+          await _capture(tester, '${platform.name}-availability');
+          await tester.tapAt(const Offset(20, 700));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('settings-presence-popover')),
+            findsNothing,
+          );
+          expect(presence.selected, isEmpty);
+          await tester.tap(
+            find.byKey(const ValueKey('settings-presence-menu')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(online);
+          await tester.pumpAndSettle();
+        }
         expect(presence.selected, ['online']);
         await tester.tap(find.text('Copy public key (npub)'));
         await tester.pumpAndSettle();

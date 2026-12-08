@@ -86,6 +86,106 @@ void _activityTabJourneys(
     expect(find.text('No drafts'), findsOneWidget);
   });
 
+  testWidgets('iOS renders both Activity menus as glass controls', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      await buildTestable(knownAgentPubkeys: const {'bob_pk'}),
+    );
+    await tester.pumpAndSettle();
+    IosMessageCreateButton sender() => tester.widget<IosMessageCreateButton>(
+      find.byKey(const ValueKey('activity-sender-menu')),
+    );
+    for (final key in ['activity-type-menu', 'activity-sender-menu']) {
+      final view = tester.widget<UiKitView>(
+        find.descendant(
+          of: find.byKey(ValueKey(key)),
+          matching: find.byType(UiKitView),
+        ),
+      );
+      expect(view.creationParams, containsPair('plain', false));
+    }
+    final close = tester.widget<IosGlassNavigationButton>(
+      find.byWidgetPredicate(
+        (w) =>
+            w is IosGlassNavigationButton &&
+            w.icon == IosGlassNavigationIcon.close,
+      ),
+    );
+    expect(close.semanticLabel, 'Close activity');
+    expect(close.controlSize, 44);
+    expect(close.onPressed, isNotNull);
+    final type = tester.widget<IosMessageCreateButton>(
+      find.byKey(const ValueKey('activity-type-menu')),
+    );
+    expect(type.label, 'All');
+    expect(type.accessibilityLabel, 'Activity type, All');
+    expect(type.actions.map((a) => a.label), [
+      'All',
+      'Threads',
+      'Mentions',
+      'DMs',
+      'Reminders',
+      'Drafts',
+    ]);
+    type.actions[1].onPressed!();
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<IosMessageCreateButton>(
+            find.byKey(const ValueKey('activity-type-menu')),
+          )
+          .label,
+      'Threads',
+    );
+    expect(
+      tester
+          .widget<IosMessageCreateButton>(
+            find.byKey(const ValueKey('activity-type-menu')),
+          )
+          .accessibilityLabel,
+      'Activity type, Threads',
+    );
+    type.actions.first.onPressed!();
+    await tester.pumpAndSettle();
+    expect(sender().label, 'Anyone');
+    expect(find.byKey(const ValueKey('activity-options-menu')), findsNothing);
+    expect(sender().icon, 'chevronDown');
+    expect(sender().showIconWithLabel, isTrue);
+    expect(sender().eagerGestures, isFalse);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('activity-filters')),
+        matching: find.byKey(const ValueKey('activity-sender-menu')),
+      ),
+      findsOneWidget,
+    );
+    sender().actions.last.onPressed!();
+    await tester.pumpAndSettle();
+    expect(sender().label, 'Agents');
+    expect(sender().selectedIndex, 2);
+    expect(find.text('Deployed the fix'), findsOneWidget);
+    expect(find.text('Hey check this out'), findsNothing);
+    sender().actions[1].onPressed!();
+    await tester.pumpAndSettle();
+    expect(sender().label, 'People');
+    expect(find.text('Hey check this out'), findsOneWidget);
+    tester
+        .widget<IosGlassNavigationButton>(
+          find.byKey(const ValueKey('activity-unread-filter')),
+        )
+        .onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.text('Hey check this out'), findsOneWidget);
+    expect(find.text('Deployed the fix'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant({TargetPlatform.iOS}));
+
   testWidgets('Activity filter chips announce which filter they set', (
     tester,
   ) async {

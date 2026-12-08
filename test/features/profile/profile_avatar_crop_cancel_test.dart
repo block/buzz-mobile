@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:buzz/features/profile/profile_avatar_crop_page.dart';
+import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -61,22 +63,36 @@ void main() {
           await tester.pump();
           expect(find.text("We couldn't prepare that photo."), findsOneWidget);
         }
-        expect(find.text('Position Photo'), findsOneWidget);
-        // Exactly one control cancels, and Done waits for a ready photo.
-        final cancel = find.bySemanticsLabel(RegExp('Cancel|Back'));
-        expect(cancel, findsOneWidget);
-        expect(
-          tester
-              .widget<TextButton>(
-                find.descendant(
-                  of: find.byKey(const ValueKey('avatar-crop-use-photo')),
-                  matching: find.byType(TextButton),
-                ),
-              )
-              .onPressed,
-          isNull,
+        final header = tester.widget<FrostedAppBar>(find.byType(FrostedAppBar));
+        expect(header.useNativeNavigation, isTrue);
+        expect(header.automaticallyImplyLeading, isFalse);
+        expect(find.bySemanticsLabel(RegExp('Cancel|Back')), findsNothing);
+        final bars = tester.widgetList<IosNavigationBar>(
+          find.byType(IosNavigationBar),
         );
-        await tester.tap(cancel);
+        final titleBar = bars.singleWhere((bar) => !bar.standaloneControl);
+        expect(titleBar.title, 'Position Photo');
+        final cancelBar = side == null
+            ? titleBar
+            : bars.singleWhere(
+                (bar) =>
+                    bar.standaloneControl &&
+                    bar.leading?.label == 'Cancel photo positioning',
+              );
+        final done = side == null
+            ? titleBar.actions.single
+            : bars
+                  .singleWhere(
+                    (bar) =>
+                        bar.standaloneControl && bar.leading?.label == 'Done',
+                  )
+                  .leading!;
+        expect(done.onPressed, isNull);
+        expect(
+          cancelBar.leading!.label,
+          side == null ? 'Back' : 'Cancel photo positioning',
+        );
+        cancelBar.leading!.onPressed!();
         await tester.pumpAndSettle();
         expect(find.byType(ProfileAvatarCropPage), findsNothing);
         expect(find.text('Open crop'), findsOneWidget);

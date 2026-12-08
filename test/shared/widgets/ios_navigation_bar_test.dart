@@ -462,6 +462,41 @@ void main() {
     });
   }
 
+  testWidgets('scrolling does not rebuild the native bar', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      _testApp(
+        home: FrostedScaffold(
+          appBar: const FrostedAppBar(title: Text('Conversation')),
+          body: ListView(
+            controller: controller,
+            children: [
+              for (var i = 0; i < 40; i++)
+                SizedBox(height: 60, child: Text('Message $i')),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final before = tester.widget<IosNavigationBar>(
+      find.byType(IosNavigationBar),
+    );
+    controller.jumpTo(300);
+    await tester.pumpAndSettle();
+    // The same widget instance is not rebuilt, so its native payload is not
+    // encoded again for every scrolled frame.
+    expect(
+      tester.widget<IosNavigationBar>(find.byType(IosNavigationBar)),
+      same(before),
+    );
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets('native material follows live theme surface changes', (
     tester,
   ) async {
@@ -501,6 +536,245 @@ void main() {
     await tester.pumpWidget(app(const Color(0xFF223344)));
     await tester.pumpAndSettle();
     expect(configurations.last['background'], 0xFF223344);
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('larger native metrics keep a deeply scrolled title collapsed', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const channel = MethodChannel('buzz/ios_navigation_bar/843');
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      _testApp(
+        home: FrostedScaffold(
+          nativePinnedBody: true,
+          appBar: const FrostedAppBar(
+            title: Text('Search'),
+            nativeLargeTitle: true,
+          ),
+          body: ListView(
+            children: [
+              for (var i = 0; i < 40; i++)
+                SizedBox(height: 60, child: Text('Row $i')),
+            ],
+          ),
+        ),
+      ),
+    );
+    tester.widget<UiKitView>(find.byType(UiKitView)).onPlatformViewCreated!(
+      843,
+    );
+    await tester.pump();
+    await tester.drag(find.byType(ListView), const Offset(0, -250));
+    await tester.pumpAndSettle();
+    expect(
+      calls.where((call) => call.method == 'scroll').last.arguments,
+      greaterThan(52),
+    );
+    final bodyTop = tester.getTopLeft(find.byType(ListView)).dy;
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        const MethodCall('metrics', {
+          'compactHeight': 44.0,
+          'expandedHeight': 124.0,
+        }),
+      ),
+      (_) {},
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(
+      calls.where((call) => call.method == 'scroll').last.arguments,
+      greaterThan(80),
+    );
+    expect(tester.getSize(find.byType(UiKitView)).height, 44);
+    expect(tester.getTopLeft(find.byType(ListView)).dy, bodyTop);
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets(
+    'iOS routes use UIKit and route native menus to current callbacks',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const channel = MethodChannel('${IosNavigationBar.viewType}/42');
+      final calls = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        call,
+      ) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          null,
+        ),
+      );
+      var selected = 0;
+      var callbackVersion = 1;
+      Widget page() {
+        final version = callbackVersion;
+        return _testApp(
+          theme: AppTheme.light(),
+          home: FrostedScaffold(
+            appBar: FrostedAppBar(
+              nativeTitle: 'Activity',
+              nativeLargeTitle: true,
+              nativeActions: [
+                IosNavigationAction(
+                  label: 'Filter',
+                  symbol: 'line.3.horizontal.decrease',
+                  children: [
+                    IosNavigationAction(
+                      label: 'Mentions',
+                      onPressed: () => selected = version,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            body: ListView(
+              children: [
+                for (var i = 0; i < 40; i++)
+                  SizedBox(height: 60, child: Text('Item $i')),
+              ],
+            ),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(page());
+      final view = tester.widget<UiKitView>(find.byType(UiKitView));
+      expect(view.viewType, IosNavigationBar.viewType);
+      expect(view.creationParams, containsPair('largeTitle', true));
+      view.onPlatformViewCreated!(42);
+      await tester.pump();
+      callbackVersion = 2;
+      await tester.pumpWidget(page());
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(const MethodCall('action', '0.0')),
+        (_) {},
+      );
+      expect(selected, 2);
+      await tester.drag(find.byType(ListView), const Offset(0, -180));
+      await tester.pumpAndSettle();
+      expect(
+        calls.where((call) => call.method == 'scroll').last.arguments,
+        greaterThan(52),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets('native back button respects the Flutter route stack', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      _testApp(
+        navigatorKey: navigator,
+        home: const Scaffold(body: Text('Root')),
+      ),
+    );
+    navigator.currentState!.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const FrostedScaffold(
+          appBar: FrostedAppBar(title: Text('Theme')),
+          body: SizedBox.expand(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final native = tester.widget<IosNavigationBar>(
+      find.byType(IosNavigationBar),
+    );
+    expect(native.title, 'Theme');
+    expect(native.onBack, isNotNull);
+    native.onBack!();
+    await tester.pumpAndSettle();
+    expect(find.text('Root'), findsOneWidget);
+    expect(find.byType(UiKitView), findsNothing);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('UIKit measurements resize the bar and page spacing together', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const channel = MethodChannel('${IosNavigationBar.viewType}/91');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      _testApp(
+        home: Builder(
+          builder: (context) => FrostedScaffold(
+            appBar: const FrostedAppBar(
+              title: Text('Home'),
+              nativeLargeTitle: true,
+            ),
+            body: ListView(
+              children: [
+                SizedBox(
+                  key: const ValueKey('body-inset'),
+                  height: frostedAppBarHeight(context, nativeLargeTitle: true),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final view = tester.widget<UiKitView>(find.byType(UiKitView));
+    view.onPlatformViewCreated!(91);
+    await tester.pump();
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        const MethodCall('metrics', {
+          'compactHeight': 56.0,
+          'expandedHeight': 112.0,
+        }),
+      ),
+      (_) {},
+    );
+    await tester.pump();
+    expect(tester.getSize(find.byType(UiKitView)).height, 112);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('body-inset'))).height,
+      112,
+    );
     await tester.pumpWidget(const SizedBox());
     debugDefaultTargetPlatformOverride = null;
   });

@@ -39,6 +39,7 @@ import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1357,19 +1358,27 @@ void main() {
     expect(feed.width, 499);
     expect(chat.width, feed.width);
     expect(chat.center.dx, feed.center.dx);
-    final back = find.descendant(
-      of: chatPage,
-      matching: find.byTooltip('Back'),
-    );
+    // iPhone-style chrome keeps Back in the Duo rail; Android draws it inline.
+    final railBack = defaultTargetPlatform == TargetPlatform.iOS;
+    final back = railBack
+        ? find.byKey(const ValueKey('duo-toolbar-Back'))
+        : find.descendant(of: chatPage, matching: find.byTooltip('Back'));
     expect(back, findsOneWidget);
-    expect(
-      tester
-          .getRect(
-            find.descendant(of: chatPage, matching: find.byType(FrostedAppBar)),
-          )
-          .contains(tester.getCenter(back)),
-      isTrue,
-    );
+    if (railBack) {
+      expect(tester.getCenter(back), const Offset(951 - 76 / 2 - 6, 118 + 22));
+    } else {
+      expect(
+        tester
+            .getRect(
+              find.descendant(
+                of: chatPage,
+                matching: find.byType(FrostedAppBar),
+              ),
+            )
+            .contains(tester.getCenter(back)),
+        isTrue,
+      );
+    }
     expect(opacity(), 1);
     expect(
       tester
@@ -1447,7 +1456,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    // The covered chat no longer counts as the active conversation.
+    // The covered chat neither reads nor keeps its rail controls.
+    if (railBack) expect(back, findsNothing);
     expect(ConversationPaneScope.isActiveOf(tester.element(chatPage)), isFalse);
     (ProviderScope.containerOf(
               tester.element(chatPage),
@@ -1783,6 +1793,43 @@ void main() {
     await tester.pumpAndSettle();
     expect(rows, findsNothing);
   });
+
+  testWidgets(
+    'Home keeps both UIKit toolbar views mounted behind message actions',
+    (tester) async {
+      await _openHome(
+        tester,
+        reactions: _Reactions(),
+        page: CatchUpPage(
+          creationActions: [
+            (label: 'New chat', symbol: 'plus', onPressed: null),
+          ],
+          communityActions: [
+            (label: 'Switch', symbol: 'person', onPressed: () {}),
+          ],
+        ),
+      );
+      final target = find.text('Update in Walkthrough prep');
+      await tester.scrollUntilVisible(
+        target,
+        260,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await Scrollable.ensureVisible(tester.element(target), alignment: .5);
+      await tester.pumpAndSettle();
+      final controls = find.byWidgetPredicate(
+        (widget) =>
+            widget is UiKitView && widget.viewType == 'buzz/navigation_glass',
+      );
+      final before = controls.evaluate().toList();
+      expect(before, hasLength(2));
+      await tester.longPress(target);
+      await tester.pumpAndSettle();
+      expect(find.text('Copy text'), findsOneWidget);
+      expect(controls.evaluate(), orderedEquals(before));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   for (final action in ['React with emoji', 'React']) {
     testWidgets('opens $action directly from a Home message card', (
