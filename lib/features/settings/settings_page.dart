@@ -111,6 +111,7 @@ class SettingsPage extends HookConsumerWidget {
         ),
       ),
       ('Follow-up behavior', const _FollowUpSetting()),
+      ('Glass trial', const _GlassTrialSetting()),
       if (_notificationsVisible(ref))
         ('Notifications', const _NotificationsSection()),
       (
@@ -258,6 +259,7 @@ class SettingsPage extends HookConsumerWidget {
                       onEditProfileDescription: onEditProfileDescription,
                     ),
                     const _FollowUpSetting(),
+                    const _GlassTrialSetting(),
                     const _NotificationsSection(),
                     _ConnectionSection(
                       identityRecoveryPageBuilder: identityRecoveryPageBuilder,
@@ -362,6 +364,35 @@ class _RowChevron extends StatelessWidget {
       color: context.colors.onSurfaceVariant,
     );
   }
+}
+
+/// Trial switch between the `glass` package's liquid glass and Buzz's
+/// frosted blur on floating chrome.
+class _GlassTrialSetting extends StatelessWidget {
+  const _GlassTrialSetting();
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: liquidGlassTrial,
+    builder: (context, liquid, _) => AppListCard(
+      verticalPadding: Grid.twelve,
+      children: [
+        BuzzSettingMenu<bool>(
+          controlKey: const ValueKey('glass-trial'),
+          grouped: true,
+          enabled: true,
+          label: 'Glass',
+          value: liquid,
+          valueLabel: liquid ? 'Liquid (trial)' : 'Frosted',
+          options: const [
+            BuzzSettingMenuOption(label: 'Liquid (trial)', value: true),
+            BuzzSettingMenuOption(label: 'Frosted', value: false),
+          ],
+          onSelected: (value) => liquidGlassTrial.value = value,
+        ),
+      ],
+    ),
+  );
 }
 
 class _FollowUpSetting extends ConsumerWidget {

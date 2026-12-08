@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:glass/glass.dart';
 
 import '../theme/theme.dart';
 import 'concentric_sheet_surface.dart';
@@ -45,23 +46,10 @@ class NavigationButtonSurface extends StatelessWidget {
           child: child,
         );
       }
-      // Frosted glass: a light tint over a heavy saturated blur, a lit
-      // rim, and a smooth stacked lift.
-      return OuterShadow(
-        shape: const StadiumBorder(),
-        shadows: tokens.shadowFloating,
-        child: ClipPath(
-          clipper: const ShapeBorderClipper(shape: StadiumBorder()),
-          child: BackdropFilter(
-            filter: BuzzTokens.frostChrome,
-            child: Material(
-              color: backgroundColor ?? tokens.glassChrome,
-              shape: shape,
-              clipBehavior: Clip.antiAlias,
-              child: child,
-            ),
-          ),
-        ),
+      return ValueListenableBuilder(
+        valueListenable: liquidGlassTrial,
+        builder: (context, liquid, _) =>
+            liquid ? _liquidGlass(tokens) : _frostedGlass(tokens, shape),
       );
     }
     return ConcentricSheetSurface(
@@ -75,6 +63,57 @@ class NavigationButtonSurface extends StatelessWidget {
       child: child,
     );
   }
+
+  /// The `glass` package's liquid glass, tinted with Buzz's glass color:
+  /// a bending edge, a lit rim and the preset's soft shadow.
+  Widget _liquidGlass(BuzzTokens tokens) =>
+      Material(
+        type: MaterialType.transparency,
+        shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: child,
+      ).asGlass(
+        clipper: const _StadiumClipper(),
+        liquid: LiquidGlass.regular.copyWith(
+          tintColor: (backgroundColor ?? tokens.glassFloating).withValues(
+            alpha: 1,
+          ),
+        ),
+      );
+
+  /// Frosted glass: a light tint over a heavy saturated blur, a lit rim, and
+  /// a smooth stacked lift.
+  Widget _frostedGlass(BuzzTokens tokens, ShapeBorder shape) {
+    return OuterShadow(
+      shape: const StadiumBorder(),
+      shadows: tokens.shadowFloating,
+      child: ClipPath(
+        clipper: const ShapeBorderClipper(shape: StadiumBorder()),
+        child: BackdropFilter(
+          filter: BuzzTokens.frostChrome,
+          child: Material(
+            color: backgroundColor ?? tokens.glassChrome,
+            shape: shape,
+            clipBehavior: Clip.antiAlias,
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StadiumClipper extends CustomClipper<RRect> {
+  const _StadiumClipper();
+
+  @override
+  RRect getClip(Size size) => RRect.fromRectAndRadius(
+    Offset.zero & size,
+    Radius.circular(size.shortestSide / 2),
+  );
+
+  @override
+  bool shouldReclip(_StadiumClipper oldClipper) => false;
 }
 
 /// Uses the shared native navigation glass instead of a separate surface.

@@ -14,3 +14,8 @@ TargetPlatform get chromePlatform =>
 
 /// Whether chrome uses native iOS controls.
 bool get usesNativeChrome => chromePlatform == TargetPlatform.iOS;
+
+/// Glass trial: floating chrome (the tab bar and round floating buttons) uses
+/// the `glass` package's liquid glass instead of the frosted blur. Settings
+/// flips it so both looks can be compared on a device.
+final ValueNotifier<bool> liquidGlassTrial = ValueNotifier(true);
