@@ -323,7 +323,7 @@ void main() {
     }
   });
 
-  testWidgets('Activity waits while a chat beside it holds work', (
+  testWidgets('Activity waits while a chat beside it is recording', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -352,9 +352,10 @@ void main() {
       tester.view.viewPadding = FakeViewPadding(right: scenario.rail);
       tester.view.padding = tester.view.viewPadding;
       await pumpMessages(tester, await buildHome());
-      // Stands in for a voice note still recording, which covering the chat
-      // would discard.
-      var keepsWork = true;
+      // Stand in for staged attachments, which covering the chat keeps, and
+      // a voice note still recording, which covering it would discard.
+      var staged = true;
+      var recording = false;
       tester
           .widget<AdaptiveConversationPane>(
             find.byType(AdaptiveConversationPane),
@@ -364,7 +365,11 @@ void main() {
             'sample',
             (_) => HookBuilder(
               builder: (context) {
-                usePinPopGuard(context, () => keepsWork);
+                usePinPopGuard(
+                  context,
+                  () => staged,
+                  lostWhenCovered: () => recording,
+                );
                 return const Scaffold(body: Text('Conversation'));
               },
             ),
@@ -390,10 +395,16 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      // Staged attachments survive Activity covering the chat.
+      await openActivity();
+      expect(find.byType(ActivityPage), findsOneWidget, reason: '$scenario');
+      Navigator.of(tester.element(find.byType(ActivityPage))).pop();
+      await tester.pumpAndSettle();
+      recording = true;
       await openActivity();
       expect(find.byType(ActivityPage), findsNothing, reason: '$scenario');
       expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
-      keepsWork = false;
+      recording = false;
       await openActivity();
       expect(find.byType(ActivityPage), findsOneWidget, reason: '$scenario');
       await tester.pumpWidget(const SizedBox.shrink());

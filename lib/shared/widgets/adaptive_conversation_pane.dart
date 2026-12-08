@@ -309,12 +309,17 @@ bool compactConversationHoldsWork(Route<dynamic> route) {
   return navigator != null && _holdsWork(navigator);
 }
 
-/// Whether a page pushed over [route] would lose work like a voice note in
-/// the conversation pane, in any layout: the compact chat or a wide layout's
-/// detail pane.
-bool conversationPaneHoldsWork(Route<dynamic> route) {
+/// Whether a page pushed over [route] would lose work in the conversation
+/// pane, in any layout, such as a voice note being recorded. Staged
+/// attachments and uploads survive being covered, so they don't count.
+bool coveringConversationPaneLosesWork(Route<dynamic> route) {
   final navigator = _paneNavigators[route]?.currentState;
-  return navigator != null && _holdsWork(navigator);
+  return navigator != null &&
+      _coverGuards.entries.any(
+        (entry) =>
+            entry.key.navigator == navigator &&
+            entry.value.any((guard) => guard()),
+      );
 }
 
 bool _holdsWork(NavigatorState navigator) => _pinPopGuards.entries.any(
@@ -1052,19 +1057,35 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
 }
 
 final _pinPopGuards = <Route<dynamic>, Set<bool Function()>>{};
+final _coverGuards = <Route<dynamic>, Set<bool Function()>>{};
 
 /// Keeps pin navigation from discarding transient composer state on this route.
-void usePinPopGuard(BuildContext context, bool Function() shouldKeepRoute) {
+/// [lostWhenCovered] is work that covering the route discards too, like a
+/// recording; it also keeps the route.
+void usePinPopGuard(
+  BuildContext context,
+  bool Function() shouldKeepRoute, {
+  bool Function()? lostWhenCovered,
+}) {
   final route = ModalRoute.of(context);
   final current = useRef(shouldKeepRoute)..value = shouldKeepRoute;
+  final covered = useRef(lostWhenCovered)..value = lostWhenCovered;
   useEffect(() {
     if (route == null) return null;
-    final guards = _pinPopGuards[route] ??= {};
-    bool guard() => current.value();
-    guards.add(guard);
+    bool lost() => covered.value?.call() ?? false;
+    bool guard() => current.value() || lost();
+    void add(Map<Route<dynamic>, Set<bool Function()>> to, bool Function() g) =>
+        (to[route] ??= {}).add(g);
+    void remove(Map<Route<dynamic>, Set<bool Function()>> from, Object g) {
+      final guards = from[route]?..remove(g);
+      if (guards != null && guards.isEmpty) from.remove(route);
+    }
+
+    add(_pinPopGuards, guard);
+    add(_coverGuards, lost);
     return () {
-      guards.remove(guard);
-      if (guards.isEmpty) _pinPopGuards.remove(route);
+      remove(_pinPopGuards, guard);
+      remove(_coverGuards, lost);
     };
   }, [route]);
 }

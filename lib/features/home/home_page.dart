@@ -206,11 +206,11 @@ class HomePage extends HookConsumerWidget {
       ),
     );
     // Activity covers the open conversation, beside the list on wide layouts
-    // and the Duo rail too, which would lose work in progress such as a voice
-    // note. [gateContext] already depends on Home's route.
+    // and the Duo rail too, which would cancel a voice note being recorded.
+    // [gateContext] already depends on Home's route.
     void openInboxFrom(BuildContext gateContext) {
       final route = gateContext.mounted ? ModalRoute.of(gateContext) : null;
-      if (route != null && conversationPaneHoldsWork(route)) return;
+      if (route != null && coveringConversationPaneLosesWork(route)) return;
       openInbox();
     }
 
