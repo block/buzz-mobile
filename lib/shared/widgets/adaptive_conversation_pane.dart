@@ -17,6 +17,8 @@ import 'duo_workspace_scaffold.dart';
 
 import '../theme/theme.dart';
 
+part 'adaptive_conversation_pane/bottom_controls_clearance.dart';
+
 /// Duo uses the phone navigation model in portrait, even on its large display.
 /// Callers inside a pane supply the full window size.
 bool usesConversationPanes(
@@ -462,6 +464,14 @@ class ConversationPaneScope
           ?.active ??
       true;
 
+  /// Whether the conversation is on screen, even under a sheet or other
+  /// route: false only while the list or another tab hides it.
+  static bool isShownOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_ConversationPaneActive>()
+          ?.shown ??
+      true;
+
   /// [isActiveOf] read once, for callers outside build.
   static bool readActive(BuildContext context) =>
       context
@@ -475,13 +485,18 @@ class ConversationPaneScope
 }
 
 class _ConversationPaneActive extends InheritedWidget {
-  const _ConversationPaneActive({required this.active, required super.child});
+  const _ConversationPaneActive({
+    required this.active,
+    this.shown = true,
+    required super.child,
+  });
 
   final bool active;
+  final bool shown;
 
   @override
   bool updateShouldNotify(_ConversationPaneActive oldWidget) =>
-      active != oldWidget.active;
+      active != oldWidget.active || shown != oldWidget.shown;
 }
 
 /// Keeps both the list and its detail navigator mounted across compact/regular
@@ -692,6 +707,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                           // what arrives while the user is elsewhere.
                           child: _ConversationPaneActive(
                             active: detailShown,
+                            shown: detailActive,
                             child: DuoToolbarScope(
                               strip: strip,
                               leadingSlots: wide ? listToolbarSlots : 0,
@@ -1138,61 +1154,6 @@ class AdaptiveConversationDestination extends HookConsumerWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// A thread or other conversation pushed over the selected one. It keeps
-/// controls drawn over the pane, such as a phone tab bar, and their room.
-class ConversationPageRoute<T> extends MaterialPageRoute<T> {
-  ConversationPageRoute({required super.builder, super.settings});
-
-  @override
-  Widget buildContent(BuildContext context) =>
-      _ClearsBottomControls(child: super.buildContent(context));
-}
-
-class _BottomControlsClearance extends InheritedWidget {
-  const _BottomControlsClearance({
-    required this.clearance,
-    required super.child,
-  });
-
-  final double clearance;
-
-  @override
-  bool updateShouldNotify(_BottomControlsClearance oldWidget) =>
-      clearance != oldWidget.clearance;
-}
-
-/// Treats the pane's bottom controls as bottom safe area: a composer rests
-/// above them and the keyboard slides over them.
-class _ClearsBottomControls extends StatelessWidget {
-  const _ClearsBottomControls({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final clearance =
-        context
-            .dependOnInheritedWidgetOfExactType<_BottomControlsClearance>()
-            ?.clearance ??
-        0;
-    // One wrapper at every clearance, so crossing the phone/wide breakpoint
-    // doesn't remount the conversation.
-    return MediaQueryOverride(
-      transform: (media) {
-        if (clearance == 0) return media;
-        final bottom = math.max(media.viewPadding.bottom, clearance);
-        return media.copyWith(
-          viewPadding: media.viewPadding.copyWith(bottom: bottom),
-          padding: media.padding.copyWith(
-            bottom: math.max(0, bottom - media.viewInsets.bottom),
-          ),
-        );
-      },
-      child: child,
     );
   }
 }

@@ -443,7 +443,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     // A DM hidden behind another tab drops its live identity subscription.
     final identityLive =
         sessionStatus == SessionStatus.connected &&
-        ConversationPaneScope.isActiveOf(context);
+        ConversationPaneScope.isShownOf(context);
     useEffect(() {
       if (!identityLive || identitySubscriptionPubkeys.isEmpty) return null;
       var disposed = false;

@@ -52,12 +52,12 @@ class ForumThreadPage extends HookConsumerWidget {
       forumThreadProvider((channelId: channelId, eventId: postEventId)),
     );
 
-    final paneActive = ConversationPaneScope.isActiveOf(context);
+    final paneShown = ConversationPaneScope.isShownOf(context);
     // Periodic refresh (every 10s, matching desktop). A settled deadline
     // pauses polling; reopening the thread is the explicit retry.
     useEffect(() {
       // A conversation hidden behind another tab doesn't poll.
-      if (!paneActive) return null;
+      if (!paneShown) return null;
       final provider = forumThreadProvider((
         channelId: channelId,
         eventId: postEventId,
@@ -76,7 +76,7 @@ class ForumThreadPage extends HookConsumerWidget {
         }
       });
       return timer.cancel;
-    }, [channelId, postEventId, paneActive]);
+    }, [channelId, postEventId, paneShown]);
 
     final isOwnPost =
         threadAsync
@@ -274,7 +274,13 @@ class _ThreadContent extends HookConsumerWidget {
           child: ListView(
             padding: EdgeInsets.only(
               top: frostedAppBarHeight(context),
-              bottom: Grid.xs,
+              // Without a composer, the last reply clears the safe area,
+              // which can include a tab bar.
+              bottom:
+                  (isMember && !isArchived
+                      ? 0
+                      : MediaQuery.viewPaddingOf(context).bottom) +
+                  Grid.xs,
             ),
             children: [
               _OriginalPost(post: post),

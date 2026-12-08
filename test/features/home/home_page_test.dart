@@ -219,6 +219,20 @@ void main() {
     Navigator.of(tester.element(find.text('Sheet'))).pop();
     await tester.pumpAndSettle();
     expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    // A root sheet pauses the chat but leaves it shown, so its live
+    // subscriptions stay open.
+    unawaited(
+      showModalBottomSheet<void>(
+        context: chat,
+        useRootNavigator: true,
+        builder: (_) => const Text('Root sheet'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(ConversationPaneScope.isActiveOf(chat), isFalse);
+    expect(ConversationPaneScope.isShownOf(chat), isTrue);
+    Navigator.of(tester.element(find.text('Root sheet'))).pop();
+    await tester.pumpAndSettle();
     // A thread keeps the bar and its clearance; a details page doesn't.
     final chatNavigator = Navigator.of(chat);
     unawaited(
@@ -258,6 +272,7 @@ void main() {
     await select(MobileTab.home);
     expect(find.byType(CatchUpPage), findsOneWidget);
     expect(pane.selectedId, 'sample');
+    expect(ConversationPaneScope.isShownOf(chat), isFalse);
     await select(MobileTab.messages);
     expect(find.text('Conversation'), findsOneWidget);
     // Tapping Messages again returns to its list, unless leaving would
