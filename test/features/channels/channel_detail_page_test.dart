@@ -11472,23 +11472,26 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(transportCount, 4);
       expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      // Once the end event echoes, the header offers a new Huddle while the
+      // archive is still pending. A Start confirmed then runs once the
+      // rollback settles.
+      messages.setMessages(const []);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(relay.publishedKinds.where((kind) => kind == 9007), hasLength(4));
       fourthArchiveGate.complete();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
+      expect(relay.publishedKinds.where((kind) => kind == 9007), hasLength(5));
       await tester.pump(const Duration(seconds: 6));
       await tester.pumpAndSettle();
-      expect(archived, hasLength(4));
+      expect(archived, hasLength(5));
       expect(container.read(mobileHuddleControllerProvider), isFalse);
-
-      // Start again from the header, with the timeline card out of the way.
-      messages.setMessages(const []);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      expect(relay.publishedKinds.where((kind) => kind == 9007), hasLength(5));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
     });

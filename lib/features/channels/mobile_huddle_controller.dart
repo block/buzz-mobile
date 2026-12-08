@@ -168,7 +168,20 @@ final class MobileHuddleController extends Notifier<bool> {
 
   Future<void> start({required String parentChannelId, String? agentPubkey}) {
     final inFlight = _startFuture;
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      // A repeated tap joins the start that is running.
+      if (state) return inFlight;
+      // A start that was left or superseded is only rolling back. Run this
+      // one once that settles, instead of reporting the old start's outcome.
+      return inFlight
+          .then<void>((_) {}, onError: (Object _) {})
+          .then(
+            (_) => start(
+              parentChannelId: parentChannelId,
+              agentPubkey: agentPubkey,
+            ),
+          );
+    }
 
     late final Future<void> startFuture;
     startFuture =
