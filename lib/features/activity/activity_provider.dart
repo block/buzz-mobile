@@ -474,6 +474,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           in ref.read(channelsProvider).asData?.value ?? const <Channel>[])
         if (channel.isDm && channel.isMember) channel.id,
     ];
+    // Replies in your Solo chats need you, as on desktop. The newest chats
+    // only: the relay caps a filter's explicit channels.
+    final soloChannelIds = [
+      for (final channel
+          in [
+            ...?ref
+                .read(channelsProvider)
+                .asData
+                ?.value
+                .where((c) => c.isSolo && c.isMember && !c.isArchived),
+          ]..sort(
+            (a, b) => (b.lastMessageAt ?? DateTime(0)).compareTo(
+              a.lastMessageAt ?? DateTime(0),
+            ),
+          ))
+        channel.id,
+    ].take(kMaxExplicitChannelValues).toList();
 
     final filters = <NostrFilter>[
       // Mentions of me on user-visible channel content.
@@ -503,6 +520,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // Recent DM traffic (filtered to other senders below).
       if (dmChannelIds.isNotEmpty)
         NostrFilter(kinds: const [9], tags: {'#h': dmChannelIds}, limit: 30),
+      // Recent Solo traffic (other senders, top level, below).
+      if (soloChannelIds.isNotEmpty)
+        NostrFilter(kinds: const [9], tags: {'#h': soloChannelIds}, limit: 30),
     ];
 
     // The HTTP bridge keeps each NIP-01 filter's independent limit while
@@ -527,6 +547,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const needsActionKinds = {46010, 46011, 46012};
     const agentActivityKinds = {43001, 43002, 43003, 43004, 43005, 43006};
     final dmChannelIdSet = dmChannelIds.toSet();
+    final soloChannelIdSet = soloChannelIds.toSet();
 
     // Dedupe across sources by event id, keeping the higher-priority
     // category (needs_action > mention > agent_activity > activity).
@@ -570,6 +591,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         (event) =>
             event.kind == 9 &&
             dmChannelIdSet.contains(event.channelId) &&
+            isFromOther(event),
+      ),
+      'activity',
+    );
+    add(
+      events.where(
+        (event) =>
+            event.kind == 9 &&
+            soloChannelIdSet.contains(event.channelId) &&
+            event.threadReference.parentId == null &&
             isFromOther(event),
       ),
       'activity',
@@ -814,5 +845,13 @@ List<InboxItem> _inboxRows(Ref ref, Iterable<FeedItem> items) {
     for (final channel in channels)
       if (channel.isDm) channel.id,
   };
-  return buildInboxItems(items, isDmChannel: dmChannelIds.contains);
+  final soloChannelIds = {
+    for (final channel in channels)
+      if (channel.isSolo) channel.id,
+  };
+  return buildInboxItems(
+    items,
+    isDmChannel: dmChannelIds.contains,
+    isSoloChannel: soloChannelIds.contains,
+  );
 }

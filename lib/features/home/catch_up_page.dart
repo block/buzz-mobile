@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:duo_kit/duo_kit.dart';
 
 import '../../shared/widgets/duo_toolbar.dart';
+import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/pause_when_hidden.dart';
 import '../../shared/widgets/skeleton.dart';
 
@@ -52,7 +53,7 @@ import '../../shared/widgets/progressive_animated_avatar.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';
@@ -113,6 +114,7 @@ class CatchUpPage extends HookConsumerWidget {
     this.communityAvatarKey,
     this.communityActions = const [],
     this.creationActions = const [],
+    this.headerActions = const [],
   });
   final bool visible;
   final bool fullWidth;
@@ -124,6 +126,10 @@ class CatchUpPage extends HookConsumerWidget {
   communityActions;
   final List<({String label, String symbol, VoidCallback? onPressed})>
   creationActions;
+
+  /// Global header controls drawn after the title, such as Search and
+  /// Activity. When set, creation moves to the bottom bar.
+  final List<Widget> headerActions;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -394,11 +400,7 @@ class CatchUpPage extends HookConsumerWidget {
     final route = ModalRoute.of(context);
     final pushed = route?.isFirst == false;
     final messageMenuOpen = isMessageActionsSheetOpen(route);
-    final sharedHeader = defaultTargetPlatform == TargetPlatform.iOS && !pushed;
-    final androidButtonColor =
-        defaultTargetPlatform == TargetPlatform.android && !dark
-        ? Colors.white
-        : null;
+    final sharedHeader = chromePlatform == TargetPlatform.iOS && !pushed;
     Widget summaryScaffold(Widget body) => FrostedScaffold(
       useUtilitySurfaceTheme: !dark,
       backgroundColor: colors.background,
@@ -427,42 +429,41 @@ class CatchUpPage extends HookConsumerWidget {
                     children: creationActions.map(menuItem).toList(),
                   ),
               ],
-        actions: [
-          if (sharedHeader && communityActions.isNotEmpty)
-            IosMessageCreateButton(
-              key: communityAvatarKey,
-              keepVisibleBehindSheet: messageMenuOpen,
-              actions: communityActions,
-              avatarUrl: communityIcon,
-              avatarInitial: communityName.isEmpty
-                  ? '?'
-                  : communityName.characters.first.toUpperCase(),
-              accessibilityLabel: 'Community menu',
-              width: 44,
-              height: 44,
-              plain: false,
-            )
-          else if (communityActions.isNotEmpty)
-            AndroidExpandingMenuButton(
-              backgroundColor: androidButtonColor,
-              key: communityAvatarKey,
-              label: 'Community menu',
-              width: 48,
-              height: 48,
-              actions: communityActions,
-              trigger: CommunityAvatar(
-                name: communityName,
-                relayUrl: communityRelay,
-                size: 36,
+        leading: communityActions.isEmpty
+            ? null
+            : sharedHeader
+            ? IosMessageCreateButton(
+                key: communityAvatarKey,
+                keepVisibleBehindSheet: messageMenuOpen,
+                actions: communityActions,
+                avatarUrl: communityIcon,
+                avatarInitial: communityName.isEmpty
+                    ? '?'
+                    : communityName.characters.first.toUpperCase(),
+                accessibilityLabel: 'Community menu',
+                width: buzzNavigationActionSize,
+                height: buzzNavigationActionSize,
+                plain: false,
+              )
+            : AndroidExpandingMenuButton(
+                key: communityAvatarKey,
+                label: 'Community menu',
+                width: buzzNavigationActionSize,
+                height: buzzNavigationActionSize,
+                actions: communityActions,
+                trigger: CommunityAvatar(
+                  name: communityName,
+                  relayUrl: communityRelay,
+                  size: buzzNavigationAvatarSize,
+                ),
               ),
-            ),
-          if (creationActions.isNotEmpty) ...[
-            if (communityActions.isNotEmpty) const SizedBox(width: Grid.xs),
+        actions: [
+          ...headerActions,
+          if (headerActions.isEmpty && creationActions.isNotEmpty) ...[
             if (sharedHeader)
               IosMessageCreateButton(
                 keepVisibleBehindSheet: messageMenuOpen,
                 actions: creationActions,
-                dividerBefore: const {3},
                 accessibilityLabel: 'New',
                 width: 44,
                 height: 44,
@@ -470,12 +471,10 @@ class CatchUpPage extends HookConsumerWidget {
               )
             else
               AndroidExpandingMenuButton(
-                backgroundColor: androidButtonColor,
                 label: 'New',
                 actions: creationActions,
-                dividerBefore: const {3},
-                width: 48,
-                height: 48,
+                width: buzzNavigationActionSize,
+                height: buzzNavigationActionSize,
                 trigger: const Icon(BuzzIcons.plus),
               ),
           ],

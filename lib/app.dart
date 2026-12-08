@@ -467,6 +467,8 @@ class App extends HookConsumerWidget {
             child: FailedClearNotice(
               child: HomePage(
                 onAgents: showAgents,
+                agentsTabBuilder: (_, {required leading, required actions}) =>
+                    AgentsTab(leading: leading, actions: actions),
                 openBestieConversation: openBestieConversation,
                 mePageBuilder: (_, chat, workspace) => MePage(
                   sliver: true,

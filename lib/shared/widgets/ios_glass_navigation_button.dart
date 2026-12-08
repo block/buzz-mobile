@@ -35,9 +35,40 @@ enum IosGlassNavigationIcon {
   reply,
   trash,
   bell,
+  search,
+  filter,
 }
 
 const iosGlassNavigationButtonWidth = 48.0;
+
+/// The Flutter glyph for a navigation icon, matching its native iOS artwork.
+IconData navigationIconData(IosGlassNavigationIcon icon) => switch (icon) {
+  IosGlassNavigationIcon.plus => BuzzIcons.plus,
+  IosGlassNavigationIcon.send => BuzzIcons.arrowUp,
+  IosGlassNavigationIcon.microphone => BuzzIcons.mic,
+  IosGlassNavigationIcon.more => BuzzIcons.ellipsis,
+  IosGlassNavigationIcon.bell => BuzzIcons.bell,
+  IosGlassNavigationIcon.search => BuzzIcons.search300,
+  IosGlassNavigationIcon.filter => BuzzIcons.filter2,
+  IosGlassNavigationIcon.trash => BuzzIcons.trash2,
+  IosGlassNavigationIcon.reply => BuzzIcons.cornerUpLeft,
+  IosGlassNavigationIcon.back => BuzzIcons.chevronLeft,
+  IosGlassNavigationIcon.close => BuzzIcons.x,
+  IosGlassNavigationIcon.check => BuzzIcons.check,
+  IosGlassNavigationIcon.camera => BuzzIcons.camera,
+  IosGlassNavigationIcon.photoLibrary => BuzzIcons.images,
+  IosGlassNavigationIcon.palette => BuzzIcons.palette,
+  IosGlassNavigationIcon.droplet => BuzzIcons.droplet,
+  IosGlassNavigationIcon.emoji => BuzzIcons.smile,
+  IosGlassNavigationIcon.person => BuzzIcons.user,
+  IosGlassNavigationIcon.frame => BuzzIcons.square,
+  IosGlassNavigationIcon.rotateCamera => BuzzIcons.switchCamera,
+  IosGlassNavigationIcon.shutter => BuzzIcons.circle,
+  IosGlassNavigationIcon.colorSwatch => BuzzIcons.circle,
+  IosGlassNavigationIcon.sun => BuzzIcons.sun,
+  IosGlassNavigationIcon.moon => BuzzIcons.moon,
+  IosGlassNavigationIcon.systemAppearance => BuzzIcons.sunMoon,
+};
 
 /// Leading width used by iOS channel-style headers.
 const iosGlassChannelHeaderLeadingWidth = 58.0;
@@ -349,36 +380,7 @@ class IosGlassNavigationButton extends HookWidget {
                         ),
                       )
                     : Icon(
-                        switch (icon) {
-                          IosGlassNavigationIcon.plus => BuzzIcons.plus,
-                          IosGlassNavigationIcon.send => BuzzIcons.arrowUp,
-                          IosGlassNavigationIcon.microphone => BuzzIcons.mic,
-                          IosGlassNavigationIcon.more => BuzzIcons.ellipsis,
-                          IosGlassNavigationIcon.bell => BuzzIcons.bell,
-                          IosGlassNavigationIcon.trash => BuzzIcons.trash2,
-                          IosGlassNavigationIcon.reply =>
-                            BuzzIcons.cornerUpLeft,
-                          IosGlassNavigationIcon.back => BuzzIcons.chevronLeft,
-                          IosGlassNavigationIcon.close => BuzzIcons.x,
-                          IosGlassNavigationIcon.check => BuzzIcons.check,
-                          IosGlassNavigationIcon.camera => BuzzIcons.camera,
-                          IosGlassNavigationIcon.photoLibrary =>
-                            BuzzIcons.images,
-                          IosGlassNavigationIcon.palette => BuzzIcons.palette,
-                          IosGlassNavigationIcon.droplet => BuzzIcons.droplet,
-                          IosGlassNavigationIcon.emoji => BuzzIcons.smile,
-                          IosGlassNavigationIcon.person => BuzzIcons.user,
-                          IosGlassNavigationIcon.frame => BuzzIcons.square,
-                          IosGlassNavigationIcon.rotateCamera =>
-                            BuzzIcons.switchCamera,
-                          IosGlassNavigationIcon.shutter => BuzzIcons.circle,
-                          IosGlassNavigationIcon.colorSwatch =>
-                            BuzzIcons.circle,
-                          IosGlassNavigationIcon.sun => BuzzIcons.sun,
-                          IosGlassNavigationIcon.moon => BuzzIcons.moon,
-                          IosGlassNavigationIcon.systemAppearance =>
-                            BuzzIcons.sunMoon,
-                        },
+                        navigationIconData(icon),
                         size: icon == IosGlassNavigationIcon.shutter
                             ? controlSize * 0.72
                             : iconSize,

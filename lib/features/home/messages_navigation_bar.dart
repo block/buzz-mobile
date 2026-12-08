@@ -1,36 +1,58 @@
 import 'dart:async';
 
+import '../../shared/widgets/agent_navigation_icon.dart';
+import '../../shared/widgets/buzz_navigation_metrics.dart';
+import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
 import '../../shared/widgets/navigation_button_surface.dart';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
 bool _reduceShortcutMotion(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
-    (defaultTargetPlatform == TargetPlatform.iOS &&
+    (chromePlatform == TargetPlatform.iOS &&
         View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion);
 
-enum MobileTab { messages, home }
+enum MobileTab { messages, home, activity, agents }
 
-const _nativeTabWidth = 192.0;
+/// The capsule's left-to-right tab order.
+const _capsuleOrder = [
+  MobileTab.home,
+  MobileTab.activity,
+  MobileTab.messages,
+  MobileTab.agents,
+];
+
+// Four 56-point items keep the selection fill snug around each icon.
+const _nativeTabWidth = 264.0;
+
+// A Material tab inside the capsule's inset: the bar height less its padding.
+const _tabWidth = 56.0;
+const _tabHeight = mobileTabBarHeight - Grid.half * 2;
 // UIKit insets the glass capsule by 20 points on each side.
 const _navigationWidth = _nativeTabWidth - 40;
 
-/// Home and Messages tabs for the bottom bar or Duo rail.
+/// Home, Activity, Messages and Agents tabs for the bottom bar or Duo rail.
 class MessagesNavigationBar extends StatelessWidget {
   const MessagesNavigationBar({
     super.key,
     required this.selectedTab,
     required this.selectTab,
     this.axis = Axis.horizontal,
+    this.activityUnread = false,
+    this.stretch = false,
   });
   final MobileTab selectedTab;
+
+  /// Fills the available width, spreading the tabs across it.
+  final bool stretch;
+
+  /// Marks the Activity tab while anything in it is unread.
+  final bool activityUnread;
   final ValueChanged<MobileTab> selectTab;
   final Axis axis;
 
@@ -38,10 +60,10 @@ class MessagesNavigationBar extends StatelessWidget {
   Widget build(BuildContext context) {
     Widget tab(
       String label,
-      IconData icon,
-      String filledAsset,
-      MobileTab destination,
-    ) {
+      Widget icon,
+      MobileTab destination, {
+      bool badge = false,
+    }) {
       final selected = selectedTab == destination;
       void select() {
         if (selected) return;
@@ -49,49 +71,77 @@ class MessagesNavigationBar extends StatelessWidget {
         selectTab(destination);
       }
 
-      return Semantics(
+      // Desktop sidebar: the accent fill carries its own ink.
+      final glyph = IconTheme.merge(
+        data: IconThemeData(
+          color: selected
+              ? context.buzz.textNavigationSelected
+              : context.buzz.textNavigation,
+        ),
+        child: icon,
+      );
+      final item = Semantics(
         label: label,
         selected: selected,
         button: true,
         onTap: select,
         child: InkWell(
           excludeFromSemantics: true,
-          borderRadius: BorderRadius.circular(Radii.full),
+          customBorder: const StadiumBorder(),
           onTap: select,
           child: SizedBox(
-            width: 64,
-            height: 48,
+            width: stretch ? null : _tabWidth,
+            height: _tabHeight,
             child: Center(
-              child: selected
-                  ? SvgPicture.asset(
-                      filledAsset,
-                      width: 24,
-                      height: 24,
-                      colorFilter: ColorFilter.mode(
-                        IconTheme.of(context).color!,
-                        BlendMode.srcIn,
-                      ),
-                      excludeFromSemantics: true,
+              child: badge
+                  ? Badge(
+                      smallSize: Grid.xxs,
+                      // On the accent fill, the dot takes the fill's ink.
+                      backgroundColor: selected
+                          ? context.buzz.textNavigationSelected
+                          : context.colors.primary,
+                      child: glyph,
                     )
-                  : Icon(icon, size: 24),
+                  : glyph,
             ),
           ),
         ),
       );
+      return stretch ? Expanded(child: item) : item;
     }
 
     if (axis == Axis.vertical) {
       return SizedBox(
         width: 50,
-        height: 118,
+        height: 226,
         child: _IosHomeTabs(
           selected: selectedTab,
           onSelect: selectTab,
+          activityUnread: activityUnread,
           vertical: true,
         ),
       );
     }
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
+    if (chromePlatform == TargetPlatform.iOS) {
+      if (stretch) {
+        return LayoutBuilder(
+          builder: (context, constraints) => SizedBox(
+            width: constraints.maxWidth,
+            height: 56,
+            child: OverflowBox(
+              alignment: Alignment.center,
+              // UIKit insets the glass capsule by 20 points on each side.
+              minWidth: constraints.maxWidth + 40,
+              maxWidth: constraints.maxWidth + 40,
+              child: _IosHomeTabs(
+                selected: selectedTab,
+                onSelect: selectTab,
+                activityUnread: activityUnread,
+              ),
+            ),
+          ),
+        );
+      }
       return SizedBox(
         width: _navigationWidth,
         height: 56,
@@ -99,53 +149,65 @@ class MessagesNavigationBar extends StatelessWidget {
           alignment: Alignment.center,
           minWidth: _nativeTabWidth,
           maxWidth: _nativeTabWidth,
-          child: _IosHomeTabs(selected: selectedTab, onSelect: selectTab),
+          child: _IosHomeTabs(
+            selected: selectedTab,
+            onSelect: selectTab,
+            activityUnread: activityUnread,
+          ),
         ),
       );
     }
+    final index = _capsuleOrder.indexOf(selectedTab);
     return NavigationButtonSurface(
       capsule: true,
+      floating: true,
       child: Material(
         type: MaterialType.transparency,
         child: Padding(
-          padding: const EdgeInsets.all(4),
+          padding: const EdgeInsets.all(Grid.half),
           child: Stack(
             children: [
               Positioned.fill(
                 child: AnimatedAlign(
-                  alignment: selectedTab == MobileTab.home
-                      ? AlignmentDirectional.centerStart
-                      : AlignmentDirectional.centerEnd,
+                  alignment: AlignmentDirectional(
+                    -1 + 2 * index / (_capsuleOrder.length - 1),
+                    0,
+                  ),
                   duration: _reduceShortcutMotion(context)
                       ? Duration.zero
                       : const Duration(milliseconds: 280),
                   curve: Curves.easeInOut,
                   child: FractionallySizedBox(
-                    widthFactor: 0.5,
+                    widthFactor: 1 / _capsuleOrder.length,
                     heightFactor: 1,
                     child: DecoratedBox(
                       decoration: ShapeDecoration(
                         shape: const StadiumBorder(),
-                        color: context.colors.onSurface.withValues(alpha: 0.1),
+                        color: context.buzz.surfaceNavigationSelected,
                       ),
                     ),
                   ),
                 ),
               ),
               Row(
-                mainAxisSize: MainAxisSize.min,
+                mainAxisSize: stretch ? MainAxisSize.max : MainAxisSize.min,
                 children: [
+                  tab('Home', const Icon(BuzzIcons.house300), MobileTab.home),
                   tab(
-                    'Home',
-                    BuzzIcons.house300,
-                    'ios/Runner/Assets.xcassets/tabler-home-filled.imageset/icon.svg',
-                    MobileTab.home,
+                    activityUnread ? 'Activity, unread items' : 'Activity',
+                    const Icon(BuzzIcons.bell),
+                    MobileTab.activity,
+                    badge: activityUnread,
                   ),
                   tab(
                     'Messages',
-                    BuzzIcons.messageCircle,
-                    'ios/Runner/Assets.xcassets/tabler-message-circle-filled.imageset/icon.svg',
+                    const Icon(BuzzIcons.messageCircle),
                     MobileTab.messages,
+                  ),
+                  tab(
+                    'Agents',
+                    const AgentNavigationIcon(size: buzzNavigationIconSize),
+                    MobileTab.agents,
                   ),
                 ],
               ),
@@ -162,8 +224,10 @@ class _IosHomeTabs extends HookWidget {
     required this.selected,
     required this.onSelect,
     this.vertical = false,
+    this.activityUnread = false,
   });
   final bool vertical;
+  final bool activityUnread;
   final MobileTab selected;
   final ValueChanged<MobileTab> onSelect;
 
@@ -172,11 +236,14 @@ class _IosHomeTabs extends HookWidget {
     final bridge = useState<MethodChannel?>(null);
     final active = navigationPrimaryForeground(context).toARGB32();
     final inactive = navigationSecondaryForeground(context).toARGB32();
+    final dot = context.colors.primary.toARGB32();
     final appearance = {
       'selected': selected.name,
       'vertical': vertical,
       'active': active,
       'inactive': inactive,
+      'activityUnread': activityUnread,
+      'dot': dot,
     };
     final callback = useRef(onSelect)..value = onSelect;
     useEffect(() {
@@ -189,6 +256,10 @@ class _IosHomeTabs extends HookWidget {
               callback.value(MobileTab.home);
             case 'messages':
               callback.value(MobileTab.messages);
+            case 'activity':
+              callback.value(MobileTab.activity);
+            case 'agents':
+              callback.value(MobileTab.agents);
           }
         }
       });
@@ -197,7 +268,7 @@ class _IosHomeTabs extends HookWidget {
     useEffect(() {
       bridge.value?.invokeMethod<void>('update', appearance);
       return null;
-    }, [bridge.value, selected, active, inactive]);
+    }, [bridge.value, selected, active, inactive, dot, activityUnread]);
     return UiKitView(
       viewType: 'buzz/home_tabs',
       creationParamsCodec: const StandardMessageCodec(),

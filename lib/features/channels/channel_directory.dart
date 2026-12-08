@@ -710,13 +710,18 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
         channelType: channel.channelType,
         isThreadedReply: isThreadedReply,
         isBroadcast: isBroadcast,
-        // Activity lists DM messages, mentions and the thread replies that
-        // earn attention, including replies also sent to the channel, which
-        // earn it only here. Ordinary channel traffic and quiet backlog
+        // Activity lists what needs you: DM messages, mentions, the thread
+        // replies that earn attention (including replies also sent to the
+        // channel, which earn it only here), and replies in your Solo chats,
+        // as desktop does. Ordinary channel traffic and quiet backlog
         // markers stay out.
         recapEvent: countQuiet ? null : event,
         activityEvent:
-            !countQuiet && (channel.isDm || isThreadedReply || isHighPriority)
+            !countQuiet &&
+                (channel.isDm ||
+                    isThreadedReply ||
+                    isHighPriority ||
+                    (channel.isSolo && event.threadReference.parentId == null))
             ? event
             : null,
       ),

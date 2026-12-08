@@ -117,7 +117,7 @@ enum NativeTabler {
     "workspace": 0xecd7, // cube-3d-sphere
     "folder.badge.plus": 0xeaab, // folder-plus
     "headphones": 0xeabd, // headphones
-    "line.3.horizontal.decrease": 0xeaa5, // filter
+    "line.3.horizontal.decrease": 0x1014b, // filter-2
     "square.and.pencil": 0xea98, // edit
     "pencil": 0xea98, // edit
     "doc.on.doc": 0xea7a, // copy

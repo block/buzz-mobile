@@ -1,11 +1,11 @@
 import 'dart:ui';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
 import 'ios_navigation_bar.dart';
 import 'duo_toolbar.dart';
+import 'frosted_scroll_under_scope.dart';
 
 /// The shared top-edge treatment, independent of a header's controls.
 ///
@@ -18,7 +18,13 @@ class NavigationBackdrop extends StatelessWidget {
     required this.child,
     this.active = true,
     this.suppressNativeView = false,
+    this.scrim = false,
   });
+
+  /// Paints a solid page-colored header that feathers into the content
+  /// below, like the tab bar's scrim, instead of a hard-edged blur. Use it
+  /// for page headers over the page's own background.
+  final bool scrim;
 
   final Widget child;
 
@@ -30,7 +36,7 @@ class NavigationBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.iOS && !suppressNativeView) {
+    if (chromePlatform == TargetPlatform.iOS && !suppressNativeView) {
       return Stack(
         children: [
           Positioned.fill(
@@ -46,6 +52,39 @@ class NavigationBackdrop extends StatelessWidget {
               ),
             ),
           ),
+          child,
+        ],
+      );
+    }
+    if (scrim) {
+      if (!active) return child;
+      final page =
+          Scaffold.maybeOf(context)?.widget.backgroundColor ??
+          Theme.of(context).scaffoldBackgroundColor;
+      final scrolledUnder =
+          FrostedScrollUnderScope.maybeOf(context)?.isScrolledUnder ?? false;
+      return Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(child: ColoredBox(color: page)),
+          if (scrolledUnder)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: -Grid.sm,
+              height: Grid.sm,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [page, page.withValues(alpha: 0)],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           child,
         ],
       );

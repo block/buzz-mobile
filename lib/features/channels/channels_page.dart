@@ -1,3 +1,4 @@
+import '../../shared/widgets/swipe_read_action.dart';
 import '../../shared/widgets/unread_count_badge.dart';
 import '../../shared/widgets/inventory_status_slot.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
@@ -60,6 +61,7 @@ import '../../shared/community/community_grid_add.dart';
 import '../../shared/community/paired_community_landing.dart';
 import '../../shared/community/community_membership_provider.dart';
 import '../../shared/widgets/app_list.dart';
+import '../../shared/widgets/filter_chip_bar.dart';
 import 'channels_page/filters.dart';
 import 'channels_page/messages_activity.dart';
 import 'conversation_row_icon.dart';
@@ -77,6 +79,7 @@ import '../../shared/widgets/ios_glass_navigation_action.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
+import '../../shared/widgets/navigation_icon_button.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
@@ -93,6 +96,7 @@ import 'ios_create_channel_sheet.dart';
 import 'ios_add_members_sheet.dart';
 import 'channel_actions_sheet.dart';
 import 'channel_detail_page.dart';
+import 'open_conversation.dart';
 import 'channel_management_provider.dart';
 import 'mentions/mention_candidates.dart';
 import 'mentions/mention_candidates_provider.dart';
@@ -120,6 +124,7 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
 
 part 'channels_page/body.dart';
+part 'channels_page/quick_filters.dart';
 part 'channels_page/home_buckets.dart';
 part 'channels_page/sections.dart';
 part 'channels_page/section_chats.dart';
@@ -158,7 +163,7 @@ const double _kHeaderFrostScrollDistance = Grid.xxl;
 typedef ChannelUnreadsPageBuilder =
     Widget Function({
       required String channelId,
-      required WidgetBuilder channelPageBuilder,
+      required ConversationTarget conversation,
     });
 
 class ChannelsPage extends HookConsumerWidget {
@@ -167,6 +172,7 @@ class ChannelsPage extends HookConsumerWidget {
     required this.unreadsPageBuilder,
     this.onSearch,
     this.messagesActionsBuilder,
+    this.messagesLeadingBuilder,
     this.soloSliver,
     this.newChannelAction,
     this.newDmAction,
@@ -187,6 +193,11 @@ class ChannelsPage extends HookConsumerWidget {
   /// standalone Channels header.
   final List<Widget> Function(VoidCallback openSwitcher, GlobalKey avatarKey)?
   messagesActionsBuilder;
+
+  /// Builds Home's Messages header leading control, such as the community
+  /// menu. Without it, Messages leads with its display options.
+  final Widget? Function(VoidCallback openSwitcher, GlobalKey avatarKey)?
+  messagesLeadingBuilder;
   final Widget? soloSliver;
   final ValueNotifier<VoidCallback?>? newChannelAction;
   final ValueNotifier<VoidCallback?>? newDmAction;
@@ -240,14 +251,12 @@ class ChannelsPage extends HookConsumerWidget {
       fontWeight: FontWeight.w600,
       color: navigationPrimaryForeground(context),
     );
-    final largeMessagesTitle =
-        messages && defaultTargetPlatform == TargetPlatform.iOS;
+    final largeMessagesTitle = messages && chromePlatform == TargetPlatform.iOS;
     final strip =
         DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip;
     final coverOptions =
         largeMessagesTitle && strip != null && isCompactDuoWindow(context);
-    final androidTitle =
-        messages && defaultTargetPlatform == TargetPlatform.android;
+    final androidTitle = messages && chromePlatform == TargetPlatform.android;
     final expandedTitleStyle = context.textTheme.headlineLarge?.copyWith(
       fontWeight: FontWeight.w700,
       color: context.colors.onSurface,
@@ -373,7 +382,7 @@ class ChannelsPage extends HookConsumerWidget {
     }, [canSurfaceError]);
 
     Rect? measureCommunityAvatar() {
-      if (!messages && defaultTargetPlatform == TargetPlatform.iOS) {
+      if (!messages && chromePlatform == TargetPlatform.iOS) {
         final header = headerKey.currentContext?.findRenderObject();
         final bounds = nativeCommunityAvatarBounds.value;
         return header is RenderBox && bounds != null
@@ -434,7 +443,7 @@ class ChannelsPage extends HookConsumerWidget {
             (ref.read(_communityContentReadyProvider).value == true &&
                 bodyReady.value &&
                 (messages ||
-                    defaultTargetPlatform != TargetPlatform.iOS ||
+                    chromePlatform != TargetPlatform.iOS ||
                     nativeHeaderReady.value));
         final bounds = ready ? measureCommunityAvatar() : null;
         stableFrames = ready && bounds == previous ? stableFrames + 1 : 0;
@@ -552,7 +561,7 @@ class ChannelsPage extends HookConsumerWidget {
       );
       final window = MediaQueryData.fromView(View.of(context));
       final bounded =
-          defaultTargetPlatform == TargetPlatform.iOS &&
+          chromePlatform == TargetPlatform.iOS &&
           window.size.shortestSide >= 600;
       showBuzzModalBottomSheet<void>(
         context: context,
@@ -577,7 +586,7 @@ class ChannelsPage extends HookConsumerWidget {
     final topSectionGradient = context.appColors.topSectionGradient;
     final usesPinnedGradient = topSectionGradient != null;
     Future<void> openCreateAction(_QuickAction action) async {
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      if (!kIsWeb && chromePlatform == TargetPlatform.iOS) {
         Channel? channel;
         try {
           if (action == _QuickAction.createChannel) {
@@ -798,8 +807,7 @@ class ChannelsPage extends HookConsumerWidget {
                     ],
                   ),
                 ],
-          horizontalInset:
-              messages || defaultTargetPlatform == TargetPlatform.android
+          horizontalInset: messages || chromePlatform == TargetPlatform.android
               ? Grid.gutter
               : _kTopSectionInset,
           // Let the full Buzz gradient show at rest. Once the list begins to
@@ -812,7 +820,11 @@ class ChannelsPage extends HookConsumerWidget {
           leading: largeMessagesTitle && strip != null
               ? null
               : messages
-              ? _MessagesOptionsButton(onPressed: displayOptions)
+              ? messagesLeadingBuilder?.call(
+                      openCommunityGrid,
+                      communityAvatarKey,
+                    ) ??
+                    _MessagesOptionsButton(onPressed: displayOptions)
               : _CommunityIndicator(
                   onTap: openCommunitySwitcher,
                   avatarKey: communityAvatarKey,
@@ -856,11 +868,21 @@ class ChannelsPage extends HookConsumerWidget {
           actions: largeMessagesTitle && strip != null
               ? [_MessagesOptionsButton(onPressed: displayOptions)]
               : messages
-              ? messagesActionsBuilder?.call(
-                      openCommunityGrid,
-                      communityAvatarKey,
-                    ) ??
-                    const []
+              ? [
+                  // Display options sit left of the header's other actions.
+                  _MessagesOptionsButton(onPressed: displayOptions),
+                  ...switch (messagesActionsBuilder?.call(
+                        openCommunityGrid,
+                        communityAvatarKey,
+                      ) ??
+                      const <Widget>[]) {
+                    final rest when rest.isNotEmpty => [
+                      const SizedBox(width: Grid.xs),
+                      ...rest,
+                    ],
+                    _ => const <Widget>[],
+                  },
+                ]
               : [
                   _ChannelHeaderActions(
                     onSearch: onSearch,

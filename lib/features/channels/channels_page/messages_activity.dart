@@ -69,6 +69,17 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
       final items = ref.watch(messagesActivityItemsProvider);
       final groups = <String, Map<String, Map<String, FeedItem>>>{};
       for (final row in items) {
+        // Activity's unread rule decides what needs you; this only picks the
+        // events a row opens and counts.
+        if (isInboxItemDone(
+          row,
+          markerOf: read.effectiveTimestamp,
+          rawMarkerOf: (id) => read.contexts[id],
+          localUnreadOverrides: local.unreadBaselines,
+          localDoneSet: local.doneIds,
+        )) {
+          continue;
+        }
         late final rawReadAt = inboxItemReadAt(
           row,
           markerOf: (id) => read.contexts[id],
@@ -80,12 +91,6 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
           if (channelId == null ||
               (event.kind != EventKind.streamMessage &&
                   event.kind != EventKind.streamMessageV2)) {
-            continue;
-          }
-          if (event.category != 'mention' &&
-              !(event.category == 'activity' &&
-                  (isThreadReply(event.tags) ||
-                      isChannelSentReply(event.tags)))) {
             continue;
           }
           final baseline = local.unreadBaselines[event.id];

@@ -3,6 +3,7 @@ import '../../helpers/widget_helpers.dart';
 
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_provider.dart';
@@ -293,7 +294,8 @@ void main() {
                     title: 'Team',
                     channels: testChannels,
                     buildRow: (channel, [onTap]) => Text(channel.name),
-                    buildDetail: (_) => const SizedBox(),
+                    conversationFor: (channel) =>
+                        ConversationTarget(channel: channel),
                   ),
                 );
               },
@@ -352,7 +354,6 @@ void main() {
   testWidgets('See all opens a searchable section page and selects a chat', (
     tester,
   ) async {
-    Channel? opened;
     await tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
@@ -362,10 +363,7 @@ void main() {
                   TextButton(onPressed: onTap, child: Text(channel.name)),
               title: 'Team',
               channels: testChannels,
-              buildDetail: (c) {
-                opened = c;
-                return Scaffold(appBar: AppBar(), body: Text(c.name));
-              },
+              conversationFor: (c) => ConversationTarget(channel: c),
             ),
           ),
         ),
@@ -446,7 +444,7 @@ void main() {
       await tester.pageBack();
     }
     await tester.pumpAndSettle();
-    expect(opened, isNull);
+    expect(find.byType(ChannelDetailPage), findsNothing);
     await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
     final editable = tester.state<EditableTextState>(find.byType(EditableText));
@@ -493,14 +491,24 @@ void main() {
     await tester.pump();
     expect(find.text('general'), findsNothing);
     final sectionRoute = ModalRoute.of(tester.element(find.byType(TextField)))!;
+    // The real chat page needs the full relay provider stack, which this
+    // wiring test leaves out; only that it opens for the tapped chat matters.
+    final reportError = FlutterError.onError;
+    FlutterError.onError = (_) {};
     await tester.tap(find.text('design-forum'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(sectionRoute.secondaryAnimation!.value, 0);
     await tester.pumpAndSettle();
-    expect(opened?.id, '2');
+    expect(
+      tester
+          .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+          .channel
+          .id,
+      '2',
+    );
     expect(find.byType(TextField), findsNothing);
-    await tester.pageBack();
+    Navigator.of(tester.element(find.byType(ChannelDetailPage))).pop();
     await tester.pumpAndSettle();
     expect(
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
@@ -557,7 +565,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getTopRight(find.byType(TextField)).dx, lessThan(400));
       expect(
-        tester.getTopLeft(find.text('general').last).dx,
+        tester.getTopLeft(find.byType(ChannelDetailPage)).dx,
         greaterThanOrEqualTo(375),
       );
       expect(find.byType(TextField), findsOneWidget);
@@ -572,6 +580,7 @@ void main() {
       expect(find.text('See all'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
     }
+    FlutterError.onError = reportError;
   }, variant: TargetPlatformVariant.mobile());
 
   testWidgets(

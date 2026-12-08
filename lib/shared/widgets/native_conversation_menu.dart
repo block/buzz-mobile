@@ -6,6 +6,8 @@ import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../theme/chrome_platform.dart';
+
 /// One UIKit interaction, from its deferred menu request through dismissal.
 class ConversationMenuSession {
   ConversationMenuSession({this.bridge});
@@ -48,7 +50,7 @@ class _IosConversationMenu {
   }
 }
 
-bool get usesIosConversationMenu => Platform.isIOS;
+bool get usesIosConversationMenu => usesNativeChrome;
 
 class IosConversationMenuRow extends HookWidget {
   const IosConversationMenuRow({
@@ -120,4 +122,4 @@ class IosConversationMenuRow extends HookWidget {
   }
 }
 
-bool get usesAndroidConversationMenu => Platform.isAndroid;
+bool get usesAndroidConversationMenu => Platform.isAndroid && !useBuzzChrome;

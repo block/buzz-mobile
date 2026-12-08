@@ -37,6 +37,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
     this.fillWidth = false,
     this.enabled = true,
     this.selectedIndex,
+    this.selected = false,
     this.eagerGestures = true,
     this.consumeOutsideTap = false,
     this.deferMenuActions = true,
@@ -69,6 +70,9 @@ class IosMessageCreateButton extends HookConsumerWidget {
 
   /// Option marked with the native menu selection checkmark.
   final int? selectedIndex;
+
+  /// Shows the control's selected fill, as a selected filter chip does.
+  final bool selected;
 
   /// Capture gestures immediately; disable for rows inside a scroll view.
   final bool eagerGestures;
@@ -191,6 +195,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
               'brightness': brightness.name,
               'foregroundColor': foreground,
               'enabled': enabled,
+              'selected': selected,
             }),
           );
         }
@@ -214,6 +219,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
         ...actions.expand((a) => [a.label, a.symbol, a.onPressed != null]),
         brightness,
         foreground,
+        selected,
       ],
     );
     return SizedBox(
@@ -253,6 +259,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
           'brightness': brightness.name,
           'foregroundColor': foreground,
           'enabled': enabled,
+          'selected': selected,
         },
         creationParamsCodec: const StandardMessageCodec(),
         onPlatformViewCreated: (id) =>

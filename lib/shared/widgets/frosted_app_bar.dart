@@ -24,7 +24,7 @@ export 'ios_navigation_bar.dart' show IosNavigationAction;
 
 /// Space below the Android conversation toolbar controls.
 double conversationNavigationBottomPadding(BuildContext context) =>
-    Theme.of(context).platform == TargetPlatform.android ? Grid.xxs : 0;
+    chromePlatform == TargetPlatform.android ? Grid.xxs : 0;
 
 /// Minimum height of the frosted app bar content area below the safe area.
 const _kBarContentMinHeight = buzzNavigationRowHeight;
@@ -53,7 +53,7 @@ double _barContentHeight(
   final strip =
       DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip;
   final minimumHeight =
-      defaultTargetPlatform == TargetPlatform.iOS &&
+      chromePlatform == TargetPlatform.iOS &&
           strip != null &&
           !isCompactDuoWindow(context)
       ? _nativeCompactHeight(context)
@@ -91,7 +91,7 @@ double _nativeCompactHeight(BuildContext context, [double titleHeight = 0]) {
 }
 
 bool hasIosPortraitHeader(BuildContext context) {
-  if (defaultTargetPlatform != TargetPlatform.iOS) return false;
+  if (chromePlatform != TargetPlatform.iOS) return false;
   final view = View.of(context);
   return IosNavigationMetrics.of(
         context,
@@ -114,7 +114,7 @@ double frostedAppBarHeight(
   bool alignWithStatusRegion = false,
 }) {
   final portraitHeader =
-      alignWithStatusRegion && defaultTargetPlatform == TargetPlatform.iOS
+      alignWithStatusRegion && chromePlatform == TargetPlatform.iOS
       ? IosNavigationMetrics.of(context).portraitHeaderFor(
           View.of(context).physicalSize / View.of(context).devicePixelRatio,
         )
@@ -131,7 +131,7 @@ double frostedAppBarHeight(
         _barContentHeight(context, titleStyle, titleContentHeight) +
         bottomHeight;
   }
-  if (useNativeNavigation && defaultTargetPlatform == TargetPlatform.iOS) {
+  if (useNativeNavigation && chromePlatform == TargetPlatform.iOS) {
     return MediaQuery.paddingOf(context).top +
         _nativeCompactHeight(context, titleContentHeight) +
         (nativeLargeTitle
@@ -308,7 +308,7 @@ class FrostedAppBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final suppression = nativeViewSuppressed;
     final ephemeralLabel = nativeEphemeralLabel;
-    if (defaultTargetPlatform == TargetPlatform.iOS &&
+    if (chromePlatform == TargetPlatform.iOS &&
         (suppression != null || ephemeralLabel != null)) {
       return ListenableBuilder(
         listenable: Listenable.merge([suppression, ephemeralLabel]),
@@ -321,12 +321,10 @@ class FrostedAppBar extends StatelessWidget {
   Widget _build(BuildContext context, bool nativeSuppressed) {
     final horizontalInset =
         this.horizontalInset ??
-        (Theme.of(context).platform == TargetPlatform.android
-            ? Grid.gutter
-            : Grid.xxs);
+        (chromePlatform == TargetPlatform.android ? Grid.gutter : Grid.xxs);
     final railInsets = duoContentInsetsOf(context);
     if (useNativeNavigation &&
-        defaultTargetPlatform == TargetPlatform.iOS &&
+        chromePlatform == TargetPlatform.iOS &&
         !nativeSuppressed) {
       if (ConversationPaneScope.isReplacedBaseRouteOf(context)) {
         return const SizedBox.shrink();
@@ -644,7 +642,7 @@ class FrostedAppBar extends StatelessWidget {
             );
     }
     final portraitHeader =
-        alignWithStatusRegion && defaultTargetPlatform == TargetPlatform.iOS
+        alignWithStatusRegion && chromePlatform == TargetPlatform.iOS
         ? IosNavigationMetrics.of(context).portraitHeaderFor(
             View.of(context).physicalSize / View.of(context).devicePixelRatio,
           )
@@ -666,7 +664,7 @@ class FrostedAppBar extends StatelessWidget {
         leading == null &&
         automaticallyImplyLeading &&
         canPop &&
-        Theme.of(context).platform == TargetPlatform.iOS;
+        chromePlatform == TargetPlatform.iOS;
     final effectiveIconColor = iconColor ?? context.colors.primary;
 
     final effectiveLeading =
@@ -686,10 +684,10 @@ class FrostedAppBar extends StatelessWidget {
                       height: 48,
                       child: IconButton(
                         onPressed: () => Navigator.of(context).pop(),
-                        color: defaultTargetPlatform == TargetPlatform.android
+                        color: chromePlatform == TargetPlatform.android
                             ? context.colors.onSurface
                             : effectiveIconColor,
-                        style: defaultTargetPlatform == TargetPlatform.android
+                        style: chromePlatform == TargetPlatform.android
                             ? androidNavigationButtonStyle(context)
                             : null,
                         icon: const Icon(BuzzIcons.chevronLeft),
@@ -743,7 +741,7 @@ class FrostedAppBar extends StatelessWidget {
                                 left: effectiveLeading != null
                                     ? usesAutomaticIosGlassBackButton
                                           ? iosGlassChannelHeaderTitleSpacing
-                                          : defaultTargetPlatform ==
+                                          : chromePlatform ==
                                                     TargetPlatform.android &&
                                                 nativeTitleAvatars.isNotEmpty
                                           ? 16
@@ -794,7 +792,7 @@ class FrostedAppBar extends StatelessWidget {
         'frosted-app-bar-content-transition-transform',
       ),
       opacityKey: const ValueKey('frosted-app-bar-content-transition-opacity'),
-      child: defaultTargetPlatform == TargetPlatform.android
+      child: chromePlatform == TargetPlatform.android
           ? IconButtonTheme(
               data: IconButtonThemeData(
                 style: androidNavigationButtonStyle(context),
@@ -811,7 +809,7 @@ class FrostedAppBar extends StatelessWidget {
       child: content,
     );
 
-    if (defaultTargetPlatform == TargetPlatform.android &&
+    if (chromePlatform == TargetPlatform.android &&
         nativeTitleAvatars.isNotEmpty) {
       return Positioned(
         top: 0,
@@ -827,6 +825,7 @@ class FrostedAppBar extends StatelessWidget {
               child: IgnorePointer(
                 child: NavigationBackdrop(
                   active: paintsFrost,
+                  scrim: true,
                   child: const SizedBox.expand(),
                 ),
               ),
@@ -839,6 +838,7 @@ class FrostedAppBar extends StatelessWidget {
 
     final child = NavigationBackdrop(
       active: paintsFrost,
+      scrim: true,
       suppressNativeView: nativeSuppressed,
       child: background,
     );
@@ -984,6 +984,8 @@ IosNavigationAction? _nativeAction(Widget? widget) {
       IosGlassNavigationIcon.microphone => 'mic',
       IosGlassNavigationIcon.more => 'ellipsis',
       IosGlassNavigationIcon.bell => 'bell',
+      IosGlassNavigationIcon.search => 'magnifyingglass',
+      IosGlassNavigationIcon.filter => 'line.3.horizontal.decrease',
       IosGlassNavigationIcon.trash => 'trash',
       IosGlassNavigationIcon.reply => 'arrowshape.turn.up.left',
       IosGlassNavigationIcon.back => 'chevron.backward',

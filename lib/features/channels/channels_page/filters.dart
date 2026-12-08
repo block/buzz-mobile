@@ -17,8 +17,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../../shared/theme/theme.dart';
 import '../../../shared/theme/buzz_icons.dart';
 
-import 'package:flutter/foundation.dart';
-
 import '../../../shared/widgets/buzz_setting_menu.dart';
 import '../../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../../shared/widgets/app_list_card.dart';
@@ -39,8 +37,8 @@ class MessagesSectionOptions extends InheritedWidget {
   const MessagesSectionOptions({super.key, required super.child});
 
   static double messagesGutter(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.android) return Grid.gutter;
-    if (defaultTargetPlatform != TargetPlatform.iOS) return Grid.xs;
+    if (chromePlatform == TargetPlatform.android) return Grid.gutter;
+    if (chromePlatform != TargetPlatform.iOS) return Grid.xs;
     final hasStrip =
         DuoToolbarScope.maybeStripOf(context) != null ||
         FoldGeometry.of(context).strip != null;
@@ -90,7 +88,7 @@ Future<String?> showSectionViewSheet(
       MessagesSectionOptions.active(context);
   final orderScope = context
       .getElementForInheritedWidgetOfExactType<SectionOrderScope>();
-  final presentingRoute = defaultTargetPlatform == TargetPlatform.iOS
+  final presentingRoute = chromePlatform == TargetPlatform.iOS
       ? ModalRoute.of(context)
       : null;
   final release = presentingRoute == null
@@ -356,9 +354,13 @@ class _SectionViewSheet extends HookConsumerWidget {
       enabled: change != null,
       label: label,
       value: selected,
-      valueLabel: values[selected] ?? 'Section settings',
+      valueLabel: values[selected] ?? 'Per section',
       onSelected: (value) => change?.call(value),
       options: [
+        // The page-wide choice can hand control back to each section, whose
+        // own setting lives on its See all page.
+        if (global)
+          const BuzzSettingMenuOption(label: 'Per section', value: null),
         for (final entry in values.entries)
           BuzzSettingMenuOption(label: entry.value, value: entry.key),
       ],
@@ -381,7 +383,7 @@ class _SectionViewSheet extends HookConsumerWidget {
               children: [
                 BuzzSheetHeader(
                   title: title,
-                  leading: defaultTargetPlatform == TargetPlatform.iOS
+                  leading: chromePlatform == TargetPlatform.iOS
                       ? IosGlassNavigationButton(
                           icon: IosGlassNavigationIcon.close,
                           semanticLabel: 'Discard changes',
@@ -392,7 +394,7 @@ class _SectionViewSheet extends HookConsumerWidget {
                           onPressed: saving.value ? null : () => close(),
                           icon: const Icon(BuzzIcons.x),
                         ),
-                  trailing: defaultTargetPlatform == TargetPlatform.iOS
+                  trailing: chromePlatform == TargetPlatform.iOS
                       ? IosGlassNavigationButton(
                           icon: IosGlassNavigationIcon.check,
                           semanticLabel: applyLabel,
@@ -419,8 +421,7 @@ class _SectionViewSheet extends HookConsumerWidget {
                           child: AppListCard(
                             // A rounded clip around UIKit pickers also clips Flutter's
                             // following overlay, hiding the management actions below.
-                            clipBehavior:
-                                defaultTargetPlatform == TargetPlatform.iOS
+                            clipBehavior: chromePlatform == TargetPlatform.iOS
                                 ? Clip.none
                                 : Clip.antiAlias,
                             dividerIndent: Grid.xs,
@@ -507,7 +508,7 @@ class _SectionViewSheet extends HookConsumerWidget {
                           AppListCard.sheet(
                             children: [
                               AppListRow(
-                                title: 'Edit Sections',
+                                title: 'Edit sections',
                                 icon: BuzzIcons.pencil,
                                 onTap: saving.value
                                     ? null

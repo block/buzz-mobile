@@ -15,8 +15,7 @@ const _popoverExitDuration = Duration(milliseconds: 110);
 const appPopoverElevation = 8.0;
 
 /// Returns the translucent surface color shared by app popovers.
-Color appPopoverColor(BuildContext context) =>
-    context.colors.surface.withValues(alpha: 0.98);
+Color appPopoverColor(BuildContext context) => context.buzz.surfacePopover;
 
 /// Returns the shadow color shared by app popovers.
 Color appPopoverShadowColor(BuildContext context) =>
@@ -26,8 +25,137 @@ Color appPopoverShadowColor(BuildContext context) =>
 RoundedRectangleBorder appPopoverShape(BuildContext context) =>
     RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(Radii.popover),
-      side: BorderSide(color: Colors.black.withValues(alpha: 0.04), width: 1),
+      side: BorderSide(color: context.buzz.borderStandard),
     );
+
+/// Space between a menu's edge and its rows, equal on every side so a
+/// selected row's fill sits evenly inside the menu.
+const double appMenuInset = Grid.half;
+
+/// One menu row: an optional leading mark, a label, and a fill when
+/// [selected], never a checkmark. Its corners follow the menu's, inset by
+/// [appMenuInset]. Wrap a column of rows in that inset; [appMenuItem] does
+/// this for [showAnchoredPopover].
+class AppMenuRow extends StatelessWidget {
+  const AppMenuRow({
+    required this.label,
+    this.leading,
+    this.selected = false,
+    this.onTap,
+    super.key,
+  });
+
+  final String label;
+  final Widget? leading;
+  final bool selected;
+
+  /// Null when a surrounding [PopupMenuItem] handles the tap.
+  final VoidCallback? onTap;
+
+  static const _radius = BorderRadius.all(
+    Radius.circular(Radii.popover - appMenuInset),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final row = Container(
+      height: Grid.xl,
+      padding: const EdgeInsets.symmetric(horizontal: Grid.twelve),
+      decoration: BoxDecoration(
+        color: selected ? context.buzz.affordanceFloatingSelected : null,
+        borderRadius: _radius,
+      ),
+      child: Row(
+        children: [
+          if (leading != null) ...[
+            IconTheme.merge(
+              data: IconThemeData(
+                size: Grid.inventoryIconSize,
+                color: context.colors.onSurface,
+              ),
+              child: leading!,
+            ),
+            const SizedBox(width: Grid.twelve),
+          ],
+          Expanded(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: context.textTheme.labelLarge?.copyWith(
+                color: context.colors.onSurface,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    return Semantics(
+      selected: selected,
+      button: onTap != null,
+      child: onTap == null
+          ? row
+          : InkWell(
+              onTap: onTap,
+              borderRadius: _radius,
+              // A quiet rounded fill while pressed, no ripple.
+              splashFactory: NoSplash.splashFactory,
+              highlightColor: context.buzz.affordanceFloatingHover,
+              child: row,
+            ),
+    );
+  }
+}
+
+/// An [AppMenuRow] as a [showAnchoredPopover] entry. It handles its own
+/// tap so the pressed state takes the row's inset, rounded shape rather
+/// than a full-width square.
+PopupMenuEntry<T> appMenuItem<T>({
+  required T value,
+  required String label,
+  Widget? leading,
+  bool selected = false,
+  Key? key,
+}) => _AppMenuEntry<T>(
+  key: key,
+  value: value,
+  label: label,
+  leading: leading,
+  selected: selected,
+);
+
+class _AppMenuEntry<T> extends PopupMenuEntry<T> {
+  const _AppMenuEntry({
+    required this.value,
+    required this.label,
+    required this.leading,
+    required this.selected,
+    super.key,
+  });
+
+  final T value;
+  final String label;
+  final Widget? leading;
+  final bool selected;
+
+  @override
+  double get height => Grid.xl;
+
+  @override
+  bool represents(T? value) => value == this.value;
+
+  @override
+  State<_AppMenuEntry<T>> createState() => _AppMenuEntryState<T>();
+}
+
+class _AppMenuEntryState<T> extends State<_AppMenuEntry<T>> {
+  @override
+  Widget build(BuildContext context) => AppMenuRow(
+    label: widget.label,
+    leading: widget.leading,
+    selected: widget.selected,
+    onTap: () => Navigator.of(context).pop(widget.value),
+  );
+}
 
 /// The horizontal edge a popover aligns to on its triggering control.
 enum AnchoredPopoverAlignment {
@@ -53,7 +181,7 @@ Future<T?> showAnchoredPopover<T>({
   double elevation = appPopoverElevation,
   Color? shadowColor,
   Offset offset = Offset.zero,
-  EdgeInsetsGeometry menuPadding = EdgeInsets.zero,
+  EdgeInsetsGeometry menuPadding = const EdgeInsets.all(appMenuInset),
   Clip clipBehavior = Clip.antiAlias,
   Key? surfaceKey,
 }) => showAnchoredPopoverContent<T>(

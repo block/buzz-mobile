@@ -13,6 +13,7 @@ import '../../shared/widgets/ios_navigation_metrics.dart';
 import '../../shared/widgets/android_expanding_menu_button.dart';
 
 import 'package:flutter/material.dart';
+import '../../shared/widgets/navigation_icon_button.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -35,6 +36,7 @@ import '../channels/channels_page.dart';
 import '../search/search_page.dart';
 import 'catch_up_page.dart';
 import 'home_screen_shortcut_host.dart';
+import 'material_home_navigation.dart';
 import 'messages_navigation_bar.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
 
@@ -43,6 +45,7 @@ class HomePage extends HookConsumerWidget {
     required this.settingsPageBuilder,
     required this.onAgents,
     required this.openBestieConversation,
+    this.agentsTabBuilder,
     this.communityInvitePageBuilder,
     this.mePageBuilder,
     this.backgroundHost,
@@ -52,6 +55,15 @@ class HomePage extends HookConsumerWidget {
 
   final WidgetBuilder settingsPageBuilder;
   final ValueChanged<BuildContext> onAgents;
+
+  /// Builds the Agents tab with the shared header's [leading] and [actions].
+  /// Without it, the Agents tab opens the full-page Agents screen.
+  final Widget Function(
+    BuildContext context, {
+    required Widget leading,
+    required List<Widget> actions,
+  })?
+  agentsTabBuilder;
 
   /// Opens the direct conversation with the Bestie, for the app shortcut.
   final Future<void> Function(BuildContext, WidgetRef, String pubkey)
@@ -112,7 +124,12 @@ class HomePage extends HookConsumerWidget {
     useEffect(() {
       conversations.onOpen = () {
         if (revealMessagesOnOpen.value) selectedTab.value = MobileTab.messages;
-        openedOnHome.value = selectedTab.value == MobileTab.home;
+        // Activity is an overview tab like Home: a chat opened there shows
+        // over it, and Back returns to it.
+        openedOnHome.value =
+            selectedTab.value == MobileTab.home ||
+            selectedTab.value == MobileTab.activity ||
+            selectedTab.value == MobileTab.agents;
       };
       return () => conversations.onOpen = null;
     }, [conversations]);
@@ -130,14 +147,23 @@ class HomePage extends HookConsumerWidget {
     }, [revealsMessages]);
     final homeSelected =
         selectedTab.value == MobileTab.home && (ios || strip == null || wide);
+    final activitySelected =
+        selectedTab.value == MobileTab.activity &&
+        (ios || strip == null || wide);
+    final agentsSelected =
+        selectedTab.value == MobileTab.agents && agentsTabBuilder != null;
+    final overviewSelected = homeSelected || activitySelected || agentsSelected;
     final expandHome =
-        homeSelected &&
+        overviewSelected &&
         (fullWidthHome ||
             hasRail ||
             (!wide && conversations.selectedId != null && !openedOnHome.value));
     final showWorkspaceNavigation =
         expandHome || wide || conversations.selectedId == null;
     final phoneNavigation = strip == null && !wide && showWorkspaceNavigation;
+    // Material's bar sizes itself and pads the body; only the pill floats.
+    final materialNavigation = phoneNavigation && showsMaterialHomeNavigation;
+    final pillNavigation = phoneNavigation && !materialNavigation;
     final heldTabBarReserve = strip == null && !wide && !phoneNavigation
         ? mobileTabBarHeight + mobileTabBarBottomGap
         : 0.0;
@@ -223,55 +249,77 @@ class HomePage extends HookConsumerWidget {
       (label: 'New chat', symbol: 'message.circle', onPressed: newChat.value),
       (label: 'New channel', symbol: 'number', onPressed: newChannel.value),
       (label: 'New DM', symbol: 'person.circle', onPressed: newDm.value),
-      (label: 'New workspace', symbol: 'folder', onPressed: newWorkspace.value),
     ];
-    Widget catchUp(BuildContext _, {bool visible = true}) => CatchUpPage(
-      key: ValueKey(communityId),
-      visible: visible,
-      fullWidth: fullWidthHome,
-      creationActions: hasRail ? const [] : creationActions,
-      communityName: communityName,
-      communityIcon: communityIcon,
-      communityRelay: community?.relayUrl,
-      communityAvatarKey: !ios && strip != null && !wide
-          ? null
-          : homeCommunityAvatar,
-      // The rail owns this menu, and a folded Android Duo pushes Home over
-      // Messages, whose header owns it.
-      communityActions: hasRail || (strip != null && !wide)
-          ? const []
-          : communityActions(() => communitySwitcher.value?.call()),
+    // The community avatar menu that leads every top-level page header.
+    Widget communityMenuButton(VoidCallback openSwitcher) =>
+        chromePlatform == TargetPlatform.iOS
+        ? IosMessageCreateButton(
+            actions: communityActions(openSwitcher),
+            dividerBefore: OrganizationEnvironment.enabled
+                ? const {}
+                : const {1},
+            avatarUrl: communityIcon,
+            avatarInitial: communityName.isEmpty
+                ? '?'
+                : communityName.characters.first.toUpperCase(),
+            accessibilityLabel: 'Community menu',
+            width: buzzNavigationActionSize,
+            height: buzzNavigationActionSize,
+            plain: false,
+          )
+        : AndroidExpandingMenuButton(
+            label: 'Community menu',
+            actions: communityActions(openSwitcher),
+            dividerBefore: OrganizationEnvironment.enabled
+                ? const {}
+                : const {1},
+            width: buzzNavigationActionSize,
+            height: buzzNavigationActionSize,
+            trigger: CommunityAvatar(
+              name: communityName,
+              relayUrl: community?.relayUrl,
+              size: buzzNavigationAvatarSize,
+            ),
+          );
+    Widget searchButton() => NavigationIconButton(
+      icon: IosGlassNavigationIcon.search,
+      semanticLabel: 'Search',
+      onPressed: openSearch,
     );
+    Widget newMessageButton() => chromePlatform == TargetPlatform.iOS
+        ? IosMessageCreateButton(
+            key: const ValueKey('home-bottom-new'),
+            actions: creationActions,
+            icon: 'compose',
+
+            accessibilityLabel: 'New message',
+            width: mobileTabBarHeight,
+            height: mobileTabBarHeight,
+            plain: false,
+          )
+        : AndroidExpandingMenuButton(
+            key: const ValueKey('home-bottom-new'),
+            label: 'New message',
+            actions: creationActions,
+
+            width: mobileTabBarHeight,
+            height: mobileTabBarHeight,
+            trigger: const Icon(BuzzIcons.edit),
+            blurBackground: true,
+            floating: true,
+          );
     Widget activityButton() => _NativeControlsGate(
       builder: (_, nativeControlsVisible) =>
-          defaultTargetPlatform == TargetPlatform.iOS && !nativeControlsVisible
+          chromePlatform == TargetPlatform.iOS && !nativeControlsVisible
           ? const SizedBox.square(dimension: buzzNavigationActionSize)
           : Stack(
               alignment: Alignment.center,
               children: [
-                defaultTargetPlatform == TargetPlatform.iOS
-                    ? IosGlassNavigationButton(
-                        icon: IosGlassNavigationIcon.bell,
-                        semanticLabel: inboxLabel,
-                        width: buzzNavigationActionSize,
-                        height: buzzNavigationActionSize,
-                        controlSize: buzzNavigationActionSize,
-                        foregroundColor: context.colors.onSurface,
-                        onPressed: openInbox,
-                      )
-                    : IconButton.filledTonal(
-                        tooltip: inboxLabel,
-                        style: IconButton.styleFrom(
-                          side: context.navigationControlStroke,
-                          shape: const CircleBorder(),
-                          backgroundColor:
-                              context.colors.surfaceContainerHighest,
-                          foregroundColor: context.colors.onSurface,
-                          minimumSize: const Size.square(48),
-                        ),
-                        icon: const Icon(BuzzIcons.bell),
-                        onPressed: openInbox,
-                      ),
+                NavigationIconButton(
+                  icon: IosGlassNavigationIcon.bell,
+                  semanticLabel: inboxLabel,
+                  onPressed: openInbox,
+                ),
                 Positioned.fill(
                   child: IgnorePointer(
                     child: ExcludeSemantics(
@@ -300,7 +348,7 @@ class HomePage extends HookConsumerWidget {
                                       color: context.colors.primary,
                                       border: Border.all(
                                         color:
-                                            defaultTargetPlatform ==
+                                            chromePlatform ==
                                                 TargetPlatform.android
                                             ? context
                                                   .colors
@@ -322,6 +370,26 @@ class HomePage extends HookConsumerWidget {
               ],
             ),
     );
+    Widget catchUp(BuildContext _, {bool visible = true}) => CatchUpPage(
+      key: ValueKey(communityId),
+      visible: visible,
+      fullWidth: fullWidthHome,
+      creationActions: hasRail ? const [] : creationActions,
+      headerActions: hasRail || (strip != null && !wide)
+          ? const []
+          : [searchButton()],
+      communityName: communityName,
+      communityIcon: communityIcon,
+      communityRelay: community?.relayUrl,
+      communityAvatarKey: !ios && strip != null && !wide
+          ? null
+          : homeCommunityAvatar,
+      // The rail owns this menu, and a folded Android Duo pushes Home over
+      // Messages, whose header owns it.
+      communityActions: hasRail || (strip != null && !wide)
+          ? const []
+          : communityActions(() => communitySwitcher.value?.call()),
+    );
     Widget buildMessages() {
       final solo = mePageBuilder?.call(context, newChat, newWorkspace);
       return ChannelsPage(
@@ -337,36 +405,17 @@ class HomePage extends HookConsumerWidget {
         messagesActionsBuilder: (openSwitcher, avatarKey) {
           if (hasRail) return [];
           return [
-            activityButton(),
             if (strip == null || wide) ...[
-              const SizedBox(width: Grid.xs),
-              if (defaultTargetPlatform == TargetPlatform.iOS)
-                IosMessageCreateButton(
-                  key: const ValueKey('messages-header-new'),
-                  actions: creationActions,
-                  dividerBefore: const {3},
-                  accessibilityLabel: 'New',
-                  width: buzzNavigationActionSize,
-                  height: buzzNavigationActionSize,
-                  plain: false,
-                )
-              else
-                AndroidExpandingMenuButton(
-                  actions: creationActions,
-                  dividerBefore: const {3},
-                  width: 48,
-                  height: 48,
-                  trigger: const Icon(BuzzIcons.plus),
-                  blurBackground: true,
-                ),
+              searchButton(),
             ] else ...[
+              activityButton(),
               // Home isn't a tab here, and the list's Home row is missing
               // while the list fails to load, so keep Settings and
               // community switching in the header.
               const SizedBox(width: Grid.xs),
               SizedBox(
                 key: avatarKey,
-                child: defaultTargetPlatform == TargetPlatform.iOS
+                child: chromePlatform == TargetPlatform.iOS
                     ? IosMessageCreateButton(
                         actions: communityActions(openSwitcher),
                         dividerBefore: OrganizationEnvironment.enabled
@@ -384,7 +433,7 @@ class HomePage extends HookConsumerWidget {
                       )
                     : AndroidExpandingMenuButton(
                         label: 'Community menu',
-                        backgroundColor: context.colors.surfaceContainerHighest,
+                        backgroundColor: context.buzz.surfaceApp,
                         actions: communityActions(openSwitcher),
                         dividerBefore: OrganizationEnvironment.enabled
                             ? const {}
@@ -401,6 +450,12 @@ class HomePage extends HookConsumerWidget {
             ],
           ];
         },
+        messagesLeadingBuilder: hasRail || (strip != null && !wide)
+            ? null
+            : (openSwitcher, avatarKey) => SizedBox(
+                key: avatarKey,
+                child: communityMenuButton(openSwitcher),
+              ),
         soloSliver: !ios && strip != null && !wide
             ? SliverMainAxisGroup(
                 slivers: [
@@ -443,7 +498,13 @@ class HomePage extends HookConsumerWidget {
       newChannel.value,
     ]);
     final destinations = IndexedStack(
-      index: homeSelected ? 1 : 0,
+      index: agentsSelected
+          ? 3
+          : activitySelected
+          ? 2
+          : homeSelected
+          ? 1
+          : 0,
       children: [
         PauseWhenCovered(
           enabled: true,
@@ -513,16 +574,74 @@ class HomePage extends HookConsumerWidget {
               ),
             ),
           ),
+        if (!ios && strip != null && !wide)
+          const SizedBox.shrink()
+        else
+          PauseWhenCovered(
+            enabled: activitySelected,
+            child: MediaQueryOverride(
+              transform: (media) {
+                final inset = media.viewPadding.copyWith(
+                  bottom: media.viewPadding.bottom + heldTabBarReserve,
+                );
+                return media.copyWith(padding: inset, viewPadding: inset);
+              },
+              child: ActivityPage(
+                showClose: false,
+                leading: communityMenuButton(
+                  () => communitySwitcher.value?.call(),
+                ),
+                actions: [searchButton()],
+              ),
+            ),
+          ),
+        if (agentsTabBuilder case final build?)
+          PauseWhenCovered(
+            enabled: agentsSelected,
+            child: MediaQueryOverride(
+              transform: (media) {
+                final inset = media.viewPadding.copyWith(
+                  bottom: media.viewPadding.bottom + heldTabBarReserve,
+                );
+                return media.copyWith(padding: inset, viewPadding: inset);
+              },
+              child: Builder(
+                builder: (context) => build(
+                  context,
+                  leading: communityMenuButton(
+                    () => communitySwitcher.value?.call(),
+                  ),
+                  actions: [searchButton()],
+                ),
+              ),
+            ),
+          ),
       ],
     );
     final bottom = mobileTabBarBottom(context);
-    Widget navigationBar(Axis axis) => MessagesNavigationBar(
-      axis: axis,
-      selectedTab: homeSelected ? MobileTab.home : MobileTab.messages,
-      selectTab: (selected) {
-        selectedTab.value = selected;
-      },
-    );
+    final currentTab = agentsSelected
+        ? MobileTab.agents
+        : activitySelected
+        ? MobileTab.activity
+        : homeSelected
+        ? MobileTab.home
+        : MobileTab.messages;
+    void selectHomeTab(MobileTab selected) {
+      if (selected == MobileTab.agents && agentsTabBuilder == null) {
+        onAgents(context);
+        return;
+      }
+      selectedTab.value = selected;
+    }
+
+    Widget navigationBar(Axis axis, {bool stretch = false}) =>
+        MessagesNavigationBar(
+          axis: axis,
+          stretch: stretch,
+          selectedTab: currentTab,
+          activityUnread: hasUnreadInbox,
+          selectTab: selectHomeTab,
+        );
     final workspace = DuoWorkspaceScaffold(
       navigationBuilder: (context, placement) => _NativeControlsGate(
         builder: (railContext, visible) {
@@ -574,7 +693,6 @@ class HomePage extends HookConsumerWidget {
                         const SizedBox(height: Grid.xs),
                         IosMessageCreateButton(
                           actions: creationActions,
-                          dividerBefore: const {3},
                           accessibilityLabel: 'New',
                           width: 44,
                           height: 44,
@@ -594,16 +712,41 @@ class HomePage extends HookConsumerWidget {
       body: Scaffold(
         resizeToAvoidBottomInset: false,
         extendBody: true,
-        bottomNavigationBar: phoneNavigation
+        floatingActionButton: materialNavigation
+            ? MaterialNewMessageButton(actions: creationActions)
+            : null,
+        bottomNavigationBar: materialNavigation
+            ? MaterialHomeNavigationBar(
+                selectedTab: currentTab,
+                activityUnread: hasUnreadInbox,
+                selectTab: selectHomeTab,
+              )
+            : phoneNavigation
             ? Padding(
                 padding: EdgeInsets.only(bottom: bottom),
                 child: SizedBox(
                   height: mobileTabBarHeight,
                   child: _NativeControlsGate(
                     builder: (_, nativeControlsVisible) =>
-                        (defaultTargetPlatform != TargetPlatform.iOS ||
+                        (chromePlatform != TargetPlatform.iOS ||
                             nativeControlsVisible)
-                        ? Center(child: navigationBar(Axis.horizontal))
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: Grid.gutter,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: navigationBar(
+                                    Axis.horizontal,
+                                    stretch: true,
+                                  ),
+                                ),
+                                const SizedBox(width: Grid.xs),
+                                newMessageButton(),
+                              ],
+                            ),
+                          )
                         : const SizedBox.shrink(),
                   ),
                 ),
@@ -627,14 +770,14 @@ class HomePage extends HookConsumerWidget {
                 padding: media.padding.copyWith(
                   bottom:
                       media.padding.bottom +
-                      (phoneNavigation
+                      (pillNavigation
                           ? mobileTabBarHeight + mobileTabBarBottomGap
                           : 0),
                 ),
                 viewPadding: media.viewPadding.copyWith(
                   bottom:
                       media.viewPadding.bottom +
-                      (phoneNavigation
+                      (pillNavigation
                           ? mobileTabBarHeight + mobileTabBarBottomGap
                           : 0),
                 ),
@@ -686,7 +829,7 @@ class HomePage extends HookConsumerWidget {
                             ),
                             child: destinations,
                           ),
-                          if ((wide && !hasRail) || phoneNavigation)
+                          if (wide && !hasRail)
                             Positioned(
                               left: 0,
                               right: 0,
@@ -706,7 +849,7 @@ class HomePage extends HookConsumerWidget {
                               bottom: mobileTabBarTop(context) + Grid.sm,
                               child: Offstage(
                                 offstage:
-                                    (!homeSelected &&
+                                    (!overviewSelected &&
                                         (strip == null || wide)) ||
                                     !showWorkspaceNavigation,
                                 child: PauseWhenCovered(
@@ -732,8 +875,7 @@ class HomePage extends HookConsumerWidget {
                                 // covering route; Android's New menu opens
                                 // from this button.
                                 builder: (_, nativeControlsVisible) =>
-                                    defaultTargetPlatform !=
-                                            TargetPlatform.iOS ||
+                                    chromePlatform != TargetPlatform.iOS ||
                                         nativeControlsVisible
                                     ? Center(
                                         child: navigationBar(Axis.horizontal),
@@ -816,7 +958,7 @@ class HomePage extends HookConsumerWidget {
       },
       child: workspace,
     );
-    return defaultTargetPlatform == TargetPlatform.android
+    return chromePlatform == TargetPlatform.android
         ? MenuSnapshotBoundary(child: shortcuts)
         : shortcuts;
   }

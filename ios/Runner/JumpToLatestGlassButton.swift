@@ -583,7 +583,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     buttonLabel = arguments?["label"] as? String
     labelFontSize = (arguments?["labelFontSize"] as? NSNumber).map { CGFloat(truncating: $0) }
     showIconWithLabel = arguments?["showIconWithLabel"] as? Bool == true
-    button.configuration?.imagePadding = showIconWithLabel ? 8 : 0
+    button.configuration?.imagePadding = showIconWithLabel ? (icon == "chevronDown" ? 4 : 8) : 0
     button.configuration?.imagePlacement = icon == "chevronDown" ? .trailing : .leading
     if let accessibilityLabel = arguments?["accessibilityLabel"] as? String {
       button.accessibilityLabel = accessibilityLabel
@@ -636,6 +636,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     }
     switch icon {
     case "plus": buttonIconName = "plus"
+    case "compose": buttonIconName = "square.and.pencil"
     case "send": buttonIconName = "arrow.up"
     case "microphone": buttonIconName = "mic"
     case "close": buttonIconName = "xmark"
@@ -653,6 +654,8 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     case "moon": buttonIconName = "moon"
     case "trash": buttonIconName = "trash"
     case "bell": buttonIconName = "bell"
+    case "search": buttonIconName = "magnifyingglass"
+    case "filter": buttonIconName = "line.3.horizontal.decrease"
     case "more", "moreCircle": buttonIconName = "ellipsis"
     case "chevronDown": buttonIconName = "chevron.down"
     case "reply": buttonIconName = "arrowshape.turn.up.left"
@@ -661,7 +664,9 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     default: buttonIconName = "chevron.backward"
     }
     if buttonLabel != nil {
-      buttonImage = showIconWithLabel ? NativeTabler.image(buttonIconName, size: 24) : nil
+      buttonImage = showIconWithLabel
+        ? NativeTabler.image(buttonIconName, size: (arguments?["iconSize"] as? NSNumber)?.doubleValue ?? 24)
+        : nil
       button.configuration?.contentInsets = NSDirectionalEdgeInsets(
         top: 8,
         leading: 8,

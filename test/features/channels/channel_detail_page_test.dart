@@ -77,6 +77,7 @@ import 'package:pointycastle/digests/sha256.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/shared/relay/channel_window.dart';
@@ -19942,8 +19943,7 @@ void main() {
           messages: const [],
           messagesNotifier: messagesNotifier,
           initialThreadRootId: threadIdRoot,
-          initialThreadRouteBehavior:
-              InitialThreadRouteBehavior.replaceCurrentRoute,
+          initialThreadRouteBehavior: InitialThreadRouteBehavior.inPlace,
         ),
       );
       await tester.pumpAndSettle();
@@ -20031,7 +20031,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('replaces a temporary channel route for an initial thread', (
+    testWidgets('opens an initial thread as the page itself, once', (
       tester,
     ) async {
       final root = _textMsg(
@@ -20065,15 +20065,12 @@ void main() {
             builder: (context) => Scaffold(
               body: Center(
                 child: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ChannelDetailPage(
-                        channel: _testChannel,
-                        initialMessageId: 'target',
-                        initialThreadRootId: threadIdRoot,
-                        initialThreadRouteBehavior:
-                            InitialThreadRouteBehavior.replaceCurrentRoute,
-                      ),
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(
+                      channel: _testChannel,
+                      messageId: 'target',
+                      threadRootId: threadIdRoot,
                     ),
                   ),
                   child: const Text('Open activity thread'),
@@ -20089,7 +20086,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ThreadDetailPage), findsOneWidget);
-      expect(find.byType(ChannelDetailPage), findsNothing);
+      // The thread is the page's own content, so the channel's list is gone.
+      expect(find.byKey(const ValueKey('channel-message-list')), findsNothing);
       expect(relaySession.visibleChannels, [_testChannel.id]);
       final navigator = Navigator.of(
         tester.element(find.byType(ThreadDetailPage)),
@@ -20104,6 +20102,35 @@ void main() {
       navigator.pop();
       await tester.pumpAndSettle();
       expect(relaySession.visibleChannels, [_testChannel.id]);
+
+      // Opening the same thread again from a page above it goes back to it,
+      // rather than stacking a second copy.
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(
+                      channel: _testChannel,
+                      messageId: 'target',
+                      threadRootId: threadIdRoot,
+                    ),
+                  ),
+                  child: const Text('Open it again'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open it again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Open it again'), findsNothing);
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
 
       await tester.pageBack();
       await tester.pumpAndSettle();

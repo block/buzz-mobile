@@ -1,28 +1,28 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'app_colors.dart';
-import 'color_scheme.dart';
+import 'buzz_tokens.dart';
+import 'chrome_platform.dart';
 
 /// Shared neutral background for mobile controls and selected tabs.
-Color neutralControlSurface(Brightness brightness) {
-  if (defaultTargetPlatform == TargetPlatform.android) {
-    return brightness == Brightness.dark
-        ? darkColorScheme.surfaceContainerHigh
-        : lightColorScheme.surfaceContainerLow;
-  }
-  return brightness == Brightness.dark
-      ? const Color(0xFF101010)
-      : const Color(0xFFF0F0F0);
-}
+/// Desktop's quiet app gray (`--bg-app`), behind compact chrome controls.
+Color neutralControlSurface(Brightness brightness) =>
+    (brightness == Brightness.dark ? BuzzTokens.dark : BuzzTokens.light)
+        .surfaceApp;
 
 extension AppThemeExtension on BuildContext {
   ThemeData get theme => Theme.of(this);
   ColorScheme get colors => theme.colorScheme;
   Color get controlSurface => neutralControlSurface(theme.brightness);
 
+  /// Fill marking the selected item inside a navigation control, one step
+  /// away from [ColorScheme.surfaceContainerHighest] in either theme.
+  Color get navigationSelectionFill => theme.brightness == Brightness.dark
+      ? colors.surfaceContainer
+      : colors.surfaceContainerHigh;
+
   BorderSide get navigationControlStroke =>
-      theme.platform == TargetPlatform.android
+      chromePlatform == TargetPlatform.android
       ? BorderSide(color: colors.inverseSurface.withValues(alpha: .07))
       : BorderSide.none;
 

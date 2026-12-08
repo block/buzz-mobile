@@ -958,24 +958,60 @@ void usePinPopGuard(BuildContext context, bool Function() shouldKeepRoute) {
   }, [route]);
 }
 
+/// Whether the pane already shows the conversation selected as [id].
+bool isConversationPaneSelected(BuildContext context, String id) =>
+    ConversationPaneScope.maybeOf(context)?.selectedId == id;
+
+/// Closes pages stacked over the pane's selected conversation, so it is what
+/// shows again. A page with an unsaved edit keeps the route open.
+void returnToConversationPane(BuildContext context) {
+  final owner = ModalRoute.of(context);
+  if (owner == null) return;
+  _paneNavigators[owner]?.currentState?.popUntil(_isPaneDetailBoundary);
+}
+
+bool _isPaneDetailBoundary(Route<dynamic> route) =>
+    route.settings is Page ||
+    route.isFirst ||
+    route is! PageRoute ||
+    (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
+    route.popDisposition == RoutePopDisposition.doNotPop;
+
+/// Pops back to [target] when it is open beneath [top], through the
+/// navigators hosting it. Returns false, popping nothing, when [target] isn't
+/// on a navigator [top] leads to. A page holding an unsaved edit stops the pop
+/// where it is.
+bool popBackToRoute(Route<Object?> target, NavigatorState top) {
+  final hosts = <(NavigatorState, Route<Object?>)>[];
+  Route<Object?>? shown = target;
+  while (shown != null && shown.isActive) {
+    final navigator = shown.navigator;
+    if (navigator == null) return false;
+    hosts.add((navigator, shown));
+    if (navigator == top) break;
+    shown = ModalRoute.of(navigator.context);
+  }
+  if (hosts.isEmpty || hosts.last.$1 != top) return false;
+  for (final (navigator, route) in hosts.reversed) {
+    navigator.popUntil(
+      (candidate) =>
+          candidate == route ||
+          (_pinPopGuards[candidate]?.any((guard) => guard()) ?? false) ||
+          candidate.popDisposition == RoutePopDisposition.doNotPop,
+    );
+    if (!route.isCurrent) break;
+  }
+  return true;
+}
+
 /// A pin returns to the existing chat page, preserving its composer and history.
 void openPinnedConversation(
   BuildContext context,
   String id,
   WidgetBuilder builder,
 ) {
-  if (ConversationPaneScope.maybeOf(context)?.selectedId == id) {
-    final owner = ModalRoute.of(context);
-    if (owner != null) {
-      _paneNavigators[owner]?.currentState?.popUntil(
-        (route) =>
-            route.settings is Page ||
-            route.isFirst ||
-            route is! PageRoute ||
-            (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
-            route.popDisposition == RoutePopDisposition.doNotPop,
-      );
-    }
+  if (isConversationPaneSelected(context, id)) {
+    returnToConversationPane(context);
     return;
   }
   openConversationPane(context, id, builder);

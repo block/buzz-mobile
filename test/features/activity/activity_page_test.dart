@@ -1370,11 +1370,10 @@ void main() {
       expect(page.channel.id, channelId);
       expect(page.initialThreadRootId, threadIdParentDashReply);
       expect(page.initialMessageId, 'reply-event');
+      // The thread is the page itself, so one Back returns to Activity.
       expect(
         page.initialThreadRouteBehavior,
-        scenario.wide
-            ? InitialThreadRouteBehavior.push
-            : InitialThreadRouteBehavior.replaceCurrentRoute,
+        InitialThreadRouteBehavior.inPlace,
       );
       if (scenario.wide) {
         final controller = ConversationPaneScope.maybeOf(
@@ -1384,7 +1383,8 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('inbox-row-reply-event')));
         await tester.pumpAndSettle();
         expect(controller.selectedId, 'reply-event');
-        expect(controller.selectionKey, isNot(previousKey));
+        // The page is already open, so a second tap returns to it.
+        expect(controller.selectionKey, previousKey);
         expect(
           tester
               .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))

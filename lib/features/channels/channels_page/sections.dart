@@ -7,7 +7,7 @@ class _CustomChannelSection extends StatelessWidget {
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
   final SectionChatRowBuilder buildRow;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final int? previewLimit;
   final bool expanded;
   final VoidCallback onToggle;
@@ -21,7 +21,7 @@ class _CustomChannelSection extends StatelessWidget {
     required this.channels,
     required this.isVisible,
     required this.buildRow,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.previewLimit,
     required this.expanded,
     required this.onToggle,
@@ -46,7 +46,15 @@ class _CustomChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: 'group:${section.id}',
         title: section.name,
-        buildDetail: buildDetail,
+        onOptions: onSortModeChange == null
+            ? null
+            : (context) => _openSectionSort(
+                context,
+                title: section.name,
+                group: sectionSortGroupKey(section.id),
+                onSort: onSortModeChange!,
+              ),
+        conversationFor: conversationFor,
         previewLimit: previewLimit,
         expanded: expanded,
         channels: channels,
@@ -54,6 +62,27 @@ class _CustomChannelSection extends StatelessWidget {
         buildRow: buildRow,
       ),
     ],
+  );
+}
+
+/// A section's own settings sheet, reading its current sort when opened so a
+/// See all page that outlived a change shows the change.
+void _openSectionSort(
+  BuildContext context, {
+  required String title,
+  required String group,
+  required ValueChanged<ChannelSortMode> onSort,
+}) {
+  final mode = ProviderScope.containerOf(
+    context,
+    listen: false,
+  ).read(channelSortProvider).sortModeFor(group);
+  showSectionViewSheet(
+    context,
+    title: title,
+    group: group,
+    sortMode: mode,
+    onSort: onSort,
   );
 }
 
@@ -332,7 +361,7 @@ class _ChannelSection extends StatelessWidget {
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
   final SectionChatRowBuilder buildRow;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final int? previewLimit;
   final String emptyLabel;
   final ChannelSortMode? sortMode;
@@ -347,7 +376,7 @@ class _ChannelSection extends StatelessWidget {
     required this.channels,
     required this.isVisible,
     required this.buildRow,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.previewLimit,
     required this.emptyLabel,
     this.sortMode,
@@ -370,7 +399,15 @@ class _ChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: group,
         title: title,
-        buildDetail: buildDetail,
+        onOptions: sortMode == null || onSortModeChange == null
+            ? null
+            : (context) => _openSectionSort(
+                context,
+                title: title,
+                group: group,
+                onSort: onSortModeChange!,
+              ),
+        conversationFor: conversationFor,
         previewLimit: previewLimit,
         expanded: expanded,
         channels: channels,
@@ -412,16 +449,19 @@ class _SectionChannelsBody extends StatelessWidget {
     required this.channels,
     required this.isVisible,
     required this.buildRow,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.previewLimit,
     this.emptySliver,
+    this.onOptions,
   });
 
+  /// Opens this section's own sort and view settings, from its See all page.
+  final void Function(BuildContext)? onOptions;
   final bool expanded;
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
   final SectionChatRowBuilder buildRow;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final int? previewLimit;
   final Widget? emptySliver;
 
@@ -454,7 +494,8 @@ class _SectionChannelsBody extends StatelessWidget {
                   buildRow: buildRow,
                   title: title,
                   channels: channels,
-                  buildDetail: buildDetail,
+                  conversationFor: conversationFor,
+                  onOptions: onOptions,
                 );
               },
             ),
@@ -571,19 +612,9 @@ class _MessagesOptionsButton extends StatelessWidget {
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      return IosGlassNavigationButton(
-        icon: IosGlassNavigationIcon.more,
-        semanticLabel: 'Messages options',
-        controlSize: buzzNavigationActionSize,
-        onPressed: onPressed,
-      );
-    }
-    return IconButton(
-      tooltip: 'Messages options',
-      icon: const Icon(BuzzIcons.ellipsis),
-      onPressed: onPressed,
-    );
-  }
+  Widget build(BuildContext context) => NavigationIconButton(
+    icon: IosGlassNavigationIcon.filter,
+    semanticLabel: 'Display options',
+    onPressed: onPressed,
+  );
 }

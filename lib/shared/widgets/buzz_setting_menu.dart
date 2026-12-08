@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 
 import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
@@ -62,7 +61,7 @@ class BuzzSettingMenu<T> extends StatelessWidget {
   }
 
   Widget _buildMenu(BuildContext context) {
-    if (grouped && defaultTargetPlatform == TargetPlatform.iOS) {
+    if (grouped && chromePlatform == TargetPlatform.iOS) {
       return Stack(
         children: [
           ExcludeSemantics(

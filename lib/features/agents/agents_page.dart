@@ -1,3 +1,5 @@
+import '../../shared/widgets/navigation_icon_button.dart';
+import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/android_page_header.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 
@@ -36,7 +38,7 @@ import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_welcome_storage.dart';
 import '../channels/channel.dart';
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_management_provider.dart';
 import '../profile/user_profile_sheet.dart';
 import 'agent_creation_draft.dart';
@@ -115,12 +117,42 @@ Future<void> showAgents(
   // The caller's context can be gone by now: iOS Home drops the Bestie
   // shortcut while another route covers it. The navigator outlives it.
   if (channel != null && navigator.mounted) {
-    await navigator.push<void>(
-      MaterialPageRoute(
+    await openConversation(
+      // The caller's context may be gone; the navigator is what opens it.
+      navigator.context,
+      ConversationTarget(channel: channel),
+      navigator: navigator,
+      routeBuilder: (builder) => MaterialPageRoute<void>(
         // Native glass and video layers must track the live route.
         allowSnapshotting: false,
-        builder: (_) => ChannelDetailPage(channel: channel),
+        builder: builder,
       ),
+    );
+  }
+}
+
+/// Agents as a top-level tab: the list with the shared top-level header.
+/// A chosen agent's conversation opens like any other from a tab, in the
+/// workspace's conversation pane.
+class AgentsTab extends HookConsumerWidget {
+  const AgentsTab({this.leading, this.actions = const [], super.key});
+
+  final Widget? leading;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.watch(remoteAgentControllerProvider);
+    useEffect(() {
+      unawaited(controller.run(controller.refresh));
+      return null;
+    }, [controller]);
+    return _AgentsNavigation(
+      controller: controller,
+      onOpenChannel: (channel) =>
+          openConversation(context, ConversationTarget(channel: channel)),
+      leading: leading,
+      actions: actions,
     );
   }
 }
@@ -130,9 +162,17 @@ class _AgentsNavigation extends HookConsumerWidget {
     required this.controller,
     this.draft,
     this.createOnOpen = false,
+    this.onOpenChannel,
+    this.leading,
+    this.actions = const [],
   });
 
   final bool createOnOpen;
+
+  /// Set when hosted as a tab: opens a conversation instead of closing.
+  final ValueChanged<Channel>? onOpenChannel;
+  final Widget? leading;
+  final List<Widget> actions;
 
   final RemoteAgentController controller;
   final AgentCreationDeepLink? draft;
@@ -151,6 +191,11 @@ class _AgentsNavigation extends HookConsumerWidget {
     if (identical(ModalRoute.of(context), _openAgentsRoute)) {
       _openAgentsNavigator = navigator;
     }
+    // A tab stays put and opens the conversation; the full-page stack closes
+    // and hands the conversation to its caller.
+    void finish(Channel channel) => onOpenChannel != null
+        ? onOpenChannel!(channel)
+        : Navigator.of(context).pop(channel);
     final toolbar = DuoToolbarScope.maybeOf(context);
     return DuoToolbarScope(
       strip: toolbar?.strip,
@@ -175,7 +220,11 @@ class _AgentsNavigation extends HookConsumerWidget {
                     controller: controller,
                     draft: draft,
                     createOnOpen: createOnOpen,
-                    onClose: () => Navigator.of(context).pop(),
+                    onClose: onOpenChannel != null
+                        ? null
+                        : () => Navigator.of(context).pop(),
+                    leading: leading,
+                    headerActions: actions,
                     onCreated: (pubkey) async {
                       // Only a first agent becomes Bestie; continue into its chat.
                       final scope = ref.read(meSyncProvider);
@@ -222,7 +271,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                       // Close only the Agents stack, never a route opened above it.
                       if (!context.mounted || !current()) return;
                       if (ModalRoute.of(context)?.isCurrent ?? false) {
-                        Navigator.of(context).pop(channel);
+                        finish(channel);
                       }
                     },
                     onSelect: (pubkey) async {
@@ -291,9 +340,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                                   child: profile(
                                     contentPadding: pane.contentInsets,
                                     onOpenChannel: (channel) {
-                                      if (context.mounted) {
-                                        Navigator.of(context).pop(channel);
-                                      }
+                                      if (context.mounted) finish(channel);
                                     },
                                   ),
                                 ),
@@ -314,7 +361,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                         builder: (_) => profile(),
                       );
                       if (channel != null && context.mounted) {
-                        Navigator.of(context).pop(channel);
+                        finish(channel);
                       }
                     },
                   ),
@@ -334,6 +381,8 @@ class AgentsPage extends HookConsumerWidget {
     required this.controller,
     required this.onClose,
     required this.onSelect,
+    this.leading,
+    this.headerActions = const [],
     this.onCreated,
     this.draft,
     this.createOnOpen = false,
@@ -345,8 +394,14 @@ class AgentsPage extends HookConsumerWidget {
 
   /// Open creation only after confirming there are no agents or saved setup.
   final bool createOnOpen;
-  final VoidCallback onClose;
+
+  /// Null when Agents is a tab, which has nothing to close.
+  final VoidCallback? onClose;
   final ValueChanged<String> onSelect;
+
+  /// With either set, the page shows the shared top-level tab header.
+  final Widget? leading;
+  final List<Widget> headerActions;
 
   /// With [createOnOpen], called with the agent a creation here finished.
   /// The list stays busy until it completes.
@@ -663,8 +718,11 @@ class AgentsPage extends HookConsumerWidget {
             fontWeight: FontWeight.w600,
             color: navigationPrimaryForeground(context),
           );
-    final android = defaultTargetPlatform == TargetPlatform.android;
-    final topHeight = android
+    final android = chromePlatform == TargetPlatform.android;
+    final tab = leading != null || headerActions.isNotEmpty;
+    final topHeight = tab
+        ? topLevelPageContentTop(context)
+        : android
         ? 0.0
         : frostedAppBarHeight(
             context,
@@ -786,6 +844,21 @@ class AgentsPage extends HookConsumerWidget {
         ),
       ),
     );
+    final close = onClose ?? () => Navigator.maybePop(context);
+    if (tab) {
+      return TopLevelPageScaffold(
+        title: 'Agents',
+        leading: leading,
+        actions: [
+          if (supportsRemoteAgents(community)) ...[
+            _AddAgentButton(onPressed: addAgent),
+            const SizedBox(width: Grid.xxs),
+          ],
+          ...headerActions,
+        ],
+        body: body,
+      );
+    }
     if (android) {
       return Scaffold(
         body: SafeArea(
@@ -801,7 +874,7 @@ class AgentsPage extends HookConsumerWidget {
                   leading: IconButton(
                     tooltip: 'Close agents',
                     icon: const Icon(BuzzIcons.x),
-                    onPressed: onClose,
+                    onPressed: close,
                     style: androidNavigationButtonStyle(context),
                   ),
                   actions: [
@@ -841,18 +914,18 @@ class AgentsPage extends HookConsumerWidget {
         nativeLeading: IosNavigationAction(
           label: 'Close agents',
           symbol: 'xmark',
-          onPressed: onClose,
+          onPressed: close,
         ),
         leading: portrait
             ? IosGlassNavigationButton(
                 icon: IosGlassNavigationIcon.close,
                 semanticLabel: 'Close agents',
-                onPressed: onClose,
+                onPressed: close,
               )
             : IconButton(
                 tooltip: 'Close agents',
                 icon: const Icon(BuzzIcons.x),
-                onPressed: onClose,
+                onPressed: close,
               ),
         horizontalInset: portrait ? Grid.xxs : Grid.gutter,
 
@@ -880,6 +953,21 @@ class AgentsPage extends HookConsumerWidget {
   }
 }
 
+/// The tab header's Add agent control, matching the header's other buttons.
+class _AddAgentButton extends StatelessWidget {
+  const _AddAgentButton({required this.onPressed});
+
+  /// Null while the account or another creation is busy.
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => NavigationIconButton(
+    icon: IosGlassNavigationIcon.plus,
+    semanticLabel: 'Add agent',
+    onPressed: onPressed,
+  );
+}
+
 /// Progress of opening a link's draft: waiting on gates, sign-in requested,
 /// sign-in seen running, or done.
 enum _DraftStep { wait, signInRequested, signingIn, done }
@@ -889,8 +977,7 @@ class _AgentsWorkspace extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) =>
-      defaultTargetPlatform != TargetPlatform.iOS
+  Widget build(BuildContext context) => chromePlatform != TargetPlatform.iOS
       ? child
       : AdaptiveConversationDestination(
           emptyLabel: 'Select an agent',

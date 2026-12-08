@@ -130,7 +130,7 @@ class FrostedScaffold extends HookWidget {
       return null;
     }, [collapseExtent]);
     final nativePinned =
-        nativePinnedBody && defaultTargetPlatform == TargetPlatform.iOS;
+        nativePinnedBody && chromePlatform == TargetPlatform.iOS;
     useEffect(() {
       void update() {
         if (pinnedController.hasClients) {
@@ -270,7 +270,7 @@ class FrostedScaffold extends HookWidget {
         ),
       ),
     );
-    final page = defaultTargetPlatform == TargetPlatform.iOS
+    final page = chromePlatform == TargetPlatform.iOS
         ? Builder(
             builder: (context) {
               // Read the route's insets before Scaffold consumes them for its body.
@@ -310,7 +310,7 @@ class FrostedScaffold extends HookWidget {
         'frosted-scaffold-body-transition-transform',
       ),
       opacityKey: const ValueKey('frosted-scaffold-body-transition-opacity'),
-      child: nativePinnedBody && defaultTargetPlatform == TargetPlatform.iOS
+      child: nativePinnedBody && chromePlatform == TargetPlatform.iOS
           ? PageStorage(
               bucket: pinnedStorage,
               child: NestedScrollView(
@@ -350,7 +350,7 @@ class FrostedScaffold extends HookWidget {
         padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
         child: bodyMotion,
       ),
-      if (defaultTargetPlatform == TargetPlatform.iOS)
+      if (chromePlatform == TargetPlatform.iOS)
         Positioned.fill(
           child: Builder(
             builder: (context) {

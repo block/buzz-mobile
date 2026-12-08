@@ -1256,13 +1256,10 @@ void main() {
         expect(page.initialMessageId, messageId);
         expect(page.initialThreadRootId, threadRootId);
         expect(page.targetsAwaitWindow, messageId != null);
-        // On a phone the thread replaces the channel, except for a
-        // non-member, whose channel keeps Join beneath the thread.
+        // The thread is the page itself, for members and readers alike.
         expect(
           page.initialThreadRouteBehavior,
-          wide || !member
-              ? InitialThreadRouteBehavior.push
-              : InitialThreadRouteBehavior.replaceCurrentRoute,
+          InitialThreadRouteBehavior.inPlace,
         );
         if (wide) {
           // The pane rebuilds its detail after a new query unmounts the tile.
@@ -1280,7 +1277,7 @@ void main() {
             tester
                 .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
                 .initialThreadRouteBehavior,
-            InitialThreadRouteBehavior.push,
+            InitialThreadRouteBehavior.inPlace,
           );
         }
         if (messageId != null && !wide && member) {

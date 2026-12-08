@@ -51,11 +51,14 @@ String inboxConversationId(
   List<List<String>> tags,
   String eventId, {
   String? dmChannelId,
+  String? soloChannelId,
 }) {
   final thread = threadReferenceOf(tags);
   final threadId = thread.rootId ?? thread.parentId;
   if (dmChannelId != null) return 'dm:$dmChannelId';
   if (threadId != null) return threadId;
+  // A Solo chat's top level is one conversation; its threads stay separate.
+  if (soloChannelId != null) return 'solo:$soloChannelId';
   return eventId;
 }
 
@@ -147,6 +150,12 @@ class InboxItem {
       channelLabel: channelName,
     );
   }
+  if (item.conversationId.startsWith('solo:')) {
+    return (
+      text: channelName != null ? 'Reply in' : 'Reply',
+      channelLabel: channelName,
+    );
+  }
   if (item.threadRootId != null) {
     return (
       text: channelName != null ? 'Thread in' : 'Thread',
@@ -186,6 +195,7 @@ bool matchesInboxFilter(InboxItem item, InboxFilter filter) {
 List<InboxItem> buildInboxItems(
   Iterable<FeedItem> feedItems, {
   bool Function(String channelId)? isDmChannel,
+  bool Function(String channelId)? isSoloChannel,
 }) {
   final groups = <String, List<FeedItem>>{};
   for (final item in feedItems) {
@@ -198,6 +208,10 @@ List<InboxItem> buildInboxItems(
       item.tags,
       item.id,
       dmChannelId: dmChannelId,
+      soloChannelId:
+          channelId != null && (isSoloChannel?.call(channelId) ?? false)
+          ? channelId
+          : null,
     );
     groups.putIfAbsent(key, () => []).add(item);
   }

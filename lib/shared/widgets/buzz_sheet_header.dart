@@ -50,7 +50,7 @@ class BuzzSheetHeader extends StatelessWidget {
                 left: 64,
                 right: 64,
                 bottom: 0,
-                height: Theme.of(context).platform == TargetPlatform.android
+                height: chromePlatform == TargetPlatform.android
                     ? Grid.xl
                     : buzzNavigationActionSize,
                 child: Center(
@@ -77,7 +77,7 @@ class BuzzSheetHeader extends StatelessWidget {
         ),
       ),
     );
-    return Theme.of(context).platform == TargetPlatform.android
+    return chromePlatform == TargetPlatform.android
         ? IconButtonTheme(
             data: IconButtonThemeData(
               style: androidNavigationButtonStyle(context),
@@ -103,7 +103,7 @@ class _SheetCloseButton extends StatelessWidget {
       }
     }
 
-    if (Theme.of(context).platform == TargetPlatform.iOS) {
+    if (chromePlatform == TargetPlatform.iOS) {
       return IosGlassNavigationButton(
         key: const ValueKey('buzz-sheet-ios-glass-close'),
         icon: IosGlassNavigationIcon.close,
@@ -116,7 +116,7 @@ class _SheetCloseButton extends StatelessWidget {
     }
 
     return SizedBox.square(
-      dimension: Theme.of(context).platform == TargetPlatform.android
+      dimension: chromePlatform == TargetPlatform.android
           ? Grid.xl
           : buzzNavigationActionSize,
       child: IconButton(
@@ -127,7 +127,7 @@ class _SheetCloseButton extends StatelessWidget {
           side: context.navigationControlStroke,
           backgroundColor: context.colors.surfaceContainerHighest,
           foregroundColor: context.colors.primary,
-          shape: Theme.of(context).platform == TargetPlatform.android
+          shape: chromePlatform == TargetPlatform.android
               ? const CircleBorder()
               : RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(Radii.dialog),

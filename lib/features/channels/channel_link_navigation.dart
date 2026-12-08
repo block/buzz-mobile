@@ -4,8 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'channel.dart';
-import 'channel_detail_page.dart';
 import 'channels_provider.dart';
+import 'open_conversation.dart';
 
 Future<void> openChannelLink({
   required BuildContext context,
@@ -18,10 +18,13 @@ Future<void> openChannelLink({
   final targetChannel = await resolveChannelToOpen(context, ref, channelId);
   if (targetChannel == null || !context.mounted) return;
 
-  Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => ChannelDetailPage(channel: targetChannel),
-    ),
+  // A link goes one level deeper than the conversation holding it, so it
+  // stacks over it in its own navigator, never replacing it in a pane. Back
+  // returns here; a channel already open is returned to.
+  await openConversation(
+    context,
+    ConversationTarget(channel: targetChannel),
+    usePane: false,
   );
 }
 

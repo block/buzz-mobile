@@ -13,6 +13,10 @@ class _MessageList extends HookConsumerWidget {
   final String? initialThreadRootId;
   final bool focusComposer;
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
+
+  /// Replaces the whole channel page with the initial thread, for
+  /// [InitialThreadRouteBehavior.inPlace].
+  final ValueChanged<Widget>? showThreadInPlace;
   final Set<String> initialOrdinaryUnreadMessageIds;
   final String? initialOldestOrdinaryUnreadMessageId;
   final Set<String> initialForcedUnreadMessageIds;
@@ -42,6 +46,7 @@ class _MessageList extends HookConsumerWidget {
     this.focusComposer = false,
     required this.initialThreadRootId,
     required this.initialThreadRouteBehavior,
+    this.showThreadInPlace,
     required this.initialOrdinaryUnreadMessageIds,
     required this.initialOldestOrdinaryUnreadMessageId,
     required this.initialForcedUnreadMessageIds,

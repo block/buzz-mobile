@@ -5,7 +5,7 @@ import 'package:flutter/widgets.dart';
 /// Semantic names preserve existing call sites; artwork matches buzz-app.
 /// Native iOS controls share Tabler artwork except Back and Close navigation.
 abstract final class BuzzIcons {
-  /// Tabler `filter-2`. Referenced from Dart so release icon pruning retains it.
+  /// Tabler `filter-2`: lines narrowing downward, for display options.
   static const filter2 = IconData(0x1014b, fontFamily: 'BuzzTabler');
 
   static const adjustmentsHorizontal = IconData(
