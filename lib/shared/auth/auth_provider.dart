@@ -11,6 +11,7 @@ import '../community/community_provider.dart';
 import '../community/community_storage.dart';
 import '../diagnostics/diagnostic_reporter.dart';
 import '../hosted/community_entry_requirements.dart';
+import '../home/home_feed_snapshot_storage.dart';
 import '../relay/relay_provider.dart' show pubkeyFromNsec;
 
 enum AuthStatus { unknown, unauthenticated, authenticated }
@@ -48,6 +49,14 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
 
       if (_hasValidNsec(active.nsec)) {
         _reconcileOutbox(storage);
+        final home = ref.read(homeFeedSnapshotStorageProvider);
+        if (home != null) {
+          final pubkey = pubkeyFromNsec(active.nsec);
+          if (pubkey != null) {
+            final token = home.capture(pubkey, active.relayUrl);
+            if (home.read(token) == null) await home.load(token);
+          }
+        }
         await syncCommunitySnapshot(ref, communities);
         return AuthState(status: AuthStatus.authenticated, community: active);
       }

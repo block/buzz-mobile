@@ -1,67 +1,19 @@
 part of 'catch_up_feed.dart';
 
-typedef _SavedHomeCard = ({
-  String id,
-  String channelId,
-  String section,
-  String source,
-  String primaryId,
-  String? threadId,
-  List<NostrEvent> events,
-  Set<String> mentionIds,
-});
-
-_SavedHomeCard _decodeHomeCard(Object? value) {
-  final json = value as Map<String, dynamic>;
-  final events = [
-    for (final event in json['events'] as List)
-      NostrEvent.fromJson(event as Map<String, dynamic>),
-  ];
-  final primaryId = json['primary'] as String;
-  if (!events.any((event) => event.id == primaryId)) {
-    throw const FormatException('Missing Home card message');
-  }
-  return (
-    id: json['id'] as String,
-    channelId: json['channel'] as String,
-    section: json['section'] as String,
-    source: json['source'] as String,
-    primaryId: primaryId,
-    threadId: json['thread'] as String?,
-    events: events,
-    mentionIds: Set<String>.from(json['mentions'] as List),
-  );
-}
-
-Map<String, Object?> _encodeHomeCard(_SavedHomeCard card) => {
-  'id': card.id,
-  'channel': card.channelId,
-  'section': card.section,
-  'source': card.source,
-  'primary': card.primaryId,
-  'thread': card.threadId,
-  'events': [for (final event in card.events) event.toJson()],
-  'mentions': card.mentionIds.toList()..sort(),
-};
-
 class _HomeSnapshot {
-  _HomeSnapshot(this.storage, this.token)
-    : cards = storage.read(token, _decodeHomeCard);
+  _HomeSnapshot(this.storage, this.token);
 
   final HomeFeedSnapshotStorage storage;
   final HomeFeedSnapshotToken token;
-  List<_SavedHomeCard>? cards;
+  bool handedOff = false;
   List<CatchUpEntry>? lastFeed;
 }
 
 final _homeSnapshotProvider = Provider<_HomeSnapshot?>((ref) {
-  final pubkey = ref.watch(myPubkeyProvider);
-  final relay = ref.watch(
-    relayConfigProvider.select((config) => config.baseUrl),
-  );
-  final storage = ref.watch(homeFeedSnapshotStorageProvider);
-  if (pubkey == null || storage == null) return null;
-  return _HomeSnapshot(storage, storage.capture(pubkey, relay));
+  final scope = ref.watch(homeFeedSnapshotScopeProvider);
+  if (scope == null) return null;
+  scope.storage.load(scope.token).ignore();
+  return _HomeSnapshot(scope.storage, scope.token);
 });
 
 final _homeSnapshotWriteProvider = Provider<VoidCallback?>((ref) {
@@ -74,12 +26,10 @@ final _homeSnapshotWriteProvider = Provider<VoidCallback?>((ref) {
     snapshot.lastFeed = feed;
     late final observed = directory.observedUnreadEventsByChannel;
     snapshot.storage.write(snapshot.token, [
-      for (final entry in feed)
-        _encodeHomeCard(
-          _saveHomeCard(
-            entry,
-            entry.section == 'Solo' ? observed[entry.channel.id] : null,
-          ),
+      for (final entry in feed.take(maxHomeFeedSnapshotCards + 1))
+        _saveHomeCard(
+          entry,
+          entry.section == 'Solo' ? observed[entry.channel.id] : null,
         ),
     ]).ignore();
   };
@@ -89,13 +39,19 @@ final _homeSnapshotWriteProvider = Provider<VoidCallback?>((ref) {
 void useHomeFeedSnapshotWriter(WidgetRef ref, {required bool visible}) {
   useEffect(() {
     if (!visible) return null;
-    return ref
-        .listenManual(
-          _homeSnapshotWriteProvider,
-          (_, write) => write?.call(),
-          fireImmediately: true,
-        )
-        .close;
+    Timer? pending;
+    final listener = ref.listenManual(_homeSnapshotWriteProvider, (_, write) {
+      pending?.cancel();
+      if (write != null) {
+        pending = Timer(const Duration(milliseconds: 300), () {
+          ref.read(_homeSnapshotWriteProvider)?.call();
+        });
+      }
+    }, fireImmediately: true);
+    return () {
+      pending?.cancel();
+      listener.close();
+    };
   }, [visible]);
 }
 
@@ -117,9 +73,8 @@ void useHomeFeedSnapshotCheckpoint(WidgetRef ref) {
 final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
   final snapshot = ref.watch(_homeSnapshotProvider);
   if (snapshot == null) return null;
-  if (ref.watch(catchUpCountReadyProvider)) snapshot.cards = null;
-  final cards = snapshot.cards;
-  if (cards == null) return null;
+  if (ref.watch(catchUpCountReadyProvider)) snapshot.handedOff = true;
+  if (snapshot.handedOff) return null;
   if (ref.watch(catchUpIncompleteProvider) &&
       ref.watch(
         relaySessionProvider.select(
@@ -127,9 +82,13 @@ final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
         ),
       )) {
     // Once live results are visible, a disconnect must not restore old cards.
-    snapshot.cards = null;
+    snapshot.handedOff = true;
     return null;
   }
+  snapshot.storage.addListener(ref.invalidateSelf);
+  ref.onDispose(() => snapshot.storage.removeListener(ref.invalidateSelf));
+  final cards = snapshot.storage.read(snapshot.token);
+  if (cards == null) return null;
   final channels = ref.watch(channelsProvider).asData?.value;
   if (channels == null) return null;
   if (cards.isEmpty) return const [];
@@ -151,7 +110,7 @@ final homeVisibleFeedProvider = Provider<List<CatchUpEntry>>(
   (ref) => ref.watch(homeCachedFeedProvider) ?? ref.watch(catchUpFeedProvider),
 );
 
-_SavedHomeCard _saveHomeCard(
+HomeFeedSnapshotCard _saveHomeCard(
   CatchUpEntry entry,
   Map<String, ObservedUnreadEvent>? observed,
 ) {
@@ -186,7 +145,7 @@ _SavedHomeCard _saveHomeCard(
 }
 
 CatchUpEntry? _restoreHomeCard(
-  _SavedHomeCard card,
+  HomeFeedSnapshotCard card,
   Channel channel,
   ChannelsNotifier directory,
   ReadStateState reads,

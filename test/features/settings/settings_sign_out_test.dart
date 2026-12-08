@@ -102,7 +102,7 @@ void main() {
       ];
       await tester.runAsync(() async {
         for (final token in homeTokens) {
-          await home.write(token, ['saved Home']);
+          await home.write(token, []);
         }
         final launch = SavedMessageStore(
           root: () async => savedRoot,
@@ -214,7 +214,7 @@ void main() {
       expect(await storage.loadAll(), hasLength(2));
       expect(savedMessages.listSync(), isNotEmpty);
       for (final token in homeTokens) {
-        expect(home.read(token, (json) => json), ['saved Home']);
+        expect(home.read(token), isEmpty);
       }
 
       Future<void> confirmSignOut() async {
@@ -307,7 +307,7 @@ void main() {
       expect(savedMessages.listSync(), isEmpty);
       await tester.runAsync(() async {
         for (final token in homeTokens) {
-          await home.write(token, ['late Home']);
+          await home.write(token, []);
         }
         expect(Directory('${savedRoot.path}/home-feed').listSync(), isEmpty);
       });

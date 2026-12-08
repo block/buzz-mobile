@@ -130,6 +130,7 @@ Future<void> _openHome(
   String mentionBody = 'Which frame?',
   int openerKind = 9,
   bool relayParents = false,
+  List<CatchUpReactionTarget>? auxLoads,
   bool iosMetricsHost = false,
 }) async {
   final rows = [
@@ -166,8 +167,9 @@ Future<void> _openHome(
         if (relay != null)
           homeAuxObserverProvider.overrideWithValue(relay.observe),
         if (!relayParents)
-          catchUpReactionHistoryProvider.overrideWith(
-            (ref, channelId) async => [
+          catchUpReactionHistoryProvider.overrideWith((ref, channelId) async {
+            auxLoads?.add(channelId);
+            return [
               ...history,
               if (reactions != null)
                 for (final target in ['Walkthrough prep', 'earlier'])
@@ -186,8 +188,8 @@ Future<void> _openHome(
                       content: emoji,
                       sig: '',
                     ),
-            ],
-          ),
+            ];
+          }),
         if (forum)
           forumThreadProvider((
             channelId: 'mobile',
@@ -1004,6 +1006,7 @@ void main() {
           hiddenDmIds: {},
         ),
       );
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.runAsync(() => snapshots.written);
       expect(fileFor(relay).existsSync(), isTrue);
     }
@@ -1022,14 +1025,22 @@ void main() {
       _ReactionRelay? session,
       Widget page = const CatchUpPage(),
       HomeFeedSnapshotStorage? storage,
+      List<CatchUpReactionTarget>? auxLoads,
+      bool preload = true,
     }) async {
       await tester.pumpWidget(const SizedBox.shrink());
+      final snapshots = storage ?? coldStorage;
+      if (preload) {
+        await tester.runAsync(
+          () => snapshots.load(snapshots.capture(viewer, relay)),
+        );
+      }
       await _openHome(
         tester,
         existingPrefs: prefs,
         relayUrl: relay,
         viewer: viewer,
-        homeSnapshots: storage ?? coldStorage,
+        homeSnapshots: snapshots,
         restoreChannels: restoreChannels,
         includeDm: includeDm,
         reads: reads == null ? null : () => reads,
@@ -1038,6 +1049,7 @@ void main() {
             _ReactionRelay(initialStatus: SessionStatus.disconnected),
         liveReady: readiness,
         liveIncomplete: incomplete,
+        auxLoads: auxLoads,
         page: page,
         settle: false,
         inbox: inboxRows(
@@ -1094,8 +1106,33 @@ void main() {
     expect(find.text('First community mention'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
 
+    await channels.write(channels.capture(root, b), bChannels);
+    final released = Completer<void>();
+    final unreadScope = _HomeSnapshotWrites(
+      path,
+      io,
+      beforeLoad: released.future,
+    );
+    await openSaved(b, storage: unreadScope, preload: false);
+    expect(find.byType(SkeletonShimmer), findsWidgets);
+    expect(find.text('First community mention'), findsNothing);
+    released.complete();
+    await tester.runAsync(() => unreadScope.load(unreadScope.capture(root, b)));
+    await tester.pumpAndSettle();
+    expect(find.text('Second community mention'), findsOneWidget);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+
+    final revisedRoot = Directory('${path.path}/revised');
+    final revisedCache = Directory('${revisedRoot.path}/home-feed')
+      ..createSync(recursive: true);
+    fileFor(
+      a,
+    ).copySync('${revisedCache.path}/${fileFor(a).uri.pathSegments.last}');
+    final revisedStore = _HomeSnapshotWrites(revisedRoot, io);
     final deletionRelay = _SnapshotDeletionRelay();
-    await openSaved(a, session: deletionRelay);
+    await openSaved(a, session: deletionRelay, storage: revisedStore);
+    final aToken = revisedStore.capture(root, a);
+    final originals = revisedStore.read(aToken)!;
     expect(find.text('First community mention'), findsOneWidget);
     await tester.pumpAndSettle();
     deletionRelay.deliverChannelEvent!(
@@ -1105,17 +1142,44 @@ void main() {
         kind: EventKind.deletion,
         createdAt: 101,
         tags: [
-          ['h', 'mobile'],
           ['e', 'mention'],
         ],
         content: '',
         sig: '',
       ),
     );
+    await tester.runAsync(() => revisedStore.written);
     await tester.pumpAndSettle();
     expect(find.text('First community mention'), findsNothing);
     expect(find.text('Keep the wide shot.'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
+    deletionRelay.deliverChannelEvent!(
+      const NostrEvent(
+        id: 'edit-reply',
+        pubkey: author,
+        kind: EventKind.streamMessageEdit,
+        createdAt: 102,
+        tags: [
+          ['h', 'mobile'],
+          ['e', 'reply'],
+        ],
+        content: 'New material',
+        sig: '',
+      ),
+    );
+    await tester.runAsync(() => revisedStore.written);
+    await tester.pumpAndSettle();
+    expect(find.text('Keep the wide shot.'), findsNothing);
+    final reopenedRevisions = HomeFeedSnapshotStorage(revisedRoot);
+    await openSaved(a, storage: reopenedRevisions);
+    expect(find.text('First community mention'), findsNothing);
+    expect(find.text('Keep the wide shot.'), findsNothing);
+    expect(find.text('Update in Walkthrough prep'), findsOneWidget);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+    await tester.runAsync(() => reopenedRevisions.write(aToken, originals));
+    await openSaved(a, storage: HomeFeedSnapshotStorage(revisedRoot));
+    expect(find.text('First community mention'), findsNothing);
+    expect(find.text('Keep the wide shot.'), findsNothing);
 
     final members = channels.read(root, a)!;
     final memberToken = channels.capture(root, a);
@@ -1135,7 +1199,8 @@ void main() {
       ),
     );
     await openSaved(a);
-    expect(find.text('You’re all caught up.'), findsOneWidget);
+    expect(find.text('Hey'), findsOneWidget);
+    expect(find.text('You’re all caught up.'), findsNothing);
     expect(find.text('First community mention'), findsNothing);
     expect(find.text('Walkthrough prep'), findsNothing);
     expect(find.byType(SkeletonShimmer), findsNothing);
@@ -1160,12 +1225,19 @@ void main() {
         version: 0,
       ),
     );
-    await openSaved(a, reads: localReads, restoreChannels: false);
+    final auxLoads = <CatchUpReactionTarget>[];
+    await openSaved(
+      a,
+      reads: localReads,
+      restoreChannels: false,
+      auxLoads: auxLoads,
+    );
     await tester.pumpAndSettle();
     expect(find.text('First community mention'), findsNothing);
     expect(find.text('Keep the wide shot.'), findsOneWidget);
     expect(find.text('You have 2 updates.'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
+    expect(auxLoads, isEmpty);
     final scroll = tester.state<ScrollableState>(find.byType(Scrollable).first);
 
     localReads.apply(
@@ -1197,19 +1269,24 @@ void main() {
     expect(find.text('You have 1 update.'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
     expect(tester.state(find.byType(Scrollable).first), same(scroll));
+    expect(auxLoads.map((target) => target.messageId), ['Walkthrough prep']);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.runAsync(() => coldStorage.written);
 
-    // An on-disk empty feed uses the same headline as a settled empty feed.
+    // An empty saved feed leaves the greeting neutral until live sync.
     await tester.runAsync(
       () => coldStorage.write(coldStorage.capture(root, b), []),
     );
     readiness.value = false;
     await openSaved(b);
-    expect(find.text('You’re all caught up.'), findsOneWidget);
+    expect(find.text('Hey'), findsOneWidget);
+    expect(find.text('You’re all caught up.'), findsNothing);
+    expect(find.text('You have 0 updates.'), findsNothing);
     incomplete.value = true;
     await tester.pump(const Duration(seconds: 4));
     expect(find.text(staleNotice), findsOneWidget);
     expect(find.text(incompleteCopy), findsNothing);
+    expect(find.text('You’re all caught up.'), findsNothing);
     expect(find.byType(SkeletonShimmer), findsNothing);
     incomplete.value = false;
 
@@ -1293,6 +1370,7 @@ void main() {
     readiness.value = true;
     await tester.pumpAndSettle();
     expect(find.text('You’re all caught up.'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.runAsync(() => coldStorage.written);
     final empty = fileFor(b).readAsStringSync();
     final hiddenChannels =
@@ -1349,10 +1427,9 @@ void main() {
         oversized,
       ).writeAsStringSync('x' * (maxHomeFeedSnapshotBytes + 1));
       for (final relay in [invalid, oversized]) {
-        expect(
-          reopened.read(reopened.capture(root, relay), (json) => json),
-          isNull,
-        );
+        final token = reopened.capture(root, relay);
+        await reopened.load(token);
+        expect(reopened.read(token), isNull);
       }
       // A subsequent write completes after discarding both bad files.
       await reopened.write(

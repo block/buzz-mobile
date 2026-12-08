@@ -1,14 +1,27 @@
 part of 'catch_up_page_test.dart';
 
 class _HomeSnapshotWrites extends HomeFeedSnapshotStorage {
-  _HomeSnapshotWrites(super.root, this.io);
+  _HomeSnapshotWrites(super.root, this.io, {this.beforeLoad});
 
   final Zone io;
+  final Future<void>? beforeLoad;
   Future<void> written = Future.value();
 
   @override
-  Future<void> write(HomeFeedSnapshotToken token, List<Object> cards) =>
-      written = io.run(() => super.write(token, cards));
+  Future<void> load(HomeFeedSnapshotToken token) => io.run(() async {
+    if (beforeLoad case final pending?) await pending;
+    await super.load(token);
+  });
+
+  @override
+  Future<void> write(
+    HomeFeedSnapshotToken token,
+    List<HomeFeedSnapshotCard> cards,
+  ) => written = io.run(() => super.write(token, cards));
+
+  @override
+  Future<void> prune(HomeFeedSnapshotToken token, Set<String> targets) =>
+      written = io.run(() => super.prune(token, targets));
 }
 
 class _ReactionRelay extends RelaySessionNotifier {

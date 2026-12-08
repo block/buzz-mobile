@@ -260,6 +260,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
           }
         }
       }
+      pruneHomeFeedTargets(_lifecycleRef, headDeletedIds);
 
       var threadInterestChanged = false;
       for (final event in events) {

@@ -230,7 +230,7 @@ class CatchUpPage extends HookConsumerWidget {
       });
       return timer.cancel;
     }, [feedPending, visible, waitingForConnection.value]);
-    final caughtUp = (ready || cached) && total == 0 && digest.isEmpty;
+    final caughtUp = ready && total == 0 && digest.isEmpty;
     final hasShownCards = useRef(false);
     final displayed = feedPending ? const <_FeedRow>[] : digest;
     if (displayed.isNotEmpty) hasShownCards.value = true;
@@ -551,7 +551,9 @@ class CatchUpPage extends HookConsumerWidget {
                                           'Some updates couldn’t be loaded.',
                                           style: heading,
                                         )
-                                      else if (!feedPending && total != null)
+                                      else if (!feedPending &&
+                                          total != null &&
+                                          !(cached && total == 0))
                                         _LoadingTransition(
                                           child: caughtUp
                                               ? Text(headline, style: heading)
@@ -793,6 +795,7 @@ class CatchUpPage extends HookConsumerWidget {
           : Theme(data: utilitySurfaceThemeData(theme), child: feed);
       return _HomeVisibility(
         visible: visible,
+        cached: cached,
         child: ColoredBox(
           color: colors.background,
           child: CenteredConversationColumn(
@@ -806,7 +809,11 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       );
     }
-    return _HomeVisibility(visible: visible, child: summaryScaffold(feed));
+    return _HomeVisibility(
+      visible: visible,
+      cached: cached,
+      child: summaryScaffold(feed),
+    );
   }
 }
 
@@ -827,14 +834,38 @@ T _useWhileVisible<T>(
   return held.value!.$1;
 }
 
-class _HomeVisibility extends InheritedWidget {
-  const _HomeVisibility({required this.visible, required super.child});
+enum _HomeAspect { visibility, cache }
+
+class _HomeVisibility extends InheritedModel<_HomeAspect> {
+  const _HomeVisibility({
+    required this.visible,
+    this.cached = false,
+    required super.child,
+  });
   final bool visible;
+  final bool cached;
   static bool of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_HomeVisibility>()!.visible;
+      InheritedModel.inheritFrom<_HomeVisibility>(
+        context,
+        aspect: _HomeAspect.visibility,
+      )!.visible;
+  static bool cachedOf(BuildContext context) =>
+      InheritedModel.inheritFrom<_HomeVisibility>(
+        context,
+        aspect: _HomeAspect.cache,
+      )!.cached;
   @override
   bool updateShouldNotify(_HomeVisibility oldWidget) =>
-      oldWidget.visible != visible;
+      oldWidget.visible != visible || oldWidget.cached != cached;
+
+  @override
+  bool updateShouldNotifyDependent(
+    _HomeVisibility oldWidget,
+    Set<_HomeAspect> aspects,
+  ) =>
+      (aspects.contains(_HomeAspect.visibility) &&
+          oldWidget.visible != visible) ||
+      (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached);
 }
 
 /// Only this leaf watches visibility. Preserve the rendered child when

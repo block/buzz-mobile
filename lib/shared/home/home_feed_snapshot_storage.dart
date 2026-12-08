@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import '../relay/relay_provider.dart' show RelayConfig;
+import '../relay/nostr_models.dart';
+import '../relay/relay_provider.dart'
+    show RelayConfig, myPubkeyProvider, relayConfigProvider;
 import '../theme/community_theme_preference.dart';
 
 const _version = 1;
@@ -18,15 +22,84 @@ final homeFeedSnapshotStorageProvider = Provider<HomeFeedSnapshotStorage?>(
 
 typedef HomeFeedSnapshotToken = ({String key, int epoch});
 
+typedef HomeFeedSnapshotCard = ({
+  String id,
+  String channelId,
+  String section,
+  String source,
+  String primaryId,
+  String? threadId,
+  List<NostrEvent> events,
+  Set<String> mentionIds,
+});
+
+HomeFeedSnapshotCard _decodeHomeCard(Object? value) {
+  final json = value as Map<String, dynamic>;
+  final events = [
+    for (final event in json['events'] as List)
+      NostrEvent.fromJson(event as Map<String, dynamic>),
+  ];
+  final primaryId = json['primary'] as String;
+  if (!events.any((event) => event.id == primaryId)) {
+    throw const FormatException('Missing Home card message');
+  }
+  return (
+    id: json['id'] as String,
+    channelId: json['channel'] as String,
+    section: json['section'] as String,
+    source: json['source'] as String,
+    primaryId: primaryId,
+    threadId: json['thread'] as String?,
+    events: events,
+    mentionIds: Set<String>.from(json['mentions'] as List),
+  );
+}
+
+Map<String, Object?> _encodeHomeCard(HomeFeedSnapshotCard card) => {
+  'id': card.id,
+  'channel': card.channelId,
+  'section': card.section,
+  'source': card.source,
+  'primary': card.primaryId,
+  'thread': card.threadId,
+  'events': [for (final event in card.events) event.toJson()],
+  'mentions': card.mentionIds.toList()..sort(),
+};
+
+final homeFeedSnapshotScopeProvider = Provider((ref) {
+  final storage = ref.watch(homeFeedSnapshotStorageProvider);
+  if (storage == null) return null;
+  final pubkey = ref.watch(myPubkeyProvider);
+  final relay = ref.watch(
+    relayConfigProvider.select((config) => config.baseUrl),
+  );
+  return pubkey == null
+      ? null
+      : (storage: storage, token: storage.capture(pubkey, relay));
+});
+
+void pruneHomeFeedTargets(Ref ref, Set<String> targets) {
+  if (targets.isEmpty) return;
+  final scope = ref.read(homeFeedSnapshotScopeProvider);
+  if (scope != null) scope.storage.prune(scope.token, targets).ignore();
+}
+
+class _Snapshot {
+  Future<void>? loaded;
+  List<HomeFeedSnapshotCard>? cards;
+  final invalidated = <String>{};
+  String? digest;
+  Object? pending;
+}
+
 /// The last settled feed, under the app's private, non-backed-up cache root.
-class HomeFeedSnapshotStorage {
+class HomeFeedSnapshotStorage extends ChangeNotifier {
   HomeFeedSnapshotStorage(Directory root)
     : _directory = Directory('${root.path}/home-feed');
 
   final Directory _directory;
   final _epochs = <String, int>{};
-  final _saved = <String, String>{};
-  final _latest = <String, String?>{};
+  final _snapshots = <String, _Snapshot>{};
   Future<void> _tail = Future.value();
 
   static String key(String pubkey, String relayUrl) {
@@ -43,66 +116,107 @@ class HomeFeedSnapshotStorage {
     return (key: scope, epoch: _epochs.putIfAbsent(scope, () => 0));
   }
 
-  List<T>? read<T>(HomeFeedSnapshotToken token, T Function(Object?) decode) {
-    if (_epochs[token.key] != token.epoch) return null;
-    try {
-      final file = _file(token.key);
-      final String? raw;
-      if (_latest.containsKey(token.key)) {
-        raw = _latest[token.key];
-      } else if (_saved[token.key] case final saved?) {
-        raw = saved;
-      } else {
-        if (!file.existsSync()) return null;
-        if (file.lengthSync() > maxHomeFeedSnapshotBytes) {
-          throw const FormatException('size');
+  List<HomeFeedSnapshotCard>? read(HomeFeedSnapshotToken token) =>
+      _epochs[token.key] == token.epoch ? _snapshots[token.key]?.cards : null;
+
+  Future<void> load(HomeFeedSnapshotToken token) {
+    final snapshot = _snapshot(token);
+    if (snapshot == null) return Future.value();
+    return snapshot.loaded ??= _enqueue(() async {
+      try {
+        final saved = await _readFile(_file(token.key).path);
+        if (_epochs[token.key] != token.epoch || saved == null) return;
+        snapshot.invalidated.addAll(saved.invalidated);
+        snapshot.digest = saved.digest;
+        final cards = snapshot.cards = _pruneCards(
+          saved.cards,
+          snapshot.invalidated,
+        );
+        if (cards.length != saved.cards.length) {
+          _persist(token, snapshot).ignore();
         }
-        raw = file.readAsStringSync();
+        notifyListeners();
+      } catch (_) {
+        await _deleteFiles(token.key).catchError((Object error) {
+          debugPrint('[HomeFeedSnapshotStorage] cache discard failed: $error');
+        });
       }
-      if (raw == null) return null;
-      final json = jsonDecode(raw) as Map<String, dynamic>;
-      final cards = json['cards'] as List;
-      if (json['version'] != _version ||
-          json['count'] != cards.length ||
-          cards.length > maxHomeFeedSnapshotCards) {
-        throw const FormatException('Home snapshot envelope');
-      }
-      final result = cards.map(decode).toList();
-      if (!_latest.containsKey(token.key)) _saved[token.key] = raw;
-      return result;
-    } catch (_) {
-      // A bad read discards the file without retiring a future refresh.
-      _discard(token.key).ignore();
-      return null;
-    }
+    });
   }
 
-  Future<void> write(HomeFeedSnapshotToken token, List<Object> cards) {
-    if (_epochs[token.key] != token.epoch) return Future.value();
-    if (cards.length > maxHomeFeedSnapshotCards) return _discard(token.key);
-    final raw = jsonEncode({
-      'version': _version,
-      'count': cards.length,
-      'cards': cards,
-    });
-    if (_saved[token.key] == raw && _latest[token.key] == raw) {
-      return Future.value();
+  Future<void> write(
+    HomeFeedSnapshotToken token,
+    List<HomeFeedSnapshotCard> cards,
+  ) async {
+    final snapshot = _snapshot(token);
+    if (snapshot == null) return;
+    await load(token);
+    if (_epochs[token.key] != token.epoch) return;
+    snapshot.cards = _pruneCards(cards, snapshot.invalidated);
+    await _persist(token, snapshot);
+  }
+
+  /// Retire cards containing edited or deleted events, including tagless deletes.
+  Future<void> prune(HomeFeedSnapshotToken token, Set<String> targets) async {
+    if (targets.isEmpty) return;
+    final snapshot = _snapshot(token);
+    if (snapshot == null) return;
+    final count = snapshot.invalidated.length;
+    // Retain a bounded overflow sentinel. If the set cannot fit, discard the
+    // snapshot instead of letting an older edit or deletion be saved again.
+    for (final id in targets) {
+      if (snapshot.invalidated.length > _maxInvalidated) break;
+      if (id.isNotEmpty && id.length <= 64) snapshot.invalidated.add(id);
     }
-    final bytes = utf8.encode(raw);
-    if (bytes.length > maxHomeFeedSnapshotBytes) return _discard(token.key);
-    _latest[token.key] = raw;
+    final overflow = snapshot.invalidated.length > _maxInvalidated;
+    if (!overflow && snapshot.invalidated.length == count) return;
+    await load(token);
+    if (_epochs[token.key] != token.epoch) return;
+    final previous = snapshot.cards;
+    if (previous == null) return;
+    final cards = overflow
+        ? const <HomeFeedSnapshotCard>[]
+        : _pruneCards(previous, snapshot.invalidated);
+    if (!overflow && cards.length == previous.length) return;
+    snapshot.cards = cards;
+    notifyListeners();
+    await _persist(token, snapshot);
+  }
+
+  _Snapshot? _snapshot(HomeFeedSnapshotToken token) =>
+      _epochs[token.key] == token.epoch
+      ? _snapshots.putIfAbsent(token.key, _Snapshot.new)
+      : null;
+
+  Future<void> _persist(HomeFeedSnapshotToken token, _Snapshot snapshot) {
+    final pending = snapshot.pending = Object();
+    bool current() =>
+        _epochs[token.key] == token.epoch &&
+        identical(snapshot.pending, pending);
     return _enqueue(() async {
-      if (_epochs[token.key] != token.epoch ||
-          _latest[token.key] != raw ||
-          _saved[token.key] == raw) {
+      if (!current()) return;
+      final saved = await _encodeSnapshot(
+        snapshot.cards!,
+        Set.of(snapshot.invalidated),
+      );
+      if (!current()) return;
+      if (saved == null) {
+        await _deleteFiles(token.key);
+        snapshot.digest = null;
+        if (current()) {
+          snapshot.cards = null;
+          notifyListeners();
+        }
         return;
       }
+      if (saved.digest == snapshot.digest) return;
       await _directory.create(recursive: true);
       final temp = await File(
         '${_directory.path}/${token.key}.tmp',
-      ).writeAsBytes(bytes, flush: true);
+      ).writeAsBytes(saved.bytes, flush: true);
+      if (!current()) return;
       await temp.rename(_file(token.key).path);
-      _saved[token.key] = raw;
+      snapshot.digest = saved.digest;
     });
   }
 
@@ -113,9 +227,10 @@ class HomeFeedSnapshotStorage {
     try {
       final keys = {
         ..._epochs.keys,
-        if (_directory.existsSync())
-          for (final file in _directory.listSync(followLinks: false))
-            file.uri.pathSegments.last.split('.').first,
+        if (await _directory.exists())
+          ...(await _directory.list(followLinks: false).toList()).map(
+            (file) => file.uri.pathSegments.last.split('.').first,
+          ),
       };
       await Future.wait([
         for (final key in keys.difference(retained)) _removeKey(key),
@@ -127,17 +242,15 @@ class HomeFeedSnapshotStorage {
 
   Future<void> _removeKey(String key) {
     _epochs[key] = (_epochs[key] ?? 0) + 1;
-    return _discard(key);
+    _snapshots.remove(key);
+    notifyListeners();
+    return _enqueue(() => _deleteFiles(key));
   }
 
-  Future<void> _discard(String key) {
-    _latest[key] = null;
-    return _enqueue(() async {
-      _saved.remove(key);
-      for (final file in [_file(key), File('${_directory.path}/$key.tmp')]) {
-        if (await file.exists()) await file.delete();
-      }
-    });
+  Future<void> _deleteFiles(String key) async {
+    for (final file in [_file(key), File('${_directory.path}/$key.tmp')]) {
+      if (await file.exists()) await file.delete();
+    }
   }
 
   File _file(String key) => File('${_directory.path}/$key.json');
@@ -148,3 +261,88 @@ class HomeFeedSnapshotStorage {
     return pending;
   }
 }
+
+const _maxInvalidated = 4096;
+
+List<HomeFeedSnapshotCard> _pruneCards(
+  List<HomeFeedSnapshotCard> cards,
+  Set<String> invalidated,
+) => invalidated.isEmpty
+    ? cards
+    : [
+        for (final card in cards)
+          if (!card.events.any((event) => invalidated.contains(event.id))) card,
+      ];
+
+Future<
+  ({List<HomeFeedSnapshotCard> cards, Set<String> invalidated, String digest})?
+>
+_readFile(String path) => Isolate.run(() {
+  final file = File(path);
+  if (!file.existsSync()) return null;
+  if (file.lengthSync() > maxHomeFeedSnapshotBytes) {
+    throw const FormatException('Home snapshot size');
+  }
+  final bytes = file.readAsBytesSync();
+  final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+  final cards = json['cards'] as List;
+  final invalidated = Set<String>.from(
+    (json['invalidated'] as List?) ?? const [],
+  );
+  if (json['version'] != _version ||
+      json['count'] != cards.length ||
+      cards.length > maxHomeFeedSnapshotCards ||
+      invalidated.length > _maxInvalidated) {
+    throw const FormatException('Home snapshot envelope');
+  }
+  return (
+    cards: _pruneCards(cards.map(_decodeHomeCard).toList(), invalidated),
+    invalidated: invalidated,
+    digest: sha256.convert(bytes).toString(),
+  );
+});
+
+Future<({List<int> bytes, String digest})?> _encodeSnapshot(
+  List<HomeFeedSnapshotCard> cards,
+  Set<String> invalidated,
+) => Isolate.run(() {
+  if (cards.length > maxHomeFeedSnapshotCards ||
+      invalidated.length > _maxInvalidated) {
+    return null;
+  }
+  var estimate = invalidated.fold<int>(0, (sum, id) => sum + id.length);
+  // UTF-16 lengths are a cheap lower bound before JSON escaping and UTF-8.
+  for (final card in cards) {
+    estimate +=
+        card.id.length +
+        card.channelId.length +
+        card.source.length +
+        card.section.length +
+        card.primaryId.length +
+        (card.threadId?.length ?? 0);
+    for (final event in card.events) {
+      estimate +=
+          event.id.length +
+          event.pubkey.length +
+          event.sig.length +
+          event.content.length;
+      for (final tag in event.tags) {
+        for (final field in tag) {
+          estimate += field.length;
+        }
+      }
+      if (estimate > maxHomeFeedSnapshotBytes) return null;
+    }
+  }
+  if (estimate > maxHomeFeedSnapshotBytes) return null;
+  final bytes = utf8.encode(
+    jsonEncode({
+      'version': _version,
+      'count': cards.length,
+      'cards': cards.map(_encodeHomeCard).toList(),
+      if (invalidated.isNotEmpty) 'invalidated': invalidated.toList()..sort(),
+    }),
+  );
+  if (bytes.length > maxHomeFeedSnapshotBytes) return null;
+  return (bytes: bytes, digest: sha256.convert(bytes).toString());
+});
