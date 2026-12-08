@@ -11051,6 +11051,7 @@ void main() {
         final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         final relaySession = _ReconnectingRelaySession();
         var transportCount = 0;
+        final minimizedStartGate = Completer<void>();
 
         await tester.pumpWidget(
           _buildTestable(
@@ -11073,12 +11074,15 @@ void main() {
             huddleTransportFactory: (_) {
               transportCount++;
               return _HuddleTestTransport(
+                connectGate: transportCount == 4
+                    ? minimizedStartGate.future
+                    : null,
                 connectError: switch (transportCount) {
-                  1 || 3 => const HuddleTransportError(
+                  1 || 3 || 5 => const HuddleTransportError(
                     code: HuddleTransportErrorCode.relayRejected,
                     message: 'not a member',
                   ),
-                  2 => const HuddleTransportError(
+                  2 || 4 => const HuddleTransportError(
                     code: HuddleTransportErrorCode.handshakeTimeout,
                     message: 'Timed out waiting for Huddle room admission.',
                   ),
@@ -11126,6 +11130,23 @@ void main() {
           find.text('Timed out waiting for Huddle room admission.'),
           findsOneWidget,
         );
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+
+        // Leaving the call page while the replacement starts, then failing
+        // during the exit animation, closes nothing more.
+        await joinStaleHuddle();
+        await tester.tap(find.byKey(const ValueKey('huddle-retry')));
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('huddle-minimize')));
+        await tester.pump();
+        minimizedStartGate.complete();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('huddle-retry')), findsNothing);
+        expect(find.widgetWithText(FilledButton, 'Join'), findsOneWidget);
         relaySession.publishedKinds.clear();
         await tester.pump(const Duration(seconds: 6));
         await tester.pumpAndSettle();
@@ -11258,6 +11279,9 @@ void main() {
       );
       final relay = _VoiceDmRelaySession();
       final archived = <String>[];
+      var transportCount = 0;
+      final secondStartGate = Completer<void>();
+      final secondArchiveGate = Completer<void>();
       await tester.pumpWidget(
         _buildTestable(
           messages: const [],
@@ -11268,6 +11292,7 @@ void main() {
           huddleCurrentPubkey: 'self',
           huddleMediaFactory: _HuddleTestMedia.new,
           huddleTransportFactory: (_) => _HuddleTestTransport(
+            connectGate: ++transportCount == 2 ? secondStartGate.future : null,
             connectError: const HuddleTransportError(
               code: HuddleTransportErrorCode.handshakeTimeout,
               message: 'Timed out waiting for Huddle room admission.',
@@ -11275,7 +11300,10 @@ void main() {
           ),
           createChannelActions: (ref) => _FakeChannelActions(
             ref,
-            onArchiveChannel: (channelId) async => archived.add(channelId),
+            onArchiveChannel: (channelId) async {
+              if (archived.isNotEmpty) await secondArchiveGate.future;
+              archived.add(channelId);
+            },
           ),
         ),
       );
@@ -11306,7 +11334,38 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
       await tester.pumpAndSettle();
       expect(find.text('Start a Huddle?'), findsOneWidget);
-      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+
+      // A call page opened while the start is still connecting closes when
+      // that start rolls back, instead of waiting on a call that is gone.
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byTooltip('Open Huddle'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsOneWidget);
+      secondStartGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // The failure shows while the rollback finishes, but its retry waits.
+      expect(
+        find.text('Timed out waiting for Huddle room admission.'),
+        findsWidgets,
+      );
+      final retry = tester.widget<IconButton>(
+        find.byKey(const ValueKey('huddle-retry')),
+      );
+      expect(retry.onPressed, isNull);
+      secondArchiveGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      expect(find.byTooltip('Start Huddle'), findsOneWidget);
+      expect(archived, hasLength(2));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
     });

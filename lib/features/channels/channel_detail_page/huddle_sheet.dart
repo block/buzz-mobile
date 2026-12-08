@@ -649,6 +649,7 @@ Future<void> _startReplacementHuddle({
   required WidgetRef ref,
   required String parentChannelId,
 }) async {
+  final messenger = ScaffoldMessenger.of(context);
   try {
     await ref
         .read(mobileHuddleControllerProvider.notifier)
@@ -673,14 +674,8 @@ Future<void> _startReplacementHuddle({
       ),
     );
   } catch (error) {
-    if (!context.mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    // A rolled-back start leaves no session, so this call page has nothing
-    // left to show.
-    if (ref.read(huddleSessionProvider).phase == HuddleSessionPhase.idle) {
-      ref.read(mobileHuddlePresentationProvider.notifier).hide();
-      Navigator.of(context, rootNavigator: true).pop();
-    }
+    // A rolled-back start also closes this call page, so show the error on
+    // the page underneath.
     messenger.showFeedbackSnackBar(
       SnackBar(content: Text(_huddleActionError(error))),
       kind: ToastKind.error,
@@ -703,6 +698,24 @@ class _MobileHuddleCallPage extends ConsumerWidget {
     final presentationController = ref.read(
       mobileHuddlePresentationProvider.notifier,
     );
+    // A start that fails before admission is rolled back, which returns its
+    // failed session straight to idle. This page then has no call to show,
+    // so it closes, unless the user has already left it.
+    ref.listen(huddleSessionProvider, (previous, next) {
+      if (previous?.phase != HuddleSessionPhase.failed ||
+          next.phase != HuddleSessionPhase.idle) {
+        return;
+      }
+      final route = ModalRoute.of(context);
+      if (route == null || !route.isActive) return;
+      presentationController.hide();
+      final navigator = Navigator.of(context, rootNavigator: true);
+      if (route.isCurrent) {
+        navigator.pop();
+      } else {
+        navigator.removeRoute(route);
+      }
+    });
 
     final connected =
         session.phase == HuddleSessionPhase.connected ||
@@ -758,7 +771,10 @@ class _MobileHuddleCallPage extends ConsumerWidget {
       profile: localPubkey == null ? null : profiles[localPubkey],
     );
 
-    final (retryTooltip, retryIcon, onRetry) = switch (true) {
+    // Retrying while a start is pending would race that start's own
+    // rollback, so the retry waits for it.
+    final startPending = ref.watch(mobileHuddleControllerProvider);
+    final (retryTooltip, retryIcon, retry) = switch (true) {
       _ when unavailable => (
         'Start a new Huddle',
         BuzzIcons.headphones,
@@ -845,7 +861,7 @@ class _MobileHuddleCallPage extends ConsumerWidget {
                   agentPubkeys: huddleBotPubkeys,
                   retryTooltip: retryTooltip,
                   retryIcon: retryIcon,
-                  onRetry: onRetry,
+                  onRetry: startPending ? null : retry,
                   onParticipantTap: (pubkey) {
                     final isSelf = pubkey == localPubkey || pubkey.isEmpty;
                     _showHuddleParticipantSpotlight(
