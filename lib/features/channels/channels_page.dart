@@ -560,9 +560,9 @@ class ChannelsPage extends HookConsumerWidget {
         appearancePageBuilder: communityAppearancePageBuilder,
       );
       final window = MediaQueryData.fromView(View.of(context));
-      final bounded =
-          chromePlatform == TargetPlatform.iOS &&
-          window.size.shortestSide >= 600;
+      // On a tablet-sized window the menu stays a readable width, whatever
+      // the chrome; phones keep the full-width sheet.
+      final bounded = window.size.shortestSide >= 600;
       showBuzzModalBottomSheet<void>(
         context: context,
         useRootNavigator: true,
