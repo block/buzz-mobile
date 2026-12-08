@@ -14,9 +14,8 @@ const _compactSlotSize = 80.0;
 bool usesPhonePinLayout(BuildContext context, {required bool duoPins}) =>
     !duoPins && MediaQuery.sizeOf(context).shortestSide < 600;
 
-String? selectedPinId(BuildContext context, {required bool duoPins}) {
-  if (!duoPins ||
-      DuoToolbarScope.maybeOf(context)?.showsAdjacentConversation != true) {
+String? selectedPinId(BuildContext context) {
+  if (DuoToolbarScope.maybeOf(context)?.showsAdjacentConversation != true) {
     return null;
   }
   return ConversationPaneScope.maybeOf(context)?.selectedId;
@@ -207,9 +206,7 @@ class PinShortcutGrid<T> extends HookWidget {
                           Semantics(
                             button: true,
                             onLongPress: hold,
-                            selected:
-                                selectedPinId(context, duoPins: duoPins) ==
-                                idOf(item),
+                            selected: selectedPinId(context) == idOf(item),
                             onTap: () => onOpen(item),
                             label: 'Open pinned $name',
                             excludeSemantics: true,

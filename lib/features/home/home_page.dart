@@ -471,6 +471,8 @@ class HomePage extends HookConsumerWidget {
                       : DuoToolbarScope(
                           strip: pane.strip,
                           active: pane.active,
+                          showsAdjacentConversation:
+                              pane.showsAdjacentConversation,
                           contentInsets: heldInsets,
                           leadingSlots: pane.leadingSlots,
                           child: messages,

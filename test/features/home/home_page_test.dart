@@ -16,7 +16,10 @@ import 'package:buzz/features/channels/me/me_section.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
+import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/profile/profile_edit_page.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
@@ -88,6 +91,7 @@ void main() {
   });
   Future<Widget> buildHome({
     bool longSolo = false,
+    bool pinGeneral = false,
     bool inboxUnread = false,
     bool disableAnimations = false,
     Gradient? topSectionGradient,
@@ -107,6 +111,7 @@ void main() {
           (ref) => bestieUpdates ?? Stream.value(bestie),
         ),
         channelsProvider.overrideWith(_Channels.new),
+        if (pinGeneral) channelPinsProvider.overrideWith(_GeneralPin.new),
         if (onSoloRead != null)
           meGroupsProvider.overrideWith((ref) {
             onSoloRead();
@@ -491,6 +496,47 @@ void main() {
       expect(tester.takeException(), isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'Messages keeps a pin selected beside its open conversation and behind its sheet',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      for (final inset in [
+        if (defaultTargetPlatform == TargetPlatform.iOS) 76.0,
+        0.0,
+      ]) {
+        tester.view.physicalSize = const Size(951, 669);
+        tester.view.viewPadding = FakeViewPadding(right: inset);
+        tester.view.padding = tester.view.viewPadding;
+        await pumpMessages(
+          tester,
+          await buildHome(pinGeneral: true, disableAnimations: true),
+        );
+        final pin = find.bySemanticsLabel('Open pinned General');
+        final ring = find.byKey(const ValueKey('selected-pin-ring'));
+        expect(ring, findsNothing);
+        await tester.tap(pin);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChannelDetailPage), findsOneWidget);
+        expect(ring, findsOneWidget);
+        expect(
+          tester.getSemantics(pin).flagsCollection.isSelected,
+          ui.Tristate.isTrue,
+        );
+        await tester.longPress(pin);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChannelDetailsPage), findsOneWidget);
+        expect(ring, findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      }
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
   );
 
   group('open Duo with a Messages chat selected', () {
@@ -1719,4 +1765,14 @@ class _Channels extends ChannelsNotifier {
 class _Lifecycle extends AppLifecycleNotifier {
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
+}
+
+class _GeneralPin extends ChannelStarsNotifier {
+  @override
+  ChannelStarsState build() => const ChannelStarsState(
+    isReady: true,
+    store: ChannelStarStore(
+      channels: {'channel': ChannelStarEntry(starred: true, updatedAt: 1)},
+    ),
+  );
 }
