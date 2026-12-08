@@ -107,6 +107,7 @@ class CatchUpPage extends HookConsumerWidget {
     super.key,
     this.visible = true,
     this.fullWidth = false,
+    this.tabBarTopInset,
     this.communityName = '',
     this.communityIcon,
     this.communityRelay,
@@ -116,6 +117,7 @@ class CatchUpPage extends HookConsumerWidget {
   });
   final bool visible;
   final bool fullWidth;
+  final double? tabBarTopInset;
   final String communityName;
   final String? communityIcon;
   final String? communityRelay;
@@ -334,8 +336,12 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       );
     });
+    // Each card already contributes Grid.half below its painted edge.
+    final feedBottomPadding = tabBarTopInset == null
+        ? 190.0
+        : tabBarTopInset! + Grid.xs - Grid.half;
     final content = Padding(
-      padding: const EdgeInsets.fromLTRB(Grid.half, 0, Grid.half, 190),
+      padding: EdgeInsets.fromLTRB(Grid.half, 0, Grid.half, feedBottomPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -742,7 +748,7 @@ class CatchUpPage extends HookConsumerWidget {
           ),
       ],
       if (!feedPending && !caughtUp)
-        const SliverToBoxAdapter(child: SizedBox(height: 190)),
+        SliverToBoxAdapter(child: SizedBox(height: feedBottomPadding)),
     ];
     final feed = CustomScrollView(
       // Rotation swaps the wrapper; the key moves the feed with its scroll.
