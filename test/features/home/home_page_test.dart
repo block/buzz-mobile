@@ -311,37 +311,75 @@ void main() {
   testWidgets('an extension button waits while a chat holds work', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(402, 874);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await pumpMessages(
-      tester,
-      await buildHome(extensions: const [_PageExtension()]),
+    final binding = TestWidgetsFlutterBinding.instance;
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (_) async => null,
     );
-    // Stands in for a voice note still recording, which covering the chat
-    // would discard.
-    var keepsWork = true;
-    tester
-        .widget<AdaptiveConversationPane>(find.byType(AdaptiveConversationPane))
-        .controller
-        .open(
-          'sample',
-          (_) => HookBuilder(
-            builder: (context) {
-              usePinPopGuard(context, () => keepsWork);
-              return const Scaffold(body: Text('Conversation'));
-            },
-          ),
-        );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byType(ExtensionDestinationButton));
-    await tester.pumpAndSettle();
-    expect(find.text('Extension page'), findsNothing);
-    expect(find.text('Conversation'), findsOneWidget);
-    keepsWork = false;
-    await tester.tap(find.byType(ExtensionDestinationButton));
-    await tester.pumpAndSettle();
-    expect(find.text('Extension page'), findsOneWidget);
+    addTearDown(
+      () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    // A phone's tab bar, a wide layout's bar beside an open conversation
+    // pane, and an open Duo's rail.
+    for (final scenario in [
+      (size: const Size(402, 874), rail: 0.0, buttonSize: 56.0, ios: false),
+      (size: const Size(1024, 768), rail: 0.0, buttonSize: 56.0, ios: false),
+      (size: const Size(951, 669), rail: 76.0, buttonSize: 44.0, ios: true),
+    ]) {
+      debugDefaultTargetPlatformOverride = scenario.ios
+          ? TargetPlatform.iOS
+          : null;
+      tester.view.physicalSize = scenario.size;
+      tester.view.viewPadding = FakeViewPadding(right: scenario.rail);
+      tester.view.padding = tester.view.viewPadding;
+      await pumpMessages(
+        tester,
+        await buildHome(extensions: const [_PageExtension()]),
+      );
+      // Stands in for a voice note still recording, which covering the chat
+      // would discard.
+      var keepsWork = true;
+      tester
+          .widget<AdaptiveConversationPane>(
+            find.byType(AdaptiveConversationPane),
+          )
+          .controller
+          .open(
+            'sample',
+            (_) => HookBuilder(
+              builder: (context) {
+                usePinPopGuard(context, () => keepsWork);
+                return const Scaffold(body: Text('Conversation'));
+              },
+            ),
+          );
+      await tester.pumpAndSettle();
+      expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
+      expect(
+        tester
+            .widget<ExtensionDestinationButton>(
+              find.byType(ExtensionDestinationButton),
+            )
+            .size,
+        scenario.buttonSize,
+        reason: '$scenario',
+      );
+      await tester.tap(find.byType(ExtensionDestinationButton));
+      await tester.pumpAndSettle();
+      expect(find.text('Extension page'), findsNothing, reason: '$scenario');
+      expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
+      keepsWork = false;
+      await tester.tap(find.byType(ExtensionDestinationButton));
+      await tester.pumpAndSettle();
+      expect(find.text('Extension page'), findsOneWidget, reason: '$scenario');
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('navigation hides the Bestie launcher across layouts', (
@@ -2025,7 +2063,7 @@ class _ManyPins extends ChannelStarsNotifier {
 }
 
 /// A fictional extension with one destination.
-class _PageExtension extends BuzzExtension {
+final class _PageExtension extends BuzzExtension {
   const _PageExtension();
 
   @override

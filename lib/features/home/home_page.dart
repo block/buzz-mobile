@@ -568,6 +568,14 @@ class HomePage extends HookConsumerWidget {
             selectedTab.value = tab;
           },
         );
+    // An extension's page covers the open conversation, beside the list on
+    // wide layouts too, which would lose work in progress such as a voice
+    // note.
+    bool extensionMayOpen(BuildContext gateContext) {
+      final route = gateContext.mounted ? ModalRoute.of(gateContext) : null;
+      return route == null || !conversationPaneHoldsWork(route);
+    }
+
     // Destinations from compiled-in extensions sit after Home and Messages,
     // and scroll when more than fit beside them.
     Widget tabBar(BuildContext gateContext) => extensionDestinations.isEmpty
@@ -585,15 +593,7 @@ class HomePage extends HookConsumerWidget {
                         const SizedBox(width: Grid.xs),
                         ExtensionDestinationButton(
                           destination: extension,
-                          // Its page covers an open chat, which would lose
-                          // work in progress such as a voice note.
-                          canOpen: () {
-                            final route = chatShown && gateContext.mounted
-                                ? ModalRoute.of(gateContext)
-                                : null;
-                            return route == null ||
-                                !compactConversationHoldsWork(route);
-                          },
+                          canOpen: () => extensionMayOpen(gateContext),
                         ),
                       ],
                     ],
@@ -664,6 +664,7 @@ class HomePage extends HookConsumerWidget {
                           ExtensionDestinationButton(
                             destination: extension,
                             size: 44,
+                            canOpen: () => extensionMayOpen(railContext),
                           ),
                         ],
                         const Spacer(),

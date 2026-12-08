@@ -19,28 +19,35 @@ final extensionIdentityProvider = Provider<ExtensionIdentity?>((ref) {
 
 /// The facade every compiled-in extension receives.
 final extensionHostProvider = Provider<ExtensionHost>((ref) {
-  final host = AppExtensionHost._(
-    ref,
-    widgets: AppExtensionWidgets(markdown: ref.read(extensionMarkdownProvider)),
-  );
-  ref.listen(
+  final host = AppExtensionHost._(ref, widgets: const AppExtensionWidgets());
+  // Listened to through the container, which never pauses them. A page
+  // covering the extension's pauses the host, and its own listeners with it,
+  // but its subscriptions must still end when the identity changes.
+  final identity = ref.container.listen(
     extensionIdentityProvider,
     (_, next) => host._identityChanged(next),
   );
   // A session rebuilt for the same identity (for example once sign-in
   // settles) drops its live subscriptions; reopen them on the new one.
-  ref.listen(relaySessionProvider, (_, _) => host._sessionChanged());
-  ref.onDispose(host._dispose);
+  final session = ref.container.listen(
+    relaySessionProvider,
+    (_, _) => host._sessionChanged(),
+  );
+  ref.onDispose(() {
+    identity.close();
+    session.close();
+    host._dispose();
+  });
   return host;
 });
 
 /// [ExtensionHost] over the app's relay session and signing key.
 ///
-/// Extensions get events and identities, never the key, the session or app
-/// state. Subscriptions belong to the identity they started under and end
+/// It hands extensions events and identities, never the key, the session or
+/// app state. Subscriptions belong to the identity they started under and end
 /// when it changes, so an extension never mixes two identities' events. They
 /// survive reconnects and session rebuilds for the same identity.
-class AppExtensionHost implements ExtensionHost {
+final class AppExtensionHost extends ExtensionHost {
   AppExtensionHost._(this._ref, {required this.widgets});
 
   final Ref _ref;
@@ -50,7 +57,9 @@ class AppExtensionHost implements ExtensionHost {
 
   final _identityChanges = StreamController<ExtensionIdentity?>.broadcast();
   final _subscriptions = <_ExtensionSubscription>{};
-  final _publishing = <String, Future<ExtensionEvent>>{};
+
+  /// Publishes still on their way, by the session they went to and event id.
+  final _publishing = <(Object, String), Future<ExtensionEvent>>{};
 
   /// Increases when the identity changes, so streams drop what is still
   /// buffered for the previous one, including streams that already ended.
@@ -78,7 +87,7 @@ class AppExtensionHost implements ExtensionHost {
       filters,
       onStoredEventsDelivered: onStoredEventsDelivered,
       session: () => _ref.read(relaySessionProvider.notifier),
-      hasIdentity: () => identity != null,
+      identity: () => _ref.mounted ? identity : null,
       identityEpoch: () => _identityEpoch,
       onDone: _subscriptions.remove,
     );
@@ -94,7 +103,8 @@ class AppExtensionHost implements ExtensionHost {
       throw StateError('No active identity to publish as');
     }
     // Two identical events in the same second share an id, and the session
-    // tracks one acknowledgement per id, so join the one already on its way.
+    // tracks one acknowledgement per id, so join the one already on its way
+    // to the same session. Another relay never saw that one.
     final createdAt =
         event.createdAt ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final id = nostr.Event.unsigned(
@@ -104,26 +114,26 @@ class AppExtensionHost implements ExtensionHost {
       createdAt: createdAt,
       tags: event.tags,
     ).id;
-    final pending = _publishing[id];
+    final session = _ref.read(relaySessionProvider.notifier);
+    final key = (session.liveSubscriptionOwner, id);
+    final pending = _publishing[key];
     if (pending != null) return pending;
-    final published = _submit(config.nsec, event, createdAt);
-    _publishing[id] = published;
+    final published = _submit(session, config.nsec, event, createdAt);
+    _publishing[key] = published;
     try {
       return await published;
     } finally {
-      _publishing.remove(id);
+      _publishing.remove(key);
     }
   }
 
   Future<ExtensionEvent> _submit(
+    RelaySessionNotifier session,
     String? nsec,
     ExtensionUnsignedEvent event,
     int createdAt,
   ) async {
-    final relay = SignedEventRelay(
-      session: _ref.read(relaySessionProvider.notifier),
-      nsec: nsec,
-    );
+    final relay = SignedEventRelay(session: session, nsec: nsec);
     NostrEvent? signed;
     // The relay's OK carries only the event id, so keep the signed event.
     try {
@@ -180,11 +190,11 @@ class _ExtensionSubscription {
     this._filters, {
     required void Function()? onStoredEventsDelivered,
     required RelaySessionNotifier Function() session,
-    required bool Function() hasIdentity,
+    required ExtensionIdentity? Function() identity,
     required int Function() identityEpoch,
     required void Function(_ExtensionSubscription) onDone,
   }) : _session = session,
-       _hasIdentity = hasIdentity,
+       _currentIdentity = identity,
        _identityEpoch = identityEpoch,
        _onDone = onDone {
     _controller = StreamController<Object>(onListen: _open, onCancel: close);
@@ -195,8 +205,8 @@ class _ExtensionSubscription {
       StreamTransformer.fromHandlers(
         handleData: (item, sink) {
           // A paused listener may still hold what arrived for an identity
-          // that has since gone.
-          if (identityEpoch() != _epoch) return;
+          // that has since gone, before the host has heard it went.
+          if (!_identityCurrent()) return;
           if (item is ExtensionEvent) {
             sink.add(item);
           } else {
@@ -204,7 +214,7 @@ class _ExtensionSubscription {
           }
         },
         handleError: (error, stackTrace, sink) {
-          if (identityEpoch() == _epoch) sink.addError(error, stackTrace);
+          if (_identityCurrent()) sink.addError(error, stackTrace);
         },
       ),
     );
@@ -218,7 +228,7 @@ class _ExtensionSubscription {
 
   final List<ExtensionFilter> _filters;
   final RelaySessionNotifier Function() _session;
-  final bool Function() _hasIdentity;
+  final ExtensionIdentity? Function() _currentIdentity;
   final int Function() _identityEpoch;
   final void Function(_ExtensionSubscription) _onDone;
   late final StreamController<Object> _controller;
@@ -232,6 +242,15 @@ class _ExtensionSubscription {
 
   /// The host's identity epoch when the stream opened.
   int? _epoch;
+
+  /// The identity the stream opened under.
+  ExtensionIdentity? _identity;
+
+  /// Whether the identity is still the one the stream opened under. The
+  /// epoch moves when the host hears of a change; the identity itself is
+  /// read too, for a change the host hasn't heard of yet.
+  bool _identityCurrent() =>
+      _identityEpoch() == _epoch && _currentIdentity() == _identity;
 
   /// Whether every stored match has been delivered. Until then a reconnect
   /// or reopen asks for the full history again.
@@ -247,11 +266,19 @@ class _ExtensionSubscription {
   Object? _owner;
 
   Future<void> _open() async {
-    _epoch ??= _identityEpoch();
-    // Reading the identity can be what notices it changed, which closes this
-    // stream before the read returns.
-    if (!_hasIdentity()) {
-      _fail(StateError('No active identity to subscribe as'));
+    if (_epoch == null) {
+      // Reading the identity can be what notices it changed, which closes
+      // this stream before the read returns; the epoch is taken first, so
+      // the read can't move it unseen.
+      _epoch = _identityEpoch();
+      _identity = _currentIdentity();
+      if (_identity == null) {
+        _fail(StateError('No active identity to subscribe as'));
+        return;
+      }
+    } else if (!_identityCurrent()) {
+      // Reopening after the identity changed, before the host heard of it.
+      close();
       return;
     }
     if (_closed) return;

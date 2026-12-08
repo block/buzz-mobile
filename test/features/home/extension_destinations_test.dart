@@ -23,6 +23,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
@@ -437,7 +438,8 @@ void main() {
 
     // Signing out ends the stream, so nothing read for the identity reaches
     // the extension afterwards, not even an event a paused listener had yet
-    // to take. It ends while offline too.
+    // to take, released in the same turn as the sign-out, before the host
+    // has heard of it. It ends while offline too.
     await tester.tap(find.bySemanticsIdentifier(_counterId));
     await tester.pumpAndSettle();
     expect(find.text('Count: 8'), findsOneWidget);
@@ -457,13 +459,100 @@ void main() {
     ProviderScope.containerOf(
       tester.element(find.text('Add')),
     ).read(relayConfigProvider.notifier).update(baseUrl: 'https://relay.test');
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Resume'));
+    _press(tester, 'Resume');
     await tester.pumpAndSettle();
     expect(find.text('Subscription ended'), findsOneWidget);
     expect(find.text('Count: 8'), findsOneWidget);
     expect(find.text('Acting as null'), findsOneWidget);
     semantics.dispose();
+  });
+
+  testWidgets('a covered extension page still ends at an identity change', (
+    tester,
+  ) async {
+    final relay = FakeRelay();
+    await _pumpCounterHost(tester, relay);
+    await tester.tap(find.bySemanticsIdentifier(_counterId));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    );
+    final identities = <String?>[];
+    final heard = container
+        .read(extensionHostProvider)
+        .identityChanges
+        .listen((identity) => identities.add(identity?.pubkey));
+    addTearDown(heard.cancel);
+
+    // The extension opens a page of its own over its destination, which
+    // pauses everything under it. Switching key on the same relay still
+    // reaches the extension and ends the old key's subscription at once.
+    unawaited(
+      Navigator.of(tester.element(find.text('Add'))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('Tally details')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final other = nostr.Keys.generate();
+    container
+        .read(relayConfigProvider.notifier)
+        .update(baseUrl: 'https://relay.test', nsec: other.nsec);
+    await tester.pumpAndSettle();
+    expect(find.text('Tally details'), findsOneWidget);
+    expect(identities, [other.public]);
+    expect(
+      find.text('Subscription ended', skipOffstage: false),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('an identical publish joins only one sent to the same session', (
+    tester,
+  ) async {
+    final relay = FakeRelay();
+    await _pumpCounterHost(tester, relay);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ExtensionDestinationButton)),
+    );
+    final host = container.read(extensionHostProvider);
+    final event = ExtensionUnsignedEvent(
+      kind: 1,
+      tags: const [
+        ['t', _tally],
+      ],
+      content: 'once per relay',
+      createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    );
+    final held = relay.holdOk();
+    final first = host.publish(event);
+    Object? firstError;
+    unawaited(first.then<void>((_) {}, onError: (Object e) => firstError = e));
+    await tester.pump();
+    expect(relay.published, hasLength(1));
+
+    // The session is replaced, as by a switch to another relay, while the
+    // first is still waiting for its answer. The same event again is sent
+    // through the new session instead of taking the old session's answer.
+    container.invalidate(relaySessionProvider);
+    Object? second;
+    unawaited(
+      host
+          .publish(event)
+          .then<void>(
+            (value) => second = value,
+            onError: (Object e) => second = e,
+          ),
+    );
+    await tester.pumpAndSettle();
+    expect(firstError, isA<RelayAckLostError>());
+    expect(relay.published, hasLength(2));
+    held.complete();
+    await tester.pumpAndSettle();
+    expect(second, isA<ExtensionEvent>());
+    await tester.pump(const Duration(seconds: 10));
   });
 
   testWidgets('a subscription stays within what the relay sends', (
@@ -543,13 +632,18 @@ void main() {
     ProviderScope.containerOf(
       tester.element(find.text('Add')),
     ).read(relayConfigProvider.notifier).update(baseUrl: 'https://relay.test');
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Resume'));
+    _press(tester, 'Resume');
     await tester.pumpAndSettle();
     expect(find.text('Subscription ended'), findsOneWidget);
     expect(find.textContaining('Errors:'), findsNothing);
   });
 }
+
+/// Presses the button labelled [label] at once, in the current turn, unlike
+/// a tap, which lets pending work run first.
+void _press(WidgetTester tester, String label) => tester
+    .widget<TextButton>(find.widgetWithText(TextButton, label))
+    .onPressed!();
 
 /// The counter extension's destination button, signed in on [relay].
 Future<void> _pumpCounterHost(WidgetTester tester, FakeRelay relay) async {
@@ -654,7 +748,7 @@ Future<Widget> _home(List<BuzzExtension> extensions) async {
 }
 
 /// A fictional extension: a shared tally anyone in the community can add to.
-class _CounterExtension extends BuzzExtension {
+final class _CounterExtension extends BuzzExtension {
   const _CounterExtension();
 
   @override
@@ -672,7 +766,7 @@ class _CounterExtension extends BuzzExtension {
 }
 
 /// A fictional extension with more destinations than fit in a tab row.
-class _ManyExtension extends BuzzExtension {
+final class _ManyExtension extends BuzzExtension {
   const _ManyExtension();
 
   @override

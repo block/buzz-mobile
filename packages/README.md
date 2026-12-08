@@ -4,13 +4,17 @@ Local Dart packages the app depends on by `path:`.
 
 ## Extension API
 
-`buzz_extension_api` is the API a build-time extension implements and the
-only part of the app it may import. It depends on nothing but the Flutter
-SDK, so an extension package can build against it without the app. Changes
-to it are changes to a contract with code outside this repository: add
-members with defaults, and increase `buzzExtensionApiVersion` for anything
-that could break an existing extension. See
-[ADR 0009](../docs/adr/0009-build-time-extensions.md).
+`buzz_extension_api` is the API a build-time extension builds on and the
+only part of the app it should import. It depends on nothing but the Flutter
+SDK, so an extension package can build against it without the app, and
+`package:buzz_extension_api/testing.dart` gives extensions a fake host for
+their own tests. Changes to it are changes to a contract with code outside
+this repository. Its types can't be implemented outside the package, so
+members can be added; give each one added to `BuzzExtension` a default.
+Record every change in meaning in its `CHANGELOG.md` and bump the version:
+a `0.x` minor for anything that could break an extension. See
+[ADR 0009](../docs/adr/0009-build-time-extensions.md), which also describes
+how a distributor's build depends on it.
 
 ## Native packages
 

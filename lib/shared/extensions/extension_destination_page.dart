@@ -1,24 +1,18 @@
 import 'package:flutter/material.dart';
-import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../widgets/frosted_app_bar.dart';
 import '../widgets/frosted_scaffold.dart';
-import 'app_extension_host.dart';
 import 'extension_registry.dart';
 
 /// The page an extension destination opens: the app's header and back
 /// navigation around the extension's own content.
-class ExtensionDestinationPage extends ConsumerWidget {
+class ExtensionDestinationPage extends StatelessWidget {
   const ExtensionDestinationPage({required this.destination, super.key});
 
   final HostedExtensionDestination destination;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    // Home stops listening while this page covers it. Keep the host, and
-    // with it the identity and session listeners that end or reopen the
-    // extension's subscriptions, alive while the page is open.
-    ref.watch(extensionHostProvider);
+  Widget build(BuildContext context) {
     final label = destination.destination.label;
     return FrostedScaffold(
       appBar: FrostedAppBar(nativeTitle: label, title: Text(label)),

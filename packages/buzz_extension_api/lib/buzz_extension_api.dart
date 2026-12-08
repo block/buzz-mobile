@@ -4,18 +4,23 @@
 /// (`lib/extensions.dart`). Each [BuzzExtension] contributes top-level
 /// [ExtensionDestination]s, and the app gives it an [ExtensionHost]: a narrow
 /// facade over the active identity, its relay, and a few of the app's
-/// widgets. Extensions never see keys, relay sessions or app state directly.
+/// widgets. The API never hands an extension a key, a relay session or app
+/// state.
 ///
-/// There is no runtime loading. Extensions are ordinary Dart packages compiled
-/// into the app, so they are reviewed, versioned and shipped with the build
-/// that includes them.
+/// That is a property of the API, not a sandbox. There is no runtime loading:
+/// extensions are ordinary Dart packages compiled into the app and run in its
+/// process, so they can read anything the app can and act as its user. Trust
+/// an extension's author as you trust the app's, and review it as part of the
+/// build that includes it.
+///
+/// No type here can be implemented outside this package: extensions extend
+/// [BuzzExtension], the app supplies [ExtensionHost] and [ExtensionWidgets],
+/// and the rest are final. A later version can therefore add members without
+/// breaking extensions; each one added to [BuzzExtension] comes with a
+/// default. Extension tests use `package:buzz_extension_api/testing.dart`.
 library;
 
 import 'package:flutter/widgets.dart';
-
-/// Version of this API. It increases only when a change could break an
-/// existing extension; members added with defaults do not change it.
-const int buzzExtensionApiVersion = 1;
 
 /// The most filters one [ExtensionHost.subscribe] call may pass, the limit
 /// the app's relay accepts for one subscription.
@@ -23,9 +28,10 @@ const int maxExtensionFilters = 10;
 
 /// One extension compiled into the app.
 ///
-/// Implementations are usually `const` and stateless; per-session state
-/// belongs to the widgets their destinations build.
-abstract class BuzzExtension {
+/// Extend it, for example `final class MyExtension extends BuzzExtension`.
+/// Extensions are usually `const` and stateless; per-session state belongs to
+/// the widgets their destinations build.
+abstract base class BuzzExtension {
   const BuzzExtension();
 
   /// Stable, unique identifier, for example `'example.dashboard'`. It names
@@ -45,7 +51,7 @@ abstract class BuzzExtension {
 }
 
 /// A top-level entry an extension adds to the app's navigation.
-class ExtensionDestination {
+final class ExtensionDestination {
   const ExtensionDestination({
     required this.id,
     required this.label,
@@ -67,7 +73,13 @@ class ExtensionDestination {
 }
 
 /// What the app offers an extension.
-abstract class ExtensionHost {
+///
+/// The app supplies it; extensions receive it and don't extend it, because
+/// members may be added. Tests use `FakeExtensionHost` from
+/// `package:buzz_extension_api/testing.dart`.
+abstract base class ExtensionHost {
+  const ExtensionHost();
+
   /// The active identity, or `null` when there is no active community or
   /// identity.
   ExtensionIdentity? get identity;
@@ -95,8 +107,8 @@ abstract class ExtensionHost {
   /// Cancelling the subscription closes the relay subscription. The stream
   /// survives reconnects: once stored events have been delivered, it resumes
   /// from shortly before the newest event it has seen instead of fetching
-  /// history again; live-only filters (`limit: 0`) are asked for as given. It ends when the active identity changes, without
-  /// emitting anything still buffered for the previous identity: subscribe
+  /// history again; live-only filters (`limit: 0`) are asked for as given.
+  /// It ends when the active identity changes, without emitting anything still buffered for the previous identity: subscribe
   /// again after [identityChanges] emits.
   ///
   /// The stream emits these errors, then closes:
@@ -110,7 +122,8 @@ abstract class ExtensionHost {
     void Function()? onStoredEventsDelivered,
   });
 
-  /// Signs [event] with the active identity (the extension never sees keys),
+  /// Signs [event] with the active identity (the API never hands the
+  /// extension its key),
   /// sends it to the active relay, and completes with the signed event once
   /// the relay accepts it. Publishing an identical event while the first is
   /// still on its way completes both calls with the same event.
@@ -135,7 +148,7 @@ abstract class ExtensionHost {
 }
 
 /// The identity an extension acts as.
-class ExtensionIdentity {
+final class ExtensionIdentity {
   const ExtensionIdentity({required this.pubkey, required this.relayUrl});
 
   /// Public key, lowercase hex.
@@ -158,7 +171,7 @@ class ExtensionIdentity {
 }
 
 /// A relay filter (NIP-01).
-class ExtensionFilter {
+final class ExtensionFilter {
   const ExtensionFilter({
     this.ids,
     this.authors,
@@ -184,14 +197,15 @@ class ExtensionFilter {
   final int? until;
 
   /// Most stored events to return before live ones; `null` leaves it to the
-  /// relay, and `0` asks for live events only. Omitted fields are omitted from the relay filter too, so a filter
-  /// without [kinds] matches every kind.
+  /// relay, and `0` asks for live events only. Omitted fields are omitted
+  /// from the relay filter too, so a filter without [kinds] matches every
+  /// kind.
   final int? limit;
 }
 
 /// A signed relay event (NIP-01), as the relay sent it. The app does not
 /// verify [id] or [sig].
-class ExtensionEvent {
+final class ExtensionEvent {
   const ExtensionEvent({
     required this.id,
     required this.pubkey,
@@ -214,7 +228,7 @@ class ExtensionEvent {
 }
 
 /// An event for the app to sign and publish.
-class ExtensionUnsignedEvent {
+final class ExtensionUnsignedEvent {
   const ExtensionUnsignedEvent({
     required this.kind,
     required this.tags,
@@ -230,21 +244,31 @@ class ExtensionUnsignedEvent {
   final int? createdAt;
 }
 
-/// Widgets the app lends to extensions.
-abstract class ExtensionWidgets {
-  /// Renders [text] with the app's Markdown renderer.
+/// Widgets the app lends to extensions. The app supplies them, as with
+/// [ExtensionHost].
+abstract base class ExtensionWidgets {
+  const ExtensionWidgets();
+
+  /// Renders [text] as plain Markdown in the app's text style.
+  ///
+  /// It has none of the chat's message semantics: no mention or channel
+  /// pills, no media. Web links open in the browser; `nostr:` and other links
+  /// show as their label, and images as their address, without being
+  /// fetched. Richer rendering may come later.
   Widget markdown(String text);
 
   /// The avatar for [pubkey].
   Widget avatar(String pubkey, {double size = 32});
 
-  /// The display name for [pubkey], falling back as the app does elsewhere.
+  /// The display name for [pubkey], resolved as the rest of the app resolves
+  /// names: a verified name first, then the profile's, then an agent
+  /// directory's, then a short form of the key.
   Widget displayName(String pubkey, {TextStyle? style});
 }
 
 /// The relay refused or ended a subscription, with its CLOSED [message], for
 /// example `restricted: not a member`.
-class ExtensionSubscriptionClosed implements Exception {
+final class ExtensionSubscriptionClosed implements Exception {
   const ExtensionSubscriptionClosed(this.message);
 
   final String message;
@@ -255,7 +279,7 @@ class ExtensionSubscriptionClosed implements Exception {
 
 /// The relay refused a published event, with its OK [message], for example
 /// `blocked: not allowed`. The event was not stored.
-class ExtensionPublishRejected implements Exception {
+final class ExtensionPublishRejected implements Exception {
   const ExtensionPublishRejected(this.message);
 
   final String message;
@@ -268,7 +292,7 @@ class ExtensionPublishRejected implements Exception {
 /// offline or before it signed in to the relay. The event was not sent, so
 /// publishing it again later is safe while the same identity is active (see
 /// [ExtensionHost.publish]).
-class ExtensionRelayUnavailable implements Exception {
+final class ExtensionRelayUnavailable implements Exception {
   const ExtensionRelayUnavailable([this.message = 'not connected']);
 
   final String message;

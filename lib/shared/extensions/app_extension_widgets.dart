@@ -1,30 +1,23 @@
+import 'dart:async';
+
 import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:flutter/material.dart';
+import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../identity_names/identity_names_provider.dart';
 import '../mentions/agent_identity_provider.dart';
 import '../profile/user_cache_provider.dart';
 import '../theme/theme.dart';
-import '../utils/string_utils.dart';
 import '../widgets/avatar_image.dart';
 
-/// Renders Markdown for extensions.
-///
-/// Supplied by the app composition root, which owns the message renderer, so
-/// shared code does not import a feature. Plain text without it.
-final extensionMarkdownProvider = Provider<Widget Function(String text)>(
-  (ref) => Text.new,
-);
-
-/// [ExtensionWidgets] built from the app's own profile and avatar widgets.
-class AppExtensionWidgets implements ExtensionWidgets {
-  const AppExtensionWidgets({required Widget Function(String) markdown})
-    : _markdown = markdown;
-
-  final Widget Function(String) _markdown;
+/// [ExtensionWidgets] built from the app's own text, name and avatar widgets.
+final class AppExtensionWidgets extends ExtensionWidgets {
+  const AppExtensionWidgets();
 
   @override
-  Widget markdown(String text) => _markdown(text);
+  Widget markdown(String text) => _ExtensionMarkdown(text);
 
   @override
   Widget avatar(String pubkey, {double size = 32}) =>
@@ -35,6 +28,54 @@ class AppExtensionWidgets implements ExtensionWidgets {
       _ExtensionDisplayName(pubkey: pubkey.toLowerCase(), style: style);
 }
 
+/// Whether a link may open: only web pages, in the browser.
+bool _opensInBrowser(String url) {
+  final scheme = Uri.tryParse(url)?.scheme.toLowerCase();
+  return scheme == 'https' || scheme == 'http';
+}
+
+/// Plain Markdown, without the chat's message semantics. Extensions often
+/// show relay content from anyone, and the chat's identity pills and channel
+/// links only resolve safely inside a channel. So `nostr:` and other links
+/// are drawn as their label, and images as their address, never fetched.
+class _ExtensionMarkdown extends StatelessWidget {
+  const _ExtensionMarkdown(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = context.textTheme.bodyMedium?.copyWith(
+      color: context.colors.onSurface,
+    );
+    return GptMarkdown(
+      text,
+      style: style,
+      // Only web links get a tap, so there is no package-wide link handler:
+      // the package requires every link to stay tappable when one is set.
+      inlineLinkBuilder: (link) => _opensInBrowser(link.url)
+          ? LinkTextSpan.wrapping(
+              children: link.labelSpans,
+              url: link.url,
+              linkStyle: link.linkStyle,
+              style: link.style,
+              hoverStyle: link.hoverStyle,
+              onTap: () => unawaited(
+                launchUrl(
+                  Uri.parse(link.url),
+                  mode: LaunchMode.externalApplication,
+                ),
+              ),
+            )
+          : TextSpan(text: link.label, style: style),
+      imageBuilder: (context, url, _, _) => Text(
+        url,
+        style: style?.copyWith(color: context.colors.onSurfaceVariant),
+      ),
+    );
+  }
+}
+
 class _ExtensionAvatar extends ConsumerWidget {
   const _ExtensionAvatar({required this.pubkey, required this.size});
 
@@ -43,22 +84,35 @@ class _ExtensionAvatar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final profile =
-        ref.watch(userCacheProvider.select((cache) => cache[pubkey])) ??
-        ref.read(userCacheProvider.notifier).get(pubkey);
-    final knownAgent = ref.watch(
-      knownAgentPubkeysProvider.select((agents) => agents.contains(pubkey)),
+    final profile = ref.watch(
+      userCacheProvider.select((cache) => cache[pubkey]),
     );
-    final isAgent = knownAgent || (profile?.isAgent ?? false);
+    final isAgent =
+        ref.watch(
+          knownAgentPubkeysProvider.select((agents) => agents.contains(pubkey)),
+        ) ||
+        (profile?.isAgent ?? false);
+    // As a mention pill does: a directory agent with no cached profile still
+    // shows the picture its directory entry publishes.
+    final picture = profile != null
+        ? profile.avatarUrl
+        : isAgent
+        ? ref.watch(
+            agentDirectoryPicturesProvider.select(
+              (pictures) => pictures[pubkey],
+            ),
+          )
+        : null;
+    final name = watchIdentityNames(ref, [pubkey]).labelFor(pubkey);
     final radius = size / 2;
     return AvatarImage(
-      imageUrl: profile?.avatarUrl,
+      imageUrl: picture,
       notificationSender: pubkey,
       radius: radius,
       backgroundColor: context.controlSurface,
       isAgent: isAgent,
       fallback: Text(
-        profile?.initial ?? (pubkey.isEmpty ? '?' : pubkey[0].toUpperCase()),
+        name.isEmpty ? '?' : name.characters.first.toUpperCase(),
         style: TextStyle(
           fontSize: radius * 0.75,
           fontWeight: FontWeight.w600,
@@ -69,6 +123,8 @@ class _ExtensionAvatar extends ConsumerWidget {
   }
 }
 
+/// The name the rest of the app shows for [pubkey]: verified, then profile,
+/// then agent directory, then the compact key. Loads an uncached profile.
 class _ExtensionDisplayName extends ConsumerWidget {
   const _ExtensionDisplayName({required this.pubkey, this.style});
 
@@ -76,15 +132,10 @@ class _ExtensionDisplayName extends ConsumerWidget {
   final TextStyle? style;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final profile =
-        ref.watch(userCacheProvider.select((cache) => cache[pubkey])) ??
-        ref.read(userCacheProvider.notifier).get(pubkey);
-    return Text(
-      profile?.label ?? shortPubkey(pubkey),
-      style: style,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    );
-  }
+  Widget build(BuildContext context, WidgetRef ref) => Text(
+    watchIdentityNames(ref, [pubkey]).labelFor(pubkey),
+    style: style,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+  );
 }

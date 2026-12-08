@@ -30,7 +30,9 @@ class HostedExtensionDestination {
 /// Every compiled-in extension's top-level destinations, in registry order.
 ///
 /// An extension that throws while listing its destinations is reported and
-/// left out, so one faulty extension can't take down the app's navigation.
+/// left out, so one faulty extension can't take down the app's navigation. A
+/// destination whose identifier repeats an earlier one is reported and left
+/// out too, so UI automation can tell every entry apart.
 final extensionDestinationsProvider =
     Provider<List<HostedExtensionDestination>>((ref) {
       final extensions = ref.watch(buzzExtensionsProvider);
@@ -60,10 +62,21 @@ final extensionDestinationsProvider =
             extensionId: extension.id,
             destination: destination,
           );
-          assert(
-            identifiers.add(hosted.semanticsIdentifier),
-            'Duplicate extension destination ${hosted.semanticsIdentifier}',
-          );
+          if (!identifiers.add(hosted.semanticsIdentifier)) {
+            FlutterError.reportError(
+              FlutterErrorDetails(
+                exception: StateError(
+                  'Duplicate extension destination '
+                  '${hosted.semanticsIdentifier}',
+                ),
+                library: 'buzz extensions',
+                context: ErrorDescription(
+                  'while listing destinations of extension ${extension.id}',
+                ),
+              ),
+            );
+            continue;
+          }
           destinations.add(hosted);
         }
       }
