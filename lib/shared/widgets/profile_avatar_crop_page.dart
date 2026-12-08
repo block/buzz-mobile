@@ -132,7 +132,9 @@ class ProfileAvatarCropPage extends HookWidget {
       }
     }
 
-    final strip = defaultTargetPlatform == TargetPlatform.iOS
+    // Only native chrome moves Cancel onto the fold strip; Flutter chrome
+    // keeps Back in the header.
+    final strip = chromePlatform == TargetPlatform.iOS
         ? (DuoToolbarScope.maybeOf(context)?.strip ??
               FoldGeometry.of(context).strip)
         : null;
