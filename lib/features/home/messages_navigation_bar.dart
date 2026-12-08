@@ -73,11 +73,15 @@ class MessagesNavigationBar extends StatelessWidget {
         selectTab(destination);
       }
 
-      // Desktop sidebar: the accent fill carries its own ink.
+      // Desktop sidebar: the accent fill carries its own ink. Android's
+      // solid pill marks the tab with a quiet neutral fill instead.
+      final solid = usesSolidFloatingChrome;
       final glyph = IconTheme.merge(
         data: IconThemeData(
           color: selected
-              ? context.buzz.textNavigationSelected
+              ? (solid
+                    ? context.colors.onSurface
+                    : context.buzz.textNavigationSelected)
               : context.buzz.textNavigation,
         ),
         child: icon,
@@ -100,7 +104,7 @@ class MessagesNavigationBar extends StatelessWidget {
                   ? Badge(
                       smallSize: Grid.xxs,
                       // On the accent fill, the dot takes the fill's ink.
-                      backgroundColor: selected
+                      backgroundColor: selected && !solid
                           ? context.buzz.textNavigationSelected
                           : context.colors.primary,
                       child: glyph,
@@ -163,8 +167,9 @@ class MessagesNavigationBar extends StatelessWidget {
     if (!vertical) {
       return ValueListenableBuilder(
         valueListenable: liquidGlassTrial,
-        builder: (context, liquid, capsule) =>
-            liquid ? _liquidGlassTabs(context, stretch: stretch) : capsule!,
+        builder: (context, liquid, capsule) => usesLiquidGlass
+            ? _liquidGlassTabs(context, stretch: stretch)
+            : capsule!,
         child: _capsule(context, tab, vertical: false),
       );
     }
@@ -262,7 +267,9 @@ class MessagesNavigationBar extends StatelessWidget {
                     child: DecoratedBox(
                       decoration: ShapeDecoration(
                         shape: const StadiumBorder(),
-                        color: context.buzz.surfaceNavigationSelected,
+                        color: usesSolidFloatingChrome
+                            ? context.buzz.affordanceFloatingSelected
+                            : context.buzz.surfaceNavigationSelected,
                       ),
                     ),
                   ),

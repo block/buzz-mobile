@@ -40,7 +40,10 @@ class NavigationButtonSurface extends StatelessWidget {
       return ValueListenableBuilder(
         valueListenable: liquidGlassTrial,
         builder: (context, liquid, _) {
-          if (liquid) return _liquidGlass();
+          if (usesLiquidGlass) return _liquidGlass();
+          if (floating && usesSolidFloatingChrome) {
+            return _solidFloating(tokens, shape);
+          }
           if (!floating) {
             return Material(
               // Desktop's quiet app gray, shared with the header controls.
@@ -72,6 +75,19 @@ class NavigationButtonSurface extends StatelessWidget {
     child: Material(
       type: MaterialType.transparency,
       shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    ),
+  );
+
+  /// Android's floating chrome: an opaque popover surface with the shared
+  /// floating lift, no blur or glass.
+  Widget _solidFloating(BuzzTokens tokens, ShapeBorder shape) => OuterShadow(
+    shape: const StadiumBorder(),
+    shadows: tokens.shadowFloating,
+    child: Material(
+      color: backgroundColor ?? tokens.surfacePopover,
+      shape: shape,
       clipBehavior: Clip.antiAlias,
       child: child,
     ),

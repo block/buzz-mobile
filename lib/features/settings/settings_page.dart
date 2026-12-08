@@ -9,6 +9,7 @@ import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:flutter/foundation.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/material.dart';
+import '../home/material_home_navigation.dart' show useMaterialHomeNavigation;
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -111,7 +112,10 @@ class SettingsPage extends HookConsumerWidget {
         ),
       ),
       ('Follow-up behavior', const _FollowUpSetting()),
-      ('Glass trial', const _GlassTrialSetting()),
+      if (defaultTargetPlatform == TargetPlatform.iOS)
+        ('Glass trial', const _GlassTrialSetting()),
+      if (defaultTargetPlatform == TargetPlatform.android)
+        ('Navigation trial', const _AndroidNavigationTrialSetting()),
       if (_notificationsVisible(ref))
         ('Notifications', const _NotificationsSection()),
       (
@@ -259,7 +263,10 @@ class SettingsPage extends HookConsumerWidget {
                       onEditProfileDescription: onEditProfileDescription,
                     ),
                     const _FollowUpSetting(),
-                    const _GlassTrialSetting(),
+                    if (defaultTargetPlatform == TargetPlatform.iOS)
+                      const _GlassTrialSetting(),
+                    if (defaultTargetPlatform == TargetPlatform.android)
+                      const _AndroidNavigationTrialSetting(),
                     const _NotificationsSection(),
                     _ConnectionSection(
                       identityRecoveryPageBuilder: identityRecoveryPageBuilder,
@@ -364,6 +371,39 @@ class _RowChevron extends StatelessWidget {
       color: context.colors.onSurfaceVariant,
     );
   }
+}
+
+/// Trial switch between the Cash-style floating pill and Material's
+/// standard bottom bar on Android.
+class _AndroidNavigationTrialSetting extends StatelessWidget {
+  const _AndroidNavigationTrialSetting();
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: useMaterialHomeNavigation,
+    builder: (context, material, _) => AppListCard(
+      verticalPadding: Grid.twelve,
+      children: [
+        BuzzSettingMenu<bool>(
+          controlKey: const ValueKey('android-navigation-trial'),
+          grouped: true,
+          enabled: true,
+          label: 'Navigation',
+          value: material,
+          valueLabel: material ? 'Material' : 'Floating pill',
+          options: const [
+            BuzzSettingMenuOption(label: 'Floating pill', value: false),
+            BuzzSettingMenuOption(label: 'Material', value: true),
+          ],
+          onSelected: (value) {
+            useMaterialHomeNavigation.value = value;
+            // Home reads the switch when it builds.
+            WidgetsBinding.instance.reassembleApplication();
+          },
+        ),
+      ],
+    ),
+  );
 }
 
 /// Trial switch between liquid_glass_widgets' glass and Buzz's

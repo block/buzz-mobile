@@ -7,14 +7,14 @@ import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import 'messages_navigation_bar.dart' show MobileTab;
 
-/// Local comparison switch: Android uses Material's standard bottom
-/// navigation bar and floating action button instead of the floating pill.
-/// iOS is unaffected.
-const bool useMaterialHomeNavigation = false;
+/// Comparison switch: Android uses Material's standard bottom navigation bar
+/// and floating action button instead of the Cash-style floating pill.
+/// Settings flips it on Android; iOS is unaffected.
+final ValueNotifier<bool> useMaterialHomeNavigation = ValueNotifier(false);
 
 /// Whether this build shows the Material bottom bar.
 bool get showsMaterialHomeNavigation =>
-    useMaterialHomeNavigation &&
+    useMaterialHomeNavigation.value &&
     defaultTargetPlatform == TargetPlatform.android;
 
 const _order = [

@@ -19,3 +19,14 @@ bool get usesNativeChrome => chromePlatform == TargetPlatform.iOS;
 /// liquid_glass_widgets' glass instead of the frosted blur. Settings
 /// flips it so both looks can be compared on a device.
 final ValueNotifier<bool> liquidGlassTrial = ValueNotifier(true);
+
+/// Whether floating chrome draws the liquid glass trial. Glass is an iOS
+/// accent only: Android keeps its solid floating chrome whatever the switch
+/// says, because [chromePlatform] reports Android on every device.
+bool get usesLiquidGlass =>
+    liquidGlassTrial.value && defaultTargetPlatform == TargetPlatform.iOS;
+
+/// Whether floating chrome (the tab bar pill and the New button) is an opaque
+/// surface with a soft lift instead of glass or frost: the Android look.
+bool get usesSolidFloatingChrome =>
+    defaultTargetPlatform == TargetPlatform.android;

@@ -25,7 +25,7 @@ const double duoCoverRailActionSize = 48;
 /// layout serves both platforms.
 ButtonStyle androidNavigationButtonStyle(BuildContext context) {
   final style = _materialNavigationButtonStyle(context);
-  if (!liquidGlassTrial.value) return style;
+  if (!usesLiquidGlass) return style;
   // Glass trial: the same glass as the tab bar behind the button's ink.
   return style.copyWith(
     backgroundColor: const WidgetStatePropertyAll(Colors.transparent),

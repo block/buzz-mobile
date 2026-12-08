@@ -126,25 +126,26 @@ class AppTheme {
         ),
       ),
 
-      // Bottom navigation: clean style, no indicator pill
+      // Bottom navigation: Material's own bar and indicator pill, filled
+      // with Buzz surface tokens.
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: scheme.surface,
+        backgroundColor: tokens.surfacePopover,
         elevation: 0,
-        indicatorColor: Colors.transparent,
+        indicatorColor: tokens.affordanceFloatingSelected,
         iconTheme: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return IconThemeData(color: scheme.primary, size: 24);
+            return IconThemeData(color: scheme.onSurface, size: 24);
           }
-          return IconThemeData(color: scheme.onSurfaceVariant, size: 24);
+          return IconThemeData(color: tokens.textNavigation, size: 24);
         }),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
             return textTheme.labelSmall?.copyWith(
-              color: scheme.primary,
+              color: scheme.onSurface,
               fontWeight: FontWeight.w600,
             );
           }
-          return textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant);
+          return textTheme.labelSmall?.copyWith(color: tokens.textNavigation);
         }),
       ),
 
