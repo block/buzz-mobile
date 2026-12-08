@@ -1,12 +1,13 @@
 part of '../thread_detail_page.dart';
 
-/// How far the settled layout will move this top-anchored timeline for an IME
-/// lift change of [delta], which is how far [AndroidImeFollow] paints it.
+/// How far the settled layout will move this top-anchored timeline when its
+/// [bottomInset] changes by [delta], the IME lift and composer dock growth it
+/// doesn't reserve yet, which is how far [AndroidImeFollow] paints it.
 ///
 /// Opening moves rows only through the tail follow, and only past any empty
 /// space below the [tail] anchor; closing pulls the position down only where
 /// it would pass the shrunken scroll end. After a [drop] lays the timeline out
-/// closed, the live lift maps back through the metrics from before it.
+/// closed, the live inset maps back through the metrics from before it.
 double _threadImeShift(
   double delta, {
   required ScrollPosition? position,
@@ -16,8 +17,9 @@ double _threadImeShift(
   required _ThreadImeDrop? drop,
 }) {
   if (drop != null && delta > 0) {
-    return _threadCloseShift(drop.metrics, delta - drop.lift) -
-        _threadCloseShift(drop.metrics, -drop.lift);
+    final laidOut = bottomInset - drop.inset;
+    return _threadCloseShift(drop.metrics, laidOut + delta) -
+        _threadCloseShift(drop.metrics, laidOut);
   }
   if (position == null || !position.hasContentDimensions) return 0;
   if (delta < 0) return _threadCloseShift(position, delta);
@@ -30,8 +32,9 @@ double _threadImeShift(
   return math.max(0.0, delta - math.max(0.0, slack));
 }
 
-/// The scroll metrics and settled lift from when the IME started to drop.
-typedef _ThreadImeDrop = ({ScrollMetrics metrics, double lift});
+/// The scroll metrics and timeline bottom inset from when the IME started to
+/// drop.
+typedef _ThreadImeDrop = ({ScrollMetrics metrics, double inset});
 
 /// How far closing the lift by [delta] pulls the rows down: only where the
 /// position would pass the shrunken scroll end.

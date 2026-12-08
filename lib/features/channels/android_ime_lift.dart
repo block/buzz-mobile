@@ -1,4 +1,5 @@
 import 'dart:math' show max;
+import 'dart:ui' show FlutterView;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -48,6 +49,11 @@ class AndroidImeFollow extends HookWidget {
   /// the full difference, which is exact for a bottom-anchored timeline.
   final double Function(double delta)? shiftFor;
 
+  /// How much taller the composer dock is than the height the timeline's
+  /// padding reserves. The rows always ride it, through [shiftFor] like the
+  /// IME.
+  final ValueListenable<double>? dockGrowth;
+
   /// The timeline to move.
   final Widget child;
 
@@ -57,6 +63,7 @@ class AndroidImeFollow extends HookWidget {
     required this.settledLift,
     required this.enabled,
     this.shiftFor,
+    this.dockGrowth,
     required this.child,
   });
 
@@ -70,6 +77,7 @@ class AndroidImeFollow extends HookWidget {
     final glideFrom = useRef(0.0);
     final glidePending = useRef(false);
     final last = useRef<({double live, double settled, double target})?>(null);
+    useListenable(dockGrowth);
     final glideStarts = useState(0);
     useEffect(() {
       if (glideStarts.value == 0) return null;
@@ -80,8 +88,11 @@ class AndroidImeFollow extends HookWidget {
     final progress = useAnimation(glide);
     if (!usesFixedAndroidImeViewport) return child;
 
-    final live = androidImeLiftOf(context);
-    final delta = enabled ? live - settledLift : 0.0;
+    final ime = androidImeLiftOf(context);
+    final growth = dockGrowth?.value ?? 0;
+    // The dock sits on the keyboard, so the live lift includes its growth.
+    final live = ime + growth;
+    final delta = (enabled ? ime - settledLift : 0.0) + growth;
     final target = delta == 0 ? 0.0 : shiftFor?.call(delta) ?? delta;
     final previous = last.value;
     last.value = (live: live, settled: settledLift, target: target);
@@ -123,6 +134,19 @@ double androidImeLiftOf(BuildContext context) => max(
   MediaQuery.viewInsetsOf(context).bottom -
       MediaQuery.viewPaddingOf(context).bottom,
 );
+
+/// How far the keyboard on [view] covers more than [settledLift], read without
+/// rebuilding on every IME frame. After the timeline lays out closed, the
+/// keyboard still covers rows until it has actually closed.
+double androidImeCoverAbove(FlutterView view, double settledLift) =>
+    usesFixedAndroidImeViewport
+    ? max(
+        0,
+        (view.viewInsets.bottom - view.viewPadding.bottom) /
+                view.devicePixelRatio -
+            settledLift,
+      )
+    : 0;
 
 /// Whether channel and thread scaffolds should keep a fixed viewport while
 /// Android IME insets animate, with their composer lifted independently.

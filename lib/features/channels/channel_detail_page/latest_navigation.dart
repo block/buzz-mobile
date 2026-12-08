@@ -71,3 +71,28 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
 
   return scrollToLatest;
 }
+
+/// The jump-to-latest button, which rides the composer and keyboard below it.
+Widget _jumpToLatestButton({
+  required double bottom,
+  required double settledLift,
+  required ValueListenable<double>? dockGrowth,
+  required bool visible,
+  required VoidCallback onPressed,
+}) => Positioned(
+  left: 0,
+  right: 0,
+  bottom: bottom,
+  child: AndroidImeFollow(
+    settledLift: settledLift,
+    enabled: true,
+    dockGrowth: dockGrowth,
+    child: Center(
+      child: JumpToLatestSwitcher(
+        id: 'channel',
+        visible: visible,
+        onPressed: onPressed,
+      ),
+    ),
+  ),
+);

@@ -30,6 +30,7 @@ class _MessageList extends HookConsumerWidget {
   final bool isArchived;
   final double appBarTitleContentHeight;
   final double composerBottomInset;
+  final ValueListenable<double>? composerDockGrowth;
   final FocusNode? composerFocusNode;
   final VoidCallback? restoreComposerFocus;
 
@@ -61,6 +62,7 @@ class _MessageList extends HookConsumerWidget {
     required this.isArchived,
     required this.appBarTitleContentHeight,
     required this.composerBottomInset,
+    this.composerDockGrowth,
     this.composerFocusNode,
     this.restoreComposerFocus,
   });
@@ -647,8 +649,9 @@ class _MessageList extends HookConsumerWidget {
       // read. The keyboard covers rows even when the list does not follow
       // the latest message, so this uses the whole covered height, not the
       // list's own bottom inset.
-      final bottomEdge =
-          (navigationBottomInset / viewportHeight).clamp(0.0, 1.0) - 0.01;
+      final covered =
+          navigationBottomInset + androidImeCoverAbove(appView, settledImeLift);
+      final bottomEdge = (covered / viewportHeight).clamp(0.0, 1.0) - 0.01;
       final topEdge =
           1 -
           _conversationHeaderHeight(
@@ -1160,6 +1163,7 @@ class _MessageList extends HookConsumerWidget {
         AndroidImeFollow(
           settledLift: settledImeLift,
           enabled: followsLatest.value,
+          dockGrowth: composerDockGrowth,
           child: timeline,
         ),
         if (showUnreadNavigation)
@@ -1177,21 +1181,12 @@ class _MessageList extends HookConsumerWidget {
             ),
           )
         else
-          Positioned(
-            left: 0,
-            right: 0,
+          _jumpToLatestButton(
             bottom: navigationBottomInset + Grid.xs,
-            child: AndroidImeFollow(
-              settledLift: settledImeLift,
-              enabled: true,
-              child: Center(
-                child: JumpToLatestSwitcher(
-                  id: 'channel',
-                  visible: isJumpToLatestVisible.value,
-                  onPressed: scrollToLatest,
-                ),
-              ),
-            ),
+            settledLift: settledImeLift,
+            dockGrowth: composerDockGrowth,
+            visible: isJumpToLatestVisible.value,
+            onPressed: scrollToLatest,
           ),
       ],
     );

@@ -7,6 +7,7 @@ void _useKeepLinkedReplyVisible({
   required int? target,
   required double height,
   required double bottomInset,
+  required ValueListenable<double> dockGrowth,
   required ItemScrollController controller,
   required ItemPositionsListener positions,
   required ObjectRef<bool> userScrolled,
@@ -17,7 +18,13 @@ void _useKeepLinkedReplyVisible({
     if (placed.value || !enabled || target == null || height <= 0) return null;
     var cancelled = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (cancelled || !context.mounted || !controller.isAttached) return;
+      // A growing composer publishes its height, and [bottomInset], when done.
+      if (cancelled ||
+          !context.mounted ||
+          !controller.isAttached ||
+          dockGrowth.value != 0) {
+        return;
+      }
       // A reader who scrolled keeps their place from then on.
       if (userScrolled.value) {
         placed.value = true;

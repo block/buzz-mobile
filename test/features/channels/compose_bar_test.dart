@@ -1376,10 +1376,15 @@ void main() {
 
         expect(tester.getSize(widthFinder).width, greaterThan(compactWidth));
 
-        // A shorter keyboard that stays up is a resize, not a dismissal.
+        // A keyboard that animates shorter and stays up, like the emoji
+        // panel giving way to letters, is a resize, not a dismissal.
         await tester.pumpAndSettle();
         final expandedWidth = tester.getSize(widthFinder).width;
-        tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+        for (var inset = 280.0; inset >= 200; inset -= 20) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(tester.getSize(widthFinder).width, expandedWidth);
+        }
         await tester.pumpAndSettle();
         expect(tester.getSize(widthFinder).width, expandedWidth);
       } finally {
@@ -2148,14 +2153,9 @@ void main() {
       expect(find.byType(AnimatedSize), findsNothing);
     });
 
-    testWidgets('attachment control responds while the composer is expanding', (
-      tester,
-    ) async {
-      // Android's caret handle covers the button for the first frames of the
-      // expansion, so this checks the composer's own hit area on iOS.
-      final previousPlatform = debugDefaultTargetPlatformOverride;
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      try {
+    testWidgets(
+      'attachment control responds while the composer is expanding',
+      (tester) async {
         await tester.pumpWidget(
           _buildComposeBar(
             uploadService: _testUploadService(nostr.Keys.generate().nsec),
@@ -2178,10 +2178,12 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const ValueKey('attachment-menu')), findsOneWidget);
-      } finally {
-        debugDefaultTargetPlatformOverride = previousPlatform;
-      }
-    });
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
 
     testWidgets('a composer covered by another for the same conversation '
         'takes its text with the keys its mentions are bound to', (

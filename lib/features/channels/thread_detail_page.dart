@@ -136,6 +136,7 @@ class ThreadDetailPage extends HookConsumerWidget {
         ref.watch(channelStartsThreadsProvider(channelId));
     final appView = View.of(context);
     final composerDockHeight = useState(0.0);
+    final composerDockGrowth = useValueNotifier(0.0);
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
     final settledImeBottomInset = useState(
@@ -276,7 +277,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       if (!timelineFollowsIme) return;
       final position = activeThreadScrollPosition.value;
       final drop = drops && position != null && position.hasContentDimensions
-          ? (metrics: position.copyWith(), lift: settledImeLift)
+          ? (metrics: position.copyWith(), inset: timelineBottomInset)
           : null;
       final nextLift = math.max(0.0, nextInset - bottomViewPadding);
       _keepThreadImeShift(position, threadImeShift(nextLift - settledImeLift));
@@ -595,6 +596,7 @@ class ThreadDetailPage extends HookConsumerWidget {
           : null,
       height: viewportHeight,
       bottomInset: navigationBottomInset,
+      dockGrowth: composerDockGrowth,
       controller: itemScrollController,
       positions: itemPositionsListener,
       userScrolled: userDragDetachedTailFollow,
@@ -763,8 +765,9 @@ class ThreadDetailPage extends HookConsumerWidget {
       // read. The keyboard covers rows even when the list does not follow
       // the tail, so this uses the whole covered height.
       final topEdge = topOverlayFraction - 0.01;
-      final bottomEdge =
-          1 - ((Grid.xs + navigationBottomInset) / viewportHeight) + 0.01;
+      final covered =
+          navigationBottomInset + androidImeCoverAbove(appView, settledImeLift);
+      final bottomEdge = 1 - ((Grid.xs + covered) / viewportHeight) + 0.01;
       final visible = <TimelineMessage>[];
       for (final position in itemPositionsListener.itemPositions.value) {
         // The head is read like a reply. A thread opened directly, from a
@@ -944,6 +947,11 @@ class ThreadDetailPage extends HookConsumerWidget {
           !userOptedOutOfTailFollow.value &&
           (followsThreadTail.value || threadTailIsVisible());
       if (shouldFollowTail) followsThreadTail.value = true;
+      // Land the rows where [AndroidImeFollow] painted the growth.
+      _keepThreadImeShift(
+        activeThreadScrollPosition.value,
+        threadImeShift(composerDockGrowth.value),
+      );
       composerDockHeight.value = height;
       if (shouldFollowTail) realignThreadTailAfterMetricsChange();
     }
@@ -1114,6 +1122,7 @@ class ThreadDetailPage extends HookConsumerWidget {
                   settledLift: timelineFollowsIme ? settledImeLift : 0,
                   enabled: true,
                   shiftFor: threadImeShift,
+                  dockGrowth: composerDockGrowth,
                   child: timeline,
                 ),
               ),
@@ -1133,6 +1142,7 @@ class ThreadDetailPage extends HookConsumerWidget {
                 child: ComposerDockSizeReporter(
                   key: const ValueKey('thread-composer-dock'),
                   onHeightChanged: updateComposerDockHeight,
+                  pendingGrowth: composerDockGrowth,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1164,6 +1174,7 @@ class ThreadDetailPage extends HookConsumerWidget {
             child: AndroidImeFollow(
               settledLift: settledImeLift,
               enabled: true,
+              dockGrowth: composerDockGrowth,
               child: Center(
                 child: JumpToLatestSwitcher(
                   id: 'thread',

@@ -245,6 +245,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       [channel.id],
     );
     final composerDockHeight = useState(0.0);
+    final composerDockGrowth = useValueNotifier(0.0);
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
     // Stable, so the message list can keep reusing its rows.
@@ -789,6 +790,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       composerFocusNode: composerFocusNode,
       restoreComposerFocus: restoreComposerFocus,
       composerDockHeight: composerDockHeight,
+      composerDockGrowth: composerDockGrowth,
       refreshNotice: refreshNotice,
       outboxRows: outboxRows,
       selectedAssistant: assistant.selected,
@@ -955,6 +957,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                                   : resolvedChannel.isDm
                                   ? MediaQuery.viewPaddingOf(context).bottom
                                   : 0,
+                              composerDockGrowth: composerDockGrowth,
                               composerFocusNode: showsComposer
                                   ? composerFocusNode
                                   : null,

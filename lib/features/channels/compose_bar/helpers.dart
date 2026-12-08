@@ -328,8 +328,8 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
     if (!_wasVisible && isVisible) onKeyboardShown();
     if (_wasVisible && !isVisible) onKeyboardHidden();
     _wasVisible = isVisible;
-    // A suggestion strip or keyboard switch changes the height a little; a
-    // dismissal keeps falling. A quarter of the way down is a dismissal.
+    // A suggestion strip or keyboard switch changes the height by up to a
+    // third; a dismissal keeps falling. Halfway down is a dismissal.
     if (inset > _peakInset) _peakInset = inset;
     _settle?.cancel();
     if (!isVisible) {
@@ -338,7 +338,7 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
       _closing = false;
       return;
     }
-    _setClosing(inset < _peakInset * 3 / 4);
+    _setClosing(inset < _peakInset / 2);
     // A keyboard that stops above zero was resized, not dismissed: measure
     // the next dismissal from its new height.
     _settle = Timer(androidImeMetricsSettleDelay, () {
@@ -435,7 +435,15 @@ void _expandComposer({
   // Attach the editor before requesting focus so native restoration cannot
   // reopen a composer behind a popped route.
   WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (context.mounted && isExpanded.value) focusNode.requestFocus();
+    if (!context.mounted || !isExpanded.value) return;
+    focusNode.requestFocus();
+    // A tap on the collapsed composer places no caret, so it shows no
+    // handle. On Android one would cover the controls while they move.
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => focusNode.context
+          ?.findAncestorStateOfType<EditableTextState>()
+          ?.hideToolbar(),
+    );
   });
   if (defaultTargetPlatform != TargetPlatform.android) return;
   androidImeFallbackTimer.value?.cancel();

@@ -13,6 +13,7 @@ extension on _ResolvedChannelDetailPage {
     required FocusNode composerFocusNode,
     required ObjectRef<VoidCallback?> restoreComposerFocus,
     required ValueNotifier<double> composerDockHeight,
+    required ValueNotifier<double> composerDockGrowth,
     required Widget? refreshNotice,
     required Widget? outboxRows,
     required String? selectedAssistant,
@@ -218,6 +219,7 @@ extension on _ResolvedChannelDetailPage {
         alignment: Alignment.bottomCenter,
         child: ComposerDockSizeReporter(
           key: const ValueKey('channel-composer-dock'),
+          pendingGrowth: composerDockGrowth,
           onHeightChanged: (height) {
             if ((composerDockHeight.value - height).abs() < 0.5) return;
             composerDockHeight.value = height;

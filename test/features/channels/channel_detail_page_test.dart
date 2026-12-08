@@ -5356,6 +5356,31 @@ void main() {
         // Rows sit under the keyboard, and rows above it are read.
         expect(hiddenRows, greaterThan(0));
         expect(marked, isNotEmpty);
+
+        // A slow Back swipe lowers the keyboard partway and is cancelled.
+        // The rows still under it stay unread.
+        readState.forgetMarks();
+        for (var inset = 295.0; inset >= 160; inset -= 5) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        final loweredTop = tester
+            .getTopLeft(find.byKey(const ValueKey('channel-composer-dock')))
+            .dy;
+        for (var i = 0; i < 40; i++) {
+          final row = find.byKey(ValueKey('channel-message-group-m$i'));
+          if (row.evaluate().isEmpty ||
+              tester.getTopLeft(row).dy < loweredTop) {
+            continue;
+          }
+          expect(
+            readState.markedContexts.keys,
+            isNot(contains('msg:m$i')),
+            reason: 'm$i',
+          );
+        }
+        tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+        await tester.pumpAndSettle();
       } finally {
         debugDefaultTargetPlatformOverride = previousPlatform;
       }
@@ -24334,18 +24359,28 @@ void main() {
             // A long thread's tail keeps its gap to the composer; a short
             // one stays put above it.
             final samples = <double>[];
+            final insets = <double>[];
             void sample() {
+              insets.add(
+                tester
+                    .widget<ScrollablePositionedList>(
+                      find.byKey(const ValueKey('thread-message-list')),
+                    )
+                    .padding!
+                    .bottom,
+              );
               final bottom = tester.getBottomLeft(latestReply).dy;
               samples.add(
                 replyCount > 3
                     ? tester.getTopLeft(composer).dy - bottom
                     : bottom,
               );
-              // Rows painted below their layout would uncover the top; a
-              // glide may trail by a pixel or two.
+              // Rows painted below their layout uncover the top. Only the
+              // composer settling back to one row, after the keyboard is
+              // down, may do so, and by less than that row.
               expect(
                 tester.widget<Transform>(follower).transform.getTranslation().y,
-                lessThan(4),
+                lessThan(40),
                 reason: 'frame ${samples.length}',
               );
             }
@@ -24381,6 +24416,13 @@ void main() {
                 reason: 'frame $i of $samples',
               );
             }
+            // The list lays out when the keyboard and the composer settle,
+            // not on each frame they move.
+            var layouts = 0;
+            for (var i = 1; i < insets.length; i++) {
+              if (insets[i] != insets[i - 1]) layouts++;
+            }
+            expect(layouts, lessThanOrEqualTo(4), reason: '$insets');
             if (replyCount <= 3) return;
 
             // A touch that stops the follow mid-animation moves the rows
