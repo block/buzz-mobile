@@ -145,9 +145,7 @@ class ChannelUnreadsPage extends ConsumerWidget {
                   return _FeedCard(
                     key: ValueKey(card.id),
                     item: card,
-                    strokeColor: theme.brightness == Brightness.dark
-                        ? colors.card
-                        : context.colors.surface,
+                    strokeColor: colors.card,
                     cardColor: colors.card,
                     openOnStack: true,
                   );
