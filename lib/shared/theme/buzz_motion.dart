@@ -15,6 +15,14 @@ abstract final class BuzzMotion {
     stiffness: 420,
     dampingRatio: 0.9,
   );
+
+  /// A press that squeezes and springs back, with a small, lively overshoot
+  /// on release. Paired with [selection]'s duration.
+  static final Curve pressCurve = SpringCurve(
+    duration: selection,
+    stiffness: 520,
+    dampingRatio: 0.6,
+  );
 }
 
 /// A critically or near-critically damped spring sampled as a [Curve], for

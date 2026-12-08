@@ -26,7 +26,8 @@ final ValueNotifier<bool> liquidGlassTrial = ValueNotifier(true);
 bool get usesLiquidGlass =>
     liquidGlassTrial.value && defaultTargetPlatform == TargetPlatform.iOS;
 
-/// Whether floating chrome (the tab bar pill and the New button) is an opaque
-/// surface with a soft lift instead of glass or frost: the Android look.
+/// Whether floating chrome (the tab bar pill and the New button) takes the
+/// Android look: Buzz's still, light frost with no refraction, a quiet
+/// neutral selection and a springy press.
 bool get usesSolidFloatingChrome =>
     defaultTargetPlatform == TargetPlatform.android;
