@@ -53,6 +53,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
   const DuoToolbarScope({
     required this.strip,
     required this.active,
+    this.showsAdjacentConversation = false,
     this.contentInsets = EdgeInsets.zero,
     this.leadingSlots = 0,
     required super.child,
@@ -61,6 +62,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
 
   final FoldStrip? strip;
   final bool active;
+  final bool showsAdjacentConversation;
   final EdgeInsets contentInsets;
 
   /// Space above detail actions for the workspace's persistent rail controls.
@@ -83,6 +85,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
 
   @override
   bool updateShouldNotify(DuoToolbarScope oldWidget) =>
+      showsAdjacentConversation != oldWidget.showsAdjacentConversation ||
       strip != oldWidget.strip ||
       active != oldWidget.active ||
       contentInsets != oldWidget.contentInsets ||

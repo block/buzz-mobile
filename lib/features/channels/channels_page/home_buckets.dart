@@ -1,7 +1,9 @@
 part of '../channels_page.dart';
 
 Widget _homeBucket(BuildContext context, Widget child) {
-  final sliver = child is _HomePinsSection
+  final sliver =
+      child is _HomePinsSection &&
+          !usesPhonePinLayout(context, duoPins: child.duoPins)
       ? SliverPadding(
           padding: const EdgeInsets.symmetric(
             horizontal: Grid.gutter - Grid.xs,
