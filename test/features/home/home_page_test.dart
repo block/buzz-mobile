@@ -29,7 +29,7 @@ import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/channels/open_channel_routes.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
-import 'package:buzz/shared/widgets/ios_message_create_button.dart';
+import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
 import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart';
@@ -41,42 +41,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
-  MethodChannel? homeTabs;
-  Map<Object?, Object?>? homeTabsParams;
-  Future<void> selectNativeTab(String name) async {
-    await binding.defaultBinaryMessenger.handlePlatformMessage(
-      homeTabs!.name,
-      const StandardMethodCodec().encodeMethodCall(
-        MethodCall('selected', name),
-      ),
-      (_) {},
-    );
-  }
-
-  setUp(() {
-    homeTabs = null;
-    homeTabsParams = null;
-    binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform_views,
-      (call) async {
-        if (call.method == 'create' &&
-            call.arguments['viewType'] == 'buzz/home_tabs') {
-          homeTabs = MethodChannel("buzz/home_tabs/${call.arguments['id']}");
-          final params = call.arguments['params'] as Uint8List;
-          homeTabsParams =
-              const StandardMessageCodec().decodeMessage(
-                    ByteData.sublistView(params),
-                  )
-                  as Map<Object?, Object?>;
-          binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            homeTabs!,
-            (_) async => null,
-          );
-        }
-        return null;
-      },
-    );
-  });
   tearDown(() {
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform_views,
@@ -373,9 +337,7 @@ void main() {
       final tabs = tester.widget<MessagesNavigationBar>(
         find.byType(MessagesNavigationBar),
       );
-      final railPlus = find.byWidgetPredicate(
-        (w) => w is IosMessageCreateButton && w.accessibilityLabel == 'New',
-      );
+      final railPlus = find.byKey(const ValueKey('home-rail-new'));
       final newPosition = tester.getCenter(railPlus);
       expect(newPosition.dx, 951 - 76 / 2 - 6);
       expect(controlsAtRest, Offset(newPosition.dx, 118 + 22));
@@ -395,14 +357,10 @@ void main() {
           .descendant(of: feed, matching: find.byType(Scrollable))
           .first;
       final homeScrollState = tester.state<ScrollableState>(feedScrollable);
-      final homeNew = find.byWidgetPredicate(
-        (w) => w is IosMessageCreateButton && w.accessibilityLabel == 'New',
-      );
+      final homeNew = find.byKey(const ValueKey('home-rail-new'));
       expect(tester.getCenter(homeNew), newPosition);
       final community = find.byWidgetPredicate(
-        (w) =>
-            w is IosMessageCreateButton &&
-            w.accessibilityLabel == 'Community menu',
+        (w) => w is AndroidExpandingMenuButton && w.label == 'Community menu',
       );
       expect(tester.getCenter(community), controlsAtRest);
       tabs.selectTab(MobileTab.messages);
@@ -425,8 +383,8 @@ void main() {
       expect(
         find.byWidgetPredicate(
           (widget) =>
-              widget is IosMessageCreateButton &&
-              widget.accessibilityLabel == 'Community menu',
+              widget is AndroidExpandingMenuButton &&
+              widget.label == 'Community menu',
         ),
         findsNothing,
       );
@@ -571,11 +529,9 @@ void main() {
         .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
         .selectTab(MobileTab.home);
     await tester.pumpAndSettle();
-    final menu = tester.widget<IosMessageCreateButton>(
+    final menu = tester.widget<AndroidExpandingMenuButton>(
       find.byWidgetPredicate(
-        (w) =>
-            w is IosMessageCreateButton &&
-            w.accessibilityLabel == 'Community menu',
+        (w) => w is AndroidExpandingMenuButton && w.label == 'Community menu',
       ),
     );
     expect(
@@ -608,10 +564,9 @@ void main() {
     );
     final rail = find.byType(MessagesNavigationBar);
     expect(tester.getCenter(rail).dx, greaterThan(390));
-    expect(tester.getSize(rail), const Size(50, 226));
-    // Only the vertical flag makes UIKit build the rail's tab bar.
-    expect(homeTabsParams?['vertical'], isTrue);
-    await selectNativeTab('home');
+    // Buzz chrome draws the rail's tabs in Flutter: four tabs on their side.
+    expect(tester.getSize(rail), const Size(56, 232));
+    tester.widget<MessagesNavigationBar>(rail).selectTab(MobileTab.home);
     await tester.pumpAndSettle();
     final greeting = find
         .descendant(
@@ -670,9 +625,7 @@ void main() {
     expect(find.byTooltip('Display options'), findsNothing);
     expect(
       find.byWidgetPredicate(
-        (w) =>
-            w is IosMessageCreateButton &&
-            w.accessibilityLabel == 'Community menu',
+        (w) => w is AndroidExpandingMenuButton && w.label == 'Community menu',
       ),
       findsOneWidget,
     );

@@ -58,6 +58,7 @@ class MessagesNavigationBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final vertical = axis == Axis.vertical;
     Widget tab(
       String label,
       Widget icon,
@@ -89,9 +90,10 @@ class MessagesNavigationBar extends StatelessWidget {
           excludeFromSemantics: true,
           customBorder: const StadiumBorder(),
           onTap: select,
+          // A rail turns each tab on its side: as tall as a bar tab is wide.
           child: SizedBox(
-            width: stretch ? null : _tabWidth,
-            height: _tabHeight,
+            width: vertical ? _tabHeight : (stretch ? null : _tabWidth),
+            height: vertical ? _tabWidth : _tabHeight,
             child: Center(
               child: badge
                   ? Badge(
@@ -110,7 +112,7 @@ class MessagesNavigationBar extends StatelessWidget {
       return stretch ? Expanded(child: item) : item;
     }
 
-    if (axis == Axis.vertical) {
+    if (vertical && chromePlatform == TargetPlatform.iOS) {
       return SizedBox(
         width: 50,
         height: 226,
@@ -169,17 +171,22 @@ class MessagesNavigationBar extends StatelessWidget {
             children: [
               Positioned.fill(
                 child: AnimatedAlign(
-                  alignment: AlignmentDirectional(
-                    -1 + 2 * index / (_capsuleOrder.length - 1),
-                    0,
-                  ),
+                  alignment: vertical
+                      ? AlignmentDirectional(
+                          0,
+                          -1 + 2 * index / (_capsuleOrder.length - 1),
+                        )
+                      : AlignmentDirectional(
+                          -1 + 2 * index / (_capsuleOrder.length - 1),
+                          0,
+                        ),
                   duration: _reduceShortcutMotion(context)
                       ? Duration.zero
                       : const Duration(milliseconds: 280),
                   curve: Curves.easeInOut,
                   child: FractionallySizedBox(
-                    widthFactor: 1 / _capsuleOrder.length,
-                    heightFactor: 1,
+                    widthFactor: vertical ? 1 : 1 / _capsuleOrder.length,
+                    heightFactor: vertical ? 1 / _capsuleOrder.length : 1,
                     child: DecoratedBox(
                       decoration: ShapeDecoration(
                         shape: const StadiumBorder(),
@@ -189,7 +196,8 @@ class MessagesNavigationBar extends StatelessWidget {
                   ),
                 ),
               ),
-              Row(
+              Flex(
+                direction: axis,
                 mainAxisSize: stretch ? MainAxisSize.max : MainAxisSize.min,
                 children: [
                   tab('Home', const Icon(BuzzIcons.house300), MobileTab.home),
