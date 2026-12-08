@@ -1037,7 +1037,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   ///
   /// Unlike background refresh, failures (including disconnection or a retired
   /// request) propagate. Cached UI state stays visible while the request runs.
-  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) async {
+  ///
+  /// [fetchLastMessage] false skips re-reading the latest message of channels
+  /// already listed, for reads that only need memberships.
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) async {
     final generation = _buildGeneration;
     try {
       await future;
@@ -1052,6 +1058,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }
     final channels = await _fetch(
       subscribeLive: true,
+      fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
     );
     state = AsyncData(channels);

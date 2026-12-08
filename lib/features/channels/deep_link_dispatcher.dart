@@ -356,7 +356,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       // The cached list can predate a channel the link names, such as a DM
       // someone started while the app was closed, whose notification opened
       // it. Membership reads first, since only they list private channels.
-      final members = await notifier.fetchFresh();
+      // Only memberships are needed, so listed channels' latest messages are
+      // not read again; a newly listed one still gets its latest message.
+      final members = await notifier.fetchFresh(fetchLastMessage: false);
       channel =
           members.where((c) => c.id == channelId).firstOrNull ??
           await notifier.fetchOpenChannel(channelId);

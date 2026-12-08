@@ -251,10 +251,22 @@ void main() {
     // While the app is open, another friend starts a DM. Its notification
     // arrives before any list change notice does.
     relay.seed(joined(secondDm, 'other friend', 'dm'));
+    final readsBefore = relay.queries.length;
     links.add(Uri.parse('buzz://message?channel=$secondDm&id=${'c' * 64}'));
     await tester.pumpAndSettle();
 
     expect(opened(), secondDm);
+    // Opening it reads the new DM's latest message, not the listed channels'.
+    // (Unread catch-up reads, which carry `since`, are a separate concern.)
+    final latestRead = {
+      for (final filters in relay.queries.skip(readsBefore))
+        for (final filter in filters)
+          if (filter['kinds'] case final List<dynamic> kinds
+              when kinds.contains(EventKind.streamMessage) &&
+                  !filter.containsKey('since'))
+            ...?(filter['#h'] as List<dynamic>?),
+    };
+    expect(latestRead, {secondDm});
     expect(find.text('Conversation not found here'), findsNothing);
   });
 
@@ -1870,7 +1882,10 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
 
   /// A membership re-read finds the loaded list.
   @override
-  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) => channels;
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) => channels;
 }
 
 class _DeferredInviteJoinRecovery implements InviteJoinRecovery {
