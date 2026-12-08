@@ -559,11 +559,11 @@ class _ChannelRecap extends StatelessWidget {
           Grid.twelve + bottomInset,
         ),
         decoration: BoxDecoration(
-          color: context.colors.surface,
+          color: _homeMessageSurface(context),
           borderRadius: _messageBubbleCorners,
         ),
         child: _ExpandableHomeCard(
-          color: context.colors.surface,
+          color: _homeMessageSurface(context),
           child: _CardMessage(
             message.content,
             channelId: item.channel.id,

@@ -27,7 +27,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     final me = ref.watch(myPubkeyProvider);
     final palette = ChatColors.of(context);
     Color bubbleFill(String author) =>
-        author == me ? palette.outgoing : context.colors.surface;
+        author == me ? palette.outgoing : _homeMessageSurface(context);
     Widget message(NostrEvent event, {bool opener = false, Key? avatarKey}) {
       final author = event.pubkey;
       final at = event.createdAt;
@@ -339,7 +339,7 @@ class _UnreadReplyCount extends StatelessWidget {
           painter: showLoop
               ? _ThreadLoopPainter(
                   Color.lerp(
-                    context.colors.surface,
+                    _homeMessageSurface(context),
                     context.colors.onSurface,
                     0.08,
                   )!,
