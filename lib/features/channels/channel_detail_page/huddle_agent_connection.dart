@@ -25,10 +25,7 @@ Future<void> _openMobileHuddle({
   if (ref
       .read(mobileHuddleControllerProvider.notifier)
       .ownsPendingStart(invite.ephemeralChannelId)) {
-    ScaffoldMessenger.of(context).showFeedbackSnackBar(
-      const SnackBar(content: Text('This Huddle is ending.')),
-      kind: ToastKind.generic,
-    );
+    _showHuddleEnding(context);
     return;
   }
 
@@ -177,4 +174,11 @@ class _HuddleAgentConnectionNotice extends ConsumerWidget {
       ),
     );
   }
+}
+
+void _showHuddleEnding(BuildContext context) {
+  ScaffoldMessenger.of(context).showFeedbackSnackBar(
+    const SnackBar(content: Text('This Huddle is ending.')),
+    kind: ToastKind.generic,
+  );
 }

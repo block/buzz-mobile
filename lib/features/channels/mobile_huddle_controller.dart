@@ -288,6 +288,9 @@ final class MobileHuddleController extends Notifier<bool> {
     ref.read(huddleSessionProvider.notifier).clearFailure();
   }
 
+  /// The backing channel the latest start or join is being admitted to.
+  String? get admissionTarget => _latestAdmissionTargetBackingChannelId;
+
   /// Whether [ephemeralChannelId] belongs to a start that has not finished,
   /// including one being rolled back after a Leave. Only that start may join
   /// it.

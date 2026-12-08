@@ -683,7 +683,7 @@ Future<void> _startReplacementHuddle({
   }
 }
 
-class _MobileHuddleCallPage extends ConsumerWidget {
+class _MobileHuddleCallPage extends HookConsumerWidget {
   const _MobileHuddleCallPage({required this.invite});
 
   final _HuddleInvite invite;
@@ -701,11 +701,7 @@ class _MobileHuddleCallPage extends ConsumerWidget {
     // A start that fails before admission is rolled back, which returns its
     // failed session straight to idle. This page then has no call to show,
     // so it closes, unless the user has already left it.
-    ref.listen(huddleSessionProvider, (previous, next) {
-      if (previous?.phase != HuddleSessionPhase.failed ||
-          next.phase != HuddleSessionPhase.idle) {
-        return;
-      }
+    void close() {
       final route = ModalRoute.of(context);
       if (route == null || !route.isActive) return;
       presentationController.hide();
@@ -715,7 +711,25 @@ class _MobileHuddleCallPage extends ConsumerWidget {
       } else {
         navigator.removeRoute(route);
       }
+    }
+
+    ref.listen(huddleSessionProvider, (previous, next) {
+      if (previous?.phase == HuddleSessionPhase.failed &&
+          next.phase == HuddleSessionPhase.idle) {
+        close();
+      }
     });
+    // The rollback can also finish before this page first builds. A page
+    // opened for a join reads that join as its admission target.
+    useEffect(() {
+      if (session.phase == HuddleSessionPhase.idle &&
+          lifecycleController.admissionTarget != invite.ephemeralChannelId) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) close();
+        });
+      }
+      return null;
+    }, const []);
 
     final connected =
         session.phase == HuddleSessionPhase.connected ||

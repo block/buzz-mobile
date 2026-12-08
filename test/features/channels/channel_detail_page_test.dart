@@ -11411,7 +11411,13 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(transportCount, 3);
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      // A call page opened from the header closes even when the rollback
+      // finishes before the page first builds.
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
       thirdArchiveGate.complete();
+      await tester.idle();
+      await tester.pump();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       await tester.pump(const Duration(seconds: 6));
