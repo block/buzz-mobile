@@ -1666,6 +1666,7 @@ void iosControlsTests() {
           channel,
           (call) async => call.method == 'claimSelection',
         );
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       }
       return null;
     });
