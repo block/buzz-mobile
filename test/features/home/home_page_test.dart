@@ -28,6 +28,7 @@ import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_groups.dart';
 import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
+import 'package:buzz/shared/relay/media_upload.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/shortcuts/home_screen_shortcuts.dart';
@@ -45,6 +46,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -96,6 +98,7 @@ void main() {
     bool pinGeneral = false,
     bool manyPins = false,
     bool inboxUnread = false,
+    MediaUploadService? uploadService,
     bool disableAnimations = false,
     Gradient? topSectionGradient,
     ValueChanged<ValueNotifier<VoidCallback?>>? onNewChatAction,
@@ -109,6 +112,8 @@ void main() {
     return ProviderScope(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
+        if (uploadService != null)
+          mediaUploadServiceProvider.overrideWithValue(uploadService),
         inboxHasUnreadProvider.overrideWithValue(inboxUnread),
         defaultAgentProvider.overrideWith(
           (ref) => bestieUpdates ?? Stream.value(bestie),
@@ -339,6 +344,7 @@ void main() {
         null,
       ),
     );
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     // A wide layout's Messages header beside an open conversation pane, and
     // an open Duo's rail.
     for (final scenario in [
@@ -353,8 +359,8 @@ void main() {
       tester.view.padding = tester.view.viewPadding;
       await pumpMessages(tester, await buildHome());
       // Stands in for a voice note still recording, which covering the chat
-      // would discard.
-      var keepsWork = true;
+      // would discard, beside a staged attachment, which survives a cover.
+      var recording = true;
       tester
           .widget<AdaptiveConversationPane>(
             find.byType(AdaptiveConversationPane),
@@ -364,7 +370,8 @@ void main() {
             'sample',
             (_) => HookBuilder(
               builder: (context) {
-                usePinPopGuard(context, () => keepsWork);
+                usePinPopGuard(context, () => true);
+                useCoverGuard(context, () => recording);
                 return const Scaffold(body: Text('Conversation'));
               },
             ),
@@ -393,12 +400,55 @@ void main() {
       await openActivity();
       expect(find.byType(ActivityPage), findsNothing, reason: '$scenario');
       expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
-      keepsWork = false;
+      recording = false;
       await openActivity();
       expect(find.byType(ActivityPage), findsOneWidget, reason: '$scenario');
+      expect(
+        find.text('Conversation', skipOffstage: false),
+        findsOneWidget,
+        reason: '$scenario',
+      );
       await tester.pumpWidget(const SizedBox.shrink());
       debugDefaultTargetPlatformOverride = null;
     }
+  });
+
+  testWidgets('Activity opens beside a chat with a staged attachment', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1024, 768);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final uploadService = MediaUploadService(
+      baseUrl: 'https://relay.example',
+      nsec: '',
+      pickGalleryImage: () async => null,
+      pickGalleryVideo: () async => null,
+      pickAttachmentFile: () async => XFile('/tmp/notes.txt'),
+    );
+    await pumpMessages(
+      tester,
+      await buildHome(disableAnimations: true, uploadService: uploadService),
+    );
+    await tester.tap(find.text('General').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add attachment').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Files').hitTestable());
+    await tester.pumpAndSettle();
+    final file = find.text('notes.txt');
+    expect(file.hitTestable(), findsOneWidget);
+    final detail = tester.element(find.byType(ChannelDetailPage));
+
+    // Covering the chat keeps the attachment, so Activity opens.
+    await tester.tap(find.byTooltip('Activity').hitTestable());
+    await tester.pumpAndSettle();
+    final activity = find.byType(ActivityPage);
+    expect(activity, findsOneWidget);
+    Navigator.of(tester.element(activity)).pop();
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byType(ChannelDetailPage)), same(detail));
+    expect(file.hitTestable(), findsOneWidget);
   });
 
   testWidgets('keyboard in a phone conversation does not rebuild Home', (

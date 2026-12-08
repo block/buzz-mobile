@@ -314,10 +314,13 @@ bool compactConversationHoldsWork(Route<dynamic> route) {
 /// detail pane.
 bool conversationPaneHoldsWork(Route<dynamic> route) {
   final navigator = _paneNavigators[route]?.currentState;
-  return navigator != null && _holdsWork(navigator);
+  return navigator != null && _holdsWork(navigator, _coverGuards);
 }
 
-bool _holdsWork(NavigatorState navigator) => _pinPopGuards.entries.any(
+bool _holdsWork(
+  NavigatorState navigator, [
+  Map<Route<dynamic>, Set<bool Function()>>? guards,
+]) => (guards ?? _pinPopGuards).entries.any(
   (entry) =>
       entry.key.navigator == navigator && entry.value.any((guard) => guard()),
 );
@@ -1052,19 +1055,33 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
 }
 
 final _pinPopGuards = <Route<dynamic>, Set<bool Function()>>{};
+final _coverGuards = <Route<dynamic>, Set<bool Function()>>{};
 
 /// Keeps pin navigation from discarding transient composer state on this route.
-void usePinPopGuard(BuildContext context, bool Function() shouldKeepRoute) {
+void usePinPopGuard(BuildContext context, bool Function() shouldKeepRoute) =>
+    _useRouteGuard(_pinPopGuards, context, shouldKeepRoute);
+
+/// Keeps a page from covering this route's conversation while that would
+/// discard work, such as a voice note being recorded. Work that survives a
+/// cover, like staged attachments, belongs in [usePinPopGuard] only.
+void useCoverGuard(BuildContext context, bool Function() losesWork) =>
+    _useRouteGuard(_coverGuards, context, losesWork);
+
+void _useRouteGuard(
+  Map<Route<dynamic>, Set<bool Function()>> registry,
+  BuildContext context,
+  bool Function() holds,
+) {
   final route = ModalRoute.of(context);
-  final current = useRef(shouldKeepRoute)..value = shouldKeepRoute;
+  final current = useRef(holds)..value = holds;
   useEffect(() {
     if (route == null) return null;
-    final guards = _pinPopGuards[route] ??= {};
+    final guards = registry[route] ??= {};
     bool guard() => current.value();
     guards.add(guard);
     return () {
       guards.remove(guard);
-      if (guards.isEmpty) _pinPopGuards.remove(route);
+      if (guards.isEmpty) registry.remove(route);
     };
   }, [route]);
 }

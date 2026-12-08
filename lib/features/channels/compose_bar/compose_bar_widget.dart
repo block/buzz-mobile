@@ -170,6 +170,10 @@ class ComposeBar extends HookConsumerWidget {
           voiceNote.isPreparing ||
           voiceNote.isRecording,
     );
+    useCoverGuard(
+      context,
+      () => voiceNote.isPreparing || voiceNote.isRecording,
+    );
     final voiceNoteRef = useRef(voiceNote)..value = voiceNote;
     final mentions = useListenableSelector(
       controller,
