@@ -127,6 +127,10 @@ class CatchUpPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    useHomeFeedSnapshotWriter(
+      ref,
+      visible: visible && TickerMode.valuesOf(context).enabled,
+    );
     final viewer = ref.watch(myPubkeyProvider);
     final viewerName = ref.watch(
       userCacheProvider.select((profiles) => profiles[viewer]?.displayName),
@@ -204,19 +208,20 @@ class CatchUpPage extends HookConsumerWidget {
     final offline =
         sessionStatus == SessionStatus.disconnected ||
         sessionStatus == SessionStatus.reconnecting;
+    final waiting = cached ? sessionStatus != SessionStatus.connected : offline;
     final waitingForConnection = useState(false);
     useEffect(() {
       waitingForConnection.value = false;
-      if (!offline || !visible) return null;
+      if (!waiting || !visible) return null;
       final timer = Timer(
         const Duration(seconds: 3),
         () => waitingForConnection.value = true,
       );
       return timer.cancel;
-    }, [offline, visible]);
+    }, [waiting, visible]);
     // A retry may transition through connecting again before it succeeds.
     final showStaleNotice =
-        cached && (retrying || (offline && waitingForConnection.value));
+        cached && waiting && (retrying || waitingForConnection.value);
     useEffect(() {
       if (!feedPending || !visible || waitingForConnection.value) return null;
       final timer = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -558,17 +563,20 @@ class CatchUpPage extends HookConsumerWidget {
                                                   count: total,
                                                 ),
                                         ),
-                                      if (showStaleNotice) ...[
-                                        const SizedBox(height: Grid.xs),
-                                        Text(
-                                          'Showing saved updates. They may be out of date.',
-                                          style: _catchUpEmptyBody(context),
-                                        ),
-                                      ],
                                     ],
                                   ),
                           ),
                         ),
+                        if (showStaleNotice) ...[
+                          const SizedBox(height: Grid.xs),
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              'Showing saved updates. They may be out of date.',
+                              style: _catchUpEmptyBody(context),
+                            ),
+                          ),
+                        ],
                         if (!caughtUp) const SizedBox(height: Grid.md),
                         if (!showLoadingHeader.value)
                           for (final section in sections.entries)

@@ -64,32 +64,60 @@ final _homeSnapshotProvider = Provider<_HomeSnapshot?>((ref) {
   return _HomeSnapshot(storage, storage.capture(pubkey, relay));
 });
 
-/// A saved feed bridges startup until live results can take over.
-final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
+final _homeSnapshotWriteProvider = Provider<VoidCallback?>((ref) {
   final snapshot = ref.watch(_homeSnapshotProvider);
-  if (snapshot == null) return null;
-  if (ref.watch(catchUpCountReadyProvider)) {
-    snapshot.cards = null;
-    final feed = ref.watch(catchUpFeedProvider);
-    if (!identical(snapshot.lastFeed, feed)) {
-      snapshot.lastFeed = feed;
-      late final observed = ref
-          .read(channelsProvider.notifier)
-          .observedUnreadEventsByChannel;
-      final cards = [
-        for (final entry in feed)
+  if (snapshot == null || !ref.watch(catchUpCountReadyProvider)) return null;
+  final feed = ref.watch(catchUpFeedProvider);
+  final directory = ref.read(channelsProvider.notifier);
+  return () {
+    if (identical(snapshot.lastFeed, feed)) return;
+    snapshot.lastFeed = feed;
+    late final observed = directory.observedUnreadEventsByChannel;
+    snapshot.storage.write(snapshot.token, [
+      for (final entry in feed)
+        _encodeHomeCard(
           _saveHomeCard(
             entry,
             entry.section == 'Solo' ? observed[entry.channel.id] : null,
           ),
-      ];
-      snapshot.storage
-          .write(snapshot.token, cards.map(_encodeHomeCard).toList())
-          .ignore();
-    }
-    return null;
-  }
+        ),
+    ]).ignore();
+  };
+});
 
+/// Saves settled Home changes while the feed is visible.
+void useHomeFeedSnapshotWriter(WidgetRef ref, {required bool visible}) {
+  useEffect(() {
+    if (!visible) return null;
+    return ref
+        .listenManual(
+          _homeSnapshotWriteProvider,
+          (_, write) => write?.call(),
+          fireImmediately: true,
+        )
+        .close;
+  }, [visible]);
+}
+
+/// Saves settled changes from other tabs before the OS suspends the app.
+void useHomeFeedSnapshotCheckpoint(WidgetRef ref) {
+  useEffect(() {
+    // A one-time read includes messages that arrived on another tab without
+    // keeping Home's feed providers subscribed there.
+    void checkpoint() => ref.read(_homeSnapshotWriteProvider)?.call();
+    final lifecycle = AppLifecycleListener(
+      onInactive: checkpoint,
+      onHide: checkpoint,
+    );
+    return lifecycle.dispose;
+  }, const []);
+}
+
+/// A saved feed bridges startup until live results can take over.
+final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
+  final snapshot = ref.watch(_homeSnapshotProvider);
+  if (snapshot == null) return null;
+  if (ref.watch(catchUpCountReadyProvider)) snapshot.cards = null;
   final cards = snapshot.cards;
   if (cards == null) return null;
   if (ref.watch(catchUpIncompleteProvider) &&
@@ -111,11 +139,12 @@ final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
   };
   final reads = ref.watch(readStateProvider);
   final local = ref.watch(inboxLocalStateProvider);
+  final directory = ref.watch(channelsProvider.notifier);
   return [
     for (final card in cards)
       if (joined[card.channelId] case final channel?)
-        ?_restoreHomeCard(card, channel, reads, local),
-  ];
+        ?_restoreHomeCard(card, channel, directory, reads, local),
+  ]..sort(_compareHomeCards);
 });
 
 final homeVisibleFeedProvider = Provider<List<CatchUpEntry>>(
@@ -159,12 +188,16 @@ _SavedHomeCard _saveHomeCard(
 CatchUpEntry? _restoreHomeCard(
   _SavedHomeCard card,
   Channel channel,
+  ChannelsNotifier directory,
   ReadStateState reads,
   InboxLocalState local,
 ) {
   final solo = card.section == 'Solo';
   final sourceCard = solo || channel.isDm;
   final events = card.events.where((event) {
+    if (directory.isUnreadDeleted(event.id, channelId: channel.id)) {
+      return false;
+    }
     final thread = event.threadReference;
     final broadcast = isBroadcastReply(event.tags);
     final root = broadcast ? null : thread.rootId;
@@ -200,6 +233,11 @@ CatchUpEntry? _restoreHomeCard(
         return a.createdAt >= b.createdAt ? a : b;
       });
   final thread = primary.threadReference;
+  final section = sourceCard
+      ? card.section
+      : card.mentionIds.contains(primary.id)
+      ? 'Mentions'
+      : 'Thread replies';
   final source = channel.isDm
       ? card.source
       : card.source.startsWith('#')
@@ -217,7 +255,7 @@ CatchUpEntry? _restoreHomeCard(
         : isBroadcastReply(primary.tags) && card.threadId == null
         ? null
         : thread.parentId,
-    section: card.section,
+    section: section,
     source: source,
     title: sourceCard ? source : primary.content,
     channelMessages: solo
@@ -233,7 +271,7 @@ CatchUpEntry? _restoreHomeCard(
     author: primary.pubkey,
     kind: sourceCard
         ? 'Source'
-        : card.section == 'Mentions'
+        : section == 'Mentions'
         ? 'Mentions'
         : 'Threads',
     at: primary.createdAt,

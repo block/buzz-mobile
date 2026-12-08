@@ -102,6 +102,58 @@ class _ReactionRelay extends RelaySessionNotifier {
   }
 }
 
+class _SnapshotDeletionRelay extends _ReactionRelay {
+  void Function(NostrEvent)? deliverChannelEvent;
+
+  @override
+  Future<void Function()> subscribeWithStatus(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+    required void Function(RelaySubscriptionStatus status) onStatusChanged,
+    bool resumeSince = true,
+  }) async {
+    if (filter.kinds.contains(EventKind.deletion) &&
+        filter.tags['#h']?.contains('mobile') == true) {
+      deliverChannelEvent = onEvent;
+    }
+    return () {};
+  }
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [for (final filter in filters) ...await fetchHistory(filter)];
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [
+    for (final id in ['mobile', 'Walkthrough prep'])
+      for (final kind in [39000, 39002])
+        if (filter.kinds.contains(kind))
+          NostrEvent(
+            id: '$kind:$id',
+            pubkey: author,
+            kind: kind,
+            createdAt: 1,
+            tags: [
+              ['d', id],
+              if (kind == 39000) ...[
+                ['name', id],
+                ['t', 'stream'],
+                ['private'],
+              ] else
+                ['p', root],
+            ],
+            content: '',
+            sig: '',
+          ),
+  ];
+}
+
 class _Reactions extends Fake implements ChannelActions {
   String? target;
   @override

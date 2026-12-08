@@ -8,6 +8,8 @@ import '../../shared/relay/channel_window.dart';
 import '../../shared/channels/thread_events.dart';
 import '../../shared/read_state/read_state_format.dart';
 
+import 'package:flutter/widgets.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/me/me_sync.dart';
@@ -672,13 +674,13 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
         .watch(_unreadConversationActivityProvider)
         .where((item) => !item.channel.isDm),
   );
-  result.sort(
-    (a, b) => a.section == b.section
-        ? b.at.compareTo(a.at)
-        : a.section.compareTo(b.section),
-  );
+  result.sort(_compareHomeCards);
   return result;
 });
+
+int _compareHomeCards(CatchUpEntry a, CatchUpEntry b) => a.section == b.section
+    ? b.at.compareTo(a.at)
+    : a.section.compareTo(b.section);
 
 /// Unread mentions and thread replies addressed to this account.
 final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
