@@ -90,13 +90,14 @@ void _activityTabJourneys(
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
-    addTearDown(semantics.dispose);
     await tester.pumpWidget(await buildTestable());
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('Activity type, All'), findsOneWidget);
     expect(find.bySemanticsLabel('From Anyone'), findsOneWidget);
     await _chooseActivityType(tester, 'Mentions');
     expect(find.bySemanticsLabel('Activity type, Mentions'), findsOneWidget);
+    // Semantics handles must be released before the test's end checks.
+    semantics.dispose();
   });
 
   testWidgets('Activity filter controls remain usable with large phone text', (

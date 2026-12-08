@@ -349,32 +349,63 @@ class FilterChipBar<T> extends StatelessWidget {
       heightFactor: 1,
       child: sizedLabel,
     );
-    // A menu anchors to its own chip, so build it under the chip's context.
-    final chip = Builder(
-      builder: (chipContext) => FilterChip(
-        key: item.key,
-        selected: isSelected,
-        showCheckmark: false,
-        shape: useNativeGlass || chromePlatform == TargetPlatform.android
-            ? const StadiumBorder()
-            : RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(Radii.lg),
-              ),
-        side: side,
-        label: fillWidth
-            ? SizedBox(width: double.infinity, child: centeredLabel)
-            : centeredLabel,
-        labelPadding: EdgeInsets.zero,
-        onSelected: (_) =>
-            item.menu == null ? _press(item) : _openMenu(chipContext, item),
-        padding: EdgeInsets.symmetric(
-          horizontal: fillWidth ? Grid.quarter : Grid.twelve,
-          vertical: chipVerticalPadding,
+    final semanticLabel = item.semanticLabel ?? text;
+    // A menu anchors to the painted chip, so keep its context.
+    late BuildContext chipContext;
+    void activate() =>
+        item.menu == null ? _press(item) : _openMenu(chipContext, item);
+    // The painted chip stays compact while its touch target grows to the
+    // 48dp minimum: taps just outside the chip still reach it. It announces
+    // its own name, such as "Activity type, All", not only its label.
+    final chip = Semantics(
+      key: item.key,
+      label: item.hasUnread ? '$semanticLabel, unread' : semanticLabel,
+      button: true,
+      selected: isSelected,
+      onTap: activate,
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: activate,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: kMinInteractiveDimension,
+          ),
+          child: Align(
+            widthFactor: 1,
+            child: Builder(
+              builder: (context) {
+                chipContext = context;
+                return FilterChip(
+                  selected: isSelected,
+                  showCheckmark: false,
+                  shape:
+                      useNativeGlass || chromePlatform == TargetPlatform.android
+                      ? const StadiumBorder()
+                      : RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(Radii.lg),
+                        ),
+                  side: side,
+                  label: fillWidth
+                      ? SizedBox(width: double.infinity, child: centeredLabel)
+                      : centeredLabel,
+                  labelPadding: EdgeInsets.zero,
+                  onSelected: (_) => item.menu == null
+                      ? _press(item)
+                      : _openMenu(chipContext, item),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: fillWidth ? Grid.quarter : Grid.twelve,
+                    vertical: chipVerticalPadding,
+                  ),
+                  visualDensity: minControlHeight > 0
+                      ? VisualDensity.standard
+                      : visualDensity,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                );
+              },
+            ),
+          ),
         ),
-        visualDensity: minControlHeight > 0
-            ? VisualDensity.standard
-            : visualDensity,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
     );
 
@@ -388,14 +419,7 @@ class FilterChipBar<T> extends StatelessWidget {
         ? SizedBox(width: double.infinity, child: sizedChip)
         : sizedChip;
     if (!item.hasUnread) return control;
-    return Semantics(
-      label: '$text, unread',
-      button: true,
-      selected: isSelected,
-      onTap: () => _press(item),
-      excludeSemantics: true,
-      child: Badge(child: control),
-    );
+    return Badge(child: control);
   }
 
   Future<void> _openMenu(BuildContext context, FilterChipItem<T> item) async {
