@@ -260,24 +260,23 @@ class ThreadDetailPage extends HookConsumerWidget {
     final timelineBottomInset =
         bottomObstruction + (timelineFollowsIme ? settledImeLift : 0);
     final navigationBottomInset = bottomObstruction + settledImeLift;
+    ItemPosition? imeTail() =>
+        followsThreadTail.value && initialTailSettle.isComplete
+        ? _threadItemAt(itemPositionsListener, replies.length + 1)
+        : null;
     double threadImeShift(double delta) => _threadImeShift(
       delta,
       position: activeThreadScrollPosition.value,
-      followsTail: followsThreadTail.value && initialTailSettle.isComplete,
-      tail: () => itemPositionsListener.itemPositions.value
-          .where((item) => item.index == replies.length + 1)
-          .firstOrNull,
+      tail: imeTail,
       bottomInset: imeDropped.value ? bottomObstruction : timelineBottomInset,
       drop: imeDrop.value,
     );
-    final settleImeShift = useRef<void Function(double nextInset, bool drops)>(
-      (_, _) {},
-    );
+    final settleImeShift = useRef<void Function(double, bool)?>(null);
     settleImeShift.value = (nextInset, drops) {
       if (!timelineFollowsIme) return;
       final position = activeThreadScrollPosition.value;
-      final drop = drops && position != null && position.hasContentDimensions
-          ? (metrics: position.copyWith(), inset: timelineBottomInset)
+      final drop = drops
+          ? _threadImeDropOf(position, imeTail(), timelineBottomInset)
           : null;
       final nextLift = math.max(0.0, nextInset - bottomViewPadding);
       final reservedLift = imeDropped.value ? 0.0 : settledImeLift;

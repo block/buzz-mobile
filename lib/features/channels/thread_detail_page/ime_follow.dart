@@ -5,36 +5,67 @@ part of '../thread_detail_page.dart';
 /// doesn't reserve yet, which is how far [AndroidImeFollow] paints it.
 ///
 /// Opening moves rows only through the tail follow, and only past any empty
-/// space below the [tail] anchor; closing pulls the position down only where
+/// space below the [tail] anchor it follows; closing pulls the position down only where
 /// it would pass the shrunken scroll end. After a [drop] lays the timeline out
-/// closed, the live inset maps back through the metrics from before it.
+/// closed, the live inset maps back through the layout from before it.
 double _threadImeShift(
   double delta, {
   required ScrollPosition? position,
-  required bool followsTail,
   required ItemPosition? Function() tail,
   required double bottomInset,
   required _ThreadImeDrop? drop,
 }) {
   if (drop != null && delta > 0) {
     final laidOut = bottomInset - drop.inset;
-    return _threadCloseShift(drop.metrics, laidOut + delta) -
-        _threadCloseShift(drop.metrics, laidOut);
+    return _threadDropShift(drop, laidOut + delta) -
+        _threadDropShift(drop, laidOut);
   }
   if (position == null || !position.hasContentDimensions) return 0;
   if (delta < 0) return _threadCloseShift(position, delta);
-  if (!followsTail) return 0;
-  final anchor = tail();
-  if (anchor == null) return 0;
-  final slack =
-      position.viewportDimension * (1 - anchor.itemLeadingEdge) -
-      (Grid.xs + bottomInset);
-  return math.max(0.0, delta - math.max(0.0, slack));
+  return math.max(0.0, delta - _threadTailSlack(position, tail(), bottomInset));
 }
 
-/// The scroll metrics and timeline bottom inset from when the IME started to
-/// drop.
-typedef _ThreadImeDrop = ({ScrollMetrics metrics, double inset});
+ItemPosition? _threadItemAt(ItemPositionsListener listener, int index) =>
+    listener.itemPositions.value
+        .where((item) => item.index == index)
+        .firstOrNull;
+
+/// The empty space below the [tail] anchor that opening fills before the rows
+/// move, or infinity without one.
+double _threadTailSlack(
+  ScrollMetrics position,
+  ItemPosition? tail,
+  double bottomInset,
+) {
+  if (tail == null) return double.infinity;
+  return math.max(
+    0.0,
+    position.viewportDimension * (1 - tail.itemLeadingEdge) -
+        (Grid.xs + bottomInset),
+  );
+}
+
+/// The scroll metrics, timeline bottom inset and tail slack of the layout
+/// from when the IME started to drop.
+typedef _ThreadImeDrop = ({ScrollMetrics metrics, double inset, double slack});
+
+_ThreadImeDrop? _threadImeDropOf(
+  ScrollPosition? position,
+  ItemPosition? tail,
+  double inset,
+) => position == null || !position.hasContentDimensions
+    ? null
+    : (
+        metrics: position.copyWith(),
+        inset: inset,
+        slack: _threadTailSlack(position, tail, inset),
+      );
+
+/// How far the layout from before the drop moved its rows for a [lift] past
+/// its own: closing below it, or opening above it after a cancelled close.
+double _threadDropShift(_ThreadImeDrop drop, double lift) => lift < 0
+    ? _threadCloseShift(drop.metrics, lift)
+    : math.max(0.0, lift - drop.slack);
 
 /// How far closing the lift by [delta] pulls the rows down: only where the
 /// position would pass the shrunken scroll end.
@@ -68,13 +99,13 @@ void _settleThreadIme(
   required ObjectRef<_ThreadImeDrop?> drop,
   required ValueNotifier<bool> dropped,
   required ValueNotifier<double> settled,
-  required ObjectRef<void Function(double nextInset, bool drops)> shift,
+  required ObjectRef<void Function(double nextInset, bool drops)?> shift,
   required ({VoidCallback pause, VoidCallback resume}) reading,
 }) {
   if (!drops) drop.value = null;
   final reserved = dropped.value ? 0.0 : settled.value;
   final moves = (reserved - nextInset).abs() >= 0.5;
-  if (moves) shift.value(nextInset, drops);
+  if (moves) shift.value?.call(nextInset, drops);
   if (drops) {
     reading.pause();
     if (moves) dropped.value = true;

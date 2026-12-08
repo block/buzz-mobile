@@ -24512,14 +24512,18 @@ void main() {
             await tester.tap(find.text('Reply in thread…').hitTestable());
             await tester.pump();
             sample();
-            for (final inset in [
-              for (var i = 1; i <= 10; i++) 30.0 * i,
-              for (var i = 9; i >= 0; i--) 30.0 * i,
+            // A held Back preview settles partway down and is cancelled,
+            // and the next close starts at once.
+            for (final (inset, holds) in [
+              for (var i = 1; i <= 10; i++) (30.0 * i, i == 10),
+              for (var i = 9; i >= 6; i--) (30.0 * i, i == 6),
+              for (var i = 7; i <= 10; i++) (30.0 * i, false),
+              for (var i = 9; i >= 0; i--) (30.0 * i, false),
             ]) {
               tester.view.viewInsets = FakeViewPadding(bottom: inset);
               await tester.pump(const Duration(milliseconds: 16));
               sample();
-              if (inset == 300) {
+              if (holds) {
                 for (var i = 0; i < 12; i++) {
                   await tester.pump(const Duration(milliseconds: 16));
                   sample();
@@ -24546,7 +24550,7 @@ void main() {
             for (var i = 1; i < insets.length; i++) {
               if (insets[i] != insets[i - 1]) layouts++;
             }
-            expect(layouts, lessThanOrEqualTo(4), reason: '$insets');
+            expect(layouts, lessThanOrEqualTo(6), reason: '$insets');
             if (replyCount <= 3) return;
 
             // A touch that stops the follow mid-animation moves the rows
