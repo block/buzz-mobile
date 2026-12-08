@@ -4,6 +4,14 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 
 import 'android_ime_lift.dart';
 
+/// The growth a page's composer dock has not published yet, or null while the
+/// page shows no composer. A dock that goes mid-animation leaves none behind.
+ValueNotifier<double>? useComposerDockGrowth({required bool shown}) {
+  final growth = useValueNotifier(0.0);
+  if (!shown) growth.value = 0;
+  return shown ? growth : null;
+}
+
 /// Reports the laid-out height of a floating composer dock.
 ///
 /// Message timelines use that height as scroll padding while still painting

@@ -245,7 +245,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       [channel.id],
     );
     final composerDockHeight = useState(0.0);
-    final composerDockGrowth = useValueNotifier(0.0);
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
     // Stable, so the message list can keep reusing its rows.
@@ -359,6 +358,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         !resolvedChannel.isForum &&
         resolvedChannel.isMember &&
         !resolvedChannel.isArchived;
+    final composerDockGrowth = useComposerDockGrowth(shown: showsComposer);
     final profileOwnedAgentPubkeys = <String>[];
     for (final participantPubkey in resolvedChannel.participantPubkeys) {
       final normalized = participantPubkey.trim().toLowerCase();

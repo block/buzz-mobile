@@ -7,7 +7,7 @@ void _useKeepLinkedReplyVisible({
   required int? target,
   required double height,
   required double bottomInset,
-  required ValueListenable<double> dockGrowth,
+  required ValueListenable<double>? dockGrowth,
   required ItemScrollController controller,
   required ItemPositionsListener positions,
   required ObjectRef<bool> userScrolled,
@@ -22,7 +22,7 @@ void _useKeepLinkedReplyVisible({
       if (cancelled ||
           !context.mounted ||
           !controller.isAttached ||
-          dockGrowth.value != 0) {
+          (dockGrowth?.value ?? 0) != 0) {
         return;
       }
       // A reader who scrolled keeps their place from then on.

@@ -136,7 +136,6 @@ class ThreadDetailPage extends HookConsumerWidget {
         ref.watch(channelStartsThreadsProvider(channelId));
     final appView = View.of(context);
     final composerDockHeight = useState(0.0);
-    final composerDockGrowth = useValueNotifier(0.0);
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
     final settledImeBottomInset = useState(
@@ -179,6 +178,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       headFromSavedPage: headFromSavedPage,
       initialMessageId: initialMessageId,
     );
+    final dockGrowth = useComposerDockGrowth(shown: canReply && !accessDenied);
     final relayRepliesAvailable = relayReplyState.value != null;
     final initialTargetReadyForHighlight = useState(false);
     final highlightedMessageId = _useLandingHighlight(
@@ -596,7 +596,7 @@ class ThreadDetailPage extends HookConsumerWidget {
           : null,
       height: viewportHeight,
       bottomInset: navigationBottomInset,
-      dockGrowth: composerDockGrowth,
+      dockGrowth: dockGrowth,
       controller: itemScrollController,
       positions: itemPositionsListener,
       userScrolled: userDragDetachedTailFollow,
@@ -757,6 +757,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       final readState = ref.read(readStateProvider);
       if (!context.mounted ||
           !readState.isReady ||
+          androidImeUnsettled(context, appView, settledImeBottomInset.value) ||
           !viewportHeight.isFinite ||
           viewportHeight <= 0) {
         return;
@@ -765,9 +766,8 @@ class ThreadDetailPage extends HookConsumerWidget {
       // read. The keyboard covers rows even when the list does not follow
       // the tail, so this uses the whole covered height.
       final topEdge = topOverlayFraction - 0.01;
-      final covered =
-          navigationBottomInset + androidImeCoverAbove(appView, settledImeLift);
-      final bottomEdge = 1 - ((Grid.xs + covered) / viewportHeight) + 0.01;
+      final bottomEdge =
+          1 - ((Grid.xs + navigationBottomInset) / viewportHeight) + 0.01;
       final visible = <TimelineMessage>[];
       for (final position in itemPositionsListener.itemPositions.value) {
         // The head is read like a reply. A thread opened directly, from a
@@ -950,7 +950,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       // Land the rows where [AndroidImeFollow] painted the growth.
       _keepThreadImeShift(
         activeThreadScrollPosition.value,
-        threadImeShift(composerDockGrowth.value),
+        threadImeShift(dockGrowth?.value ?? 0),
       );
       composerDockHeight.value = height;
       if (shouldFollowTail) realignThreadTailAfterMetricsChange();
@@ -972,7 +972,7 @@ class ThreadDetailPage extends HookConsumerWidget {
             realignThreadTailAfterMetricsChange();
             return;
           }
-          settleImeAt(appView.viewInsets.bottom / appView.devicePixelRatio);
+          settleImeAt(androidPageImeInset(context, appView));
         },
       );
       WidgetsBinding.instance.addObserver(observer);
@@ -1122,7 +1122,7 @@ class ThreadDetailPage extends HookConsumerWidget {
                   settledLift: timelineFollowsIme ? settledImeLift : 0,
                   enabled: true,
                   shiftFor: threadImeShift,
-                  dockGrowth: composerDockGrowth,
+                  dockGrowth: dockGrowth,
                   child: timeline,
                 ),
               ),
@@ -1142,7 +1142,7 @@ class ThreadDetailPage extends HookConsumerWidget {
                 child: ComposerDockSizeReporter(
                   key: const ValueKey('thread-composer-dock'),
                   onHeightChanged: updateComposerDockHeight,
-                  pendingGrowth: composerDockGrowth,
+                  pendingGrowth: dockGrowth,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1174,7 +1174,7 @@ class ThreadDetailPage extends HookConsumerWidget {
             child: AndroidImeFollow(
               settledLift: settledImeLift,
               enabled: true,
-              dockGrowth: composerDockGrowth,
+              dockGrowth: dockGrowth,
               child: Center(
                 child: JumpToLatestSwitcher(
                   id: 'thread',

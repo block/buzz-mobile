@@ -439,11 +439,11 @@ void _expandComposer({
     focusNode.requestFocus();
     // A tap on the collapsed composer places no caret, so it shows no
     // handle. On Android one would cover the controls while they move.
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => focusNode.context
-          ?.findAncestorStateOfType<EditableTextState>()
-          ?.hideToolbar(),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final editor = focusNode.context;
+      if (editor == null || !editor.mounted) return;
+      editor.findAncestorStateOfType<EditableTextState>()?.hideToolbar();
+    });
   });
   if (defaultTargetPlatform != TargetPlatform.android) return;
   androidImeFallbackTimer.value?.cancel();

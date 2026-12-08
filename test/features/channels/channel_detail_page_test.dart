@@ -9062,6 +9062,27 @@ void main() {
           }
           await tester.pumpAndSettle();
 
+          // A sheet's keyboard stays behind its scrim: the rows don't move.
+          final rowsBeforeSheet = tester.getBottomLeft(latestMessage).dy;
+          unawaited(
+            showModalBottomSheet<void>(
+              context: tester.element(latestMessage),
+              builder: (_) => const TextField(autofocus: true),
+            ),
+          );
+          await tester.pumpAndSettle();
+          tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+          await tester.pump(androidImeMetricsSettleDelay);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<Transform>(follower).transform.getTranslation().y,
+            closeTo(0, 1),
+          );
+          expect(tester.getBottomLeft(latestMessage).dy, rowsBeforeSheet);
+          Navigator.of(tester.element(find.byType(TextField).last)).pop();
+          tester.view.viewInsets = FakeViewPadding.zero;
+          await tester.pumpAndSettle();
+
           // A touch that stops the follow mid-animation moves the rows only
           // as far as the finger.
           for (var i = 1; i <= 6; i++) {
@@ -24296,7 +24317,7 @@ void main() {
       );
     });
 
-    for (final replyCount in [30, 3]) {
+    for (final replyCount in [200, 3]) {
       testWidgets(
         'the $replyCount-reply thread rides the Android keyboard frame by frame',
         (tester) async {
@@ -24360,7 +24381,28 @@ void main() {
             // one stays put above it.
             final samples = <double>[];
             final insets = <double>[];
+            Set<Key?> builtRows() => {
+              for (final row
+                  in find
+                      .byWidgetPredicate(
+                        (widget) =>
+                            '${widget.key}'.contains('thread-message-group-'),
+                        skipOffstage: false,
+                      )
+                      .evaluate())
+                row.widget.key,
+            };
+            Set<Key?>? rows;
             void sample() {
+              // Keyboard frames lay out rows the list already built, so the
+              // first frame of a close does not build the rows it reveals.
+              final built = builtRows();
+              expect(
+                built.difference(rows ?? built),
+                isEmpty,
+                reason: 'frame ${samples.length}',
+              );
+              rows = built;
               insets.add(
                 tester
                     .widget<ScrollablePositionedList>(

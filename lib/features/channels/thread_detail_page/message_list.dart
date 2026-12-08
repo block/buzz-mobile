@@ -249,6 +249,10 @@ class _ThreadMessageList extends HookWidget {
                       // desktop's thread panel. The old reversed list bottom-anchored
                       // the content, which jammed the head against the composer
                       // whenever a thread had only a handful of replies.
+                      minCacheExtent: timelineCacheExtent(
+                        context,
+                        Grid.xs + bottomInset,
+                      ),
                       padding: EdgeInsets.only(
                         left: messageListHorizontalGutter,
                         right: messageListHorizontalGutter,

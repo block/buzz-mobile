@@ -135,20 +135,37 @@ double androidImeLiftOf(BuildContext context) => max(
       MediaQuery.viewPaddingOf(context).bottom,
 );
 
-/// How far the keyboard on [view] covers more than [settledLift], read without
-/// rebuilding on every IME frame. After the timeline lays out closed, the
-/// keyboard still covers rows until it has actually closed.
-double androidImeCoverAbove(FlutterView view, double settledLift) =>
-    usesFixedAndroidImeViewport
-    ? max(
-        0,
-        (view.viewInsets.bottom - view.viewPadding.bottom) /
-                view.devicePixelRatio -
-            settledLift,
-      )
-    : 0;
+/// The keyboard inset the page at [context] lays out for, read without
+/// depending on it. While a route covers the page, the page holds its inset
+/// steady, and settling to that agrees with what [AndroidImeFollow] follows.
+double androidPageImeInset(BuildContext context, FlutterView view) =>
+    ModalRoute.isCurrentOf(context) ?? true
+    ? view.viewInsets.bottom / view.devicePixelRatio
+    : context
+              .getInheritedWidgetOfExactType<MediaQuery>()
+              ?.data
+              .viewInsets
+              .bottom ??
+          0;
+
+/// Whether the page's keyboard has moved off [settledInset]. Until it settles,
+/// [AndroidImeFollow] paints rows away from their layout positions, so those
+/// can't say which rows are on screen.
+bool androidImeUnsettled(
+  BuildContext context,
+  FlutterView view,
+  double settledInset,
+) =>
+    usesFixedAndroidImeViewport &&
+    (androidPageImeInset(context, view) - settledInset).abs() >= 0.5;
 
 /// Whether channel and thread scaffolds should keep a fixed viewport while
 /// Android IME insets animate, with their composer lifted independently.
 bool get usesFixedAndroidImeViewport =>
     defaultTargetPlatform == TargetPlatform.android;
+
+/// Cache extent for a message list whose bottom padding follows the composer
+/// and keyboard. Growing the cache with the padding holds its far edge still,
+/// so a keyboard close lays out rows that were already built.
+double timelineCacheExtent(BuildContext context, double bottomPadding) =>
+    2 * MediaQuery.sizeOf(context).height + bottomPadding;

@@ -13,7 +13,7 @@ extension on _ResolvedChannelDetailPage {
     required FocusNode composerFocusNode,
     required ObjectRef<VoidCallback?> restoreComposerFocus,
     required ValueNotifier<double> composerDockHeight,
-    required ValueNotifier<double> composerDockGrowth,
+    required ValueNotifier<double>? composerDockGrowth,
     required Widget? refreshNotice,
     required Widget? outboxRows,
     required String? selectedAssistant,

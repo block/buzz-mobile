@@ -640,6 +640,7 @@ class _MessageList extends HookConsumerWidget {
       final viewportHeight = timelineViewportHeight.value;
       if (!context.mounted ||
           !readState.isReady ||
+          androidImeUnsettled(context, appView, settledImeBottomInset.value) ||
           isAutoScrolling.value ||
           viewportHeight <= 0 ||
           entries.isEmpty) {
@@ -649,9 +650,8 @@ class _MessageList extends HookConsumerWidget {
       // read. The keyboard covers rows even when the list does not follow
       // the latest message, so this uses the whole covered height, not the
       // list's own bottom inset.
-      final covered =
-          navigationBottomInset + androidImeCoverAbove(appView, settledImeLift);
-      final bottomEdge = (covered / viewportHeight).clamp(0.0, 1.0) - 0.01;
+      final bottomEdge =
+          (navigationBottomInset / viewportHeight).clamp(0.0, 1.0) - 0.01;
       final topEdge =
           1 -
           _conversationHeaderHeight(
@@ -732,8 +732,7 @@ class _MessageList extends HookConsumerWidget {
             realignLatestAfterLayoutChange();
             return;
           }
-          final nextInset =
-              appView.viewInsets.bottom / appView.devicePixelRatio;
+          final nextInset = androidPageImeInset(context, appView);
           if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
             settledImeBottomInset.value = nextInset;
           }
@@ -983,6 +982,7 @@ class _MessageList extends HookConsumerWidget {
           itemScrollController: itemScrollController,
           itemPositionsListener: itemPositionsListener,
           reverse: true,
+          minCacheExtent: timelineCacheExtent(context, timelineBottomInset),
           padding: EdgeInsets.only(
             left: messageListHorizontalGutter,
             right: messageListHorizontalGutter,
