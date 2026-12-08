@@ -309,6 +309,14 @@ bool compactConversationHoldsWork(Route<dynamic> route) {
   return navigator != null && _holdsWork(navigator);
 }
 
+/// Whether a page pushed over [route] would lose work like a voice note in
+/// the conversation pane, in any layout: the compact chat or a wide layout's
+/// detail pane.
+bool conversationPaneHoldsWork(Route<dynamic> route) {
+  final navigator = _paneNavigators[route]?.currentState;
+  return navigator != null && _holdsWork(navigator);
+}
+
 bool _holdsWork(NavigatorState navigator) => _pinPopGuards.entries.any(
   (entry) =>
       entry.key.navigator == navigator && entry.value.any((guard) => guard()),
