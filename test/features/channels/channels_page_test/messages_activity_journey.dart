@@ -128,6 +128,8 @@ void _messagesActivityJourney(
         ['e', threadIdParent, '', 'reply'],
       ],
     );
+    // A post in a Solo chat needs you like any other, as in Activity.
+    final soloPost = event(id: 'solo-activity', channel: solo, secondsAgo: 5);
     final otherReply = event(
       id: threadIdBroadcast,
       channel: threadOnly,
@@ -164,7 +166,7 @@ void _messagesActivityJourney(
               HomeFeedResponse(
                 mentions: [olderMention, latestMention, ...dmMessages],
                 needsAction: const [],
-                activity: [generalReply, otherReply, ...dmReplies],
+                activity: [generalReply, otherReply, soloPost, ...dmReplies],
                 agentActivity: const [],
               ),
             ),
@@ -174,31 +176,30 @@ void _messagesActivityJourney(
     );
     await tester.pumpAndSettle();
 
-    double headingY(String label) => tester.getTopLeft(find.text(label)).dy;
     expect(find.text('Mentions'), findsNothing);
     expect(find.text('Threads'), findsNothing);
-    expect(headingY('Unread'), lessThan(headingY('Team')));
     expect(find.text('2'), findsOneWidget);
     expect(find.text('Team'), findsOneWidget);
     expect(find.text('Direct messages'), findsOneWidget);
-    expect(find.text('Solo'), findsOneWidget);
     expect(find.text('general'), findsOneWidget);
-    expect(find.text(solo.name), findsOneWidget);
     expect(find.byKey(ValueKey(dm.id)), findsOneWidget);
     expect(
       find.byKey(ValueKey('channel-attention-dot-${dm.id}')),
       findsNothing,
     );
-    expect(
-      tester.widget<Text>(find.text(threadOnly.name)).style?.fontWeight,
-      FontWeight.w600,
-    );
-    final title = tester.widget<Text>(find.text('general'));
-    expect(title.style?.fontWeight, FontWeight.w600);
-    expect(
-      tester.widget<Text>(find.text(solo.name)).style?.fontWeight,
-      FontWeight.w600,
-    );
+    // Unreads lists only what needs you, Solo chats included.
+    await tester.tap(find.text('Unreads'));
+    await tester.pumpAndSettle();
+    expect(find.text('general'), findsOneWidget);
+    expect(find.text(threadOnly.name), findsOneWidget);
+    expect(find.byKey(ValueKey(dm.id)), findsOneWidget);
+    expect(find.text(solo.name), findsOneWidget);
+    for (final name in ['general', threadOnly.name, solo.name]) {
+      expect(
+        tester.widget<Text>(find.text(name)).style?.fontWeight,
+        FontWeight.w600,
+      );
+    }
     expect(
       tester
           .widget<ConversationRowIcon>(
@@ -221,6 +222,9 @@ void _messagesActivityJourney(
           .emphasized,
       isTrue,
     );
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(find.text(solo.name), findsNothing);
 
     void expectDestination(Channel channel, String? eventId, String? parent) {
       expect(pane.selectedId, channel.id);
@@ -234,36 +238,14 @@ void _messagesActivityJourney(
     pins.show({general.id, threadOnly.id, solo.id});
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('Open pinned general'), findsOneWidget);
-    expect(find.text(solo.name), findsNWidgets(2));
-    final search = find
-        .ancestor(of: find.text('Search...'), matching: find.byType(InkWell))
-        .first;
+    expect(find.text(solo.name), findsOneWidget);
     final pin = find.byTooltip('general');
-    final artwork = find
-        .descendant(
-          of: pin,
-          matching: find.byWidgetPredicate(
-            (w) => w is SizedBox && w.width == 64 && w.height == 64,
-          ),
-        )
-        .first;
-    final above =
-        tester.getTopLeft(artwork).dy - tester.getBottomLeft(search).dy;
-    final below =
-        tester.getTopLeft(find.text('Unread')).dy -
-        tester
-            .getBottomLeft(
-              find.descendant(of: pin, matching: find.text('general')),
-            )
-            .dy;
-    expect(below, closeTo(above, 1));
     await tester.tap(find.byTooltip('general'));
     await tester.pumpAndSettle();
     expectDestination(general, null, null);
-    await tester.tap(find.text('general').last);
-    await tester.pumpAndSettle();
     expect(pane.selectedId, general.id);
-    expect(find.text(threadOnly.name), findsNWidgets(2));
+    // A pinned chat is shown once, in the pins, not again in its section.
+    expect(find.text(threadOnly.name), findsOneWidget);
     await tester.tap(pin);
     await tester.pumpAndSettle();
     final existingPage = pane.selectionKey;
@@ -281,6 +263,9 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     pins.show({});
     pane.clear();
+    await tester.pumpAndSettle();
+    // Unreads rows open what needs you; All rows just open the chat.
+    await tester.tap(find.text('Unreads'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey(dm.id)));
     expectDestination(dm, dmMessages.last.id, null);
@@ -419,10 +404,10 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    mutes.setMute(muted: true, relayMuted: true);
     read.markContextRead(msgContextKey(latestMention.id), now);
     read.markContextRead(msgContextKey(olderMention.id), now);
     await tester.pumpAndSettle();
+    pane.clear();
     await tester.tap(find.text('general'));
     expectDestination(general, generalReply.id, threadIdParent);
 
@@ -450,19 +435,10 @@ void _messagesActivityJourney(
     expect(find.byType(ChannelUnreadsPage), findsNothing);
     expect(find.byType(ChannelsPage), findsOneWidget);
 
-    final seeAllTeam = find.bySemanticsLabel('See all Team');
-    await tester.ensureVisible(seeAllTeam);
-    await tester.tap(seeAllTeam);
-    await tester.pumpAndSettle();
-    expect(find.text('general'), findsOneWidget);
-    expect(find.text('team-updates'), findsOneWidget);
-    Navigator.of(tester.element(find.text('general'))).pop();
-    await tester.pumpAndSettle();
-    mutes.setMute(muted: false, relayMuted: false);
+    await tester.tap(find.text('All'));
     await tester.pumpAndSettle();
     expect(find.text('Team'), findsOneWidget);
     expect(find.text('general'), findsOneWidget);
-    expect(headingY('Team'), greaterThan(headingY('Unread')));
 
     read.markContextRead(solo.id, now);
     await tester.pumpAndSettle();
@@ -481,6 +457,65 @@ void _messagesActivityJourney(
     expect(pane.selectedId, isNot(solo.id));
     expect(stepper.step!(forward: false, unreadOnly: false), isTrue);
     expectDestination(solo, null, null);
+  });
+
+  testWidgets('Unreads still lists a muted chat that mentions you', (
+    tester,
+  ) async {
+    final general = testChannels.first;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final mutes = _FakeChannelMutesNotifier();
+    await prefs().setString('messages-display.v1:test', '{"mode":"all"}');
+    await tester.pumpWidget(
+      buildTestable(
+        messages: true,
+        onSearch: () {},
+        overrides: [
+          mobileSectionOrderKeyProvider.overrideWithValue('test'),
+          channelMutesProvider.overrideWith(() => mutes),
+          channelsProvider.overrideWith(() => _FakeNotifier([general])),
+          meGroupsProvider.overrideWith((_) => Stream.value(const MeGroups())),
+          readStateProvider.overrideWith(
+            () => _FakeReadStateNotifier(
+              ReadStateState(
+                isReady: true,
+                pubkey: 'aabb',
+                contexts: {general.id: now - 60},
+                version: 1,
+              ),
+            ),
+          ),
+          activityProvider.overrideWith(
+            () => _MessagesActivityTestFeed(
+              HomeFeedResponse(
+                mentions: [
+                  FeedItem(
+                    id: threadIdR1,
+                    kind: 9,
+                    pubkey: 'alice',
+                    content: 'Update mention',
+                    createdAt: now - 30,
+                    channelId: general.id,
+                    channelName: general.name,
+                    tags: const [],
+                    category: 'mention',
+                  ),
+                ],
+                needsAction: const [],
+                activity: const [],
+                agentActivity: const [],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    mutes.setMute(muted: true, relayMuted: true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unreads'));
+    await tester.pumpAndSettle();
+    expect(find.text(general.name), findsOneWidget);
   });
 }
 

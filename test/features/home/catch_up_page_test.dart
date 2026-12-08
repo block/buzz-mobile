@@ -1357,9 +1357,19 @@ void main() {
     expect(feed.width, 499);
     expect(chat.width, feed.width);
     expect(chat.center.dx, feed.center.dx);
-    final back = find.byKey(const ValueKey('duo-toolbar-Back'));
+    final back = find.descendant(
+      of: chatPage,
+      matching: find.byTooltip('Back'),
+    );
     expect(back, findsOneWidget);
-    expect(tester.getCenter(back), const Offset(951 - 76 / 2 - 6, 118 + 22));
+    expect(
+      tester
+          .getRect(
+            find.descendant(of: chatPage, matching: find.byType(FrostedAppBar)),
+          )
+          .contains(tester.getCenter(back)),
+      isTrue,
+    );
     expect(opacity(), 1);
     expect(
       tester
@@ -1437,8 +1447,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    // The covered chat neither reads nor keeps its rail controls.
-    expect(back, findsNothing);
+    // The covered chat no longer counts as the active conversation.
     expect(ConversationPaneScope.isActiveOf(tester.element(chatPage)), isFalse);
     (ProviderScope.containerOf(
               tester.element(chatPage),
@@ -1774,43 +1783,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(rows, findsNothing);
   });
-
-  testWidgets(
-    'Home keeps both UIKit toolbar views mounted behind message actions',
-    (tester) async {
-      await _openHome(
-        tester,
-        reactions: _Reactions(),
-        page: CatchUpPage(
-          creationActions: [
-            (label: 'New chat', symbol: 'plus', onPressed: null),
-          ],
-          communityActions: [
-            (label: 'Switch', symbol: 'person', onPressed: () {}),
-          ],
-        ),
-      );
-      final target = find.text('Update in Walkthrough prep');
-      await tester.scrollUntilVisible(
-        target,
-        260,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await Scrollable.ensureVisible(tester.element(target), alignment: .5);
-      await tester.pumpAndSettle();
-      final controls = find.byWidgetPredicate(
-        (widget) =>
-            widget is UiKitView && widget.viewType == 'buzz/navigation_glass',
-      );
-      final before = controls.evaluate().toList();
-      expect(before, hasLength(2));
-      await tester.longPress(target);
-      await tester.pumpAndSettle();
-      expect(find.text('Copy text'), findsOneWidget);
-      expect(controls.evaluate(), orderedEquals(before));
-    },
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-  );
 
   for (final action in ['React with emoji', 'React']) {
     testWidgets('opens $action directly from a Home message card', (

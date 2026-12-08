@@ -22,9 +22,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/widgets/concentric_sheet_surface.dart';
-import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -33,39 +31,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../helpers/widget_helpers.dart';
 
 void main() {
-  testWidgets('expanded iOS Search keeps its header X below the top edge', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(951, 669);
-    addTearDown(tester.view.reset);
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        overrides: [
-          searchProvider.overrideWith(
-            () => _FakeSearchNotifier(const SearchState.initial()),
-          ),
-          recentSearchesProvider.overrideWith(
-            () => _FakeRecentSearchesNotifier(const []),
-          ),
-          profileProvider.overrideWith(() => _FakeProfileNotifier()),
-        ],
-        child: const SearchPage(),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final close = find.byKey(const Key('search-close'));
-    final field = find.byKey(const Key('search-field-container'));
-    expect(close, findsOneWidget);
-    expect(tester.getRect(close).top, Grid.twelve);
-    expect(tester.getRect(field).top, Grid.twelve);
-    expect(tester.getRect(close).right, lessThan(tester.getRect(field).left));
-    await tester.pumpWidget(const SizedBox());
-    debugDefaultTargetPlatformOverride = null;
-  });
-
   testWidgets(
     'Search Close survives result selection without overlapping detail actions',
     (tester) async {
@@ -111,12 +76,12 @@ void main() {
         'result',
         (_) => FrostedScaffold(
           appBar: FrostedAppBar(
-            nativeTitle: 'Result',
+            title: const Text('Result'),
             automaticallyImplyLeading: false,
-            nativeActions: [
-              IosNavigationAction(
-                label: 'Result options',
-                symbol: 'ellipsis',
+            actions: [
+              IconButton(
+                tooltip: 'Result options',
+                icon: const Icon(Icons.more_horiz),
                 onPressed: () {},
               ),
             ],
@@ -126,12 +91,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       final close = find.byKey(const ValueKey('duo-toolbar-Close search'));
-      final options = find.byKey(const ValueKey('duo-toolbar-Result options'));
+      final options = find.byTooltip('Result options');
       expect(close, findsOneWidget);
-      expect(
-        tester.getRect(close).bottom,
-        lessThanOrEqualTo(tester.getRect(options).top),
-      );
+      expect(options, findsOneWidget);
+      expect(tester.getRect(close).overlaps(tester.getRect(options)), isFalse);
       tester
           .widget<IosNavigationBar>(
             find.descendant(of: close, matching: find.byType(IosNavigationBar)),
@@ -146,94 +109,72 @@ void main() {
     },
   );
 
-  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
-    for (final scale in [1.0, 2.0]) {
-      testWidgets('search controls stay fixed on $platform at scale $scale', (
-        tester,
-      ) async {
-        debugDefaultTargetPlatformOverride = platform;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
-        await tester.pumpWidget(
-          WidgetHelpers.testable(
-            overrides: [
-              searchProvider.overrideWith(
-                () => _FakeSearchNotifier(const SearchState.initial()),
-              ),
-              recentSearchesProvider.overrideWith(
-                () => _FakeRecentSearchesNotifier(const []),
-              ),
-              profileProvider.overrideWith(() => _FakeProfileNotifier()),
-            ],
-            child: MediaQuery(
-              data: MediaQueryData(
-                textScaler: TextScaler.linear(scale),
-                padding: const EdgeInsets.only(top: 59),
-              ),
-              child: const SearchPage(),
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('search controls stay fixed at scale $scale', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            searchProvider.overrideWith(
+              () => _FakeSearchNotifier(const SearchState.initial()),
             ),
+            recentSearchesProvider.overrideWith(
+              () => _FakeRecentSearchesNotifier(const []),
+            ),
+            profileProvider.overrideWith(() => _FakeProfileNotifier()),
+          ],
+          child: MediaQuery(
+            data: MediaQueryData(
+              textScaler: TextScaler.linear(scale),
+              padding: const EdgeInsets.only(top: 59),
+            ),
+            child: const SearchPage(),
           ),
-        );
-        await tester.pumpAndSettle();
-        final field = find.byKey(const Key('search-field-container'));
-        final filters = find.byKey(const Key('search-header-filters'));
-        final close = find.byKey(const Key('search-close'));
-        final fieldRect = tester.getRect(field);
-        final filtersRect = tester.getRect(filters);
-        expect(
-          find.descendant(of: field, matching: find.text('Search')),
-          findsOneWidget,
-        );
-        expect(find.text('Cancel'), findsNothing);
-        expect(fieldRect.top, greaterThanOrEqualTo(59));
-        expect(tester.getRect(close).right, lessThan(fieldRect.left));
-        expect(tester.getSize(close), const Size(48, 48));
-        for (final label in ['All', 'Messages', 'Channels', 'People']) {
-          expect(
-            platform == TargetPlatform.iOS
-                ? find.byTooltip(label)
-                : find.text(label).hitTestable(),
-            findsOneWidget,
-          );
-        }
-        final input = tester.element(find.byType(TextField));
-        await tester.tap(find.byType(TextField));
-        await tester.pumpAndSettle();
-        expect(tester.getRect(field), fieldRect);
-        expect(tester.getRect(filters), filtersRect);
-        expect(tester.element(find.byType(TextField)), same(input));
-        expect(
-          tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
-          isTrue,
-        );
-        await tester.enterText(find.byType(TextField), 'design');
-        if (platform == TargetPlatform.iOS) {
-          await _pressNativeFilter(tester, 'Channels');
-        } else {
-          await tester.tap(find.text('Channels'));
-        }
-        await tester.pumpAndSettle();
-        expect(tester.getRect(field), fieldRect);
-        expect(tester.getRect(filters), filtersRect);
-        expect(
-          tester
-              .widget<ConcentricSheetSurface>(
-                find.byType(ConcentricSheetSurface),
-              )
-              .usesGlass,
-          isTrue,
-        );
-        expect(
-          find.byType(IosGlassNavigationButton),
-          platform == TargetPlatform.iOS ? findsNWidgets(5) : findsNothing,
-        );
-        expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
-        debugDefaultTargetPlatformOverride = null;
-      });
-    }
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = find.byKey(const Key('search-field-container'));
+      final filters = find.byKey(const Key('search-header-filters'));
+      final close = find.byKey(const Key('search-close'));
+      final fieldRect = tester.getRect(field);
+      final filtersRect = tester.getRect(filters);
+      expect(
+        find.descendant(of: field, matching: find.text('Search')),
+        findsOneWidget,
+      );
+      expect(find.text('Cancel'), findsNothing);
+      expect(fieldRect.top, greaterThanOrEqualTo(59));
+      expect(tester.getRect(close).right, lessThan(fieldRect.left));
+      expect(tester.getSize(close), const Size(48, 48));
+      for (final label in ['All', 'Messages', 'Channels', 'People']) {
+        expect(find.text(label).hitTestable(), findsOneWidget);
+      }
+      final input = tester.element(find.byType(TextField));
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(field), fieldRect);
+      expect(tester.getRect(filters), filtersRect);
+      expect(tester.element(find.byType(TextField)), same(input));
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+        isTrue,
+      );
+      await tester.enterText(find.byType(TextField), 'design');
+      await tester.tap(find.text('Channels'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(field), fieldRect);
+      expect(tester.getRect(filters), filtersRect);
+      expect(
+        tester
+            .widget<ConcentricSheetSurface>(find.byType(ConcentricSheetSurface))
+            .usesGlass,
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   testWidgets('a person result opens their DM without waiting on Solo', (
@@ -300,11 +241,7 @@ void main() {
     expect(find.byType(ComposeBar), findsOneWidget);
   });
 
-  testWidgets('iOS native filter press selects Channels and filters results', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+  testWidgets('choosing the Channels filter narrows results', (tester) async {
     final state = SearchState(
       query: 'design',
       channelResults: [
@@ -340,35 +277,22 @@ void main() {
     final person = find.byKey(const ValueKey('search-person-row-maya'));
     expect(channel, findsOneWidget);
     expect(person, findsOneWidget);
-    expect(
-      tester.widget<IosGlassNavigationButton>(_nativeFilter('All')).isSelected,
-      isTrue,
-    );
-    expect(
-      tester
-          .widget<IosGlassNavigationButton>(_nativeFilter('Channels'))
-          .isSelected,
-      isFalse,
+    Finder filter(String label) => find.descendant(
+      of: find.byKey(const ValueKey('search-header-filters')),
+      matching: find.text(label),
     );
 
-    await _pressNativeFilter(tester, 'Channels');
+    await tester.tap(filter('Channels'));
     await tester.pumpAndSettle();
 
-    expect(
-      tester
-          .widget<IosGlassNavigationButton>(_nativeFilter('Channels'))
-          .isSelected,
-      isTrue,
-    );
-    expect(
-      tester.widget<IosGlassNavigationButton>(_nativeFilter('All')).isSelected,
-      isFalse,
-    );
     expect(channel, findsOneWidget);
     expect(person, findsNothing);
+
+    await tester.tap(filter('All'));
+    await tester.pumpAndSettle();
+    expect(channel, findsOneWidget);
+    expect(person, findsOneWidget);
     expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('opening search focuses the field; X dismisses it', (
@@ -1337,27 +1261,6 @@ void main() {
     expect(find.text('Open'), findsOneWidget);
     expect(find.text('0 members'), findsNothing);
   });
-}
-
-Finder _nativeFilter(String label) => find.byWidgetPredicate(
-  (widget) => widget is IosGlassNavigationButton && widget.label == label,
-);
-
-Future<void> _pressNativeFilter(WidgetTester tester, String label) async {
-  final view = tester.widget<UiKitView>(
-    find.descendant(of: _nativeFilter(label), matching: find.byType(UiKitView)),
-  );
-  // Simulate the engine creating this view, then deliver the native tap through
-  // the same per-view channel used by the production UIKit control.
-  const viewId = 42;
-  view.onPlatformViewCreated!(viewId);
-  await tester.pump();
-  const channel = MethodChannel('buzz/navigation_glass/$viewId');
-  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-    channel.name,
-    channel.codec.encodeMethodCall(const MethodCall('pressed')),
-    (_) {},
-  );
 }
 
 class _FakeSearchNotifier extends SearchNotifier {

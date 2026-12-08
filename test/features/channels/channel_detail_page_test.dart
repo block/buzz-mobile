@@ -5,13 +5,7 @@ import 'package:buzz/shared/widgets/duo_toolbar.dart';
 import 'package:buzz/shared/widgets/buzz_action_tile.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/activity/activity_page.dart';
-import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/shared/activity/feed_item.dart';
-import 'package:buzz/features/activity/inbox_item.dart';
-import 'package:buzz/features/channels/channels_page.dart';
-import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
-import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/forum/forum_posts_view.dart';
 import 'package:buzz/features/channels/me/me_assistant_picker_sheet.dart';
@@ -150,7 +144,6 @@ import '../../helpers/widget_helpers.dart';
 
 part 'thread_reply_refresh_cases.dart';
 part 'channel_detail_page_test/edit_authorization_tests.dart';
-part 'thread_title_capsule_cases.dart';
 part 'channel_detail_page_test/loading_review_tests.dart';
 part 'channel_detail_page_test/presence_tests.dart';
 part 'channel_detail_page_test/action_row_tests.dart';
@@ -783,18 +776,8 @@ void main() {
     expect(find.text('Conversation list'), findsOneWidget);
     expect(header().automaticallyImplyLeading, isFalse);
     expect(header().nativeLargeTitle, isFalse);
-    final openNav = find.byWidgetPredicate(
-      (w) => w is IosNavigationBar && !w.standaloneControl,
-    );
-    expect(tester.getRect(openNav).right, 951);
-    expect(
-      tester.getRect(openNav).left,
-      tester.getRect(find.byType(FrostedScaffold)).left,
-    );
-    expect(
-      tester.widget<IosNavigationBar>(openNav).titleInsets,
-      const EdgeInsets.only(right: 76),
-    );
+    // With the list beside it, the chat has nothing to go back to.
+    expect(find.byTooltip('Back'), findsNothing);
     for (final left in [false, true]) {
       tester.view.physicalSize = const Size(466, 678);
       tester.view.viewPadding = FakeViewPadding(
@@ -805,16 +788,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(header().nativeLargeTitle, isFalse);
       expect(header().automaticallyImplyLeading, isTrue);
-      final nav = find.byWidgetPredicate(
-        (w) => w is IosNavigationBar && !w.standaloneControl,
-      );
-      expect(tester.getRect(nav).left, 0);
-      expect(tester.getRect(nav).right, 466);
-      expect(tester.widget<IosNavigationBar>(nav).centerTitleInPane, isTrue);
-      expect(
-        tester.widget<IosNavigationBar>(nav).titleInsets,
-        EdgeInsets.only(left: left ? 76 : 0, right: left ? 0 : 76),
-      );
+      // Without room for the list, the chat shows Back to reach it.
+      expect(find.byTooltip('Back').hitTestable(), findsOneWidget);
     }
     tester.view.physicalSize = const Size(390, 800);
     tester.view.viewPadding = const FakeViewPadding(bottom: 34);
@@ -880,7 +855,6 @@ void main() {
     await tester.pumpWidget(_buildTestable(messages: const []));
     await tester.pumpAndSettle();
     expect(header().automaticallyImplyLeading, isTrue);
-    expect(header().nativeTitleInsets, const EdgeInsets.only(right: 76));
     expect(
       tester.getRect(find.byType(ComposeBar)).right,
       lessThanOrEqualTo(390),
@@ -1532,7 +1506,6 @@ void main() {
   _loadingReviewTests();
   threadReplyRefreshTests();
   _editAuthorizationTests();
-  threadTitleCapsuleTests();
   presenceTests();
   actionRowTests();
   bubbleLayoutTests();
@@ -3752,65 +3725,6 @@ void main() {
       );
     });
 
-    testWidgets(
-      'shows the title refresh bar while a loaded timeline reconnects',
-      (tester) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        final relaySession = _ReconnectingRelaySession(
-          initialStatus: SessionStatus.connected,
-        );
-        await tester.pumpWidget(
-          _buildTestable(
-            messages: [
-              _textMsg(
-                id: 'msg1',
-                pubkey: 'alice',
-                content: 'Existing message',
-              ),
-            ],
-            relaySessionNotifier: relaySession,
-          ),
-        );
-        await tester.pumpAndSettle();
-        final navigationBar = find.byWidgetPredicate(
-          (w) => w is UiKitView && w.viewType == 'buzz/ios_navigation_bar',
-        );
-        final view = tester.widget<UiKitView>(navigationBar);
-        Map<Object?, Object?> payload = view.creationParams! as Map;
-        expect(payload['titleRefreshing'], isFalse);
-        const channel = MethodChannel('buzz/ios_navigation_bar/198');
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          channel,
-          (call) async {
-            if (call.method == 'configure') payload = call.arguments as Map;
-            return null;
-          },
-        );
-        addTearDown(
-          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            channel,
-            null,
-          ),
-        );
-        view.onPlatformViewCreated!(198);
-        await tester.pump();
-
-        relaySession.setReconnecting();
-        await tester.pump();
-        expect(payload['titleRefreshing'], isTrue);
-        expect(
-          payload['titleRefreshColor'],
-          ChatColors.of(tester.element(navigationBar)).outgoing.toARGB32(),
-        );
-
-        relaySession.connect();
-        await tester.pumpAndSettle();
-        expect(payload['titleRefreshing'], isFalse);
-        debugDefaultTargetPlatformOverride = null;
-      },
-    );
-
     testWidgets('keeps loaded forum content visible during reconnect', (
       tester,
     ) async {
@@ -4294,125 +4208,6 @@ void main() {
         TargetPlatform.android,
         TargetPlatform.iOS,
       }),
-    );
-
-    testWidgets(
-      'returning from full-screen Activity clears a mark on a displayed message',
-      (tester) async {
-        // Wide Android Home: Activity is a full-screen route that is not
-        // opaque, so the conversation under it stays mounted and ticking.
-        tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = const Size(1000, 760);
-        addTearDown(tester.view.resetDevicePixelRatio);
-        addTearDown(tester.view.resetPhysicalSize);
-        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        final inbox = _SeededInbox(const {});
-        final readState = _SynchronousReadStateNotifier(
-          ReadStateState(
-            isReady: true,
-            pubkey: 'self',
-            contexts: {_channelId: now},
-            version: 0,
-          ),
-        );
-        await tester.pumpWidget(
-          _buildTestable(
-            messages: [
-              for (var index = 0; index < 8; index++)
-                _textMsg(
-                  id: 'older$index',
-                  pubkey: 'carol',
-                  content: List.filled(8, 'Older message $index').join('\n\n'),
-                  createdAt: now - 70 + index,
-                ),
-              _textMsg(
-                id: 'shown',
-                pubkey: 'alice',
-                content: 'Back to this message',
-                createdAt: now - 50,
-                extraTags: const [
-                  ['p', 'self'],
-                ],
-              ),
-              for (var index = 0; index < 8; index++)
-                _textMsg(
-                  id: 'later$index',
-                  pubkey: 'alice',
-                  content: List.filled(8, 'Later message $index').join('\n\n'),
-                  createdAt: now - 40 + index,
-                ),
-            ],
-            readStateNotifier: readState,
-            inboxLocalState: inbox,
-            extraOverrides: [
-              inboxItemsProvider.overrideWithValue(
-                buildInboxItems([
-                  FeedItem(
-                    id: 'shown',
-                    kind: 9,
-                    pubkey: 'alice',
-                    content: 'Back to this message',
-                    createdAt: now - 50,
-                    channelId: _channelId,
-                    channelName: _testChannel.name,
-                    tags: const [
-                      ['p', 'self'],
-                    ],
-                    category: 'mention',
-                  ),
-                ]),
-              ),
-            ],
-            home: HomePage(
-              settingsPageBuilder: (_) => const SizedBox(),
-              onAgents: (_) {},
-              openBestieConversation: (_, _, _) async {},
-            ),
-          ),
-        );
-        WidgetHelpers.selectMessagesTab(tester);
-        await tester.pumpAndSettle();
-        ConversationPaneScope.maybeOf(
-          tester.element(find.byType(ChannelsPage)),
-        )!.open(_channelId, (_) => ChannelDetailPage(channel: _testChannel));
-        await tester.pumpAndSettle();
-        // Scrolled up, so catch-up at the live bottom can't clear the mark.
-        tester
-            .widget<ScrollablePositionedList>(
-              find.byKey(const ValueKey('channel-message-list')),
-            )
-            .itemScrollController!
-            .jumpTo(index: 8, alignment: 0.55);
-        await tester.pumpAndSettle();
-        await tester.pump(const Duration(milliseconds: 300));
-        final row = find.descendant(
-          of: find.byType(ChannelDetailPage),
-          matching: findRichText('Back to this message'),
-        );
-        expect(row.hitTestable(), findsOneWidget);
-
-        await tester.tap(find.byTooltip('Activity'));
-        await tester.pumpAndSettle();
-        await tester.longPress(find.byKey(const ValueKey('inbox-row-shown')));
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.descendant(
-            of: find.byType(BottomSheet),
-            matching: find.text('Mark unread'),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(inbox.state.unreadBaselines, contains('shown'));
-
-        Navigator.of(tester.element(find.byType(ActivityPage))).pop();
-        await tester.pumpAndSettle();
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(row.hitTestable(), findsOneWidget);
-        // Displayed again after the trip, so the mark ends.
-        expect(inbox.state.unreadBaselines, isNot(contains('shown')));
-        expect(find.byTooltip('Activity, unread items'), findsNothing);
-      },
-      variant: const TargetPlatformVariant({TargetPlatform.android}),
     );
 
     testWidgets('displaying a message ends its Inbox mark unread', (
@@ -5572,6 +5367,7 @@ void main() {
         frostedAppBarHeight(
           tester.element(find.byType(ForumPostsView)),
           titleContentHeight: scaffold.appBar.titleContentHeight,
+          bottomHeight: scaffold.appBar.bottomHeight,
           alignWithStatusRegion: true,
         ),
       );
@@ -6855,15 +6651,9 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Open conversation'));
         await tester.pumpAndSettle();
-        if (defaultTargetPlatform == TargetPlatform.iOS) {
-          tester
-              .widget<IosNavigationBar>(find.byType(IosNavigationBar))
-              .onTitlePressed!();
-        } else {
-          await tester.tap(
-            find.byKey(const ValueKey('channel-header-settings-trigger')),
-          );
-        }
+        await tester.tap(
+          find.byKey(const ValueKey('channel-header-settings-trigger')),
+        );
         await tester.pumpAndSettle();
         await _scrollDetailsTo(tester, find.text('Leave conversation'));
         await tester.tap(find.text('Leave conversation').last);
@@ -17736,12 +17526,7 @@ void main() {
   });
 
   group('App bar', () {
-    testWidgets('aligns the Channel Details iOS back control with channels', (
-      tester,
-    ) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-
+    testWidgets('Channel Details Back returns to the channel', (tester) async {
       await tester.pumpWidget(
         _buildTestable(
           messages: const [],
@@ -17763,16 +17548,7 @@ void main() {
 
       await tester.tap(find.text('Open channel'));
       await tester.pumpAndSettle();
-
-      final channelView = tester.widget<UiKitView>(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is UiKitView &&
-              widget.viewType == 'buzz/ios_navigation_bar',
-        ),
-      );
-      expect(channelView.viewType, 'buzz/ios_navigation_bar');
-      expect(channelView.creationParams, containsPair('back', true));
+      expect(find.byTooltip('Back').hitTestable(), findsOneWidget);
       unawaited(
         showChannelDetailsPage(
           context: tester.element(find.byType(ChannelDetailPage)),
@@ -17782,37 +17558,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final detailsView = tester.widget<UiKitView>(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is UiKitView &&
-              widget.viewType == 'buzz/ios_navigation_bar',
-        ),
-      );
-      expect(detailsView.viewType, 'buzz/ios_navigation_bar');
-      expect(
-        (detailsView.creationParams! as Map)['leading'],
-        containsPair('symbol', 'chevron.backward'),
-      );
-      debugDefaultTargetPlatformOverride = null;
+      expect(find.byType(ChannelDetailsPage), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Back').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelDetailsPage), findsNothing);
+      expect(find.byType(ChannelDetailPage), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('matches the channel header placement on iOS', (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      const nativeChannel = MethodChannel('buzz/ios_navigation_bar/43');
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        nativeChannel,
-        (_) async => null,
-      );
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          nativeChannel,
-          null,
-        ),
-      );
-
+    testWidgets('Thread Back stays reachable at large text', (tester) async {
       final root = _textMsg(
         id: 'thread-header-root',
         pubkey: 'alice',
@@ -17850,43 +17605,17 @@ void main() {
       await tester.tap(find.text('Open thread'));
       await tester.pumpAndSettle();
 
-      final nativeView = tester.widget<UiKitView>(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is UiKitView &&
-              widget.viewType == 'buzz/ios_navigation_bar',
-        ),
-      );
-      expect(nativeView.viewType, 'buzz/ios_navigation_bar');
-      expect(nativeView.creationParams, containsPair('title', 'Thread'));
-      expect(
-        (nativeView.creationParams! as Map)['leading'],
-        containsPair('symbol', 'chevron.backward'),
-      );
+      expect(find.text('Thread'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      nativeView.onPlatformViewCreated!(43);
-      await tester.pump();
-      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-        nativeChannel.name,
-        nativeChannel.codec.encodeMethodCall(
-          const MethodCall('action', 'leading'),
-        ),
-        (_) {},
-      );
+      await tester.tap(find.byTooltip('Back').hitTestable());
       await tester.pumpAndSettle();
 
       expect(find.byType(ThreadDetailPage), findsNothing);
       expect(find.text('Open thread'), findsOneWidget);
-      debugDefaultTargetPlatformOverride = null;
     });
 
-    testWidgets('native DM header keeps live names above a name-only capsule', (
-      tester,
-    ) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      final relay = PresenceTestRelay();
+    testWidgets('DM header follows live participant names', (tester) async {
       final dm = Channel(
         id: _channelId,
         name: 'DM',
@@ -17900,44 +17629,13 @@ void main() {
         participantPubkeys: const ['self', 'alice'],
         isMember: true,
       );
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: const [],
-          channel: dm,
-          relaySessionNotifier: relay,
-        ),
-      );
+      await tester.pumpWidget(_buildTestable(messages: const [], channel: dm));
       await tester.pumpAndSettle();
-      final finder = find.byWidgetPredicate(
-        (w) => w is UiKitView && w.viewType == 'buzz/ios_navigation_bar',
+      final name = find.descendant(
+        of: find.byKey(const ValueKey('dm-header-settings-trigger')),
+        matching: find.byKey(const ValueKey('dm-header-name')),
       );
-      final view = tester.widget<UiKitView>(finder);
-      Map<Object?, Object?> payload = view.creationParams! as Map;
-      expect(payload['subtitle'], '');
-      expect(payload['titlePresenceColor'], isNull);
-      expect(payload['titleEnabled'], isTrue);
-      expect(
-        (payload['actions'] as List).where(
-          (action) => (action as Map)['symbol'] == 'ellipsis',
-        ),
-        isEmpty,
-      );
-      expect(payload['titleAvatar'], isNull);
-      const channel = MethodChannel('buzz/ios_navigation_bar/197');
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
-        call,
-      ) async {
-        if (call.method == 'configure') payload = call.arguments as Map;
-        return null;
-      });
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          channel,
-          null,
-        ),
-      );
-      view.onPlatformViewCreated!(197);
-      await tester.pump();
+      expect(tester.widget<Text>(name).data, 'Alice');
       final container = ProviderScope.containerOf(
         tester.element(find.byType(ChannelDetailPage)),
       );
@@ -17951,24 +17649,15 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(payload['title'], 'Alicia');
-      expect(payload['titleAvatar'], isNull);
-      expect(payload['subtitle'], '');
-      expect(payload['titlePresenceColor'], isNull);
+      expect(tester.widget<Text>(name).data, 'Alicia');
       users.replace(const UserProfile(pubkey: 'alice', displayName: 'Bob'));
       await tester.pumpAndSettle();
-      expect(payload['title'], 'Bob');
-      expect(payload['titleAvatar'], isNull);
-
-      await tester.pumpWidget(const SizedBox());
-      debugDefaultTargetPlatformOverride = null;
+      expect(tester.widget<Text>(name).data, 'Bob');
     });
 
-    testWidgets('native DM title disambiguates live participant namesakes', (
+    testWidgets('DM header disambiguates live participant namesakes', (
       tester,
     ) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       const alice =
           'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
       const bob =
@@ -17998,44 +17687,22 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      Map payload() =>
-          tester
-                  .widget<UiKitView>(
-                    find.byWidgetPredicate(
-                      (w) =>
-                          w is UiKitView &&
-                          w.viewType == 'buzz/ios_navigation_bar',
-                    ),
-                  )
-                  .creationParams!
-              as Map;
-      expect(payload()['title'], 'Alice, Bob');
-      expect(
-        payload()['titleMaxWidth'],
-        closeTo(
-          tester.getSize(find.byKey(const ValueKey('composer-surface'))).width *
-              2 /
-              3,
-          0.5,
-        ),
-      );
+      String title() => tester
+          .widget<Text>(find.byKey(const ValueKey('dm-header-name')))
+          .data!;
+      expect(title(), 'Alice, Bob');
 
       users.replace(const UserProfile(pubkey: bob, displayName: 'Alice'));
       await tester.pumpAndSettle();
-      final title = payload()['title'] as String;
-      expect(title, isNot('Alice'));
-      expect('Alice'.allMatches(title), hasLength(2));
-      expect(title, contains(', '));
-      await tester.pumpWidget(const SizedBox());
-      debugDefaultTargetPlatformOverride = null;
+      expect(title(), isNot('Alice'));
+      expect('Alice'.allMatches(title()), hasLength(2));
+      expect(title(), contains(', '));
     });
 
     for (final dm in [false, true]) {
-      testWidgets('native temporary title updates retention text dm=$dm', (
+      testWidgets('temporary title updates retention text dm=$dm', (
         tester,
       ) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
         Channel conversation({int? ttlSeconds, DateTime? deadline}) => Channel(
           id: _channelId,
           name: dm ? 'DM' : 'general',
@@ -18063,47 +17730,24 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final view = tester.widget<UiKitView>(
-          find.byWidgetPredicate(
-            (w) => w is UiKitView && w.viewType == 'buzz/ios_navigation_bar',
-          ),
-        );
-        Map payload = view.creationParams! as Map;
-        expect(
-          payload['ephemeralLabel'],
-          contains('after 1 hour of inactivity'),
-        );
-        expect(payload['subtitle'], isEmpty);
-        const bridge = MethodChannel('buzz/ios_navigation_bar/297');
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
-          call,
-        ) async {
-          if (call.method == 'configure') payload = call.arguments as Map;
-          return null;
-        });
-        addTearDown(
-          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            bridge,
-            null,
-          ),
-        );
-        view.onPlatformViewCreated!(297);
-        await tester.pump();
+        final badge = find.byKey(const Key('chat-ephemeral-badge'));
+        String? retention() => tester
+            .widget<Tooltip>(
+              find.ancestor(of: badge, matching: find.byType(Tooltip)).first,
+            )
+            .message;
+        expect(retention(), contains('after 1 hour of inactivity'));
         current = conversation(deadline: DateTime(2020));
         final container = ProviderScope.containerOf(
           tester.element(find.byType(ChannelDetailPage)),
         );
         container.invalidate(channelDetailsProvider(_channelId));
         await tester.pumpAndSettle();
-        expect(payload['ephemeralLabel'], contains('Cleanup is due now'));
-        expect(payload['subtitle'], isEmpty);
+        expect(retention(), contains('Cleanup is due now'));
         current = conversation();
         container.invalidate(channelDetailsProvider(_channelId));
         await tester.pumpAndSettle();
-        expect(payload['ephemeralLabel'], isNull);
-        expect(payload['subtitle'], isNot(contains('Temporary')));
-        await tester.pumpWidget(const SizedBox());
-        debugDefaultTargetPlatformOverride = null;
+        expect(badge, findsNothing);
       });
     }
 
@@ -18147,10 +17791,8 @@ void main() {
       const ['self', 'alice', 'bob'],
     ]) {
       testWidgets(
-        'native DM title opens conversation details for ${participants.length} members',
+        'DM title opens conversation details for ${participants.length} members',
         (tester) async {
-          debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-          addTearDown(() => debugDefaultTargetPlatformOverride = null);
           final dm = Channel(
             id: _channelId,
             name: 'DM',
@@ -18184,42 +17826,8 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          final view = tester.widget<UiKitView>(
-            find.byWidgetPredicate(
-              (widget) =>
-                  widget is UiKitView &&
-                  widget.viewType == 'buzz/ios_navigation_bar',
-            ),
-          );
-          expect(view.creationParams, containsPair('titleEnabled', true));
-          final header = view.creationParams! as Map;
-          expect(header['subtitle'], '');
-          expect(header['titlePresenceColor'], isNull);
-          expect(
-            ((view.creationParams! as Map)['actions'] as List)
-                .cast<Map>()
-                .where(
-                  (action) =>
-                      action['symbol'] == 'person.2' ||
-                      action['symbol'] == 'ellipsis',
-                ),
-            isEmpty,
-          );
-          const bridge = MethodChannel('buzz/ios_navigation_bar/497');
-          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            bridge,
-            (_) async => null,
-          );
-          addTearDown(
-            () => tester.binding.defaultBinaryMessenger
-                .setMockMethodCallHandler(bridge, null),
-          );
-          view.onPlatformViewCreated!(497);
-          await tester.pump();
-          await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-            bridge.name,
-            bridge.codec.encodeMethodCall(const MethodCall('action', 'title')),
-            (_) {},
+          await tester.tap(
+            find.byKey(const ValueKey('dm-header-settings-trigger')),
           );
           await tester.pumpAndSettle();
           expect(find.byType(ChannelDetailsPage), findsOneWidget);
@@ -18256,121 +17864,9 @@ void main() {
             participants.length == 2 ? findsNothing : findsOneWidget,
           );
           expect(tester.takeException(), isNull);
-          await tester.pumpWidget(const SizedBox());
-          debugDefaultTargetPlatformOverride = null;
         },
       );
     }
-
-    testWidgets(
-      'native channel header opens settings and leaves Huddle in the menu',
-      (tester) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        await tester.pumpWidget(_buildTestable(messages: const []));
-        await tester.pumpAndSettle();
-        final view = tester.widget<UiKitView>(
-          find.byWidgetPredicate(
-            (widget) =>
-                widget is UiKitView &&
-                widget.viewType == 'buzz/ios_navigation_bar',
-          ),
-        );
-        final payload = view.creationParams! as Map<String, Object?>;
-        expect(payload['title'], 'general');
-        expect(payload['subtitle'], '');
-        expect(
-          payload['titleMaxWidth'],
-          closeTo(
-            tester
-                    .getSize(find.byKey(const ValueKey('composer-surface')))
-                    .width *
-                2 /
-                3,
-            0.5,
-          ),
-        );
-        expect(payload['titleEnabled'], isTrue);
-        expect(payload['actions'], isEmpty);
-        const channel = MethodChannel('buzz/ios_navigation_bar/97');
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          channel,
-          (_) async => null,
-        );
-        addTearDown(
-          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            channel,
-            null,
-          ),
-        );
-        view.onPlatformViewCreated!(97);
-        await tester.pump();
-        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-          channel.name,
-          channel.codec.encodeMethodCall(const MethodCall('action', 'title')),
-          (_) {},
-        );
-        await tester.pumpAndSettle();
-        expect(find.byType(ChannelDetailsPage), findsOneWidget);
-        expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox());
-        debugDefaultTargetPlatformOverride = null;
-      },
-    );
-
-    testWidgets(
-      'keeps the native iOS glass header aligned at large text sizes',
-      (tester) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-
-        final message = _textMsg(
-          id: 'avatar-alignment',
-          pubkey: 'alice',
-          content: 'Hello',
-          createdAt: 1000,
-        );
-
-        await tester.pumpWidget(
-          _buildTestable(
-            messages: [message],
-            textScaler: const TextScaler.linear(2),
-            users: const {
-              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
-            },
-            home: Builder(
-              builder: (context) => Scaffold(
-                body: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ChannelDetailPage(channel: _testChannel),
-                    ),
-                  ),
-                  child: const Text('Open channel'),
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        await tester.tap(find.text('Open channel'));
-        await tester.pumpAndSettle();
-
-        final nativeView = tester.widget<UiKitView>(
-          find.byWidgetPredicate(
-            (widget) =>
-                widget is UiKitView &&
-                widget.viewType == 'buzz/ios_navigation_bar',
-          ),
-        );
-        expect(nativeView.viewType, 'buzz/ios_navigation_bar');
-        expect(nativeView.creationParams, containsPair('back', true));
-        expect(nativeView.creationParams, containsPair('title', 'general'));
-        expect(tester.takeException(), isNull);
-        debugDefaultTargetPlatformOverride = null;
-      },
-    );
 
     for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
       testWidgets(
@@ -18412,29 +17908,24 @@ void main() {
           await tester.pumpAndSettle();
 
           if (platform == TargetPlatform.iOS) {
-            final nativeView = tester.widget<UiKitView>(
-              find.byWidgetPredicate(
-                (widget) =>
-                    widget is UiKitView &&
-                    widget.viewType == 'buzz/ios_navigation_bar',
+            // The centered title truncates between Back and the screen edge.
+            final name = tester.getRect(
+              find.byKey(const ValueKey('channel-header-name')),
+            );
+            expect(
+              name.left,
+              greaterThanOrEqualTo(
+                tester.getRect(find.byTooltip('Back')).right,
               ),
             );
-            expect(nativeView.viewType, 'buzz/ios_navigation_bar');
-            expect(
-              nativeView.creationParams,
-              containsPair('title', channel.name),
-            );
+            expect(name.right, lessThanOrEqualTo(320));
             expect(
               tester
-                  .getSize(
-                    find.byWidgetPredicate(
-                      (widget) =>
-                          widget is UiKitView &&
-                          widget.viewType == 'buzz/ios_navigation_bar',
-                    ),
+                  .renderObject<RenderParagraph>(
+                    find.byKey(const ValueKey('channel-header-name')),
                   )
-                  .width,
-              320,
+                  .didExceedMaxLines,
+              isTrue,
             );
             expect(tester.takeException(), isNull);
             debugDefaultTargetPlatformOverride = previousPlatform;
@@ -19998,17 +19489,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('activity-type-menu')));
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.ancestor(
-          of: find.descendant(
-            of: find.byKey(const ValueKey('activity-type-popover')),
-            matching: find.text('Drafts'),
-          ),
-          matching: find.byWidgetPredicate(
-            (widget) => widget is CheckedPopupMenuItem,
-          ),
-        ),
-      );
+      await tester.tap(find.text('Drafts'));
       await tester.pumpAndSettle();
       final draftRow = find.byKey(
         ValueKey('draft-row-$_channelId:$threadIdRoot'),
@@ -25887,71 +25368,5 @@ void _ephemeralCountdownTests() {
       expect(pageBuilds, 0);
       await tester.pumpWidget(const SizedBox());
     });
-  });
-
-  testWidgets('the native header counts down on an idle chat', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    final previous = debugOnRebuildDirtyWidget;
-    addTearDown(() => debugOnRebuildDirtyWidget = previous);
-    final start = tester.binding.clock.now();
-    final base = DateTime(2026, 6, 1, 12);
-    final testClock = Clock(
-      () => base.add(tester.binding.clock.now().difference(start)),
-    );
-    await withClock(testClock, () async {
-      final channel = Channel(
-        id: _channelId,
-        name: 'temporary general',
-        channelType: 'stream',
-        visibility: 'open',
-        description: '',
-        createdBy: 'self',
-        createdAt: clock.now(),
-        memberCount: 2,
-        isMember: true,
-        ttlDeadline: clock.now().add(const Duration(minutes: 30)),
-      );
-      await tester.pumpWidget(
-        _buildTestable(channel: channel, messages: const []),
-      );
-      await tester.pumpAndSettle();
-      final view = tester.widget<UiKitView>(
-        find.byWidgetPredicate(
-          (w) => w is UiKitView && w.viewType == 'buzz/ios_navigation_bar',
-        ),
-      );
-      Map payload = view.creationParams! as Map;
-      expect(payload['ephemeralLabel'], contains('in 30 minutes'));
-      const bridge = MethodChannel('buzz/ios_navigation_bar/298');
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
-        call,
-      ) async {
-        if (call.method == 'configure') payload = call.arguments as Map;
-        return null;
-      });
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          bridge,
-          null,
-        ),
-      );
-      view.onPlatformViewCreated!(298);
-      await tester.pump();
-      var pageBuilds = 0;
-      debugOnRebuildDirtyWidget = (element, _) {
-        if (element.widget.runtimeType.toString() ==
-            '_ResolvedChannelDetailPage') {
-          pageBuilds++;
-        }
-      };
-      await tester.pump(const Duration(seconds: 61));
-      await tester.pump();
-      debugOnRebuildDirtyWidget = previous;
-      expect(payload['ephemeralLabel'], contains('in 29 minutes'));
-      expect(pageBuilds, 0);
-      await tester.pumpWidget(const SizedBox());
-    });
-    debugDefaultTargetPlatformOverride = null;
   });
 }

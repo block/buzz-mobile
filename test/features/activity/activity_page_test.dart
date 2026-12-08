@@ -1,5 +1,4 @@
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
-import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
@@ -8,8 +7,6 @@ import 'dart:ui' as ui;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/rendering.dart';
-import 'package:buzz/shared/widgets/ios_message_create_button.dart';
-import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:buzz/features/activity/activity_page.dart';
@@ -194,88 +191,27 @@ void main() {
     );
   }
 
-  testWidgets(
-    'unfolded portrait aligns Activity and Close beside the status cluster',
-    (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(669, 951);
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        IosNavigationMetricsHost(
-          child: await buildTestable(
-            mediaPadding: const EdgeInsets.only(top: 82),
-          ),
-        ),
-      );
-      IosNavigationMetrics.updatePortraitHeader(
-        tester.element(find.byType(ActivityPage)),
-        [669, 951, 0, 20, 535, 56],
-      );
-      await tester.pumpAndSettle();
-      expect(tester.getCenter(find.byTooltip('Close activity')).dy, 48);
-      expect(tester.getCenter(find.text('Activity')).dy, 48);
-      expect(
-        tester.getSize(find.byKey(const ValueKey('activity-filters'))).width,
-        669,
-      );
-      await tester.pumpWidget(const SizedBox());
-      debugDefaultTargetPlatformOverride = null;
-    },
-  );
-
-  for (final hasRail in [true, false]) {
-    testWidgets(
-      'expanded iOS Activity Close is in the rail only when present ($hasRail)',
-      (tester) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = const Size(951, 669);
-        tester.view.viewPadding = FakeViewPadding(right: hasRail ? 76 : 0);
-        addTearDown(tester.view.reset);
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        await tester.pumpWidget(await buildTestable(withPane: true));
-        await tester.pumpAndSettle();
-        final railClose = find.byKey(
-          const ValueKey('duo-toolbar-Close activity'),
-        );
-        final inlineClose = find.byTooltip('Close activity');
-        final nativeHeader = find.byType(FrostedAppBar);
-        final title = find.text('Activity');
-        expect(title, findsOneWidget);
-        if (hasRail) {
-          expect(railClose, findsOneWidget);
-          final bar = tester.widget<IosNavigationBar>(
-            find.descendant(
-              of: railClose,
-              matching: find.byType(IosNavigationBar),
-            ),
-          );
-          expect(bar.leading!.label, 'Close activity');
-          expect(bar.leading!.symbol, 'xmark');
-          expect(inlineClose, findsNothing);
-          final header = tester.widget<FrostedAppBar>(nativeHeader);
-          expect(header.railOnly, isTrue);
-          expect(header.nativeTitle, isEmpty);
-          expect(tester.getRect(title).left, Grid.gutter);
-        } else {
-          expect(railClose, findsNothing);
-          expect(nativeHeader, findsNothing);
-          expect(inlineClose, findsOneWidget);
-          expect(
-            tester.getRect(title).left,
-            greaterThan(tester.getRect(inlineClose).right),
-          );
-        }
-        final titleStyle = tester.widget<Text>(title).style!;
-        expect(titleStyle.fontSize, 22);
-        expect(titleStyle.fontWeight, FontWeight.w600);
-        await tester.pumpWidget(const SizedBox());
-        debugDefaultTargetPlatformOverride = null;
-      },
+  testWidgets('expanded Activity keeps Close inline beside its title', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(951, 669);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildTestable(withPane: true));
+    await tester.pumpAndSettle();
+    final close = find.byTooltip('Close activity');
+    final title = find.text('Activity');
+    expect(title, findsOneWidget);
+    expect(close, findsOneWidget);
+    expect(find.byType(FrostedAppBar), findsNothing);
+    expect(
+      tester.getRect(title).left,
+      greaterThan(tester.getRect(close).right),
     );
-  }
+    final titleStyle = tester.widget<Text>(title).style!;
+    expect(titleStyle.fontSize, 22);
+    expect(titleStyle.fontWeight, FontWeight.w600);
+  });
 
   for (final (name, platform, size, safeTop, viewPadding, headerTop) in [
     (
@@ -331,13 +267,11 @@ void main() {
       );
       expect(row.top, safeTop + headerTop);
       expect(tester.getRect(title).center.dy, row.center.dy);
-      final inlineClose = find.byTooltip('Close activity');
-      if (size.width < 600) {
-        expect(tester.getRect(inlineClose).center.dy, row.center.dy);
-      } else {
-        // Close moves to the rail in the wide layout.
-        expect(inlineClose, findsNothing);
-      }
+      // Close stays inline, level with the title, at every width.
+      expect(
+        tester.getRect(find.byTooltip('Close activity')).center.dy,
+        row.center.dy,
+      );
       await tester.pumpWidget(const SizedBox());
       debugDefaultTargetPlatformOverride = null;
     });
@@ -466,6 +400,24 @@ void main() {
     expect(find.text('Retry'), findsOneWidget);
   });
 
+  testWidgets('Activity filter chips keep a 48dp touch target', (tester) async {
+    await tester.pumpWidget(await buildTestable());
+    await tester.pumpAndSettle();
+
+    for (final key in [
+      'activity-type-menu',
+      'activity-sender-menu',
+      'activity-unread-filter',
+    ]) {
+      final trigger = find.byKey(ValueKey(key));
+      expect(
+        tester.getSize(trigger).height,
+        greaterThanOrEqualTo(Grid.xl),
+        reason: 'The $key control must keep a 48dp touch target.',
+      );
+    }
+  });
+
   testWidgets('activity popovers use fixed-layout scale and opacity motion', (
     tester,
   ) async {
@@ -473,23 +425,16 @@ void main() {
     await tester.pumpAndSettle();
 
     final filterTrigger = find.byKey(const ValueKey('activity-sender-menu'));
-    expect(
-      tester.getSize(filterTrigger).height,
-      greaterThanOrEqualTo(Grid.xl),
-      reason: 'The Activity filter trigger must keep a 48dp touch target.',
-    );
-
     await tester.ensureVisible(filterTrigger);
     await tester.pumpAndSettle();
     await tester.tap(filterTrigger);
     await tester.pump();
 
-    final surface = find.byKey(const ValueKey('activity-sender-popover'));
     final fade = find.byKey(const ValueKey('activity-popover-fade'));
     final scale = find.byKey(const ValueKey('activity-popover-scale'));
-    expect(surface, findsOneWidget);
     expect(fade, findsOneWidget);
     expect(scale, findsOneWidget);
+    final surface = find.descendant(of: scale, matching: find.byType(Material));
 
     final initialSize = tester.getSize(surface);
     final initialFade = tester.widget<FadeTransition>(fade);
@@ -515,33 +460,31 @@ void main() {
     expect(tester.widget<ScaleTransition>(scale).scale.value, 1);
     expect(tester.getSize(surface), initialSize);
 
-    final material = tester.widget<Material>(surface);
-    final shape = material.shape! as RoundedRectangleBorder;
-    expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-    expect(shape.side.color, Colors.black.withValues(alpha: 0.04));
-    expect(material.elevation, appPopoverElevation);
+    // The current choice shows selected; every choice keeps a 48dp row.
+    final rows = find.descendant(
+      of: surface,
+      matching: find.byType(AppMenuRow),
+    );
+    expect(tester.widgetList<AppMenuRow>(rows).map((row) => row.label), [
+      'Anyone',
+      'People',
+      'Agents',
+    ]);
     expect(
-      material.shadowColor,
-      appPopoverShadowColor(tester.element(surface)),
+      tester
+          .widgetList<AppMenuRow>(rows)
+          .singleWhere((row) => row.selected)
+          .label,
+      'Anyone',
     );
-    expect(material.surfaceTintColor, Colors.transparent);
-    expect(material.clipBehavior, Clip.antiAlias);
+    for (final row in rows.evaluate()) {
+      expect(row.size!.height, greaterThanOrEqualTo(Grid.xl));
+    }
 
-    final items = tester.widgetList<CheckedPopupMenuItem<String>>(
-      find.byType(CheckedPopupMenuItem<String>),
-    );
-    expect(items, hasLength(3));
-    expect(items.singleWhere((item) => item.checked).value, 'Anyone');
-    expect(
-      items.every((item) => item.height >= Grid.xl),
-      isTrue,
-      reason: 'Activity filter choices must keep 48dp touch targets.',
-    );
-
-    await tester.tap(
-      find.descendant(of: surface, matching: find.text('Anyone')),
-    );
+    await tester.tap(find.widgetWithText(AppMenuRow, 'People'));
     await tester.pumpAndSettle();
+    expect(find.byType(AppMenuRow), findsNothing);
+    expect(find.text('People'), findsOneWidget);
   });
 
   testWidgets('rows lead with sender, contextual label, and preview', (
@@ -1298,10 +1241,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('activity-sender-menu')));
     await tester.pumpAndSettle();
 
-    expect(
-      find.byKey(const ValueKey('activity-sender-popover')),
-      findsOneWidget,
-    );
+    expect(find.widgetWithText(AppMenuRow, 'Agents'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1607,7 +1547,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.longPress(find.byKey(const ValueKey('inbox-row-m1')));
+    // A Solo chat's top-level messages now share one row, led by the newest.
+    expect(find.byKey(const ValueKey('inbox-row-m1')), findsNothing);
+    await tester.longPress(find.byKey(const ValueKey('inbox-row-ag1')));
     await tester.pumpAndSettle();
     expect(find.text('Open conversation'), findsOneWidget);
     expect(find.text('Follow thread'), findsNothing);

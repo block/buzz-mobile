@@ -1,7 +1,7 @@
 import 'package:buzz/features/home/catch_up_page.dart';
 import '../../helpers/widget_helpers.dart';
 
-import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
@@ -92,10 +92,8 @@ import 'package:buzz/shared/me/me_groups.dart';
 import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
-import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
-import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
@@ -272,85 +270,6 @@ void main() {
   _messagesActivityJourney(buildTestable, () => emptyPrefs, testChannels);
   _liveListWorkTests(buildTestable, testChannels);
 
-  testWidgets('See all uses the portrait row throughout the route push', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    tester.view.physicalSize = const Size(669, 951);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    late BuildContext metrics;
-    await tester.pumpWidget(
-      ProviderScope(
-        child: IosNavigationMetricsHost(
-          child: MaterialApp(
-            home: Builder(
-              builder: (context) {
-                metrics = context;
-                return Scaffold(
-                  body: SectionShowMore(
-                    title: 'Team',
-                    channels: testChannels,
-                    buildRow: (channel, [onTap]) => Text(channel.name),
-                    conversationFor: (channel) =>
-                        ConversationTarget(channel: channel),
-                  ),
-                );
-              },
-            ),
-          ),
-        ),
-      ),
-    );
-    IosNavigationMetrics.updatePortraitHeader(metrics, [
-      669,
-      951,
-      0,
-      20,
-      535,
-      56,
-    ]);
-    await tester.pump();
-    await tester.tap(find.text('See all'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 80));
-    final header = find.byWidgetPredicate(
-      (widget) => widget is IosNavigationBar && widget.title == 'Team',
-    );
-    final bar = tester.widget<IosNavigationBar>(header);
-    expect(bar.centerTitleInPane, isTrue);
-    expect(bar.titleInsets.left, greaterThanOrEqualTo(48));
-    expect(bar.titleInsets.right - 134, bar.titleInsets.left);
-    expect(tester.getSize(header).width, 669);
-    expect(bar.leadingTitleRowTop, 26);
-    expect(bar.leading, isNull);
-    final field = find.byType(TextField);
-    final searchY = tester.getTopLeft(field).dy;
-    expect(searchY, greaterThanOrEqualTo(76 + Grid.gutter));
-    await tester.pumpAndSettle();
-    expect(tester.getTopLeft(field).dy, searchY);
-    await tester.tap(field);
-    await tester.pumpAndSettle();
-    expect(tester.getCenter(field).dy, closeTo(48, 1));
-    expect(
-      tester
-          .getRect(
-            find.byWidgetPredicate(
-              (w) =>
-                  w is IosGlassNavigationButton &&
-                  w.semanticLabel == 'Cancel search',
-            ),
-          )
-          .right,
-      lessThanOrEqualTo(535),
-    );
-    expect(header, findsNothing);
-    await tester.pumpWidget(const SizedBox());
-    debugDefaultTargetPlatformOverride = null;
-  });
-
   testWidgets('See all opens a searchable section page and selects a chat', (
     tester,
   ) async {
@@ -372,17 +291,7 @@ void main() {
     expect(tester.getTopLeft(find.text('See all')).dx, 48);
     await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
-    void expectSectionTitle() {
-      if (defaultTargetPlatform == TargetPlatform.iOS) {
-        final bar = tester.widget<IosNavigationBar>(
-          find.byType(IosNavigationBar),
-        );
-        expect(bar.title, 'Team');
-        expect(bar.externalExpandedTitle, isFalse);
-      } else {
-        expect(find.widgetWithText(AppBar, 'Team'), findsOneWidget);
-      }
-    }
+    void expectSectionTitle() => expect(find.text('Team'), findsWidgets);
 
     expectSectionTitle();
     expect(find.text('general'), findsOneWidget);
@@ -398,70 +307,30 @@ void main() {
         tester.getCenter(find.byType(EditableText)).dy,
         closeTo(center, 1),
       );
-      if (defaultTargetPlatform == TargetPlatform.android) {
-        final box = tester.widget<DecoratedBox>(
-          find.ancestor(of: field, matching: find.byType(DecoratedBox)).first,
-        );
-        final decoration = box.decoration as BoxDecoration;
-        expect(decoration.color, const Color(0xFFF5F5F6));
-        expect(decoration.border, isNotNull);
-        return;
-      }
-      final surface = tester.widget<ConcentricSheetSurface>(
-        find.byType(ConcentricSheetSurface),
+      final box = tester.widget<DecoratedBox>(
+        find.ancestor(of: field, matching: find.byType(DecoratedBox)).first,
       );
-      if (!editing) {
-        final painted = tester.widget<DecoratedBox>(
-          find.ancestor(of: field, matching: find.byType(DecoratedBox)).first,
-        );
-        expect(
-          (painted.decoration as BoxDecoration).color,
-          const Color(0xFFF5F5F6),
-        );
-      }
-      expect(
-        surface.usesGlass,
-        editing && defaultTargetPlatform == TargetPlatform.iOS,
-      );
+      expect((box.decoration as BoxDecoration).border, isNotNull);
     }
 
     expect(find.text('Search...'), findsOneWidget);
     expectSearchAlignment(editing: false);
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      final header = tester.widget<IosNavigationBar>(
-        find.byType(IosNavigationBar),
-      );
-      expect(header.title, 'Team');
-      expect(header.largeTitle, isFalse);
-      expect(header.alignCollapsedTitleToLeading, isFalse);
-      expect(
-        find.byKey(const ValueKey('expanded-navigation-title')),
-        findsNothing,
-      );
-      expect(header.leading!.symbol, 'chevron.backward');
-      header.leading!.onPressed!();
-    } else {
-      await tester.pageBack();
-    }
+    await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.byType(ChannelDetailPage), findsNothing);
     await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
     final editable = tester.state<EditableTextState>(find.byType(EditableText));
     final idleTop = tester.getTopLeft(find.byType(TextField)).dy;
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      final capsule = tester.getRect(
-        find
-            .ancestor(
-              of: find.byType(TextField),
-              matching: find.byType(DecoratedBox),
-            )
-            .first,
-      );
-      await tester.tapAt(capsule.topCenter + const Offset(0, 2));
-    } else {
-      await tester.tap(find.byType(TextField));
-    }
+    final capsule = tester.getRect(
+      find
+          .ancestor(
+            of: find.byType(TextField),
+            matching: find.byType(DecoratedBox),
+          )
+          .first,
+    );
+    await tester.tapAt(capsule.topCenter + const Offset(0, 2));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 80));
     final movingTop = tester.getTopLeft(find.byType(TextField)).dy;
@@ -515,73 +384,8 @@ void main() {
       'DESIGN',
     );
     expect(find.text('design-forum'), findsOneWidget);
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(466, 678);
-      tester.view.viewPadding = const FakeViewPadding(right: 76);
-      tester.view.padding = const FakeViewPadding(right: 76);
-      addTearDown(tester.view.reset);
-      await tester.pumpAndSettle();
-      final back = find.byKey(const ValueKey('duo-toolbar-Close'));
-      expect(tester.getCenter(back).dx, greaterThan(390));
-      expect(find.byType(IosGlassNavigationButton), findsNothing);
-      tester
-          .widget<IosNavigationBar>(
-            find.descendant(of: back, matching: find.byType(IosNavigationBar)),
-          )
-          .leading!
-          .onPressed!();
-      await tester.pumpAndSettle();
-      expect(find.text('See all'), findsOneWidget);
-      tester.view.physicalSize = const Size(951, 669);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('See all'));
-      await tester.pumpAndSettle();
-      final teamHeader = tester.widget<IosNavigationBar>(
-        find.byWidgetPredicate(
-          (w) => w is IosNavigationBar && w.title == 'Team',
-        ),
-      );
-      expect(teamHeader.largeTitle, isFalse);
-      expect(teamHeader.alignCollapsedTitleToLeading, isTrue);
-      await tester.tap(find.byType(TextField));
-      await tester.pumpAndSettle();
-      expect(
-        tester
-            .getTopLeft(
-              find
-                  .ancestor(
-                    of: find.byType(ConcentricSheetSurface),
-                    matching: find.byType(Row),
-                  )
-                  .first,
-            )
-            .dy,
-        24,
-      );
-      await tester.tap(find.text('general'));
-      await tester.pumpAndSettle();
-      expect(tester.getTopRight(find.byType(TextField)).dx, lessThan(400));
-      expect(
-        tester.getTopLeft(find.byType(ChannelDetailPage)).dx,
-        greaterThanOrEqualTo(375),
-      );
-      expect(find.byType(TextField), findsOneWidget);
-      final close = tester
-          .widget<IosNavigationBar>(
-            find.descendant(of: back, matching: find.byType(IosNavigationBar)),
-          )
-          .leading!;
-      expect(close.symbol, 'xmark');
-      close.onPressed!();
-      await tester.pumpAndSettle();
-      expect(find.text('See all'), findsOneWidget);
-      expect(find.byType(TextField), findsNothing);
-    }
     FlutterError.onError = reportError;
-  }, variant: TargetPlatformVariant.mobile());
+  });
 
   testWidgets(
     'See all keeps the Messages row height and label column while searching',
@@ -1455,14 +1259,7 @@ void main() {
     final titleStyle = appBar.titleStyle!;
     expect(titleStyle.fontSize, 22);
     expect(
-      tester
-          .getSize(
-            find.descendant(
-              of: find.byType(FrostedAppBar).last,
-              matching: find.byType(ClipRect),
-            ),
-          )
-          .height,
+      tester.getSize(find.byType(FrostedAppBar).last).height,
       closeTo(
         frostedAppBarHeight(
           tester.element(find.byType(FrostedAppBar).last),
@@ -1637,7 +1434,7 @@ void main() {
     expect(appBar.frosted, isTrue);
   });
 
-  testWidgets('Home keeps header blur after returning from search', (
+  testWidgets('Home keeps its header backdrop after returning from search', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(320, 320);
@@ -1666,183 +1463,26 @@ void main() {
               .first,
         )
         .position;
-    // Keep the inline search field reachable with the header scrolled.
     position.jumpTo(24);
     await tester.pumpAndSettle();
     final header = find.byType(FrostedAppBar).first;
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
-    );
+    bool backdropActive() => tester
+        .widget<NavigationBackdrop>(
+          find.descendant(
+            of: header,
+            matching: find.byType(NavigationBackdrop),
+          ),
+        )
+        .active;
+    expect(backdropActive(), isTrue);
     final offset = position.pixels;
-    await tester.tap(find.bySemanticsLabel('Open search').hitTestable());
+    await tester.tap(find.byTooltip('Search').hitTestable());
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('search-close')));
     await tester.pumpAndSettle();
     expect(position.pixels, offset);
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
-    );
+    expect(backdropActive(), isTrue);
   });
-
-  for (final routeKind in ['material', 'custom']) {
-    testWidgets(
-      'Channels replays native scroll state on return: route=$routeKind',
-      (tester) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        tester.view.physicalSize = const Size(390, 600);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
-        final messenger = tester.binding.defaultBinaryMessenger;
-        final calls = <int, List<MethodCall>>{};
-        messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
-          call,
-        ) async {
-          if (call.method == 'create') {
-            final args = call.arguments as Map;
-            if (args['viewType'] == IosNavigationBar.viewType) {
-              final id = args['id'] as int;
-              calls[id] = [];
-              messenger.setMockMethodCallHandler(
-                MethodChannel('${IosNavigationBar.viewType}/$id'),
-                (call) async {
-                  calls[id]!.add(call);
-                  return null;
-                },
-              );
-            }
-          }
-          return null;
-        });
-        addTearDown(() {
-          messenger.setMockMethodCallHandler(
-            SystemChannels.platform_views,
-            null,
-          );
-          for (final id in calls.keys) {
-            messenger.setMockMethodCallHandler(
-              MethodChannel('${IosNavigationBar.viewType}/$id'),
-              null,
-            );
-          }
-        });
-        await tester.pumpWidget(
-          buildTestable(
-            realHome: false,
-            overrides: [
-              channelFilterProvider.overrideWithValue(
-                _filterTestManager(
-                  cached: ChannelFilterStore.empty().edit(
-                    'channels',
-                    ChannelFilterMode.all,
-                    previewCount: 0,
-                  ),
-                ),
-              ),
-              channelsProvider.overrideWith(
-                () => _FakeNotifier(
-                  List.generate(
-                    40,
-                    (i) => Channel(
-                      id: 'channel-$i',
-                      description: '',
-                      createdBy: 'test',
-                      createdAt: DateTime(2026),
-                      memberCount: 1,
-                      visibility: 'open',
-                      name: 'channel-$i',
-                      channelType: 'stream',
-                      isMember: true,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-        await tester.pumpAndSettle();
-        final homeCalls = calls.values.single;
-        final position = tester
-            .state<ScrollableState>(
-              find
-                  .descendant(
-                    of: find.byType(CustomScrollView),
-                    matching: find.byType(Scrollable),
-                  )
-                  .first,
-            )
-            .position;
-        position.jumpTo(200);
-        await tester.pumpAndSettle();
-        final scrolledOffset =
-            homeCalls.where((call) => call.method == 'scroll').last.arguments
-                as double;
-        expect(scrolledOffset, greaterThan(0));
-        final navigator = tester.state<NavigatorState>(
-          find.byType(Navigator).first,
-        );
-        void openCoveringRoute() {
-          unawaited(
-            navigator.push<void>(
-              routeKind == 'custom'
-                  ? PageRouteBuilder<void>(
-                      opaque: true,
-                      pageBuilder: (_, _, _) =>
-                          const Scaffold(body: Text('Custom route')),
-                    )
-                  : MaterialPageRoute<void>(
-                      builder: (_) => const Scaffold(body: Text('Channel')),
-                    ),
-            ),
-          );
-        }
-
-        openCoveringRoute();
-        await tester.pumpAndSettle();
-        homeCalls.clear();
-        navigator.pop();
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 40));
-        final earlyRestores = homeCalls
-            .where((call) => call.method == 'prepareForReveal')
-            .length;
-        expect(earlyRestores, greaterThan(0));
-        await tester.pumpAndSettle();
-        expect(
-          homeCalls.where((call) => call.method == 'prepareForReveal').length,
-          greaterThan(earlyRestores),
-          reason:
-              'Replay again after the outgoing route and Home transform settle.',
-        );
-        expect(position.pixels, 200);
-        expect(
-          homeCalls
-              .where((call) => call.method == 'scroll')
-              .map((call) => call.arguments),
-          contains(scrolledOffset),
-        );
-        expect(homeCalls.last.method, 'prepareForReveal');
-        // The replay must use the live offset, including returning at the top.
-        position.jumpTo(0);
-        await tester.pumpAndSettle();
-        openCoveringRoute();
-        await tester.pumpAndSettle();
-        homeCalls.clear();
-        navigator.pop();
-        await tester.pumpAndSettle();
-        expect(
-          homeCalls
-              .where((call) => call.method == 'scroll')
-              .map((call) => call.arguments),
-          contains(0.0),
-        );
-        await tester.pumpWidget(const SizedBox());
-        debugDefaultTargetPlatformOverride = null;
-      },
-    );
-  }
 
   testWidgets('truncates long custom section names beside the menu', (
     tester,
@@ -2019,18 +1659,10 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        tester
-            .widget<IosGlassNavigationButton>(
-              find.byWidgetPredicate(
-                (w) =>
-                    w is IosGlassNavigationButton &&
-                    w.semanticLabel == 'Messages options',
-              ),
-            )
-            .onPressed!();
+        await tester.tap(find.byTooltip('Display options').hitTestable().first);
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Edit Sections'));
-        await tester.tap(find.text('Edit Sections'));
+        await tester.ensureVisible(find.text('Edit sections'));
+        await tester.tap(find.text('Edit sections'));
         await tester.pumpAndSettle();
         expect(find.text('Display Options'), findsNothing);
         expect(find.byType(ReorderableListView), findsOneWidget);
@@ -2062,11 +1694,7 @@ void main() {
         expect(find.byType(ReorderableListView), findsOneWidget);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
-        final options = find.byWidgetPredicate(
-          (w) =>
-              w is IosGlassNavigationButton &&
-              w.semanticLabel == 'Messages options',
-        );
+        final options = find.byTooltip('Display options').hitTestable().first;
         expect(ModalRoute.of(tester.element(options))!.isCurrent, isTrue);
         expect(tester.takeException(), isNull);
       } finally {
@@ -2475,19 +2103,18 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          tester
-              .widget<FrostedAppBar>(find.byType(FrostedAppBar))
-              .nativeLeading!
-              .onPressed!();
+          await tester.tap(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is Semantics &&
+                  widget.properties.label == 'Community settings',
+            ),
+          );
           await tester.pumpAndSettle();
           expect(find.text('Remove community'), findsNothing);
           await tester.tap(find.byKey(const Key('community-menu-switch')));
           await tester.pumpAndSettle();
-          tester
-              .widget<IosNavigationBar>(find.byType(IosNavigationBar).last)
-              .actions
-              .single
-              .onPressed!();
+          await tester.tap(find.byKey(const Key('community-switcher-edit')));
           await tester.pumpAndSettle();
           await tester.tap(
             find.byTooltip(removingInactive ? 'Remove Bravo' : 'Remove Alpha'),
@@ -2556,11 +2183,14 @@ void main() {
       ]) {
         tester.view.physicalSize = size;
         await tester.pumpAndSettle();
-        void openMenu() => tester
-            .widget<FrostedAppBar>(find.byType(FrostedAppBar))
-            .nativeLeading!
-            .onPressed!();
-        openMenu();
+        Future<void> openMenu() => tester.tap(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is Semantics &&
+                widget.properties.label == 'Community settings',
+          ),
+        );
+        await openMenu();
         await tester.pumpAndSettle();
         final dialog = find.byType(BottomSheet);
         if (size.shortestSide >= 600) {
@@ -2592,12 +2222,12 @@ void main() {
         await tester.tapAt(const Offset(5, 5));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('community-switcher-sheet')), findsNothing);
-        openMenu();
+        await openMenu();
         await tester.pumpAndSettle();
         await tester.drag(find.byType(BottomSheet), const Offset(0, 500));
         await tester.pumpAndSettle();
         expect(find.byType(BottomSheet), findsNothing);
-        openMenu();
+        await openMenu();
         await tester.pumpAndSettle();
         await tester.tap(find.text('Appearance'));
         await tester.pumpAndSettle();
@@ -3134,31 +2764,14 @@ void main() {
     );
   }
 
-  for (final (nativeHeader, duo) in [
-    (false, false),
-    (true, false),
-    (true, true),
-  ]) {
+  {
     for (final reduceMotion in [false, true]) {
       testWidgets(
-        'community selection holds enlarged until content loads (native header: $nativeHeader, Duo: $duo, reduced motion: $reduceMotion)',
+        'community selection holds enlarged until content loads (reduced motion: $reduceMotion)',
         (tester) async {
-          debugDefaultTargetPlatformOverride = nativeHeader
-              ? TargetPlatform.iOS
-              : TargetPlatform.android;
+          debugDefaultTargetPlatformOverride = TargetPlatform.android;
           addTearDown(() => debugDefaultTargetPlatformOverride = null);
-          tester.view.physicalSize = duo
-              ? const Size(466, 678)
-              : const Size(390, 844);
-          if (duo) {
-            tester.view.viewPadding = const FakeViewPadding(
-              right: 76,
-              bottom: 21,
-            );
-            tester.view.padding = const FakeViewPadding(right: 76, bottom: 21);
-            addTearDown(tester.view.resetViewPadding);
-            addTearDown(tester.view.resetPadding);
-          }
+          tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
           addTearDown(tester.view.resetDevicePixelRatio);
@@ -3184,21 +2797,12 @@ void main() {
           final progress = <double>[];
           await tester.pumpWidget(
             buildTestable(
-              communityIcons: nativeHeader
-                  ? {
-                      'wss://bravo.example.com': emojiAvatarDataUrl(
-                        '🥳',
-                        0xFFFF8652,
-                      ),
-                    }
-                  : const {},
+              communityIcons: const {},
               disableAnimations: reduceMotion,
               // An offline cosmetic refresh must not block ready content.
-              loadCommunityIcon: nativeHeader
-                  ? null
-                  : (relayUrl) => relayUrl.contains('bravo')
-                        ? Completer<String?>().future
-                        : Future.value(null),
+              loadCommunityIcon: (relayUrl) => relayUrl.contains('bravo')
+                  ? Completer<String?>().future
+                  : Future.value(null),
               onSettingsTransitionProgress: progress.add,
               overrides: [
                 userCacheProvider.overrideWith(() => profiles),
@@ -3232,83 +2836,31 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          final Rect destinationRect;
-          if (nativeHeader) {
-            destinationRect = const Rect.fromLTWH(16, 68, 36, 36);
-            final bar = tester.widget<FrostedAppBar>(
-              find.byWidgetPredicate(
-                (widget) =>
-                    widget is FrostedAppBar &&
-                    widget.onNativeReadyChanged != null,
-              ),
-            );
-            bar.nativeLeading!.onAvatarBoundsChanged!(destinationRect);
-            bar.nativeLeading!.onPressed!();
-          } else {
-            final headerAvatar = find.descendant(
-              of: find.byType(FrostedAppBar).last,
-              matching: find.byType(ClipRSuperellipse),
-            );
-            destinationRect = tester.getRect(headerAvatar);
-            await tester.tap(
-              find.byWidgetPredicate(
-                (widget) =>
-                    widget is Semantics &&
-                    widget.properties.label == 'Community settings',
-              ),
-            );
-          }
+          final headerAvatar = find.descendant(
+            of: find.byType(FrostedAppBar).last,
+            matching: find.byType(ClipRSuperellipse),
+          );
+          final destinationRect = tester.getRect(headerAvatar);
+          await tester.tap(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is Semantics &&
+                  widget.properties.label == 'Community settings',
+            ),
+          );
           final destination = destinationRect.center;
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('community-menu-switch')));
           await tester.pumpAndSettle();
           expect(progress.last, 1);
-          if (duo) {
-            expect(
-              tester
-                  .getCenter(find.byKey(const Key('community-switcher-title')))
-                  .dx,
-              233,
-            );
-            IosNavigationAction railAction(String label) => tester
-                .widget<IosNavigationBar>(
-                  find.descendant(
-                    of: find.byKey(ValueKey('duo-toolbar-$label')),
-                    matching: find.byType(IosNavigationBar),
-                  ),
-                )
-                .leading!;
-            expect(railAction('Close community switcher').symbol, 'xmark');
-            expect(railAction('Edit').symbol, 'pencil');
-            railAction('Edit').onPressed!();
-            await tester.pumpAndSettle();
-            expect(
-              find.byKey(const Key('community-switcher-remove-bravo')),
-              findsOneWidget,
-            );
-            expect(railAction('Done').symbol, 'checkmark');
-            railAction('Done').onPressed!();
-            await tester.pumpAndSettle();
-          } else if (nativeHeader) {
-            var navigation = tester.widget<IosNavigationBar>(
-              find.byType(IosNavigationBar).last,
-            );
-            expect(navigation.leading!.symbol, 'xmark');
-            expect(navigation.leading!.label, 'Close community switcher');
-            expect(navigation.actions.single.label, 'Edit');
-            navigation.actions.single.onPressed!();
-            await tester.pumpAndSettle();
-            expect(
-              find.byKey(const Key('community-switcher-remove-bravo')),
-              findsOneWidget,
-            );
-            navigation = tester.widget<IosNavigationBar>(
-              find.byType(IosNavigationBar).last,
-            );
-            expect(navigation.actions.single.label, 'Done');
-            navigation.actions.single.onPressed!();
-            await tester.pumpAndSettle();
-          }
+          await tester.tap(find.byKey(const Key('community-switcher-edit')));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const Key('community-switcher-remove-bravo')),
+            findsOneWidget,
+          );
+          await tester.tap(find.byKey(const Key('community-switcher-edit')));
+          await tester.pumpAndSettle();
           await tester.tap(
             find.byKey(const Key('community-switcher-row-bravo')),
           );
@@ -3316,33 +2868,6 @@ void main() {
           final flyingAvatar = find.byKey(const Key('community-flying-avatar'));
           // The switch starts with the centering motion, not after it.
           expect(notifier.switchedIds, ['bravo']);
-          if (nativeHeader) {
-            expect(
-              tester
-                  .widget<FrostedAppBar>(
-                    find.byWidgetPredicate(
-                      (widget) =>
-                          widget is FrostedAppBar &&
-                          widget.onNativeReadyChanged != null,
-                    ),
-                  )
-                  .nativeLeading!
-                  .avatarHidden,
-              isTrue,
-            );
-          }
-          if (duo) {
-            expect(
-              find.byKey(const ValueKey('duo-toolbar-Edit')),
-              findsNothing,
-            );
-            expect(
-              find.byKey(
-                const ValueKey('duo-toolbar-Close community switcher'),
-              ),
-              findsNothing,
-            );
-          }
           final origin = tester.getCenter(flyingAvatar);
           await tester.pump(const Duration(milliseconds: 105));
           if (!reduceMotion) {
@@ -3445,7 +2970,7 @@ void main() {
           await tester.pump();
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 200));
-          if (!reduceMotion || nativeHeader) {
+          if (!reduceMotion) {
             expect(
               tester.getCenter(flyingAvatar),
               tester.view.physicalSize.center(Offset.zero),
@@ -3456,25 +2981,6 @@ void main() {
             );
           }
           await tester.pump(const Duration(milliseconds: 220));
-          if (nativeHeader) {
-            // Native images/layout may finish after the Flutter body. Keep the
-            // hold, and use fresh bounds rather than the old community's slot.
-            expect(
-              tester.getCenter(flyingAvatar),
-              tester.view.physicalSize.center(Offset.zero),
-            );
-            final header = tester.widget<FrostedAppBar>(
-              find.byWidgetPredicate(
-                (widget) =>
-                    widget is FrostedAppBar &&
-                    widget.onNativeReadyChanged != null,
-              ),
-            );
-            header.nativeLeading!.onAvatarBoundsChanged!(
-              const Rect.fromLTWH(24, 76, 36, 36),
-            );
-            header.onNativeReadyChanged!(true);
-          }
           await tester.pump();
           await tester.pump();
           await tester.pump();
@@ -3544,9 +3050,7 @@ void main() {
             expect(opacity, 1);
             await tester.pump(const Duration(milliseconds: 259));
             expect(
-              (tester.getCenter(flyingAvatar) -
-                      (nativeHeader ? const Offset(42, 94) : destination))
-                  .distance,
+              (tester.getCenter(flyingAvatar) - destination).distance,
               lessThan(0.5),
             );
             await tester.pump(const Duration(milliseconds: 11));
@@ -3569,20 +3073,7 @@ void main() {
             find.byKey(const Key('community-switcher-page')),
             findsNothing,
           );
-          if (nativeHeader) {
-            final bar = tester.widget<FrostedAppBar>(
-              find.byWidgetPredicate(
-                (widget) =>
-                    widget is FrostedAppBar &&
-                    widget.onNativeReadyChanged != null,
-              ),
-            );
-            expect(bar.nativeTitle, '');
-            expect(bar.nativeLargeTitle, isFalse);
-            expect(bar.nativeLeading!.avatarHidden, isFalse);
-          } else {
-            expect(find.text('Bravo'), findsNothing);
-          }
+          expect(find.text('Bravo'), findsNothing);
           expect(progress.last, 0);
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());

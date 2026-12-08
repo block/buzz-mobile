@@ -270,7 +270,9 @@ class FrostedScaffold extends HookWidget {
         ),
       ),
     );
-    final page = chromePlatform == TargetPlatform.iOS
+    // Yielding the header to a landscape keyboard is keyboard handling, so it
+    // follows the device rather than the chrome style.
+    final page = defaultTargetPlatform == TargetPlatform.iOS
         ? Builder(
             builder: (context) {
               // Read the route's insets before Scaffold consumes them for its body.
@@ -350,7 +352,7 @@ class FrostedScaffold extends HookWidget {
         padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
         child: bodyMotion,
       ),
-      if (chromePlatform == TargetPlatform.iOS)
+      if (defaultTargetPlatform == TargetPlatform.iOS)
         Positioned.fill(
           child: Builder(
             builder: (context) {
