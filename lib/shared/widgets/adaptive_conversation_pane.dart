@@ -979,8 +979,9 @@ bool _isPaneDetailBoundary(Route<dynamic> route) =>
 
 /// Pops back to [target] when it is open beneath [top], through the
 /// navigators hosting it. Returns false, popping nothing, when [target] isn't
-/// on a navigator [top] leads to. A page holding an unsaved edit stops the pop
-/// where it is.
+/// on a navigator [top] leads to, or sits in a pane hidden behind expanded
+/// Home, which popping would not reveal. A page holding an unsaved edit stops
+/// the pop where it is.
 bool popBackToRoute(Route<Object?> target, NavigatorState top) {
   final hosts = <(NavigatorState, Route<Object?>)>[];
   Route<Object?>? shown = target;
@@ -989,6 +990,7 @@ bool popBackToRoute(Route<Object?> target, NavigatorState top) {
     if (navigator == null) return false;
     hosts.add((navigator, shown));
     if (navigator == top) break;
+    if (!ConversationPaneScope.readActive(navigator.context)) return false;
     shown = ModalRoute.of(navigator.context);
   }
   if (hosts.isEmpty || hosts.last.$1 != top) return false;
