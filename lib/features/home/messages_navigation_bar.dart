@@ -94,6 +94,10 @@ class MessagesNavigationBar extends StatelessWidget {
         child: InkWell(
           excludeFromSemantics: true,
           customBorder: const StadiumBorder(),
+          // The sliding fill is the tap's feedback; a ripple under it would
+          // be a second effect fighting the first.
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: Colors.transparent,
           onTap: select,
           // A rail turns each tab on its side: as tall as a bar tab is wide.
           child: SizedBox(
@@ -259,8 +263,8 @@ class MessagesNavigationBar extends StatelessWidget {
                         ),
                   duration: _reduceShortcutMotion(context)
                       ? Duration.zero
-                      : const Duration(milliseconds: 280),
-                  curve: Curves.easeInOut,
+                      : BuzzMotion.selection,
+                  curve: BuzzMotion.selectionCurve,
                   child: FractionallySizedBox(
                     widthFactor: vertical ? 1 : 1 / _capsuleOrder.length,
                     heightFactor: vertical ? 1 / _capsuleOrder.length : 1,
