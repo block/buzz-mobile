@@ -4,15 +4,41 @@ import UIKit
 
 final class AvatarVideoFactory: NSObject, @preconcurrency FlutterPlatformViewFactory {
   let messenger: FlutterBinaryMessenger
+  /// The media cache root. Saved clips play from files under it.
+  let cachesDirectory: URL?
 
-  init(messenger: FlutterBinaryMessenger) { self.messenger = messenger }
+  init(messenger: FlutterBinaryMessenger, cachesDirectory: URL?) {
+    self.messenger = messenger
+    self.cachesDirectory = cachesDirectory
+  }
 
   func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
     FlutterStandardMessageCodec.sharedInstance()
   }
 
   @MainActor func create(withFrame frame: CGRect, viewIdentifier id: Int64, arguments args: Any?) -> FlutterPlatformView {
-    AvatarVideoView(frame: frame, id: id, url: (args as? [String: String])?["url"], messenger: messenger)
+    AvatarVideoView(
+      frame: frame, id: id,
+      url: AvatarVideoSource.assetURL((args as? [String: String])?["url"], cachesDirectory: cachesDirectory),
+      messenger: messenger)
+  }
+}
+
+enum AvatarVideoSource {
+  /// The clip to play: an https URL on the avatar CDN, or a regular file
+  /// inside [cachesDirectory] after symlinks resolve. Anything else is nil.
+  static func assetURL(_ string: String?, cachesDirectory: URL?) -> URL? {
+    guard let string, let url = URL(string: string) else { return nil }
+    if url.scheme == "https" {
+      return url.host == "dwwgwmfqqjotj.cloudfront.net" ? url : nil
+    }
+    guard url.isFileURL, let cachesDirectory else { return nil }
+    let file = url.resolvingSymlinksInPath().standardizedFileURL
+    let root = cachesDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+    guard file.path.hasPrefix(root.hasSuffix("/") ? root : root + "/"),
+          (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+    else { return nil }
+    return file
   }
 }
 
@@ -34,7 +60,7 @@ private final class AvatarVideoView: NSObject, @preconcurrency FlutterPlatformVi
   // Dart owns play intent; a load that finishes while hidden must stay paused.
   private var wantsPlay = false
 
-  init(frame: CGRect, id: Int64, url: String?, messenger: FlutterBinaryMessenger) {
+  init(frame: CGRect, id: Int64, url assetURL: URL?, messenger: FlutterBinaryMessenger) {
     surface = AvatarLayerView(frame: frame)
     channel = FlutterMethodChannel(name: "buzz/avatar-video/\(id)", binaryMessenger: messenger)
     super.init()
@@ -76,8 +102,11 @@ private final class AvatarVideoView: NSObject, @preconcurrency FlutterPlatformVi
     observations.append(surface.videoLayer.observe(\.isReadyForDisplay, options: [.new]) { [weak self] _, _ in
       self?.notify()
     })
-    guard let url, let assetURL = URL(string: url), assetURL.scheme == "https",
-          assetURL.host == "dwwgwmfqqjotj.cloudfront.net" else { return }
+    guard let assetURL else {
+      // Lets Dart drop a saved clip this view won't open.
+      failed = true
+      return
+    }
     loading = Task { @MainActor [weak self] in
       do {
         #if compiler(>=6.4)

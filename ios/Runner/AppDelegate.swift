@@ -82,7 +82,12 @@ import os.log
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BuzzAvatarVideo") {
-      registrar.register(AvatarVideoFactory(messenger: registrar.messenger()), withId: "buzz/avatar-video")
+      let caches = appGroupIdentifier.flatMap {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+      }?.appendingPathComponent("Library/Caches", isDirectory: true)
+      registrar.register(
+        AvatarVideoFactory(messenger: registrar.messenger(), cachesDirectory: caches),
+        withId: "buzz/avatar-video")
     }
     engineBridge.pluginRegistry.registrar(forPlugin: "BuzzToastLayer")?.register(
       ToastLayerFactory(), withId: "buzz/toast_layer")

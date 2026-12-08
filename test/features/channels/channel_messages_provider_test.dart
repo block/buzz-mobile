@@ -7912,13 +7912,15 @@ void main() {
             ),
           ],
           [
-            _event(
-              id: 'z-older',
-              createdAt: 20,
-              extraTags: [
-                ['ms', '500'],
-              ],
-            ),
+            // A relay can repeat an event within one page.
+            for (var copy = 0; copy < 2; copy++)
+              _event(
+                id: 'z-older',
+                createdAt: 20,
+                extraTags: [
+                  ['ms', '500'],
+                ],
+              ),
           ],
           [],
         ],

@@ -1797,6 +1797,30 @@ void main() {
           tester.getRect(find.byIcon(BuzzIcons.copy)).right,
           lessThan(tester.getRect(scroller).right),
         );
+
+        // The icon-only copy button names itself, then confirms the copy.
+        final clipboard = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              clipboard.add((call.arguments as Map)['text'] as String);
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+        await tester.tap(find.byTooltip('Copy code'));
+        await tester.pump();
+        expect(clipboard, ['void main() {}']);
+        expect(find.byTooltip('Copied'), findsOneWidget);
+        await tester.pumpAndSettle(const Duration(seconds: 3));
+        expect(find.byTooltip('Copy code'), findsOneWidget);
       });
     });
 

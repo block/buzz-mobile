@@ -11,20 +11,56 @@ typedef OpenedConversation = ({
   String? messageId,
 });
 
+/// One request to place a message or open its thread on a mounted channel.
+class ChannelMessageTarget {
+  ChannelMessageTarget(this.messageId, this.threadRootId);
+
+  final String messageId;
+  final String? threadRootId;
+
+  /// Whether the page has jumped to the message or pushed its thread.
+  bool placed = false;
+}
+
+class OpenChannelRoute {
+  const OpenChannelRoute(
+    this.route,
+    this.messageTarget,
+    this.initialTarget,
+    this.opened,
+  );
+
+  final Route<Object?> route;
+
+  /// The channel, thread and message the route was opened at.
+  final OpenedConversation opened;
+  final ValueNotifier<ChannelMessageTarget?> messageTarget;
+
+  /// The target the route was opened with, if any.
+  final ChannelMessageTarget? initialTarget;
+
+  /// The newest target this page was asked to place.
+  ChannelMessageTarget? get pendingTarget =>
+      messageTarget.value ?? initialTarget;
+}
+
 /// The routes currently showing each channel's page, newest last.
 ///
 /// A share to a conversation that is already open goes to that page's
 /// composer, so one composer owns the draft and its attachments. Opening a
 /// conversation that is already open goes back to that page.
 class OpenChannelRoutes {
-  final _routes = <String, List<(Route<Object?>, OpenedConversation)>>{};
+  final _routes = <String, List<OpenChannelRoute>>{};
 
   /// The newest route showing [channelId] that is still on a navigator.
-  Route<Object?>? latest(String channelId) {
+  OpenChannelRoute? latest(String channelId, {NavigatorState? shownOn}) {
     final routes = _routes[channelId];
     if (routes == null) return null;
-    for (final (route, _) in routes.reversed) {
-      if (route.isActive) return route;
+    for (final open in routes.reversed) {
+      if (open.route.isActive &&
+          (shownOn == null || isOpenChannelShown(open.route, shownOn))) {
+        return open;
+      }
     }
     return null;
   }
@@ -33,19 +69,17 @@ class OpenChannelRoutes {
   Route<Object?>? latestFor(OpenedConversation target) {
     final routes = _routes[target.channelId];
     if (routes == null) return null;
-    for (final (route, opened) in routes.reversed) {
-      if (route.isActive && opened == target) return route;
+    for (final open in routes.reversed) {
+      if (open.route.isActive && open.opened == target) return open.route;
     }
     return null;
   }
 
-  VoidCallback _register(OpenedConversation opened, Route<Object?> route) {
-    final routes = _routes.putIfAbsent(opened.channelId, () => []);
-    final entry = (route, opened);
-    routes.add(entry);
+  VoidCallback _register(String channelId, OpenChannelRoute open) {
+    final routes = _routes.putIfAbsent(channelId, () => [])..add(open);
     return () {
-      routes.remove(entry);
-      if (routes.isEmpty) _routes.remove(opened.channelId);
+      routes.remove(open);
+      if (routes.isEmpty) _routes.remove(channelId);
     };
   }
 }
@@ -69,21 +103,47 @@ final openChannelRoutesProvider = Provider<OpenChannelRoutes>(
   (ref) => OpenChannelRoutes(),
 );
 
-/// Records that this page's route shows [channelId], at [threadRootId] or
-/// [messageId] when it was opened there, while it is mounted.
-void useOpenChannelRoute(
+/// Records that this page's route shows [channelId] while it is mounted.
+///
+/// Returns the target delivered to the mounted page, and the target still to
+/// be placed: that one, or else the route's own initial target. A page that
+/// [registers] nothing gets neither.
+({ChannelMessageTarget? messageTarget, ChannelMessageTarget? pendingTarget})
+useOpenChannelRoute(
   WidgetRef ref,
   String channelId, {
-  String? threadRootId,
-  String? messageId,
+  bool registers = true,
+  String? initialMessageId,
+  String? initialThreadRootId,
 }) {
   final route = ModalRoute.of(useContext());
+  final messageTarget = useValueNotifier<ChannelMessageTarget?>(null, [
+    channelId,
+    route,
+  ]);
+  final initialTarget = useMemoized(
+    () => !registers || initialMessageId == null && initialThreadRootId == null
+        ? null
+        : ChannelMessageTarget(
+            initialMessageId ?? initialThreadRootId!,
+            initialThreadRootId,
+          ),
+    [channelId, route, registers, initialMessageId, initialThreadRootId],
+  );
   useEffect(() {
-    if (route == null) return null;
-    return ref.read(openChannelRoutesProvider)._register((
-      channelId: channelId,
-      threadRootId: threadRootId,
-      messageId: messageId,
-    ), route);
-  }, [channelId, threadRootId, messageId, route]);
+    if (route == null || !registers) return null;
+    return ref
+        .read(openChannelRoutesProvider)
+        ._register(
+          channelId,
+          OpenChannelRoute(route, messageTarget, initialTarget, (
+            channelId: channelId,
+            threadRootId: initialThreadRootId,
+            messageId: initialMessageId,
+          )),
+        );
+  }, [channelId, route, registers, initialTarget]);
+  final listened = useValueListenable(messageTarget);
+  final delivered = registers ? listened : null;
+  return (messageTarget: delivered, pendingTarget: delivered ?? initialTarget);
 }
