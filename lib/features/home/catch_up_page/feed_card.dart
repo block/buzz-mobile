@@ -131,7 +131,7 @@ class _FeedCard extends HookConsumerWidget {
       } else if (source) {
         frontier = item.channel.id;
       }
-      final current = ref.read(catchUpFeedProvider);
+      final current = ref.read(homeVisibleFeedProvider);
       final overlapping = current
           .where(
             (entry) =>
@@ -567,11 +567,13 @@ class _FeedCard extends HookConsumerWidget {
 typedef _FeedRow = ({String id, String section});
 
 final _feedIndexProvider = Provider(
-  (ref) => {for (final item in ref.watch(catchUpFeedProvider)) item.id: item},
+  (ref) => {
+    for (final item in ref.watch(homeVisibleFeedProvider)) item.id: item,
+  },
 );
 final _feedLayoutProvider = Provider(
   (ref) => _FeedLayout([
-    for (final item in ref.watch(catchUpFeedProvider))
+    for (final item in ref.watch(homeVisibleFeedProvider))
       (id: item.id, section: item.section),
   ]),
 );

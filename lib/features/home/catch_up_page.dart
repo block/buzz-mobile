@@ -142,17 +142,20 @@ class CatchUpPage extends HookConsumerWidget {
         : 'Hey, ${name.split(RegExp(r'\s+')).first}';
     // While hidden, hold what Home last showed instead of rebuilding for
     // each post that arrives, and catch up when it shows again.
-    final (digest, total, ready, incomplete) = _useWhileVisible(ref, visible, (
-      get,
-    ) {
-      final ready = get(catchUpCountReadyProvider);
-      return (
-        get(_feedLayoutProvider).rows,
-        get(catchUpCountProvider),
-        ready,
-        !ready && get(catchUpIncompleteProvider),
-      );
-    });
+    final (digest, total, ready, incomplete, cached) = _useWhileVisible(
+      ref,
+      visible,
+      (get) {
+        final ready = get(catchUpCountReadyProvider);
+        return (
+          get(_feedLayoutProvider).rows,
+          get(catchUpCountProvider),
+          ready,
+          !ready && get(catchUpIncompleteProvider),
+          get(homeCachedFeedProvider.select((entries) => entries != null)),
+        );
+      },
+    );
     // Hold the feed for the first load only. After that, a reconnect or
     // refresh keeps showing what Home already has.
     final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
@@ -162,6 +165,7 @@ class CatchUpPage extends HookConsumerWidget {
         viewer != null &&
         !ready &&
         !incomplete &&
+        !cached &&
         (settledScope.value != scope || digest.isEmpty);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final reveal = useAnimationController(
@@ -170,7 +174,7 @@ class CatchUpPage extends HookConsumerWidget {
     );
     final showLoadingHeader = useState(feedPending);
     useEffect(() {
-      if (feedPending || reducedMotion) {
+      if (feedPending || reducedMotion || cached) {
         showLoadingHeader.value = feedPending;
         reveal.value = feedPending ? 0 : 1;
         return null;
@@ -183,7 +187,7 @@ class CatchUpPage extends HookConsumerWidget {
         reveal.forward();
       });
       return () => active = false;
-    }, [feedPending, reducedMotion]);
+    }, [feedPending, reducedMotion, cached]);
     final cardsInteractive = useListenableSelector(
       reveal,
       () => reveal.value == 1,
@@ -194,19 +198,21 @@ class CatchUpPage extends HookConsumerWidget {
     final sessionStatus = ref.watch(
       relaySessionProvider.select((s) => s.status),
     );
+    final showStaleNotice =
+        cached && (sessionStatus != SessionStatus.connected || incomplete);
     final offline =
         sessionStatus == SessionStatus.disconnected ||
         sessionStatus == SessionStatus.reconnecting;
     final waitingForConnection = useState(false);
     useEffect(() {
       waitingForConnection.value = false;
-      if (!offline || !visible) return null;
+      if (!offline || !visible || cached) return null;
       final timer = Timer(
         const Duration(seconds: 3),
         () => waitingForConnection.value = true,
       );
       return timer.cancel;
-    }, [offline, visible]);
+    }, [offline, visible, cached]);
     useEffect(() {
       if (!feedPending || !visible || waitingForConnection.value) return null;
       final timer = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -531,7 +537,7 @@ class CatchUpPage extends HookConsumerWidget {
                                               context.colors.onSurfaceVariant,
                                         ),
                                       ),
-                                      if (incomplete)
+                                      if (incomplete && !cached)
                                         Text(
                                           'Some updates couldn’t be loaded.',
                                           style: heading,
@@ -547,6 +553,10 @@ class CatchUpPage extends HookConsumerWidget {
                                                   wipe: hasShownLoader.value,
                                                   count: total,
                                                 ),
+                                        ),
+                                      if (showStaleNotice)
+                                        const Text(
+                                          'Showing saved updates. They may be out of date.',
                                         ),
                                     ],
                                   ),

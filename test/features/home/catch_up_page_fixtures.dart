@@ -1,8 +1,12 @@
 part of 'catch_up_page_test.dart';
 
 class _ReactionRelay extends RelaySessionNotifier {
-  _ReactionRelay({this.serveThreadWindow = false});
+  _ReactionRelay({
+    this.serveThreadWindow = false,
+    this.initialStatus = SessionStatus.connected,
+  });
   final bool serveThreadWindow;
+  final SessionStatus initialStatus;
 
   void setStatus(SessionStatus status) => state = SessionState(status: status);
   final parentEvents = <NostrEvent>[];
@@ -15,7 +19,7 @@ class _ReactionRelay extends RelaySessionNotifier {
   }
 
   @override
-  SessionState build() => const SessionState(status: SessionStatus.connected);
+  SessionState build() => SessionState(status: initialStatus);
 
   @override
   Future<List<NostrEvent>> queryRelay(
@@ -219,13 +223,20 @@ class _Channels extends ChannelsNotifier {
 }
 
 class _Reads extends ReadStateNotifier {
+  _Reads({this.initial});
+  final ReadStateState? initial;
+
   @override
-  ReadStateState build() => const ReadStateState(
-    isReady: true,
-    pubkey: 'reader',
-    contexts: {},
-    version: 0,
-  );
+  ReadStateState build() =>
+      initial ??
+      const ReadStateState(
+        isReady: true,
+        pubkey: 'reader',
+        contexts: {},
+        version: 0,
+      );
+
+  void apply(ReadStateState next) => state = next;
 
   @override
   void markContextRead(

@@ -1,3 +1,7 @@
+import 'dart:io';
+
+import 'package:buzz/shared/channels/channel_list_snapshot.dart';
+import 'package:buzz/shared/home/home_feed_snapshot_storage.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:flutter/semantics.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
@@ -39,6 +43,7 @@ import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -102,6 +107,10 @@ Future<void> _openHome(
   bool settle = true,
   bool historyReady = true,
   SharedPreferences? existingPrefs,
+  HomeFeedSnapshotStorage? homeSnapshots,
+  String? relayUrl,
+  ReadStateNotifier Function()? reads,
+  bool restoreChannels = false,
   ValueNotifier<bool>? liveReady,
   bool completeWindow = true,
   ValueNotifier<int>? liveCount,
@@ -149,10 +158,9 @@ Future<void> _openHome(
       overrides: [
         if (reactions != null)
           channelActionsProvider.overrideWithValue(reactions),
-        if (liveReady != null)
-          relaySessionProvider.overrideWith(_ConnectingRelay.new)
-        else if (relay != null)
-          relaySessionProvider.overrideWith(() => relay),
+        if (relay != null) relaySessionProvider.overrideWith(() => relay),
+        if (relay == null && liveReady != null)
+          relaySessionProvider.overrideWith(_ConnectingRelay.new),
         if (relay != null)
           homeAuxObserverProvider.overrideWithValue(relay.observe),
         if (!relayParents)
@@ -202,6 +210,12 @@ Future<void> _openHome(
             'mobile',
           ).overrideWith(() => _LoadedTimeline('mobile', timeline)),
         myPubkeyProvider.overrideWithValue(viewer),
+        if (relayUrl != null)
+          relayConfigProvider.overrideWithBuild(
+            (ref, notifier) => RelayConfig(baseUrl: relayUrl),
+          ),
+        if (homeSnapshots != null)
+          homeFeedSnapshotStorageProvider.overrideWithValue(homeSnapshots),
         if (liveFeed != null)
           catchUpFeedProvider.overrideWith((ref) {
             liveFeed.addListener(ref.invalidateSelf);
@@ -242,16 +256,17 @@ Future<void> _openHome(
             ),
           ),
 
-        channelsProvider.overrideWith(
-          () => _Channels(
-            extraChannel: extraChannel,
-            forum: forum,
-            includeDm: includeDm,
-            groupDm: groupDm,
-            completeWindow: completeWindow,
+        if (!restoreChannels)
+          channelsProvider.overrideWith(
+            () => _Channels(
+              extraChannel: extraChannel,
+              forum: forum,
+              includeDm: includeDm,
+              groupDm: groupDm,
+              completeWindow: completeWindow,
+            ),
           ),
-        ),
-        readStateProvider.overrideWith(_Reads.new),
+        readStateProvider.overrideWith(reads ?? _Reads.new),
         userCacheProvider.overrideWith(_Profiles.new),
         observedInboxItemsProvider.overrideWithValue(rows),
         inboxItemsProvider.overrideWithValue(rows),
@@ -911,33 +926,219 @@ void main() {
     },
   );
 
-  testWidgets('restores the scoped count until a refreshed feed is ready', (
+  testWidgets('Home restores its scoped cards and reconciles them in place', (
     tester,
   ) async {
-    await _openHome(tester);
-    expect(find.text('You have 3 updates.'), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(600, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final path = Directory.systemTemp.createTempSync('home_snapshot');
+    addTearDown(() => path.deleteSync(recursive: true));
+    SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
+    final readiness = ValueNotifier(false);
+    addTearDown(readiness.dispose);
+    const a = 'https://a.example.org';
+    const b = 'https://b.example.org';
+    final channels = ChannelListSnapshotStorage(prefs);
+    const connectivity = EventChannel(
+      'dev.fluttercommunity.plus/connectivity_status',
+    );
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockStreamHandler(
+      connectivity,
+      MockStreamHandler.inline(onListen: (_, _) {}),
+    );
+    addTearDown(() => messenger.setMockStreamHandler(connectivity, null));
 
-    int? readCount(String reader, {bool ready = false}) {
-      final container = ProviderContainer(
-        overrides: [
-          myPubkeyProvider.overrideWithValue(reader),
-          savedPrefsProvider.overrideWithValue(prefs),
-          catchUpCountReadyProvider.overrideWithValue(ready),
-          catchUpFeedProvider.overrideWithValue(const []),
-        ],
+    File fileFor(String relay, {String viewer = 'reader'}) => File(
+      '${path.path}/home-feed/${HomeFeedSnapshotStorage.key(viewer, relay)}.json',
+    );
+    Future<void> saveFirstLaunch(String relay, String body) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      readiness.value = false;
+      await _openHome(
+        tester,
+        existingPrefs: prefs,
+        relayUrl: relay,
+        homeSnapshots: HomeFeedSnapshotStorage(path),
+        mentionBody: body,
+        liveReady: readiness,
+        settle: false,
       );
-      try {
-        return container.read(catchUpCountProvider);
-      } finally {
-        container.dispose();
+      expect(find.byType(SkeletonShimmer), findsWidgets);
+      await tester.pump();
+      expect(fileFor(relay).existsSync(), isFalse);
+      readiness.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('You have 3 updates.'), findsOneWidget);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+      );
+      await channels.write(
+        channels.capture('reader', relay),
+        ChannelListSnapshot(
+          channels: [
+            for (final channel in container.read(channelsProvider).requireValue)
+              channel.toJson(),
+          ],
+          hiddenDmIds: {},
+        ),
+      );
+      for (var i = 0; i < 100 && !fileFor(relay).existsSync(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
       }
+      expect(fileFor(relay).existsSync(), isTrue);
     }
 
-    expect(readCount('reader'), 3);
-    expect(readCount('another-reader'), isNull);
-    expect(readCount('reader', ready: true), 0);
-    expect(readCount('reader'), 0);
+    await saveFirstLaunch(a, 'First community mention');
+    await saveFirstLaunch(b, 'Second community mention');
+    readiness.value = false;
+    final coldStorage = HomeFeedSnapshotStorage(path);
+    Future<void> openSaved(
+      String relay, {
+      String viewer = 'reader',
+      _Reads? reads,
+      bool restoreChannels = true,
+    }) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _openHome(
+        tester,
+        existingPrefs: prefs,
+        relayUrl: relay,
+        viewer: viewer,
+        homeSnapshots: coldStorage,
+        restoreChannels: restoreChannels,
+        reads: reads == null ? null : () => reads,
+        relay: _ReactionRelay(initialStatus: SessionStatus.disconnected),
+        liveReady: readiness,
+        settle: false,
+        inbox: inboxRows(
+          relay == a ? 'First community mention' : 'Second community mention',
+        ),
+      );
+    }
+
+    await openSaved(a);
+    expect(find.text('First community mention'), findsOneWidget);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+    expect(find.text('You have 3 updates.'), findsOneWidget);
+    expect(
+      find.text('Showing saved updates. They may be out of date.'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('First community mention'), findsOneWidget);
+    expect(find.text('Waiting for connection'), findsNothing);
+
+    await openSaved(b);
+    expect(find.text('Second community mention'), findsOneWidget);
+    expect(find.text('First community mention'), findsNothing);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+    await openSaved(a);
+    expect(find.text('First community mention'), findsOneWidget);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+
+    final members = channels.read('reader', a)!;
+    final memberToken = channels.capture('reader', a);
+    await channels.write(
+      memberToken,
+      ChannelListSnapshot(
+        channels: [
+          for (final channel in members.channels)
+            {
+              ...channel,
+              if (channel['id'] == 'mobile') 'is_member': false,
+              if (channel['id'] == 'Walkthrough prep')
+                'archived_at': '2026-01-01T00:00:00Z',
+            },
+        ],
+        hiddenDmIds: {},
+      ),
+    );
+    await openSaved(a);
+    expect(find.text('You have 0 updates.'), findsOneWidget);
+    expect(find.text('First community mention'), findsNothing);
+    expect(find.text('Walkthrough prep'), findsNothing);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+    await channels.write(memberToken, members);
+
+    await openSaved(a, viewer: 'another-reader');
+    expect(find.text('First community mention'), findsNothing);
+    expect(find.byType(SkeletonShimmer), findsWidgets);
+
+    final localReads = _Reads(
+      initial: const ReadStateState(
+        isReady: false,
+        pubkey: 'reader',
+        contexts: {'msg:mention': 99},
+        version: 0,
+      ),
+    );
+    await openSaved(a, reads: localReads, restoreChannels: false);
+    await tester.pumpAndSettle();
+    expect(find.text('First community mention'), findsNothing);
+    expect(find.text('Keep the wide shot.'), findsOneWidget);
+    expect(find.text('You have 2 updates.'), findsOneWidget);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+    final scroll = tester.state<ScrollableState>(find.byType(Scrollable).first);
+
+    localReads.apply(
+      const ReadStateState(
+        isReady: true,
+        pubkey: 'reader',
+        contexts: {'msg:mention': 99},
+        version: 1,
+      ),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(CatchUpPage)),
+    );
+    expect(
+      container.read(catchUpFeedProvider).map((entry) => entry.message),
+      contains('Keep the wide shot.'),
+    );
+    localReads.apply(
+      const ReadStateState(
+        isReady: true,
+        pubkey: 'reader',
+        contexts: {'msg:mention': 99, 'msg:reply': 100},
+        version: 2,
+      ),
+    );
+    readiness.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('Keep the wide shot.'), findsNothing);
+    expect(find.text('You have 1 update.'), findsOneWidget);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+    expect(tester.state(find.byType(Scrollable).first), same(scroll));
+
+    await tester.runAsync(() async {
+      final reopened = HomeFeedSnapshotStorage(path);
+      const invalid = 'https://invalid.example.org';
+      const oversized = 'https://oversized.example.org';
+      fileFor(invalid).writeAsStringSync('{invalid');
+      fileFor(
+        oversized,
+      ).writeAsStringSync('x' * (maxHomeFeedSnapshotBytes + 1));
+      for (final relay in [invalid, oversized]) {
+        expect(
+          reopened.read(reopened.capture('reader', relay), (json) => json),
+          isNull,
+        );
+      }
+      // A subsequent write completes after discarding both bad files.
+      await reopened.write(
+        reopened.capture('reader', 'https://probe.example.org'),
+        [],
+      );
+      expect([
+        fileFor(invalid).existsSync(),
+        fileFor(oversized).existsSync(),
+      ], everyElement(isFalse));
+    });
   });
 
   testWidgets('ordinary unread channel posts stay off Home', (tester) async {

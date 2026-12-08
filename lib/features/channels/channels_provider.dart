@@ -232,7 +232,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   }, _observedUnreadRevisions.of);
 
   @override
-  Future<List<Channel>> build() async {
+  FutureOr<List<Channel>> build() {
     final buildGeneration = ++_buildGeneration;
     _huddleReceiptsReading = false;
     _pendingHuddleReceiptMetadata = null;
@@ -364,23 +364,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       return snapshot;
     }
 
-    if (sessionState.status != SessionStatus.connected) {
-      await connected.future;
-    }
-    if (!ref.mounted || buildGeneration != _buildGeneration) {
-      throw const StaleChannelRefresh();
-    }
-
-    final channels = await _fetch(subscribeLive: true);
-    if (ref.mounted) _listenThreadFollows();
-    // As on resume, a failed part of the cold read (such as hidden DMs) is
-    // retried.
-    if (ref.mounted &&
-        buildGeneration == _buildGeneration &&
-        _channelListChangesRead < _channelListChanges) {
-      _listReadRetry.schedule(_readListIfChanged);
-    }
-    return channels;
+    return _loadInitialChannels(
+      waitingForInitialConnection ? connected.future : null,
+      buildGeneration,
+    );
   }
 
   Future<List<Channel>> _fetch({
