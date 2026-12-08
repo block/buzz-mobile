@@ -20,8 +20,11 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
   /// other platforms.
   final VoidCallback onMetricsSettled;
 
-  /// Creates an observer that coalesces Android IME metric updates.
-  ImeMetricsSettleObserver({required this.onMetricsSettled});
+  /// Creates an observer that coalesces Android IME metric updates. One made
+  /// while metrics are settling joins that settle.
+  ImeMetricsSettleObserver({required this.onMetricsSettled}) {
+    if (isSettling) _pending.add(this);
+  }
 
   static final _pending = <ImeMetricsSettleObserver>{};
   static Timer? _timer;

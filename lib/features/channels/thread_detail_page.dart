@@ -988,7 +988,10 @@ class ThreadDetailPage extends HookConsumerWidget {
           // Apply after the composer's settled layout, alongside the dock
           // height it publishes, so the page moves once.
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!context.mounted) return;
+            // A newer packet restarted the settle; that one applies instead.
+            if (!context.mounted || ImeMetricsSettleObserver.isSettling) {
+              return;
+            }
             final nextInset =
                 appView.viewInsets.bottom / appView.devicePixelRatio;
             if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {

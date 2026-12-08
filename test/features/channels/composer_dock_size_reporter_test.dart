@@ -50,4 +50,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(heights.last, 80);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('a dock mounted mid-settle still publishes its settled height', (
+    tester,
+  ) async {
+    final page = ImeMetricsSettleObserver(onMetricsSettled: () {});
+    addTearDown(page.dispose);
+    page.didChangeMetrics();
+    Widget still(double height) => Align(
+      alignment: Alignment.bottomCenter,
+      child: ComposerDockSizeReporter(
+        onHeightChanged: heights.add,
+        child: SizedBox(width: 100, height: height),
+      ),
+    );
+    await tester.pumpWidget(still(44));
+    await tester.pumpWidget(still(88));
+    expect(heights, [44]);
+    await tester.pump(androidImeMetricsSettleDelay);
+    await tester.pump();
+    expect(heights, [44, 88]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }
