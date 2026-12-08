@@ -2,6 +2,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,15 @@ Border? _appBarBorder(WidgetTester tester) {
   );
   return (container.decoration as BoxDecoration?)?.border as Border?;
 }
+
+/// The header's page-colored scrim, painted only while content is scrolled
+/// under it.
+Finder _headerFrost() => find.descendant(
+  of: find.byType(NavigationBackdrop),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is ColoredBox && widget.child == null,
+  ),
+);
 
 void main() {
   testWidgets('header uses the keyboard and available height of its own page', (
@@ -222,12 +232,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(
-          find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
-          ),
-          findsOneWidget,
-        );
+        expect(_headerFrost(), findsOneWidget);
         await tester.tap(find.byType(TextField));
         tester.view.viewInsets = const FakeViewPadding(bottom: 300);
         await tester.enterText(
@@ -235,40 +240,20 @@ void main() {
           'One\nTwo\nThree\nFour\nFive',
         );
         await tester.pumpAndSettle();
-        expect(
-          find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
-          ),
-          findsOneWidget,
-        );
+        expect(_headerFrost(), findsOneWidget);
         await tester.enterText(find.byType(TextField), '');
         await tester.pumpAndSettle();
-        expect(
-          find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
-          ),
-          findsOneWidget,
-        );
+        expect(_headerFrost(), findsOneWidget);
         expect(_appBarBorder(tester), isNull);
         timeline.jumpTo(reverse ? timeline.position.maxScrollExtent : 0);
         await tester.pumpAndSettle();
-        expect(
-          find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
-          ),
-          findsNothing,
-        );
+        expect(_headerFrost(), findsNothing);
         await tester.enterText(
           find.byType(TextField),
           'One\nTwo\nThree\nFour\nFive',
         );
         await tester.pumpAndSettle();
-        expect(
-          find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
-          ),
-          findsNothing,
-        );
+        expect(_headerFrost(), findsNothing);
       },
     );
   }
@@ -293,12 +278,7 @@ void main() {
     );
 
     expect(_appBarBorder(tester), isNull);
-    expect(
-      find.byWidgetPredicate(
-        (widget) => widget is BackdropFilter && widget.enabled,
-      ),
-      findsNothing,
-    );
+    expect(_headerFrost(), findsNothing);
 
     await tester.drag(
       find.byKey(const ValueKey('page-scroll-view')),
@@ -308,12 +288,7 @@ void main() {
 
     final border = _appBarBorder(tester);
     expect(border, isNull);
-    expect(
-      find.byWidgetPredicate(
-        (widget) => widget is BackdropFilter && widget.enabled,
-      ),
-      findsOneWidget,
-    );
+    expect(_headerFrost(), findsOneWidget);
 
     await tester.drag(
       find.byKey(const ValueKey('page-scroll-view')),
@@ -322,11 +297,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(_appBarBorder(tester), isNull);
-    expect(
-      find.byWidgetPredicate(
-        (widget) => widget is BackdropFilter && widget.enabled,
-      ),
-      findsNothing,
-    );
+    expect(_headerFrost(), findsNothing);
   });
 }

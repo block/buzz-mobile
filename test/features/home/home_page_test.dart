@@ -1,10 +1,8 @@
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
-import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
@@ -32,7 +30,6 @@ import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/channels/open_channel_routes.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
-import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart';
@@ -357,28 +354,21 @@ void main() {
       addTearDown(tester.view.reset);
       await pumpMessages(tester, await buildHome(longSolo: true));
       await tester.pumpAndSettle();
-      final bar = find.byWidgetPredicate(
-        (widget) => widget is FrostedAppBar && widget.nativeTitle == 'Messages',
+      final bar = find.descendant(
+        of: find.byType(ChannelsPage),
+        matching: find.byType(FrostedAppBar),
       );
-      expect(tester.widget<FrostedAppBar>(bar).nativeLargeTitle, isTrue);
       expect(tester.getSize(bar).width, 375);
       expect(
         find.byWidgetPredicate((w) => w is Image && w.semanticLabel == 'Buzz'),
         findsOneWidget,
       );
       expect(tester.getTopLeft(bar).dy, 0);
-      final menu = find.byWidgetPredicate(
-        (w) => w is IosGlassNavigationButton && w.semanticLabel == 'Activity',
-      );
-      final nativeTitle = find.byWidgetPredicate(
-        (w) => w is IosNavigationBar && w.title == 'Messages',
-      );
-      final navigation = tester.widget<IosNavigationBar>(nativeTitle);
-      expect(navigation.alignCollapsedTitleToLeading, isFalse);
-      final options = find.byTooltip('Messages options');
+      final menu = find.byTooltip('Activity');
+      final options = find.byTooltip('Display options');
+      expect(options, findsOneWidget);
       final optionsAtRest = tester.getCenter(options);
       expect(optionsAtRest.dx, greaterThan(tester.getCenter(bar).dx));
-      expect(navigation.prefersSoftTopEdge, isTrue);
       final controlsAtRest = tester.getCenter(menu);
       final tabs = tester.widget<MessagesNavigationBar>(
         find.byType(MessagesNavigationBar),
@@ -453,41 +443,32 @@ void main() {
       );
       await tester.drag(scrollable, const Offset(0, 400));
       await tester.pumpAndSettle();
-      expect(tester.widget<FrostedAppBar>(bar).nativeLargeTitle, isTrue);
-      expect(
-        tester
-            .widget<IosNavigationBar>(nativeTitle)
-            .alignCollapsedTitleToLeading,
-        isTrue,
-      );
       expect(find.byTooltip('Search'), findsNothing);
       final closedHeaderRect = tester.getRect(bar);
+      // The header spans the window; the list stops at the rail beside it.
       expect(closedHeaderRect.left, 0);
       expect(closedHeaderRect.right, 466);
-      expect(tester.getRect(nativeTitle).left, 0);
-      expect(tester.getRect(nativeTitle).right, 466);
-      expect(tester.getRect(scrollable).right, closedHeaderRect.right);
-      expect(tester.getCenter(options).dy, closeTo(47.8, .01));
+      expect(tester.getRect(scrollable).right, 466 - 76);
       expect(tester.getCenter(menu).dx, greaterThan(390));
       expect(
         tester.getCenter(railPlus).dy,
         greaterThan(tester.getCenter(menu).dy),
       );
-      expect(
-        tester.widget<FrostedAppBar>(bar).alignLargeTitleWithActions,
-        isTrue,
-      );
 
+      final foldedControls = tester.getCenter(menu);
       await tester.drag(scrollable, const Offset(0, -200));
       await tester.pumpAndSettle();
-      expect(tester.getRect(bar).height, lessThan(closedHeaderRect.height));
+      expect(tester.getCenter(menu), foldedControls);
       tester.view.physicalSize = const Size(951, 669);
       tester.view.viewPadding = const FakeViewPadding(left: 76);
       tester.view.padding = const FakeViewPadding(left: 76);
       await tester.pumpAndSettle();
       expect(tester.getRect(bar).left, 0);
       expect(tester.getSize(bar).width, 375 + 76);
-      expect(tester.getRect(nativeTitle).left, greaterThanOrEqualTo(76));
+      expect(
+        tester.getRect(find.text('Messages')).left,
+        greaterThanOrEqualTo(76),
+      );
       expect(tester.takeException(), isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
@@ -627,7 +608,7 @@ void main() {
     );
     final rail = find.byType(MessagesNavigationBar);
     expect(tester.getCenter(rail).dx, greaterThan(390));
-    expect(tester.getSize(rail), const Size(50, 118));
+    expect(tester.getSize(rail), const Size(50, 226));
     // Only the vertical flag makes UIKit build the rail's tab bar.
     expect(homeTabsParams?['vertical'], isTrue);
     await selectNativeTab('home');
@@ -673,12 +654,20 @@ void main() {
       ),
       same(feedState),
     );
+    // The four tabs outgrow this short window, so the rail scrolls within the
+    // space above the home indicator instead of running under it.
+    final railScroll = find
+        .ancestor(of: rail, matching: find.byType(Scrollable))
+        .first;
+    expect(tester.getRect(railScroll).bottom, lessThanOrEqualTo(466 - 21));
+    await tester.drag(railScroll, const Offset(0, -300));
+    await tester.pumpAndSettle();
     expect(tester.getRect(rail).bottom, lessThanOrEqualTo(466 - 21));
     tester.view.physicalSize = const Size(466, 678);
     tester.view.viewPadding = const FakeViewPadding(right: 76);
     tester.view.padding = tester.view.viewPadding;
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Messages options'), findsNothing);
+    expect(find.byTooltip('Display options'), findsNothing);
     expect(
       find.byWidgetPredicate(
         (w) =>
@@ -779,7 +768,7 @@ void main() {
     expect(find.text('Conversation content'), findsOneWidget);
     expect(pane.selectedId, 'sample');
     expect(tester.getCenter(openNavigation).dx, greaterThan(875));
-    await tester.tap(find.bySemanticsLabel('Open search'));
+    await tester.tap(find.byTooltip('Search'));
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(SearchPage)).width, 375);
     tester.view.physicalSize = const Size(466, 678);
@@ -796,7 +785,7 @@ void main() {
     tester.view.physicalSize = const Size(951, 669);
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(SearchPage)).width, 375);
-    expect(tester.getRect(searchField).top, Grid.twelve);
+    expect(tester.getRect(searchField).top, Grid.half);
     Navigator.of(tester.element(find.byType(SearchPage))).pop();
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(669, 951);
@@ -910,13 +899,7 @@ void main() {
       expect(find.byTooltip('Solo'), findsNothing);
       expect(find.text('Personal workspace'), findsOneWidget);
       expect(find.text('General'), findsOneWidget);
-      final header = tester.widget<FrostedAppBar>(find.byType(FrostedAppBar));
-      expect(header.useNativeNavigation, isFalse);
-      expect(header.nativeLargeTitle, isFalse);
-      expect(header.alwaysFrosted, isTrue);
-      expect(header.titleStyle?.fontSize, 17);
-      expect(header.centerTitle, isTrue);
-      final search = find.bySemanticsLabel('Open search');
+      final search = find.byTooltip('Search');
       expect(search, findsOneWidget);
       final searchNode = tester.getSemantics(search);
       expect(searchNode.getSemanticsData().flagsCollection.isButton, isTrue);
@@ -925,16 +908,25 @@ void main() {
         isTrue,
       );
       expect(
-        tester.getTopLeft(search).dy,
-        greaterThan(tester.getBottomLeft(find.text('Messages')).dy),
-      );
-      expect(
         tester.getBottomLeft(search).dy,
         lessThan(tester.getTopLeft(find.text('Chats')).dy),
       );
+      // The title sits above the filter chips, and a long press on a chat
+      // opens its actions in a Flutter menu rather than a native sheet.
+      expect(
+        tester.getBottomLeft(find.text('Messages')).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.text('Unreads')).dy),
+      );
+      await tester.longPress(find.text('General'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mark unread'), findsOneWidget);
+      expect(find.byType(BottomSheet), findsNothing);
+      await tester.tapAt(const Offset(20, 20));
+      await tester.pumpAndSettle();
+      expect(find.text('Mark unread'), findsNothing);
       final beforeRefresh = soloReads;
       await tester.timedDrag(
-        search,
+        find.text('Personal workspace'),
         Offset(0, tester.view.physicalSize.height * 0.6),
         const Duration(milliseconds: 500),
       );
@@ -956,11 +948,16 @@ void main() {
       expect(find.text('Personal workspace').hitTestable(), findsOneWidget);
       expect(find.text('General').hitTestable(), findsOneWidget);
       expect(find.text('Activity'), findsNothing);
-      await tester.tap(find.byTooltip('Activity'));
+      Finder tab(String label) => find.descendant(
+        of: find.byType(MessagesNavigationBar),
+        matching: find.bySemanticsLabel(label),
+      );
+      await tester.tap(tab('Activity'));
       await tester.pumpAndSettle();
       expect(find.byType(ActivityPage), findsOneWidget);
-      Navigator.of(tester.element(find.byType(ActivityPage))).pop();
+      await tester.tap(tab('Messages'));
       await tester.pumpAndSettle();
+      expect(find.byType(ActivityPage), findsNothing);
       expect(find.byType(BeeRefreshIndicator), findsOneWidget);
       await tester.tap(search);
       await tester.pumpAndSettle();
@@ -971,27 +968,21 @@ void main() {
       expect(find.text('General'), findsOneWidget);
       expect(search.hitTestable(), findsOneWidget);
       expect(find.byType(MessagesNavigationBar), findsOneWidget);
-      expect(find.byTooltip('Community menu').hitTestable(), findsNothing);
+      // The community menu leads the header; the tabs stay below the list.
+      expect(find.byTooltip('Community menu').hitTestable(), findsOneWidget);
       final bar = find.byType(MessagesNavigationBar);
+      bool selected(String label) =>
+          tester
+              .getSemantics(tab(label))
+              .getSemanticsData()
+              .flagsCollection
+              .isSelected ==
+          ui.Tristate.isTrue;
+      expect(selected('Messages'), isTrue);
+      expect(selected('Home'), isFalse);
       final selection = find.descendant(
         of: bar,
         matching: find.byType(FractionallySizedBox),
-      );
-      expect(tester.getSize(selection), const Size(64, 48));
-      final capsulePadding = find
-          .ancestor(of: selection, matching: find.byType(Padding))
-          .first;
-      expect(tester.getSize(capsulePadding), const Size(136, 56));
-      expect(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is SvgPicture &&
-              widget.bytesLoader ==
-                  const SvgAssetLoader(
-                    'ios/Runner/Assets.xcassets/tabler-message-circle-filled.imageset/icon.svg',
-                  ),
-        ),
-        findsOneWidget,
       );
       final pill = find.descendant(
         of: selection,
@@ -1027,17 +1018,7 @@ void main() {
       expect(find.text('Your profile destination'), findsOneWidget);
       Navigator.of(tester.element(find.text('Your profile destination'))).pop();
       await tester.pumpAndSettle();
-      expect(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is SvgPicture &&
-              widget.bytesLoader ==
-                  const SvgAssetLoader(
-                    'ios/Runner/Assets.xcassets/tabler-home-filled.imageset/icon.svg',
-                  ),
-        ),
-        findsOneWidget,
-      );
+      expect(selected('Home'), isTrue);
       clicks.clear();
       final homeX = tester.getCenter(pill).dx;
       await tester.tap(find.byIcon(BuzzIcons.messageCircle));
@@ -1071,6 +1052,9 @@ void main() {
     testWidgets('New opens creation actions with reduced motion $reduced', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(402, 874);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       ValueNotifier<VoidCallback?>? chat;
       var created = 0;
       await pumpMessages(
@@ -1083,29 +1067,24 @@ void main() {
       await tester.pumpAndSettle();
       chat!.value = () => created++;
       await tester.pumpAndSettle();
-      final controlsBounds = tester.getRect(find.byTooltip('New'));
-      await tester.tap(find.byTooltip('New'));
+      final controlsBounds = tester.getRect(find.byTooltip('New message'));
+      await tester.tap(find.byTooltip('New message'));
       await tester.pumpAndSettle();
-      expect(find.text('New workspace'), findsOneWidget);
+      expect(find.text('New DM'), findsOneWidget);
+      // A workspace is created from Solo, not from this menu.
+      expect(find.text('New workspace'), findsNothing);
       final menu = find
-          .ancestor(
-            of: find.text('New workspace'),
-            matching: find.byType(Material),
-          )
+          .ancestor(of: find.text('New DM'), matching: find.byType(Material))
           .first;
       final menuBounds = tester.getRect(menu);
-      expect(menuBounds.top, closeTo(controlsBounds.top, 1));
-      expect(menuBounds.bottom, greaterThan(controlsBounds.bottom));
-      final rows = ['New chat', 'New channel', 'New DM', 'New workspace'];
+      // The button sits at the screen's bottom, so its menu grows upward.
+      expect(menuBounds.bottom, closeTo(controlsBounds.bottom, 1));
+      expect(menuBounds.top, lessThan(controlsBounds.top));
+      final rows = ['New chat', 'New channel', 'New DM'];
       final positions = rows.map(
         (label) => tester.getCenter(find.text(label)).dy,
       );
       expect(positions, orderedEquals(positions.toList()..sort()));
-      final divider = find.descendant(of: menu, matching: find.byType(Divider));
-      expect(
-        tester.getCenter(divider).dy,
-        inExclusiveRange(positions.elementAt(2), positions.last),
-      );
       for (final heading in ['Solo', 'Team']) {
         expect(
           find.descendant(of: menu, matching: find.text(heading)),
@@ -1254,59 +1233,28 @@ void main() {
     expect(created, 3);
     expect(pendingHomeScreenShortcut.value, isNull);
 
-    // A New DM tap with a New DM picker already open replaces it, and the
-    // replacement keeps receiving the native picker's callbacks.
-    const dmBridge = MethodChannel('buzz/add_members_sheet');
-    final dmStates = <Map<Object?, Object?>>[];
-    final dmCalls = <String>[];
-    String? nativeSession;
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(dmBridge, (
-      call,
-    ) async {
-      final args = Map<Object?, Object?>.from(call.arguments as Map);
-      dmCalls.add('${call.method}:${args['session']}');
-      if (call.method == 'present') {
-        if (nativeSession != null) throw PlatformException(code: 'busy');
-        nativeSession = args['session'] as String;
-        dmStates.add(args);
-      } else if (call.method == 'dismiss') {
-        if (nativeSession == args['session']) nativeSession = null;
-      } else if (call.method == 'update') {
-        dmStates.add(args);
-      }
-      return null;
-    });
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        dmBridge,
-        null,
-      ),
-    );
+    // A New DM tap with a New DM picker already open replaces it with a fresh
+    // one instead of stacking a second.
+    final dmSearch = find.byKey(const Key('new-dm-search'));
+    Future<void> closeDmPicker() async {
+      Navigator.of(tester.element(dmSearch)).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+    }
+
     await tap('new-dm');
-    expect(dmStates.last['title'], 'New DM');
-    final firstSession = nativeSession;
-    expect(firstSession, isNotNull);
+    expect(dmSearch, findsOneWidget);
+    await tester.enterText(dmSearch, 'draft query');
     await tap('new-dm');
-    expect(nativeSession, isNotNull, reason: dmCalls.join('\n'));
-    expect(nativeSession, isNot(firstSession));
-    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-      dmBridge.name,
-      const StandardMethodCodec().encodeMethodCall(
-        MethodCall('closed', {'session': nativeSession}),
-      ),
-      (_) {},
-    );
-    await tester.pumpAndSettle();
-    expect(
-      Navigator.of(tester.element(find.byType(HomePage))).canPop(),
-      isFalse,
-      reason: dmCalls.join(', '),
-    );
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(tester.widget<TextField>(dmSearch).controller!.text, isEmpty);
+    await closeDmPicker();
+    expect(Navigator.of(tester.element(find.byType(HomePage))).canPop(), false);
 
     // Search uses a pane even on an ordinary phone. Drive the real search
     // result and channel page, then dispatch each shortcut through the bridge.
     Future<void> openSearchResult() async {
-      await tester.tap(find.bySemanticsLabel('Open search'));
+      await tester.tap(find.byTooltip('Search'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '#');
       // Advance the production search debounce, then settle its results.
@@ -1323,7 +1271,6 @@ void main() {
       await openSearchResult();
       final beforeChat = created;
       final beforeBestie = opened.length;
-      final beforeDm = dmStates.length;
       await tap(shortcut.type);
       expect(find.byType(ChannelDetailPage), findsNothing);
       expect(find.byType(SearchPage), findsNothing);
@@ -1335,16 +1282,8 @@ void main() {
           expect(opened, hasLength(beforeBestie + 1));
           expect(opened.last, bestie);
         case HomeScreenShortcut.newDm:
-          expect(dmStates.length, greaterThan(beforeDm));
-          expect(nativeSession, isNotNull);
-          await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-            dmBridge.name,
-            const StandardMethodCodec().encodeMethodCall(
-              MethodCall('closed', {'session': nativeSession}),
-            ),
-            (_) {},
-          );
-          await tester.pumpAndSettle();
+          expect(dmSearch, findsOneWidget);
+          await closeDmPicker();
       }
     }
 
@@ -1426,274 +1365,125 @@ void main() {
     pendingHomeScreenShortcut.value = null;
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
-    testWidgets('$platform scrolled bell opens Activity', (tester) async {
-      debugDefaultTargetPlatformOverride = platform;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await pumpMessages(tester, await buildHome(longSolo: true));
-      await tester.pumpAndSettle();
-      final scroll = tester
-          .widget<CustomScrollView>(find.byType(CustomScrollView).first)
-          .controller!;
-      final collapseHeight = tester
-          .widget<FrostedAppBar>(find.byType(FrostedAppBar))
-          .bottomHeight;
-      final title = find.descendant(
-        of: find.byType(FrostedAppBar),
-        matching: find.text('Messages'),
-      );
-      final expandedCenter = platform == TargetPlatform.android
-          ? tester.getCenter(title)
-          : Offset.zero;
-      for (final fraction in [0.01, 0.25, 0.5, 0.75, 1.0]) {
-        scroll.jumpTo(collapseHeight * fraction);
-        await tester.pumpAndSettle();
-        expect(
-          find.byTooltip('Activity').hitTestable(),
-          findsOneWidget,
-          reason: 'Bell must remain tappable at collapse fraction $fraction',
-        );
-      }
-      if (platform == TargetPlatform.android) {
-        final compactCenter = tester.getCenter(title);
-        expect(compactCenter.dx, closeTo(195, 1));
-        expect(compactCenter.dy, lessThan(expandedCenter.dy));
-        for (final width in [360.0, 390.0, 411.0]) {
-          tester.view.physicalSize = Size(width, 844);
-          await tester.pumpAndSettle();
-          expect(
-            tester.getSize(title).width,
-            isPositive,
-            reason: 'collapsed Messages at ${width}dp',
-          );
-        }
-        tester.view.physicalSize = const Size(390, 844);
-        await tester.pumpAndSettle();
-        scroll.jumpTo(0);
-        await tester.pumpAndSettle();
-        expect(tester.getCenter(title), expandedCenter);
-        scroll.jumpTo(collapseHeight);
-        await tester.pumpAndSettle();
-      }
-      if (platform == TargetPlatform.iOS) {
-        final inlineSearch = find.text('Search...');
-        scroll.jumpTo(150);
-        await tester.pumpAndSettle();
-        expect(inlineSearch.hitTestable(), findsNothing);
-        scroll.jumpTo(0);
-        await tester.pumpAndSettle();
-        expect(inlineSearch.hitTestable(), findsOneWidget);
-        scroll.jumpTo(150);
-        await tester.pumpAndSettle();
-        // Widget tests hit-test the platform view but cannot run UIKit's
-        // button action. Exercise the callback that native taps dispatch.
-        tester
-            .widget<IosGlassNavigationButton>(
-              find.byWidgetPredicate(
-                (widget) =>
-                    widget is IosGlassNavigationButton &&
-                    widget.icon == IosGlassNavigationIcon.bell,
-              ),
-            )
-            .onPressed!();
-      } else {
-        await tester.tap(find.byTooltip('Activity'));
-      }
-      await tester.pumpAndSettle();
-      expect(find.byType(ActivityPage), findsOneWidget);
-      debugDefaultTargetPlatformOverride = null;
-    });
+  Finder activityTab() => find.descendant(
+    of: find.byType(MessagesNavigationBar),
+    matching: find.bySemanticsLabel(RegExp('^Activity')),
+  );
 
-    testWidgets('$platform bell follows unread inbox state', (tester) async {
-      debugDefaultTargetPlatformOverride = platform;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      for (final unread in [false, true, false]) {
-        await pumpMessages(tester, await buildHome(inboxUnread: unread));
-        await tester.pumpAndSettle();
-        expect(
-          tester.getCenter(find.byKey(const Key('home-inbox-dot'))) -
-              tester.getTopLeft(find.byKey(const Key('home-inbox-badge'))),
-          const Offset(17, 5),
-        );
-        final opacity = tester.widget<AnimatedOpacity>(
-          find.ancestor(
-            of: find.byKey(const Key('home-inbox-badge')),
-            matching: find.byType(AnimatedOpacity),
+  testWidgets('Activity stays reachable as Messages collapses its title', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome(longSolo: true));
+    await tester.pumpAndSettle();
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+        .controller!;
+    final collapseHeight = tester
+        .widget<FrostedAppBar>(find.byType(FrostedAppBar))
+        .bottomHeight;
+    final title = find.descendant(
+      of: find.byType(FrostedAppBar),
+      matching: find.text('Messages'),
+    );
+    final expandedCenter = tester.getCenter(title);
+    for (final fraction in [0.01, 0.25, 0.5, 0.75, 1.0]) {
+      scroll.jumpTo(collapseHeight * fraction);
+      await tester.pumpAndSettle();
+      expect(
+        activityTab().hitTestable(),
+        findsOneWidget,
+        reason: 'Activity must remain tappable at collapse fraction $fraction',
+      );
+    }
+    final compactCenter = tester.getCenter(title);
+    expect(compactCenter.dx, closeTo(195, 1));
+    expect(compactCenter.dy, lessThan(expandedCenter.dy));
+    for (final width in [360.0, 390.0, 411.0]) {
+      tester.view.physicalSize = Size(width, 844);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(title).width,
+        isPositive,
+        reason: 'collapsed Messages at ${width}dp',
+      );
+    }
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(title), expandedCenter);
+    scroll.jumpTo(collapseHeight);
+    await tester.pumpAndSettle();
+    await tester.tap(activityTab());
+    await tester.pumpAndSettle();
+    expect(find.byType(ActivityPage), findsOneWidget);
+  });
+
+  testWidgets('Activity marks unread inbox items on the phone tab and rail', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final unread in [false, true, false]) {
+      await pumpMessages(tester, await buildHome(inboxUnread: unread));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(MessagesNavigationBar),
+          matching: find.bySemanticsLabel(
+            unread ? 'Activity, unread items' : 'Activity',
           ),
-        );
-        expect(opacity.opacity, unread ? 1 : 0);
-        expect(opacity.duration, const Duration(milliseconds: 150));
-        expect(
-          tester.getSize(find.byKey(const Key('home-inbox-badge'))),
-          const Size.square(24),
-        );
-        expect(
-          find.byTooltip(unread ? 'Activity, unread items' : 'Activity'),
-          findsOneWidget,
-        );
-      }
-      await pumpMessages(
-        tester,
-        await buildHome(inboxUnread: true, disableAnimations: true),
-      );
-      await tester.pump();
-      expect(
-        tester
-            .widget<AnimatedOpacity>(
-              find.ancestor(
-                of: find.byKey(const Key('home-inbox-badge')),
-                matching: find.byType(AnimatedOpacity),
-              ),
-            )
-            .duration,
-        Duration.zero,
-      );
-      debugDefaultTargetPlatformOverride = null;
-    });
-  }
-
-  testWidgets(
-    'iOS shows Messages above filters with the native creation menu',
-    (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      await pumpMessages(tester, await buildHome());
-      await tester.pumpAndSettle();
-      final bar = tester.widget<FrostedAppBar>(find.byType(FrostedAppBar));
-      expect(bar.nativeTitle, 'Messages');
-      expect(
-        tester
-            .widget<IosNavigationBar>(
-              find.byWidgetPredicate(
-                (w) => w is IosNavigationBar && w.title == 'Messages',
-              ),
-            )
-            .externalExpandedTitle,
-        isFalse,
-      );
-      expect(bar.nativeLargeTitle, isTrue);
-      expect(
-        find.byWidgetPredicate(
-          (w) => w is IosNavigationBar && w.title == 'Messages',
         ),
         findsOneWidget,
       );
-      expect(bar.nativeActions, isEmpty);
-      expect(find.byTooltip('Messages options'), findsOneWidget);
       expect(
-        tester
-            .widget<IosMessageCreateButton>(
-              find.byWidgetPredicate(
-                (w) =>
-                    w is IosMessageCreateButton &&
-                    w.accessibilityLabel == 'New',
-              ),
-            )
-            .actions
-            .map((a) => a.label),
-        ['New chat', 'New channel', 'New DM', 'New workspace'],
-      );
-      expect(find.bySemanticsLabel('Open search'), findsOneWidget);
-      expect(find.byTooltip('Bestie'), findsNothing);
-      await selectNativeTab('home');
-      await tester.pumpAndSettle();
-      expect(find.byTooltip('Bestie'), findsNothing);
-      expect(find.byType(CatchUpPage), findsOneWidget);
-      await selectNativeTab('messages');
-      await tester.pumpAndSettle();
-      final inbox = find.byWidgetPredicate(
-        (w) => w is IosGlassNavigationButton && w.semanticLabel == 'Activity',
-      );
-      expect(inbox, findsOneWidget);
-      expect(find.text('Activity'), findsNothing);
-      final inboxButton = tester.widget<IosGlassNavigationButton>(inbox);
-      expect(inboxButton.icon, IosGlassNavigationIcon.bell);
-
-      expect(tester.getSize(inbox), const Size(44, 44));
-      final newTrigger = find.byKey(const ValueKey('messages-header-new'));
-
-      expect(
-        tester.getRect(inbox).right,
-        lessThan(tester.getRect(newTrigger).left),
-      );
-      await selectNativeTab('home');
-      await tester.pumpAndSettle();
-      final avatar = find.byWidgetPredicate(
-        (w) =>
-            w is IosMessageCreateButton &&
-            w.accessibilityLabel == 'Community menu',
-      );
-      final homeOptions = find.byWidgetPredicate(
-        (w) =>
-            w is IosMessageCreateButton &&
-            w.accessibilityLabel == 'Home options',
-      );
-      expect(homeOptions, findsNothing);
-
-      final homeNew = find.byWidgetPredicate(
-        (w) => w is IosMessageCreateButton && w.accessibilityLabel == 'New',
-      );
-
-      expect(
-        tester.getRect(avatar).right,
-        lessThan(tester.getRect(homeNew).left),
-      );
-      expect(
-        tester
-            .widget<IosMessageCreateButton>(homeNew)
-            .actions
-            .map((a) => a.label),
-        ['New chat', 'New channel', 'New DM', 'New workspace'],
-      );
-      final menu = tester.widget<IosMessageCreateButton>(avatar);
-      menu.actions.last.onPressed!();
-      await tester.pumpAndSettle();
-      Navigator.of(tester.element(find.text('Your profile destination'))).pop();
-      await tester.pumpAndSettle();
-      menu.actions.first.onPressed!();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('Switch Community'), findsOneWidget);
-      Navigator.of(tester.element(find.text('Switch Community'))).pop();
-      await tester.pumpAndSettle();
-      await selectNativeTab('messages');
-      await tester.pumpAndSettle();
-      // A sheet's dim barrier can't composite over the native header edge.
-      final headerNativeView = find.descendant(
-        of: find.byType(FrostedAppBar),
-        matching: find.byType(IosNavigationBar),
-      );
-      expect(headerNativeView, findsOneWidget);
-      const bridge = MethodChannel('buzz/channel_actions_sheet');
-      final selection = Completer<String?>();
-      final calls = <MethodCall>[];
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
-        call,
-      ) async {
-        calls.add(call);
-        return call.method == 'present' ? selection.future : null;
-      });
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          bridge,
-          null,
+        find.descendant(
+          of: find.byType(MessagesNavigationBar),
+          matching: find.byType(Badge),
         ),
+        unread ? findsOneWidget : findsNothing,
       );
-      await tester.longPress(find.text('General'));
+    }
+
+    // On the Duo rail the bell is its own control, and its dot fades in
+    // unless motion is reduced.
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.physicalSize = const Size(466, 678);
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = tester.view.viewPadding;
+    AnimatedOpacity dotFade() => tester.widget<AnimatedOpacity>(
+      find.ancestor(
+        of: find.byKey(const Key('home-inbox-badge')),
+        matching: find.byType(AnimatedOpacity),
+      ),
+    );
+    for (final (unread, reduced) in [
+      (false, false),
+      (true, false),
+      (true, true),
+    ]) {
+      await pumpMessages(
+        tester,
+        await buildHome(inboxUnread: unread, disableAnimations: reduced),
+      );
       await tester.pumpAndSettle();
-      expect(find.text('Mark unread'), findsOneWidget);
-      expect(find.byType(BottomSheet), findsNothing);
-      await tester.tapAt(const Offset(20, 20));
-      await tester.pumpAndSettle();
-      expect(find.text('Mark unread'), findsNothing);
-      expect(headerNativeView, findsOneWidget);
-      await tester.pumpWidget(const SizedBox.shrink());
-      debugDefaultTargetPlatformOverride = null;
-    },
-  );
+      expect(
+        find.byTooltip(unread ? 'Activity, unread items' : 'Activity'),
+        findsOneWidget,
+      );
+      expect(dotFade().opacity, unread ? 1 : 0);
+      expect(
+        dotFade().duration,
+        reduced ? Duration.zero : const Duration(milliseconds: 150),
+      );
+    }
+    debugDefaultTargetPlatformOverride = null;
+  });
 }
 
 Widget _buildSettingsPage(BuildContext context) =>
