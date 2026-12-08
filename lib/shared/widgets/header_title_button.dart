@@ -45,51 +45,58 @@ class HeaderTitleButton extends StatelessWidget {
       child: Tooltip(
         message: tooltip,
         excludeFromSemantics: true,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(Radii.md),
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              minHeight: kMinInteractiveDimension,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Grid.xxs),
-              // At large text sizes a header can't fit both lines; the title
-              // stays and the second line steps aside, still spoken above.
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final scaler = MediaQuery.textScalerOf(context);
-                  double lineHeight(TextStyle? style) =>
-                      scaler.scale(style?.fontSize ?? 14) *
-                      (style?.height ?? 1.2);
-                  final showSubtitle =
-                      hasSubtitle &&
-                      lineHeight(titleStyle) + lineHeight(subtitleStyle) <=
-                          constraints.maxHeight;
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        title,
-                        key: titleKey,
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: titleStyle,
-                      ),
-                      if (showSubtitle)
+        // Its own transparent Material, so the pressed fill paints right
+        // under the title instead of behind the header's frosted glass.
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(Radii.md),
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: context.buzz.affordanceSubtleHover,
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                minHeight: kMinInteractiveDimension,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Grid.xxs),
+                // At large text sizes a header can't fit both lines; the title
+                // stays and the second line steps aside, still spoken above.
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final scaler = MediaQuery.textScalerOf(context);
+                    double lineHeight(TextStyle? style) =>
+                        scaler.scale(style?.fontSize ?? 14) *
+                        (style?.height ?? 1.2);
+                    final showSubtitle =
+                        hasSubtitle &&
+                        lineHeight(titleStyle) + lineHeight(subtitleStyle) <=
+                            constraints.maxHeight;
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
                         Text(
-                          subtitle,
-                          key: subtitleKey,
+                          title,
+                          key: titleKey,
                           textAlign: TextAlign.center,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: subtitleStyle,
+                          style: titleStyle,
                         ),
-                    ],
-                  );
-                },
+                        if (showSubtitle)
+                          Text(
+                            subtitle,
+                            key: subtitleKey,
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: subtitleStyle,
+                          ),
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
           ),
