@@ -63,6 +63,9 @@ Future<T?> showBuzzModalBottomSheet<T>({
   bool? requestFocus,
 }) {
   final isIos = defaultTargetPlatform == TargetPlatform.iOS;
+  // Only native chrome moves Close onto the fold strip; Flutter chrome keeps
+  // it in the sheet header, as on phones.
+  final closeInRail = chromePlatform == TargetPlatform.iOS;
   final startsFullWidth =
       useDuoFullWidth &&
       (DuoToolbarScope.maybeOf(context)?.strip ??
@@ -95,7 +98,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
         strip: strip,
         active: true,
         child: DuoToolbarPortal(
-          strip: isIos && fullWidth ? strip : null,
+          strip: closeInRail && fullWidth ? strip : null,
           active: ModalRoute.isCurrentOf(sheetContext) ?? true,
           actions: [
             if (showCloseButton || showRailCloseButton)
@@ -107,7 +110,9 @@ Future<T?> showBuzzModalBottomSheet<T>({
           ],
           child: DuoSheetCloseScope(
             inRail:
-                isIos && fullWidth && (showCloseButton || showRailCloseButton),
+                closeInRail &&
+                fullWidth &&
+                (showCloseButton || showRailCloseButton),
             child: Theme(
               data: sheetTheme,
               child: Builder(

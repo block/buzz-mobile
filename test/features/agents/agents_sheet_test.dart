@@ -102,7 +102,9 @@ void main() {
               .height,
           greaterThan(500),
         );
-        expect(find.byKey(const ValueKey('duo-toolbar-Back')), findsOneWidget);
+        // Back stays in the profile's header, as on phones, not the strip.
+        expect(find.byTooltip('Back').hitTestable(), findsOneWidget);
+        expect(find.byType(DuoToolbarPortal), findsNothing);
         final profileElement = tester.element(profile);
         tester.view.physicalSize = const Size(669, 951);
         tester.view.padding = const FakeViewPadding(top: 82, bottom: 34);
@@ -143,30 +145,15 @@ void main() {
         );
         expect(tester.getRect(sheetArtwork).left, 0);
         expect(tester.getRect(sheetArtwork).right, 466);
-        expect(
-          find.byKey(const ValueKey('duo-toolbar-Close agents')),
-          findsNothing,
-        );
+        // The sheet's Close stays in its header, as on phones, not the strip.
         expect(
           find.byKey(const ValueKey('duo-toolbar-Close sheet')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('buzz-sheet-ios-glass-close')),
           findsNothing,
         );
-        final sheetPortal = tester
-            .widgetList<DuoToolbarPortal>(find.byType(DuoToolbarPortal))
-            .singleWhere(
-              (portal) => portal.actions.any((a) => a.label == 'Close sheet'),
-            );
-        sheetPortal.actions.single.onPressed!();
+        await tester.tap(find.byTooltip('Close sheet').hitTestable());
         await tester.pumpAndSettle();
         expect(find.byType(UserProfileSheet), findsNothing);
-        expect(
-          find.byKey(const ValueKey('duo-toolbar-Close agents')),
-          findsOneWidget,
-        );
+        expect(find.byTooltip('Close agents').hitTestable(), findsOneWidget);
         expect(tester.takeException(), isNull);
       } finally {
         debugDefaultTargetPlatformOverride = null;

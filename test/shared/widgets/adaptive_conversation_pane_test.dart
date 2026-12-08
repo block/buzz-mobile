@@ -396,19 +396,14 @@ void main() {
       expect(tester.getRect(find.byType(BottomSheet)).left, 0);
       expect(tester.getRect(find.byType(BottomSheet)).right, 951);
       expect(tester.getRect(find.text('Sheet content')).right, lessThan(875));
-      final close = find.byKey(
-        const ValueKey('duo-toolbar-Close Channel actions'),
-      );
-      expect(close, findsOneWidget);
+      // Close stays in the sheet's header, as on phones, not the strip.
       expect(
-        find.byKey(const ValueKey('buzz-sheet-ios-glass-close')),
+        find.byKey(const ValueKey('duo-toolbar-Close Channel actions')),
         findsNothing,
       );
-      expect(tester.getRect(close).center.dx, greaterThan(875));
-      final railBar = tester.widget<IosNavigationBar>(
-        find.descendant(of: close, matching: find.byType(IosNavigationBar)),
-      );
-      railBar.leading!.onPressed!();
+      final close = find.byTooltip('Close sheet').hitTestable();
+      expect(tester.getRect(close).right, lessThanOrEqualTo(875));
+      await tester.tap(close);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('detail-surface')), findsOneWidget);
       expect(controller.selectedId, 'settings');
