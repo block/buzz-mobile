@@ -36,7 +36,9 @@ struct MessageBestieWidget: Widget {
       type: "message-bestie",
       title: "Message Bestie",
       description: "Open your DM with your Bestie.",
-      systemImage: "bubble.left.and.text.bubble.right"
+      // The controls' bubble.left.and.text.bubble.right needs iOS 17, and
+      // these widgets reach iOS 16.
+      systemImage: "bubble.left.and.bubble.right"
     )
   }
 }
