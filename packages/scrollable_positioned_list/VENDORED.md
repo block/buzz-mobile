@@ -18,6 +18,9 @@ BSD-3-Clause license in `LICENSE`).
    rebuilding each one. The lists are rebuilt when a builder, the item count,
    the positioned index or a list flag changes. Builders compare by identity,
    so callers must pass new closures when their rows change.
+3. **`ItemScrollController.anchorIndex`**: exposes the index the attached list
+   lays out from, so a caller can tell whether a padding change moves the items
+   (only while it is 0).
 
 Upstream's default 2-viewport cache extent and `_startScroll` fade behavior are
 kept unchanged. Smaller cache extents and clamped fade legs were intentionally
