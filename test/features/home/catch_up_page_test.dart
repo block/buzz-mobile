@@ -1914,6 +1914,8 @@ void main() {
   for (final (viewer, scale) in [
     ('reader', 1.0),
     ('reader', 2.0),
+    ('earlier-author', 1.0),
+    ('visitor', 1.0),
     ('observer', 1.0),
   ]) {
     testWidgets('nested thread opener for $viewer at ${scale}x', (
@@ -2042,6 +2044,32 @@ void main() {
           .descendant(of: card, matching: find.byType(AvatarImage))
           .first;
       expect(strokeTop - tester.getBottomLeft(avatar).dy, closeTo(8, 0.01));
+      final ownOpener = viewer == 'reader';
+      final labelGap = ownOpener
+          ? tester.getTopLeft(avatar).dx - tester.getTopRight(countLink).dx
+          : tester.getTopLeft(countLink).dx - tester.getTopRight(avatar).dx;
+      expect(labelGap, closeTo(Grid.xxs + messageBubbleHorizontalInset, 0.01));
+      final nextAvatar = find
+          .descendant(of: card, matching: find.byType(AvatarImage))
+          .at(1);
+      final nextBubble = find
+          .ancestor(
+            of: earlier,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Container && widget.decoration is BoxDecoration,
+            ),
+          )
+          .first;
+      final endAt = ownOpener || viewer == 'earlier-author'
+          ? nextBubble
+          : nextAvatar;
+      final strokeBottom =
+          tester.getTopLeft(loop).dy +
+          path.getBounds().bottom +
+          paint.strokeWidth / 2;
+      expect(tester.getTopLeft(endAt).dy - strokeBottom, closeTo(8, 0.01));
+
       expect(
         tester.getBottomLeft(loop).dy,
         greaterThan(tester.getBottomLeft(earlier).dy),

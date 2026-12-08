@@ -23,6 +23,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     final avatarSize = _cardMessageAvatarSize(context);
     final openerAvatar = useMemoized(GlobalKey.new);
     final nextAvatar = useMemoized(GlobalKey.new);
+    final nextBubble = useMemoized(GlobalKey.new);
     final countRow = useMemoized(GlobalKey.new);
     final me = ref.watch(myPubkeyProvider);
     final palette = ChatColors.of(context);
@@ -32,6 +33,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
       NostrEvent event, {
       bool opener = false,
       Key? avatarKey,
+      Key? bubbleKey,
       Widget Function(Widget?)? layout,
     }) {
       final author = event.pubkey;
@@ -95,7 +97,16 @@ class _UnreadThreadExchange extends HookConsumerWidget {
                     : CrossAxisAlignment.start,
                 children: [
                   _CardByline(author: author, at: at),
-                  bubble,
+                  if (bubbleKey == null)
+                    bubble
+                  else
+                    Stack(
+                      children: [
+                        // Measure the bubble without reparenting its message on tab switches.
+                        Positioned.fill(child: SizedBox(key: bubbleKey)),
+                        bubble,
+                      ],
+                    ),
                 ],
               ),
             ),
@@ -111,7 +122,11 @@ class _UnreadThreadExchange extends HookConsumerWidget {
           key: ValueKey(('unread-reply', reply.id)),
           behavior: HitTestBehavior.opaque,
           onTap: () => openReply(reply),
-          child: message(reply, avatarKey: index == 0 ? nextAvatar : null),
+          child: message(
+            reply,
+            avatarKey: index == 0 ? nextAvatar : null,
+            bubbleKey: index == 0 ? nextBubble : null,
+          ),
         ),
       ],
     ];
@@ -163,6 +178,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
                         cachedPreview: cachedPreview,
                         countRow: countRow,
                         nextAvatar: nextAvatar,
+                        nextBubble: nextBubble,
                         opener: opener,
                         own: opener.pubkey == me,
                         onPressed: () => openThread(opener.id),
@@ -183,19 +199,19 @@ class _ThreadLoopPainter extends CustomPainter {
     this.openerAvatar,
     this.countRow,
     this.nextAvatar,
+    this.nextBubble,
   );
   final GlobalKey openerAvatar;
   final GlobalKey countRow;
   final GlobalKey nextAvatar;
+  final GlobalKey nextBubble;
   final Color color;
   final bool own;
 
   @override
   void paint(Canvas canvas, Size size) {
     RenderBox? anchor(GlobalKey key) {
-      final element = key.currentContext;
-      if (element is! RenderObjectElement) return null;
-      final box = element.renderObject;
+      final box = key.currentContext?.findRenderObject();
       return box is RenderBox && box.attached && box.hasSize ? box : null;
     }
 
@@ -212,16 +228,19 @@ class _ThreadLoopPainter extends CustomPainter {
       ancestor: painter,
     );
     final lowerEdge = avatar.localToGlobal(Offset.zero, ancestor: painter);
+    final bubble = anchor(nextBubble);
+    if (bubble == null) return;
+    final bubbleTop = bubble.localToGlobal(Offset.zero, ancestor: painter);
     final start = upperEdge.dy;
-    final end = (upperEdge.dx - lowerEdge.dx).abs() < 1
-        ? lowerEdge.dy
-        : rowTop + row.size.height;
+    final opposite = (upperEdge.dx - lowerEdge.dx).abs() >= 1;
+    final end = opposite ? bubbleTop.dy : lowerEdge.dy;
     canvas.save();
     if (own) {
       canvas.translate(size.width, 0);
       canvas.scale(-1, 1);
     }
-    canvas.translate(upper.size.width / 2 - 4, 0);
+    final stemX = upperEdge.dx + upper.size.width / 2;
+    canvas.translate((own ? size.width - stemX : stemX) - 4, 0);
     const strokeWidth = 2.5;
     final inset = math.min(8 + strokeWidth / 2, (end - start) / 5);
     final radius = math.min(12.0, (end - start - 2 * inset) / 2);
@@ -252,8 +271,21 @@ class _ThreadLoopPainter extends CustomPainter {
         loopCenter + radius / 6,
         4,
         loopCenter + radius,
-      )
-      ..lineTo(4, end - inset);
+      );
+    // A short reply on the opposite side may end before the stem. Bring
+    // the tail above its nearest top corner, clear of the reply text.
+    final cornerInset = math.min(
+      _messageBubbleCorners.topLeft.x,
+      bubble.size.width / 2,
+    );
+    final targetX = stemX.clamp(
+      bubbleTop.dx + cornerInset,
+      bubbleTop.dx + bubble.size.width - cornerInset,
+    );
+    final shift = opposite ? (targetX - stemX) * (own ? -1 : 1) : 0.0;
+    final tailY = end - inset;
+    final bendY = (loopCenter + radius + tailY) / 2;
+    path.cubicTo(4, bendY, 4 + shift, bendY, 4 + shift, tailY);
     canvas.drawPath(
       path,
       Paint()
@@ -282,6 +314,7 @@ class _UnreadReplyCount extends HookWidget {
     required this.next,
     required this.countRow,
     required this.nextAvatar,
+    required this.nextBubble,
   });
   final CatchUpEntry item;
   final bool cachedPreview;
@@ -294,6 +327,7 @@ class _UnreadReplyCount extends HookWidget {
   final GlobalKey openerAvatar;
   final GlobalKey countRow;
   final GlobalKey nextAvatar;
+  final GlobalKey nextBubble;
 
   @override
   Widget build(BuildContext context) {
@@ -348,6 +382,7 @@ class _UnreadReplyCount extends HookWidget {
             openerAvatar,
             countRow,
             nextAvatar,
+            nextBubble,
           ),
           child: Column(
             children: [
