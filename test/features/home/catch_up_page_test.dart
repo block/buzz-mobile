@@ -1212,8 +1212,8 @@ void main() {
     receiveDm('partial-dm', 111, 'DM received during partial sync');
     await tester.pumpAndSettle();
     expect(find.text('DM received during partial sync'), findsOneWidget);
-    expect(find.text('You have 5 updates.'), findsOneWidget);
     expect(find.text(incompleteCopy), findsOneWidget);
+    expect(find.textContaining('You have '), findsNothing);
     expect(fileFor(a).readAsStringSync(), diskBeforePartial);
 
     liveRelay.setStatus(SessionStatus.reconnecting);

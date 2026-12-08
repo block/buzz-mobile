@@ -541,11 +541,12 @@ class CatchUpPage extends HookConsumerWidget {
                                               context.colors.onSurfaceVariant,
                                         ),
                                       ),
-                                      if (!feedPending &&
-                                          total != null &&
-                                          (!incomplete ||
-                                              total > 0 ||
-                                              caughtUp))
+                                      if (incomplete)
+                                        Text(
+                                          'Some updates couldn’t be loaded.',
+                                          style: heading,
+                                        )
+                                      else if (!feedPending && total != null)
                                         _LoadingTransition(
                                           child: caughtUp
                                               ? Text(headline, style: heading)
@@ -556,11 +557,6 @@ class CatchUpPage extends HookConsumerWidget {
                                                   wipe: hasShownLoader.value,
                                                   count: total,
                                                 ),
-                                        ),
-                                      if (incomplete)
-                                        Text(
-                                          'Some updates couldn’t be loaded.',
-                                          style: heading,
                                         ),
                                       if (showStaleNotice) ...[
                                         const SizedBox(height: Grid.xs),
