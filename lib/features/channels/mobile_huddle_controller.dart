@@ -172,15 +172,14 @@ final class MobileHuddleController extends Notifier<bool> {
       // A repeated tap joins the start that is running.
       if (state) return inFlight;
       // A start that was left or superseded is only rolling back. Run this
-      // one once that settles, instead of reporting the old start's outcome.
-      return inFlight
-          .then<void>((_) {}, onError: (Object _) {})
-          .then(
-            (_) => start(
-              parentChannelId: parentChannelId,
-              agentPubkey: agentPubkey,
-            ),
-          );
+      // one once that settles, instead of reporting the old start's outcome,
+      // unless a Leave, join or pause supersedes it while it waits.
+      return _startAfterRollback(
+        inFlight,
+        generation: _generation,
+        parentChannelId: parentChannelId,
+        agentPubkey: agentPubkey,
+      );
     }
 
     late final Future<void> startFuture;
@@ -193,6 +192,21 @@ final class MobileHuddleController extends Notifier<bool> {
         });
     _startFuture = startFuture;
     return startFuture;
+  }
+
+  Future<void> _startAfterRollback(
+    Future<void> rollback, {
+    required int generation,
+    required String parentChannelId,
+    String? agentPubkey,
+  }) async {
+    try {
+      await rollback;
+    } catch (_) {
+      // The rolled-back start reported its own failure.
+    }
+    _ensureCurrent(generation);
+    await start(parentChannelId: parentChannelId, agentPubkey: agentPubkey);
   }
 
   Future<void> _start({

@@ -25,7 +25,7 @@ Future<void> _openMobileHuddle({
   if (ref
       .read(mobileHuddleControllerProvider.notifier)
       .ownsPendingStart(invite.ephemeralChannelId)) {
-    _showHuddleEnding(context);
+    _showHuddleNotReady(context);
     return;
   }
 
@@ -176,9 +176,9 @@ class _HuddleAgentConnectionNotice extends ConsumerWidget {
   }
 }
 
-void _showHuddleEnding(BuildContext context) {
+void _showHuddleNotReady(BuildContext context) {
   ScaffoldMessenger.of(context).showFeedbackSnackBar(
-    const SnackBar(content: Text('This Huddle is ending.')),
+    const SnackBar(content: Text("This Huddle isn't ready to join.")),
     kind: ToastKind.generic,
   );
 }

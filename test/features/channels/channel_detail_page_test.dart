@@ -11286,6 +11286,8 @@ void main() {
       final thirdArchiveGate = Completer<void>();
       final fourthStartGate = Completer<void>();
       final fourthArchiveGate = Completer<void>();
+      final fifthStartGate = Completer<void>();
+      final fifthArchiveGate = Completer<void>();
       final messages = _FakeMessagesNotifier(const []);
       await tester.pumpWidget(
         _buildTestable(
@@ -11302,12 +11304,16 @@ void main() {
               2 => secondStartGate.future,
               3 => thirdStartGate.future,
               4 => fourthStartGate.future,
+              5 => fifthStartGate.future,
               _ => null,
             },
-            connectError: const HuddleTransportError(
-              code: HuddleTransportErrorCode.handshakeTimeout,
-              message: 'Timed out waiting for Huddle room admission.',
-            ),
+            // Every start fails at admission until the last one.
+            connectError: transportCount > 5
+                ? null
+                : const HuddleTransportError(
+                    code: HuddleTransportErrorCode.handshakeTimeout,
+                    message: 'Timed out waiting for Huddle room admission.',
+                  ),
           ),
           createChannelActions: (ref) => _FakeChannelActions(
             ref,
@@ -11316,6 +11322,7 @@ void main() {
                 1 => secondArchiveGate.future,
                 2 => thirdArchiveGate.future,
                 3 => fourthArchiveGate.future,
+                4 => fifthArchiveGate.future,
                 _ => null,
               };
               if (gate != null) await gate;
@@ -11464,7 +11471,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(transportCount, 4);
       expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
-      expect(find.text('This Huddle is ending.'), findsOneWidget);
+      expect(find.text("This Huddle isn't ready to join."), findsOneWidget);
       // The header's Open Huddle is refused the same way.
       expect(find.byTooltip('Open Huddle'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
@@ -11473,25 +11480,83 @@ void main() {
       expect(transportCount, 4);
       expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
       // Once the end event echoes, the header offers a new Huddle while the
-      // archive is still pending. A Start confirmed then runs once the
-      // rollback settles.
-      messages.setMessages(const []);
+      // archive is still pending. A Start confirmed then waits for the
+      // rollback, and pausing the app meanwhile drops it.
+      Future<void> confirmStartFromHeader() async {
+        messages.setMessages(const []);
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      int published(int kind) =>
+          relay.publishedKinds.where((published) => published == kind).length;
+
+      await confirmStartFromHeader();
+      expect(published(9007), 4);
+      final lifecycle =
+          container.read(appLifecycleProvider.notifier)
+              as _TestAppLifecycleNotifier;
+      lifecycle.setLifecycle(AppLifecycleState.paused);
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(relay.publishedKinds.where((kind) => kind == 9007), hasLength(4));
       fourthArchiveGate.complete();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      expect(relay.publishedKinds.where((kind) => kind == 9007), hasLength(5));
       await tester.pump(const Duration(seconds: 6));
+      expect(archived, hasLength(4));
+      expect(published(9007), 4);
+      lifecycle.setLifecycle(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(archived, hasLength(5));
       expect(container.read(mobileHuddleControllerProvider), isFalse);
+
+      // Fail a fifth start the same way, Leave it, and confirm Start during
+      // its archive. That Start runs once the archive lands.
+      messages.setMessages(const []);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final fifth = container.read(huddleSessionProvider);
+      messages.setMessages([
+        _huddleMsg(
+          id: fifth.startedEventId!,
+          kind: EventKind.huddleStarted,
+          pubkey: 'self',
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ephemeralChannelId: fifth.ephemeralChannelId!,
+        ),
+      ]);
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      fifthStartGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byKey(const ValueKey('huddle-leave')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await confirmStartFromHeader();
+      expect(published(9007), 5);
+      expect(transportCount, 5);
+      fifthArchiveGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(archived, hasLength(5));
+      expect(published(9007), 6);
+      expect(published(EventKind.huddleStarted), 6);
+      expect(transportCount, 6);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsOneWidget);
+      expect(
+        container.read(huddleSessionProvider).phase,
+        HuddleSessionPhase.connected,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
     });
