@@ -10,7 +10,7 @@ class HeaderTitleButton extends StatelessWidget {
   const HeaderTitleButton({
     required this.title,
     required this.onTap,
-    required this.tooltip,
+    required this.hint,
     this.subtitle,
     this.titleKey,
     this.subtitleKey,
@@ -20,8 +20,9 @@ class HeaderTitleButton extends StatelessWidget {
   final String title;
   final String? subtitle;
 
-  /// What a tap does, such as "Open channel"; also its accessible hint.
-  final String tooltip;
+  /// What a tap does, such as "Open channel", spoken as its hint. There's no
+  /// hold tooltip: a long press would cancel the press and hide its fill.
+  final String hint;
   final VoidCallback? onTap;
   final Key? titleKey;
   final Key? subtitleKey;
@@ -40,63 +41,59 @@ class HeaderTitleButton extends StatelessWidget {
     return Semantics(
       button: onTap != null,
       label: hasSubtitle ? '$title, $subtitle' : title,
-      hint: onTap == null ? null : tooltip,
+      hint: onTap == null ? null : hint,
       excludeSemantics: true,
-      child: Tooltip(
-        message: tooltip,
-        excludeFromSemantics: true,
+      child: Material(
         // Its own transparent Material, so the pressed fill paints right
         // under the title instead of behind the header's frosted glass.
-        child: Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(Radii.md),
-            splashFactory: NoSplash.splashFactory,
-            highlightColor: context.buzz.affordanceSubtleHover,
-            onTap: onTap,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(
-                minHeight: kMinInteractiveDimension,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: Grid.xxs),
-                // At large text sizes a header can't fit both lines; the title
-                // stays and the second line steps aside, still spoken above.
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final scaler = MediaQuery.textScalerOf(context);
-                    double lineHeight(TextStyle? style) =>
-                        scaler.scale(style?.fontSize ?? 14) *
-                        (style?.height ?? 1.2);
-                    final showSubtitle =
-                        hasSubtitle &&
-                        lineHeight(titleStyle) + lineHeight(subtitleStyle) <=
-                            constraints.maxHeight;
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Radii.md),
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: context.buzz.affordanceSubtleHover,
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: kMinInteractiveDimension,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Grid.xxs),
+              // At large text sizes a header can't fit both lines; the title
+              // stays and the second line steps aside, still spoken above.
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final scaler = MediaQuery.textScalerOf(context);
+                  double lineHeight(TextStyle? style) =>
+                      scaler.scale(style?.fontSize ?? 14) *
+                      (style?.height ?? 1.2);
+                  final showSubtitle =
+                      hasSubtitle &&
+                      lineHeight(titleStyle) + lineHeight(subtitleStyle) <=
+                          constraints.maxHeight;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        title,
+                        key: titleKey,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: titleStyle,
+                      ),
+                      if (showSubtitle)
                         Text(
-                          title,
-                          key: titleKey,
+                          subtitle,
+                          key: subtitleKey,
                           textAlign: TextAlign.center,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: titleStyle,
+                          style: subtitleStyle,
                         ),
-                        if (showSubtitle)
-                          Text(
-                            subtitle,
-                            key: subtitleKey,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: subtitleStyle,
-                          ),
-                      ],
-                    );
-                  },
-                ),
+                    ],
+                  );
+                },
               ),
             ),
           ),

@@ -4867,6 +4867,28 @@ void main() {
       );
       expect(find.byType(ChannelDetailPage), findsNothing);
 
+      // Holding the title paints the quiet pressed fill under it, and keeps
+      // it for as long as the finger stays down.
+      final button = find.byKey(const ValueKey('thread-app-bar-title-button'));
+      final press = await tester.startGesture(tester.getCenter(button));
+      final pressedFill = tester
+          .element(channelName)
+          .buzz
+          .affordanceSubtleHover;
+      for (final hold in const [
+        Duration(milliseconds: 300),
+        Duration(seconds: 1),
+      ]) {
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(hold);
+        expect(
+          Material.of(tester.element(channelName)),
+          paints..rrect(color: pressedFill),
+        );
+      }
+      await press.cancel();
+      await tester.pumpAndSettle();
+
       await tester.tap(channelName);
       await tester.pumpAndSettle();
 

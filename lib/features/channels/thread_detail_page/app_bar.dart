@@ -60,7 +60,7 @@ FrostedAppBar _threadAppBar(
         titleKey: const ValueKey('thread-app-bar-title'),
         subtitle: channelDisplayName,
         subtitleKey: const ValueKey('thread-app-bar-channel'),
-        tooltip: channel?.isDm ?? false ? 'Open conversation' : 'Open channel',
+        hint: channel?.isDm ?? false ? 'Open conversation' : 'Open channel',
         onTap: channel == null
             ? null
             : () => unawaited(
