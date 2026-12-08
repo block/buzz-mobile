@@ -166,6 +166,12 @@ final class MobileHuddleController extends Notifier<bool> {
 
   Future<void>? _startFuture;
 
+  /// Whether a Start is waiting for a left start's rollback. Nothing shows
+  /// that wait, so the header ignores Start meanwhile instead of queueing a
+  /// second one, which the first would cancel.
+  bool get startQueued => _startQueued;
+  var _startQueued = false;
+
   Future<void> start({required String parentChannelId, String? agentPubkey}) {
     final inFlight = _startFuture;
     if (inFlight != null) {
@@ -200,10 +206,13 @@ final class MobileHuddleController extends Notifier<bool> {
     required String parentChannelId,
     String? agentPubkey,
   }) async {
+    _startQueued = true;
     try {
       await rollback;
     } catch (_) {
       // The rolled-back start reported its own failure.
+    } finally {
+      _startQueued = false;
     }
     _ensureCurrent(generation);
     await start(parentChannelId: parentChannelId, agentPubkey: agentPubkey);

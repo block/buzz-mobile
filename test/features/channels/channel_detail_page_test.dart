@@ -11542,6 +11542,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       await confirmStartFromHeader();
+      // Nothing shows that the Start is waiting, so the header ignores a
+      // second Start instead of queueing one the first would cancel.
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.widgetWithText(FilledButton, 'Start Huddle'), findsNothing);
       expect(published(9007), 5);
       expect(transportCount, 5);
       fifthArchiveGate.complete();

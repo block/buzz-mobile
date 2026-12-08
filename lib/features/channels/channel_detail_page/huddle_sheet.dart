@@ -339,6 +339,10 @@ IosNavigationAction _huddleNavigationAction(
               );
               return;
             }
+            // A Start already waits for a left start's rollback.
+            if (ref.read(mobileHuddleControllerProvider.notifier).startQueued) {
+              return;
+            }
             // The header button is easy to hit by accident, so a new call asks first.
             final confirmed = await showConfirmation(
               context: context,
