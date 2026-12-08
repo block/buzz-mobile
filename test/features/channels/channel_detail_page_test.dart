@@ -11503,13 +11503,22 @@ void main() {
               as _TestAppLifecycleNotifier;
       lifecycle.setLifecycle(AppLifecycleState.paused);
       await tester.pump();
+      lifecycle.setLifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+      // The cancelled Start no longer blocks a new one.
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.widgetWithText(FilledButton, 'Start Huddle'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       fourthArchiveGate.complete();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       await tester.pump(const Duration(seconds: 6));
       expect(archived, hasLength(4));
       expect(published(9007), 4);
-      lifecycle.setLifecycle(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(container.read(mobileHuddleControllerProvider), isFalse);
 
