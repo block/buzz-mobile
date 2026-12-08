@@ -33,6 +33,9 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/shortcuts/home_screen_shortcuts.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/features/home/home_page.dart';
+import 'package:buzz/shared/extensions/extension_destination_button.dart';
+import 'package:buzz/shared/extensions/extension_registry.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/features/channels/open_channel_routes.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
@@ -103,6 +106,7 @@ void main() {
     Stream<String?>? bestieUpdates,
     ValueChanged<String>? onOpenBestie,
     VoidCallback? onSoloRead,
+    List<BuzzExtension> extensions = const [],
   }) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -125,6 +129,7 @@ void main() {
           }),
         // Lifecycle changes here exercise Home, not the relay connection.
         appLifecycleProvider.overrideWith(_Lifecycle.new),
+        buzzExtensionsProvider.overrideWithValue(extensions),
       ],
       child: MaterialApp(
         theme: AppTheme.light(topSectionGradient: topSectionGradient),
@@ -301,6 +306,42 @@ void main() {
     await select(MobileTab.messages);
     expect(pane.selectedId, isNull);
     expect(bar().selectedTab, MobileTab.messages);
+  });
+
+  testWidgets('an extension button waits while a chat holds work', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpMessages(
+      tester,
+      await buildHome(extensions: const [_PageExtension()]),
+    );
+    // Stands in for a voice note still recording, which covering the chat
+    // would discard.
+    var keepsWork = true;
+    tester
+        .widget<AdaptiveConversationPane>(find.byType(AdaptiveConversationPane))
+        .controller
+        .open(
+          'sample',
+          (_) => HookBuilder(
+            builder: (context) {
+              usePinPopGuard(context, () => keepsWork);
+              return const Scaffold(body: Text('Conversation'));
+            },
+          ),
+        );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ExtensionDestinationButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Extension page'), findsNothing);
+    expect(find.text('Conversation'), findsOneWidget);
+    keepsWork = false;
+    await tester.tap(find.byType(ExtensionDestinationButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Extension page'), findsOneWidget);
   });
 
   testWidgets('navigation hides the Bestie launcher across layouts', (
@@ -1981,4 +2022,22 @@ class _ManyPins extends ChannelStarsNotifier {
       },
     ),
   );
+}
+
+/// A fictional extension with one destination.
+class _PageExtension extends BuzzExtension {
+  const _PageExtension();
+
+  @override
+  String get id => 'example.page';
+
+  @override
+  List<ExtensionDestination> destinations(ExtensionHost host) => [
+    ExtensionDestination(
+      id: 'page',
+      label: 'Page',
+      icon: Icons.star_outline,
+      builder: (_) => const Text('Extension page'),
+    ),
+  ];
 }

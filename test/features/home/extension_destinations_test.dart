@@ -87,6 +87,46 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.byType(MessagesNavigationBar), findsOneWidget);
+
+    // The bar stays up over a phone chat. While the chat holds work, such as
+    // a voice note still recording, opening a destination would cover the
+    // chat and discard it, so neither a tap nor an assistive tap opens one.
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    // Stands in for a voice note that is still recording.
+    var recording = true;
+    tester
+        .widget<AdaptiveConversationPane>(find.byType(AdaptiveConversationPane))
+        .controller
+        .open(
+          'sample',
+          (_) => HookBuilder(
+            builder: (context) {
+              usePinPopGuard(context, () => recording);
+              return const Scaffold(body: Text('Conversation'));
+            },
+          ),
+        );
+    await tester.pumpAndSettle();
+    final assistiveEntry = find.semantics.byPredicate(
+      (node) => node.identifier == _counterId,
+    );
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    tester.semantics.tap(assistiveEntry);
+    await tester.pumpAndSettle();
+    expect(find.text('Acting as null'), findsNothing);
+    expect(find.text('Conversation'), findsOneWidget);
+    // Once the work is done, the destination opens over the chat.
+    recording = false;
+    tester.semantics.tap(assistiveEntry);
+    await tester.pumpAndSettle();
+    expect(find.text('Acting as null'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Conversation'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
 
     // More destinations than fit beside the tabs scroll instead of
@@ -345,6 +385,36 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Count: 7'), findsOneWidget);
 
+    // That member's fast clock dated it ahead of now. A rebuild resumes from
+    // no later than when it arrived, so the other filters' on-time events
+    // aren't skipped.
+    final skewedAt = relay.reqs.length;
+    relay.deliver(
+      relay.sign(
+        kind: 9,
+        createdAt: now + 600,
+        tags: [
+          ['t', _tally],
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Count: 8'), findsOneWidget);
+    ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).invalidate(relaySessionProvider);
+    await tester.pumpAndSettle();
+    final reopened = _tallyReqs(relay.reqs.skip(skewedAt)).single;
+    final reopenedFrom = reopened.first['since'] as int;
+    expect(reopenedFrom, greaterThanOrEqualTo(now - relayReplaySkewSeconds));
+    expect(
+      reopenedFrom,
+      lessThanOrEqualTo(
+        DateTime.now().millisecondsSinceEpoch ~/ 1000 - relayReplaySkewSeconds,
+      ),
+    );
+    expect(reopened, _resumedFrom(reopenedFrom));
+
     // Leaving the destination cancels the stream, which closes its REQ.
     expect(relay.liveFilters.where(_tallies), hasLength(1));
     await tester.pageBack();
@@ -370,7 +440,7 @@ void main() {
     // to take. It ends while offline too.
     await tester.tap(find.bySemanticsIdentifier(_counterId));
     await tester.pumpAndSettle();
-    expect(find.text('Count: 7'), findsOneWidget);
+    expect(find.text('Count: 8'), findsOneWidget);
     await tester.tap(find.text('Pause'));
     relay.deliver(
       relay.sign(
@@ -391,7 +461,7 @@ void main() {
     await tester.tap(find.text('Resume'));
     await tester.pumpAndSettle();
     expect(find.text('Subscription ended'), findsOneWidget);
-    expect(find.text('Count: 7'), findsOneWidget);
+    expect(find.text('Count: 8'), findsOneWidget);
     expect(find.text('Acting as null'), findsOneWidget);
     semantics.dispose();
   });
@@ -401,42 +471,54 @@ void main() {
   ) async {
     final relay = FakeRelay();
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    // The relay sends one more stored event than the stream remembers, newest
-    // first, and then stops, without the rest or EOSE, as it may when it
-    // falls behind.
-    final count = maxExtensionFilters * 1000 + 1;
-    final history = [
-      for (var i = 0; i <= count; i++)
-        NostrEvent(
-          id: i.toRadixString(16).padLeft(64, '0'),
-          pubkey: relay.pubkey,
-          createdAt: now - count + i,
-          kind: 1,
-          tags: const [
-            ['t', _tally],
-          ],
-          content: '',
-          sig: '0' * 128,
-        ),
-    ];
+    final replay = maxExtensionFilters * 1000;
+    NostrEvent event(int i, int createdAt) => NostrEvent(
+      id: i.toRadixString(16).padLeft(64, '0'),
+      pubkey: relay.pubkey,
+      createdAt: createdAt,
+      kind: 1,
+      tags: const [
+        ['t', _tally],
+      ],
+      content: '',
+      sig: '0' * 128,
+    );
+    void rebuild() => ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).invalidate(relaySessionProvider);
+    // The largest replay, newest first, after which the relay stops without
+    // the rest or EOSE, as it may when it falls behind.
+    final history = [for (var i = 0; i <= replay; i++) event(i, now - i)];
     relay
       ..seed(history)
-      ..stallReplay(_tally$, after: count);
+      ..stallReplay(_tally$, after: replay);
     await _pumpCounterHost(tester, relay);
     await tester.tap(find.bySemanticsIdentifier(_counterId));
     await tester.pumpAndSettle();
-    expect(find.text('Count: $count'), findsOneWidget);
+    expect(find.text('Count: $replay'), findsOneWidget);
     expect(find.textContaining('Stored:'), findsNothing);
 
-    // A rebuilt session asks for everything again, and this replay stops
-    // after its first, newest event. The stream has forgotten that one, the
-    // first it saw, so it is no longer a repeat.
-    relay.stallReplay(_tally$, after: 1);
-    ProviderScope.containerOf(
-      tester.element(find.text('Add')),
-    ).invalidate(relaySessionProvider);
+    // After a live event, a rebuilt session asks for the whole replay again,
+    // and none of it repeats.
+    relay.deliver(event(replay + 1, now - 2 * replay));
     await tester.pumpAndSettle();
-    expect(find.text('Count: ${count + 1}'), findsOneWidget);
+    relay.stallReplay(_tally$, after: replay);
+    rebuild();
+    await tester.pumpAndSettle();
+    expect(find.text('Count: ${replay + 1}'), findsOneWidget);
+
+    // The stream remembers only so much. After twice the replay, the first
+    // id it saw is forgotten, so the next replay's first, newest event is no
+    // longer a repeat.
+    for (var i = 0; i < replay; i++) {
+      relay.deliver(event(replay + 2 + i, now - 2 * replay));
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Count: ${2 * replay + 1}'), findsOneWidget);
+    relay.stallReplay(_tally$, after: 1);
+    rebuild();
+    await tester.pumpAndSettle();
+    expect(find.text('Count: ${2 * replay + 2}'), findsOneWidget);
     // The session stops waiting for an EOSE that never comes.
     await tester.pump(const Duration(seconds: 1));
 
@@ -452,6 +534,20 @@ void main() {
       ]),
       throwsArgumentError,
     );
+
+    // An error a paused listener has yet to take is not delivered after the
+    // identity changes either.
+    await tester.tap(find.text('Pause'));
+    relay.closeLive(_tally$, 'restricted: not a member');
+    await tester.pumpAndSettle();
+    ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).read(relayConfigProvider.notifier).update(baseUrl: 'https://relay.test');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume'));
+    await tester.pumpAndSettle();
+    expect(find.text('Subscription ended'), findsOneWidget);
+    expect(find.textContaining('Errors:'), findsNothing);
   });
 }
 

@@ -13,6 +13,7 @@ class ExtensionDestinationButton extends StatelessWidget {
   const ExtensionDestinationButton({
     required this.destination,
     this.size = 56,
+    this.canOpen,
     super.key,
   });
 
@@ -21,9 +22,15 @@ class ExtensionDestinationButton extends StatelessWidget {
   /// Diameter, matching the navigation it sits beside.
   final double size;
 
+  /// Checked on each tap; when it returns false the tap does nothing, for
+  /// example while the page underneath holds work that covering it would
+  /// discard.
+  final bool Function()? canOpen;
+
   @override
   Widget build(BuildContext context) {
     void open() {
+      if (!(canOpen?.call() ?? true)) return;
       unawaited(HapticFeedback.selectionClick());
       unawaited(openExtensionDestination(context, destination));
     }

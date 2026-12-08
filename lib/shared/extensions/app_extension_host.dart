@@ -203,14 +203,18 @@ class _ExtensionSubscription {
             onStoredEventsDelivered?.call();
           }
         },
+        handleError: (error, stackTrace, sink) {
+          if (identityEpoch() == _epoch) sink.addError(error, stackTrace);
+        },
       ),
     );
   }
 
-  /// How many recent event ids the stream remembers to drop repeats. It
-  /// covers the largest replay the relay sends (every filter at the relay's
-  /// 1,000-event cap), so a replay asked for again is still deduplicated.
-  static const seenCapacity = maxExtensionFilters * 1000;
+  /// How many recent event ids the stream remembers to drop repeats: twice
+  /// the largest replay the relay sends (every filter at the relay's
+  /// 1,000-event cap), so a replay asked for again is still deduplicated
+  /// after as many live events arrived in between.
+  static const seenCapacity = 2 * maxExtensionFilters * 1000;
 
   final List<ExtensionFilter> _filters;
   final RelaySessionNotifier Function() _session;
@@ -233,7 +237,9 @@ class _ExtensionSubscription {
   /// or reopen asks for the full history again.
   var _storedDelivered = false;
 
-  /// The newest `created_at` delivered, which a reopen resumes from.
+  /// The newest `created_at` delivered, but never later than when it
+  /// arrived, which a reopen resumes from. A fast clock can date an event
+  /// ahead of now; resuming from it would skip other filters' on-time events.
   int? _newest;
 
   /// The session's live-subscription owner the open REQ belongs to; null
@@ -333,8 +339,12 @@ class _ExtensionSubscription {
     if (_seenOrder.length > seenCapacity) {
       _seen.remove(_seenOrder.removeFirst());
     }
+    final arrived = min(
+      event.createdAt,
+      DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    );
     final newest = _newest;
-    if (newest == null || event.createdAt > newest) _newest = event.createdAt;
+    if (newest == null || arrived > newest) _newest = arrived;
     _controller.add(extensionEventFrom(event));
   }
 

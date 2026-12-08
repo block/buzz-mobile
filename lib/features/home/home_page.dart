@@ -583,7 +583,18 @@ class HomePage extends HookConsumerWidget {
                     children: [
                       for (final extension in extensionDestinations) ...[
                         const SizedBox(width: Grid.xs),
-                        ExtensionDestinationButton(destination: extension),
+                        ExtensionDestinationButton(
+                          destination: extension,
+                          // Its page covers an open chat, which would lose
+                          // work in progress such as a voice note.
+                          canOpen: () {
+                            final route = chatShown && gateContext.mounted
+                                ? ModalRoute.of(gateContext)
+                                : null;
+                            return route == null ||
+                                !compactConversationHoldsWork(route);
+                          },
+                        ),
                       ],
                     ],
                   ),

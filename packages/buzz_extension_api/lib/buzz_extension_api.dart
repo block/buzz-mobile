@@ -120,7 +120,10 @@ abstract class ExtensionHost {
   /// - [StateError] when there is no active identity.
   /// - [ExtensionRelayUnavailable] when the app is not connected to the
   ///   relay, for example offline or before it has signed in to the relay.
-  ///   The event was not sent, so publishing it again later is safe.
+  ///   The event was not sent, so publishing it again later is safe while
+  ///   the same identity is active. If [identityChanges] has emitted since,
+  ///   publishing again signs the event as the new identity and sends it to
+  ///   that identity's relay; check [identity] before retrying.
   /// - [ExtensionPublishRejected] when the relay refuses the event. It was
   ///   not stored.
   /// - Other errors when the connection drops or the relay doesn't answer in
@@ -263,7 +266,8 @@ class ExtensionPublishRejected implements Exception {
 
 /// The app had no connection to the relay it could publish on, for example
 /// offline or before it signed in to the relay. The event was not sent, so
-/// publishing it again later is safe.
+/// publishing it again later is safe while the same identity is active (see
+/// [ExtensionHost.publish]).
 class ExtensionRelayUnavailable implements Exception {
   const ExtensionRelayUnavailable([this.message = 'not connected']);
 
