@@ -78,9 +78,7 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           fetch-depth: 2
-      # cashapp/activate-hermit's step, inlined: it nests an unpinned actions/cache.
-      - name: Activate Hermit
-        run: ./bin/hermit env --raw >> "$GITHUB_ENV"
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
       - name: Compute Hermit cache key
         id: hermit-bin-hash
         run: |
@@ -221,9 +219,7 @@ jobs:
             lane: release
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      # cashapp/activate-hermit's step, inlined: it nests an unpinned actions/cache.
-      - name: Activate Hermit
-        run: ./bin/hermit env --raw >> "$GITHUB_ENV"
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
       - name: Install Flutter dependencies
         run: flutter pub get
       # `swift test` builds BuzzPushKit; the Release lane covers its release build.
@@ -320,9 +316,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      # cashapp/activate-hermit's step, inlined: it nests an unpinned actions/cache.
-      - name: Activate Hermit
-        run: ./bin/hermit env --raw >> "$GITHUB_ENV"
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
       # Restores the Mobile lane's Hermit and pub caches read-only; that lane
       # saves them.
       - name: Compute Hermit cache key
