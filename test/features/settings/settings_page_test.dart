@@ -144,7 +144,8 @@ void main() {
     await tester.tap(find.text('Edit photo'));
     await tester.pumpAndSettle();
     expect(find.text('Photo editor'), findsOneWidget);
-    await tester.binding.handlePopRoute();
+    // The in-pane Back is tappable, not covered by the pane.
+    await tester.tap(find.byTooltip('Back to profile'));
     await tester.pumpAndSettle();
     expect(find.text('Edit photo'), findsOneWidget);
     await tester.tap(find.text('Edit photo'));

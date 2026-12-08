@@ -256,13 +256,17 @@ class FrostedScaffold extends HookWidget {
             isScrolledUnder: isScrolledUnder.value,
             child: Padding(
               padding: fullWidthHeader ? EdgeInsets.zero : contentInsets,
-              child: Stack(
-                children: _stackChildren(
-                  observedBody,
-                  pinnedController,
-                  pinnedStorage,
-                  pinnedKey,
-                  fullWidthHeader ? contentInsets : EdgeInsets.zero,
+              // The header spans the page and stays tappable however short
+              // the body is; the body still sizes itself.
+              child: SizedBox.expand(
+                child: Stack(
+                  children: _stackChildren(
+                    observedBody,
+                    pinnedController,
+                    pinnedStorage,
+                    pinnedKey,
+                    fullWidthHeader ? contentInsets : EdgeInsets.zero,
+                  ),
                 ),
               ),
             ),
