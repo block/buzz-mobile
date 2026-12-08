@@ -2166,6 +2166,14 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const ValueKey('attachment-menu')), findsOneWidget);
+
+        // A tap back into the empty expanded field leaves + reachable too.
+        await tester.tap(find.byType(EditableText));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('attachment-menu')), findsNothing);
+        await tester.tap(find.byTooltip('Add attachment').hitTestable());
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('attachment-menu')), findsOneWidget);
       },
       variant: TargetPlatformVariant({
         TargetPlatform.android,

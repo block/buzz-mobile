@@ -270,25 +270,21 @@ class FrostedScaffold extends HookWidget {
         ),
       ),
     );
-    final page = defaultTargetPlatform == TargetPlatform.iOS
-        ? Builder(
-            builder: (context) {
-              // Read the route's insets before Scaffold consumes them for its body.
-              final size = MediaQuery.sizeOf(context);
-              final keyboard =
-                  yieldHeaderToLandscapeKeyboard && size.width > size.height
-                  ? MediaQuery.viewInsetsOf(context).bottom
-                  : 0.0;
-              return _HeaderVisibility(
-                bar: appBar,
-                hidden: keyboard > 0 && size.height - keyboard < 260,
-                child: scaffold,
-              );
-            },
-          )
-        // Android keeps its header up with the keyboard; the composer still
-        // needs its height to stay below it.
-        : _HeaderVisibility(bar: appBar, hidden: false, child: scaffold);
+    final page = Builder(
+      builder: (context) {
+        // Read the route's insets before Scaffold consumes them for its body.
+        final size = MediaQuery.sizeOf(context);
+        final keyboard =
+            yieldHeaderToLandscapeKeyboard && size.width > size.height
+            ? MediaQuery.viewInsetsOf(context).bottom
+            : 0.0;
+        return _HeaderVisibility(
+          bar: appBar,
+          hidden: keyboard > 0 && size.height - keyboard < 260,
+          child: scaffold,
+        );
+      },
+    );
     if (!useUtilitySurfaceTheme) return page;
     return Theme(data: utilitySurfaceThemeData(Theme.of(context)), child: page);
   }
@@ -352,21 +348,18 @@ class FrostedScaffold extends HookWidget {
         padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
         child: bodyMotion,
       ),
-      if (defaultTargetPlatform == TargetPlatform.iOS)
-        Positioned.fill(
-          child: Builder(
-            builder: (context) {
-              final visibility = context
-                  .dependOnInheritedWidgetOfExactType<_HeaderVisibility>()!;
-              return Offstage(
-                offstage: visibility.hidden,
-                child: Stack(children: overlays),
-              );
-            },
-          ),
-        )
-      else
-        ...overlays,
+      Positioned.fill(
+        child: Builder(
+          builder: (context) {
+            final visibility = context
+                .dependOnInheritedWidgetOfExactType<_HeaderVisibility>()!;
+            return Offstage(
+              offstage: visibility.hidden,
+              child: Stack(children: overlays),
+            );
+          },
+        ),
+      ),
     ];
   }
 }

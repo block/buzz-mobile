@@ -885,38 +885,54 @@ class _AttachmentStrip extends StatelessWidget {
                         ? _MemoryAttachmentImage(file: attachment.file)
                         : ColoredBox(
                             color: context.colors.surface,
-                            child: Padding(
-                              padding: const EdgeInsets.all(Grid.xxs),
-                              // A strip squeezed beside the text on a short
-                              // screen shrinks the tile, keeping its name.
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      BuzzIcons.file,
-                                      color: context.colors.onSurfaceVariant,
-                                    ),
-                                    const SizedBox(height: Grid.quarter),
-                                    SizedBox(
-                                      width: thumbWidth - 2 * Grid.xxs,
-                                      child: Text(
-                                        attachment.file.name.isEmpty
-                                            ? 'File'
-                                            : attachment.file.name,
-                                        maxLines: 2,
-                                        textAlign: TextAlign.center,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: messageBylineTextStyle.copyWith(
-                                          color:
-                                              context.colors.onSurfaceVariant,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                            // Squeezed beside the text on a short screen, the
+                            // tile drops its icon to keep the name readable.
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final full =
+                                    constraints.maxHeight >= thumbHeight;
+                                final name = Text(
+                                  attachment.file.name.isEmpty
+                                      ? 'File'
+                                      : attachment.file.name,
+                                  maxLines: full ? 2 : 1,
+                                  textAlign: TextAlign.center,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: messageBylineTextStyle.copyWith(
+                                    color: context.colors.onSurfaceVariant,
+                                  ),
+                                );
+                                return Padding(
+                                  padding: EdgeInsets.all(
+                                    full ? Grid.xxs : Grid.half,
+                                  ),
+                                  child: Center(
+                                    child: full
+                                        ? Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                BuzzIcons.file,
+                                                color: context
+                                                    .colors
+                                                    .onSurfaceVariant,
+                                              ),
+                                              const SizedBox(
+                                                height: Grid.quarter,
+                                              ),
+                                              Flexible(child: name),
+                                            ],
+                                          )
+                                        : FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: SizedBox(
+                                              width: thumbWidth - 2 * Grid.half,
+                                              child: name,
+                                            ),
+                                          ),
+                                  ),
+                                );
+                              },
                             ),
                           ),
                   ),

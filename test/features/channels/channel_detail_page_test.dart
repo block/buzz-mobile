@@ -8769,10 +8769,11 @@ void main() {
       expect(picker, findsOneWidget);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-    for (final (size, inset) in [
-      (const Size(667, 375), 0.0),
-      (const Size(800, 500), 200.0),
-      (const Size(1024, 596), 336.0),
+    for (final (size, inset, statusBar, shrink) in [
+      (const Size(667, 375), 0.0, 0.0, 100.0),
+      (const Size(800, 500), 200.0, 0.0, 100.0),
+      (const Size(1024, 596), 336.0, 0.0, 100.0),
+      (const Size(844, 390), 240.0, 24.0, 0.0),
     ]) {
       testWidgets(
         'long landscape draft stays below the header at $size',
@@ -8781,6 +8782,8 @@ void main() {
           addTearDown(tester.view.reset);
           tester.view.physicalSize = size;
           tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          tester.view.padding = FakeViewPadding(top: statusBar);
+          tester.view.viewPadding = FakeViewPadding(top: statusBar);
           await tester.pumpWidget(_buildTestable(messages: []));
           await tester.pumpAndSettle();
           final collapsed = find.byKey(
@@ -8794,15 +8797,17 @@ void main() {
           );
           await tester.pumpAndSettle();
           final editor = find.byType(EditableText).first;
-          final header = find.byType(FrostedAppBar).last;
-          expect(
-            tester.getRect(editor).top,
-            greaterThanOrEqualTo(tester.getRect(header).bottom),
-          );
+          // A keyboard leaving under 260 dp hides the header on both platforms.
+          final header = find.byType(FrostedAppBar);
+          final clear = header.evaluate().isEmpty
+              ? statusBar
+              : tester.getRect(header.last).bottom;
+          expect(tester.getRect(editor).top, greaterThanOrEqualTo(clear));
           expect(find.byTooltip('Send').hitTestable(), findsOneWidget);
 
+          if (shrink == 0) return;
           // A window that shrinks around the keyboard keeps the caret in view.
-          tester.view.physicalSize = Size(size.width, size.height - 100);
+          tester.view.physicalSize = Size(size.width, size.height - shrink);
           await tester.pumpAndSettle();
           final state = tester.state<EditableTextState>(editor);
           final caret = MatrixUtils.transformRect(
