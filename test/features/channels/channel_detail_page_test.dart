@@ -24381,7 +24381,7 @@ void main() {
             // one stays put above it.
             final samples = <double>[];
             final insets = <double>[];
-            Set<Key?> builtRows() => {
+            Map<Key?, Widget> builtRows() => {
               for (final row
                   in find
                       .byWidgetPredicate(
@@ -24390,18 +24390,28 @@ void main() {
                         skipOffstage: false,
                       )
                       .evaluate())
-                row.widget.key,
+                row.widget.key: row.widget,
             };
-            Set<Key?>? rows;
+            Map<Key?, Widget>? rows;
             void sample() {
               // Keyboard frames lay out rows the list already built, so the
-              // first frame of a close does not build the rows it reveals.
+              // first frame of a close does not build the rows it reveals,
+              // and the replies it keeps reuse their built widgets.
               final built = builtRows();
+              final previous = rows ?? built;
               expect(
-                built.difference(rows ?? built),
+                built.keys.toSet().difference(previous.keys.toSet()),
                 isEmpty,
                 reason: 'frame ${samples.length}',
               );
+              for (final MapEntry(:key, value: row) in built.entries) {
+                if (!'$key'.contains('reply-')) continue;
+                expect(
+                  identical(row, previous[key]),
+                  isTrue,
+                  reason: 'frame ${samples.length} rebuilt $key',
+                );
+              }
               rows = built;
               insets.add(
                 tester

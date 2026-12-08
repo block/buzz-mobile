@@ -193,12 +193,29 @@ class _ThreadMessageList extends HookWidget {
   @override
   Widget build(BuildContext context) {
     // Rebuilds the Today and Yesterday dividers at midnight on an idle thread.
-    useToday();
+    final today = useToday();
     final liveMessages = savedOnlyIds.isEmpty
         ? allMessages
         : allMessages
               .where((message) => !savedOnlyIds.contains(message.id))
               .toList();
+    final rowCache = useMemoized(TimelineRowCache.new)
+      ..retainFor([
+        today,
+        liveMessages,
+        channelNames,
+        channelId,
+        headId,
+        currentPubkey,
+        isMember,
+        isArchived,
+        knownAgents,
+        composerFocusNode,
+        // A new closure each build, calling the page's current restorer.
+        restoreComposerFocus != null,
+        stickyDayTimestamp,
+        dateScrollActivity,
+      ]);
     final headLink = useMemoized(LayerLink.new);
     final loadingHeadLink = useMemoized(LayerLink.new);
     final headScrollPosition = useRef<ScrollPosition?>(null);
@@ -335,21 +352,43 @@ class _ThreadMessageList extends HookWidget {
                                     (child) => !savedOnlyIds.contains(child.id),
                                   )
                                   .toList();
+                        final endsDay =
+                            nextReply != null &&
+                            !isSameDay(reply.createdAt, nextReply.createdAt);
+                        final animate = isRecentLocalMessageSendAnimation(
+                          localSendAnimations,
+                          reply.id,
+                        );
+                        final inputs = [
+                          showDayDivider,
+                          showAuthor,
+                          showAvatar,
+                          endsDay,
+                          animate,
+                          reply.id == highlightedMessageId,
+                          savedOnlyIds.contains(reply.id),
+                          nestedChildren?.length,
+                          ...?nestedChildren,
+                          if (nextReply == null) ...[
+                            inlineTyping.length,
+                            ...inlineTyping,
+                          ],
+                        ];
+                        if (rowCache.reuse(reply, inputs) case final row?) {
+                          return row;
+                        }
                         final nestedSummary =
                             nestedChildren != null && nestedChildren.isNotEmpty
                             ? _buildNestedSummary(reply.id, nestedChildren)
                             : null;
 
-                        return trackActiveScrollPosition(
+                        final row = trackActiveScrollPosition(
                           LocalMessageSendTransition(
                             messageId: reply.id,
                             channelId: channelId,
                             threadHeadId: headId,
                             key: ValueKey('thread-message-send-${reply.id}'),
-                            animate: isRecentLocalMessageSendAnimation(
-                              localSendAnimations,
-                              reply.id,
-                            ),
+                            animate: animate,
                             startOffsetFactor: showAuthor
                                 ? localMessageSendTransitionAvatarStartOffset
                                 : localMessageSendTransitionStartOffset,
@@ -372,12 +411,7 @@ class _ThreadMessageList extends HookWidget {
                                   _ThreadMessage(
                                     message: reply,
                                     startsDay: showDayDivider,
-                                    endsDay:
-                                        nextReply != null &&
-                                        !isSameDay(
-                                          reply.createdAt,
-                                          nextReply.createdAt,
-                                        ),
+                                    endsDay: endsDay,
                                     channelNames: channelNames,
                                     channelId: channelId,
                                     currentPubkey: currentPubkey,
@@ -415,6 +449,7 @@ class _ThreadMessageList extends HookWidget {
                             ),
                           ),
                         );
+                        return rowCache.keep(reply, inputs, row);
                       },
                     ),
                   ),

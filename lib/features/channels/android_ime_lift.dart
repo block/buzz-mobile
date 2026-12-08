@@ -1,5 +1,4 @@
 import 'dart:math' show max;
-import 'dart:ui' show FlutterView;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -138,34 +137,31 @@ double androidImeLiftOf(BuildContext context) => max(
 /// The keyboard inset the page at [context] lays out for, read without
 /// depending on it. While a route covers the page, the page holds its inset
 /// steady, and settling to that agrees with what [AndroidImeFollow] follows.
-double androidPageImeInset(BuildContext context, FlutterView view) =>
-    ModalRoute.isCurrentOf(context) ?? true
-    ? view.viewInsets.bottom / view.devicePixelRatio
-    : context
-              .getInheritedWidgetOfExactType<MediaQuery>()
-              ?.data
-              .viewInsets
-              .bottom ??
-          0;
+double androidPageImeInset(BuildContext context) =>
+    context
+        .getInheritedWidgetOfExactType<MediaQuery>()
+        ?.data
+        .viewInsets
+        .bottom ??
+    0;
 
 /// Whether the page's keyboard has moved off [settledInset]. Until it settles,
 /// [AndroidImeFollow] paints rows away from their layout positions, so those
 /// can't say which rows are on screen.
-bool androidImeUnsettled(
-  BuildContext context,
-  FlutterView view,
-  double settledInset,
-) =>
+bool androidImeUnsettled(BuildContext context, double settledInset) =>
     usesFixedAndroidImeViewport &&
-    (androidPageImeInset(context, view) - settledInset).abs() >= 0.5;
+    (androidPageImeInset(context) - settledInset).abs() >= 0.5;
 
 /// Whether channel and thread scaffolds should keep a fixed viewport while
 /// Android IME insets animate, with their composer lifted independently.
 bool get usesFixedAndroidImeViewport =>
     defaultTargetPlatform == TargetPlatform.android;
 
-/// Cache extent for a message list whose bottom padding follows the composer
-/// and keyboard. Growing the cache with the padding holds its far edge still,
-/// so a keyboard close lays out rows that were already built.
-double timelineCacheExtent(BuildContext context, double bottomPadding) =>
-    2 * MediaQuery.sizeOf(context).height + bottomPadding;
+/// Cache extent for an Android message list whose bottom padding follows the
+/// composer and keyboard. Growing the cache with the padding holds its far
+/// edge still, so a keyboard close lays out rows that were already built.
+/// Other platforms resize the list instead and keep the default.
+double? timelineCacheExtent(BuildContext context, double bottomPadding) =>
+    usesFixedAndroidImeViewport
+    ? 2 * MediaQuery.sizeOf(context).height + bottomPadding
+    : null;

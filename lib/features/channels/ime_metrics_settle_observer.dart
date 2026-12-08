@@ -13,8 +13,9 @@ const androidImeMetricsSettleDelay = Duration(milliseconds: 120);
 /// metrics throughout the keyboard animation; doing list realignment for each
 /// delivery competes with the IME transition and can drop frames.
 class ImeMetricsSettleObserver with WidgetsBindingObserver {
-  /// Runs after Android metrics remain quiet for [androidSettleDelay], or
-  /// immediately for each metrics change on other platforms.
+  /// Runs after Android metrics remain quiet for [androidSettleDelay] and a
+  /// frame has applied them, so the inherited [MediaQuery] agrees with the
+  /// view, or immediately for each metrics change on other platforms.
   final VoidCallback onMetricsSettled;
 
   /// Runs once as soon as the Android IME in [view] starts to drop, before
@@ -30,6 +31,8 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
   Timer? _androidTimer;
   double? _lastInset;
   bool _dropping = false;
+  bool _unapplied = false;
+  bool _disposed = false;
 
   /// Creates an observer that coalesces Android IME metric updates.
   ImeMetricsSettleObserver({
@@ -54,15 +57,21 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
         onAndroidImeDropping?.call();
       }
     }
+    _unapplied = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _unapplied = false);
     _androidTimer?.cancel();
     _androidTimer = Timer(androidSettleDelay, () {
       _dropping = false;
-      onMetricsSettled();
+      if (!_unapplied) return onMetricsSettled();
+      WidgetsBinding.instance.endOfFrame.then((_) {
+        if (!_disposed) onMetricsSettled();
+      });
     });
   }
 
   /// Cancels any pending Android metrics-settlement callback.
   void dispose() {
+    _disposed = true;
     _androidTimer?.cancel();
     _androidTimer = null;
   }

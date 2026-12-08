@@ -75,6 +75,7 @@ import 'date_header_scroll_activity.dart';
 import 'reading_marks.dart';
 import 'saved_channel_page.dart';
 import 'timeline_message.dart';
+import 'timeline_row_cache.dart';
 
 part 'thread_detail_page/nested_thread_summary_row.dart';
 part 'thread_detail_page/message_list.dart';
@@ -187,8 +188,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       targetReady: initialTargetReadyForHighlight.value,
     );
 
-    // Index all messages by parentId so we can find direct children of any
-    // message and compute thread summaries for nested threads.
+    // Each message's direct children: this head's replies and nested threads.
     final childrenByParent = <String, List<TimelineMessage>>{};
     for (final msg in allMsgs) {
       final pid = msg.parentId;
@@ -757,7 +757,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       final readState = ref.read(readStateProvider);
       if (!context.mounted ||
           !readState.isReady ||
-          androidImeUnsettled(context, appView, settledImeBottomInset.value) ||
+          androidImeUnsettled(context, settledImeBottomInset.value) ||
           !viewportHeight.isFinite ||
           viewportHeight <= 0) {
         return;
@@ -827,7 +827,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       }
     }
 
-    useReadingDwell(
+    final restartReadingDwell = useReadingDwell(
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleReplies,
@@ -968,11 +968,12 @@ class ThreadDetailPage extends HookConsumerWidget {
         view: appView,
         onAndroidImeDropping: () => settleImeAt(0, drops: true),
         onMetricsSettled: () {
-          if (!usesFixedAndroidImeViewport) {
+          if (usesFixedAndroidImeViewport) {
+            settleImeAt(androidPageImeInset(context));
+            restartReadingDwell();
+          } else {
             realignThreadTailAfterMetricsChange();
-            return;
           }
-          settleImeAt(androidPageImeInset(context, appView));
         },
       );
       WidgetsBinding.instance.addObserver(observer);

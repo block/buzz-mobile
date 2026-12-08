@@ -257,7 +257,10 @@ bool isAppInUse(AppLifecycleState? state) =>
 /// restarts it too, for changes that move no rows, such as new content or
 /// the route coming back to the front. The wait is cancelled while
 /// [active] is false. [onDwell] reads the current state when it runs.
-void useReadingDwell({
+///
+/// Returns a callback that restarts the wait without a rebuild, for a dwell
+/// that found the rows unreadable, such as while the keyboard moves them.
+VoidCallback useReadingDwell({
   required ValueListenable<Object?> positions,
   required bool active,
   required VoidCallback onDwell,
@@ -265,6 +268,7 @@ void useReadingDwell({
 }) {
   final callback = useRef(onDwell);
   callback.value = onDwell;
+  final restartWait = useRef<VoidCallback?>(null);
   useEffect(() {
     if (!active) return null;
     Timer? timer;
@@ -277,10 +281,13 @@ void useReadingDwell({
     }
 
     positions.addListener(restart);
+    restartWait.value = restart;
     restart();
     return () {
       timer?.cancel();
       positions.removeListener(restart);
+      restartWait.value = null;
     };
   }, [positions, active, ...keys]);
+  return useCallback(() => restartWait.value?.call(), const []);
 }

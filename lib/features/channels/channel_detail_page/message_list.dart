@@ -640,7 +640,7 @@ class _MessageList extends HookConsumerWidget {
       final viewportHeight = timelineViewportHeight.value;
       if (!context.mounted ||
           !readState.isReady ||
-          androidImeUnsettled(context, appView, settledImeBottomInset.value) ||
+          androidImeUnsettled(context, settledImeBottomInset.value) ||
           isAutoScrolling.value ||
           viewportHeight <= 0 ||
           entries.isEmpty) {
@@ -703,7 +703,7 @@ class _MessageList extends HookConsumerWidget {
       }
     }
 
-    useReadingDwell(
+    final restartReadingDwell = useReadingDwell(
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleRows,
@@ -732,10 +732,11 @@ class _MessageList extends HookConsumerWidget {
             realignLatestAfterLayoutChange();
             return;
           }
-          final nextInset = androidPageImeInset(context, appView);
+          final nextInset = androidPageImeInset(context);
           if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
             settledImeBottomInset.value = nextInset;
           }
+          restartReadingDwell();
         },
       );
       WidgetsBinding.instance.addObserver(observer);
