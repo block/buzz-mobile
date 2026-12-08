@@ -14,12 +14,10 @@ const _compactSlotSize = 80.0;
 bool usesPhonePinLayout(BuildContext context, {required bool duoPins}) =>
     !duoPins && MediaQuery.sizeOf(context).shortestSide < 600;
 
-String? selectedPinId(BuildContext context) {
-  if (DuoToolbarScope.maybeOf(context)?.showsAdjacentConversation != true) {
-    return null;
-  }
-  return ConversationPaneScope.maybeOf(context)?.selectedId;
-}
+String? selectedPinId(BuildContext context) =>
+    DuoToolbarScope.showsAdjacentConversationOf(context)
+    ? ConversationPaneScope.maybeOf(context)?.selectedId
+    : null;
 
 /// Pin shortcuts scroll horizontally when they exceed the available width.
 class PinShortcutGrid<T> extends HookWidget {
