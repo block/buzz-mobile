@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../../shared/agents/is_quiet_agent_message.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/mentions/mention_tags.dart';
@@ -232,6 +233,10 @@ class TimelineMessage {
         content,
         parseImetaTags(tags),
       ).any((segment) => segment.attachment);
+
+  /// Whether this is a quiet agent message (`audience: agents`), which a
+  /// conversation shows as one line of its own.
+  bool get isQuietAgent => isQuietAgentMessage(tags);
 }
 
 /// A main-timeline entry: a root message with an optional thread summary.

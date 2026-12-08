@@ -160,6 +160,7 @@ part 'channel_detail_page_test/swipe_reply_tests.dart';
 part 'channel_detail_page_test/review_avatar_tests.dart';
 part 'channel_detail_page_test/archive_navigation_tests.dart';
 part 'channel_detail_page_test/saved_channel_preview_tests.dart';
+part 'channel_detail_page_test/quiet_agent_message_tests.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _huddleChannelId = '8d764100-fd8f-44cf-9c98-6d8fbd739b8c';
@@ -854,6 +855,7 @@ void main() {
   });
   _ephemeralCountdownTests();
   _savedChannelPreviewTests();
+  quietAgentMessageTests();
   testWidgets('chat Back follows visibility of the conversation list', (
     tester,
   ) async {

@@ -500,7 +500,7 @@ class _MessageBubble extends HookConsumerWidget {
         ),
       ),
     );
-    return MessageSwipeReply(
+    final row = MessageSwipeReply(
       contentKey: swipeContentKey,
       message: message,
       readAllMessages: readAllMessages,
@@ -509,6 +509,17 @@ class _MessageBubble extends HookConsumerWidget {
       isMember: isMember,
       isArchived: isArchived,
       child: content,
+    );
+    // A thread's reply count stays in view, so its root keeps its bubble.
+    if (!message.isQuietAgent || replyFooter != null) return row;
+    return QuietAgentMessageRow(
+      message: message,
+      authorName: displayName,
+      mentionNames: resolvedMentionNames,
+      mentionLabels: mentionLabels,
+      agentMentionPubkeys: agentMentionPubkeys,
+      onLongPressDetails: openMessageActions,
+      expanded: row,
     );
   }
 }

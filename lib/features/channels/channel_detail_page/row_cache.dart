@@ -38,19 +38,26 @@ _RowDisplayFlags _rowDisplayFlags(
   final showDayDivider =
       prevMessage == null ||
       !isSameDay(prevMessage.createdAt, message.createdAt);
+  // A quiet agent message is its own line, so it starts and ends its own
+  // group.
+  final quiet = message.isQuietAgent;
   final showAuthor =
       !message.isSystem &&
-      (message.hasAttachments ||
+      (quiet ||
+          message.hasAttachments ||
           prevMessage?.hasAttachments == true ||
           prevMessage == null ||
           prevMessage.isSystem ||
+          prevMessage.isQuietAgent ||
           showDayDivider ||
           prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
           (message.createdAt - prevMessage.createdAt) > 300);
   final showAvatar =
+      quiet ||
       message.hasAttachments ||
       nextMessage == null ||
       nextMessage.isSystem ||
+      nextMessage.isQuietAgent ||
       nextMessage.hasAttachments ||
       !isSameDay(message.createdAt, nextMessage.createdAt) ||
       nextMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
