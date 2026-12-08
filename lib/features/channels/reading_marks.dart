@@ -258,8 +258,9 @@ bool isAppInUse(AppLifecycleState? state) =>
 /// the route coming back to the front. The wait is cancelled while
 /// [active] is false. [onDwell] reads the current state when it runs.
 ///
-/// Returns a callback that restarts the wait without a rebuild, for a dwell
-/// that found the rows unreadable, such as while the keyboard moves them.
+/// Returns a callback that runs the wait again, without a rebuild, once the
+/// last one has finished, for a dwell that found the rows unreadable, such as
+/// while the keyboard moved them. A wait still pending is left alone.
 VoidCallback useReadingDwell({
   required ValueListenable<Object?> positions,
   required bool active,
@@ -268,7 +269,7 @@ VoidCallback useReadingDwell({
 }) {
   final callback = useRef(onDwell);
   callback.value = onDwell;
-  final restartWait = useRef<VoidCallback?>(null);
+  final resumeWait = useRef<VoidCallback?>(null);
   useEffect(() {
     if (!active) return null;
     Timer? timer;
@@ -280,15 +281,19 @@ VoidCallback useReadingDwell({
       });
     }
 
+    void resume() {
+      if (timer == null) restart();
+    }
+
     positions.addListener(restart);
-    restartWait.value = restart;
+    resumeWait.value = resume;
     restart();
     return () {
       timer?.cancel();
       positions.removeListener(restart);
       // A key change starts the next effect before this one is disposed.
-      if (restartWait.value == restart) restartWait.value = null;
+      if (resumeWait.value == resume) resumeWait.value = null;
     };
   }, [positions, active, ...keys]);
-  return useCallback(() => restartWait.value?.call(), const []);
+  return useCallback(() => resumeWait.value?.call(), const []);
 }

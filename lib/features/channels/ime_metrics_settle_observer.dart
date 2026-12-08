@@ -13,9 +13,11 @@ const androidImeMetricsSettleDelay = Duration(milliseconds: 120);
 /// metrics throughout the keyboard animation; doing list realignment for each
 /// delivery competes with the IME transition and can drop frames.
 class ImeMetricsSettleObserver with WidgetsBindingObserver {
-  /// Runs after Android metrics remain quiet for [androidSettleDelay] and a
-  /// frame has applied them, so the inherited [MediaQuery] agrees with the
-  /// view, or immediately for each metrics change on other platforms.
+  /// Runs after Android metrics and focus remain quiet for
+  /// [androidSettleDelay] and a frame has applied them, so the inherited
+  /// [MediaQuery] agrees with the view, or immediately for each metrics change
+  /// on other platforms. A focus change can release a keyboard inset held for
+  /// a covered route with no metrics event, so it settles too.
   final VoidCallback onMetricsSettled;
 
   /// Runs once as soon as the Android IME in [view] starts to drop, before
@@ -33,6 +35,7 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
   bool _dropping = false;
   bool _unapplied = false;
   bool _disposed = false;
+  int _generation = 0;
 
   /// Creates an observer that coalesces Android IME metric updates.
   ImeMetricsSettleObserver({
@@ -40,7 +43,11 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
     this.onAndroidImeDropping,
     this.view,
     this.androidSettleDelay = androidImeMetricsSettleDelay,
-  }) : _lastInset = view?.viewInsets.bottom;
+  }) : _lastInset = view?.viewInsets.bottom {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      FocusManager.instance.addListener(_restartSettle);
+    }
+  }
 
   @override
   void didChangeMetrics() {
@@ -57,6 +64,11 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
         onAndroidImeDropping?.call();
       }
     }
+    _restartSettle();
+  }
+
+  void _restartSettle() {
+    final generation = ++_generation;
     _unapplied = true;
     WidgetsBinding.instance.addPostFrameCallback((_) => _unapplied = false);
     _androidTimer?.cancel();
@@ -64,14 +76,15 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
       _dropping = false;
       if (!_unapplied) return onMetricsSettled();
       WidgetsBinding.instance.endOfFrame.then((_) {
-        if (!_disposed) onMetricsSettled();
+        if (!_disposed && generation == _generation) onMetricsSettled();
       });
     });
   }
 
-  /// Cancels any pending Android metrics-settlement callback.
+  /// Cancels any pending Android settlement callback.
   void dispose() {
     _disposed = true;
+    FocusManager.instance.removeListener(_restartSettle);
     _androidTimer?.cancel();
     _androidTimer = null;
   }

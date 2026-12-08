@@ -703,7 +703,7 @@ class _MessageList extends HookConsumerWidget {
       }
     }
 
-    final restartReadingDwell = useReadingDwell(
+    final resumeReadingDwell = useReadingDwell(
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleRows,
@@ -736,7 +736,7 @@ class _MessageList extends HookConsumerWidget {
           if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
             settledImeBottomInset.value = nextInset;
           }
-          restartReadingDwell();
+          resumeReadingDwell();
         },
       );
       WidgetsBinding.instance.addObserver(observer);
