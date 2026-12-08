@@ -120,6 +120,9 @@ final class MobileHuddleController extends Notifier<bool> {
   var _generation = 0;
   var _admissionEpoch = 0;
   String? _latestAdmissionTargetBackingChannelId;
+
+  /// The backing channel of the pending start, if it has one yet.
+  String? _startBackingChannelId;
   _HuddleAdmissionToken? _admissionToken;
   final Set<_HuddleAdmissionToken> _finishedLifecycleAdmissions = {};
   final Map<_HuddleAdmissionToken, int> _pendingMembershipLeaves = {};
@@ -201,6 +204,7 @@ final class MobileHuddleController extends Notifier<bool> {
         parentChannelId: parentChannelId,
       );
       _latestAdmissionTargetBackingChannelId = backingChannelId;
+      _startBackingChannelId = backingChannelId;
       _ensureCurrent(generation);
       if (agentPubkey != null) {
         await actions.addMembers(
@@ -263,6 +267,9 @@ final class MobileHuddleController extends Notifier<bool> {
       rethrow;
     } finally {
       if (generation == _generation) state = false;
+      if (_startBackingChannelId == backingChannelId) {
+        _startBackingChannelId = null;
+      }
     }
   }
 
@@ -287,7 +294,11 @@ final class MobileHuddleController extends Notifier<bool> {
     required String startedBy,
     required String startedEventId,
   }) async {
+    // The pending start owns its own Huddle, including rolling it back.
+    if (state && ephemeralChannelId == _startBackingChannelId) return;
     ++_generation;
+    // Any other join supersedes a pending start, as [leave] does.
+    state = false;
     final admissionEpoch = ++_admissionEpoch;
     _latestAdmissionTargetBackingChannelId = ephemeralChannelId;
     final currentPubkey = ref.read(currentPubkeyProvider);

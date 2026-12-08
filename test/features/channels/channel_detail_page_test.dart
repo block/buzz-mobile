@@ -11282,9 +11282,13 @@ void main() {
       var transportCount = 0;
       final secondStartGate = Completer<void>();
       final secondArchiveGate = Completer<void>();
+      final thirdStartGate = Completer<void>();
+      final thirdArchiveGate = Completer<void>();
+      final messages = _FakeMessagesNotifier(const []);
       await tester.pumpWidget(
         _buildTestable(
           messages: const [],
+          messagesNotifier: messages,
           channel: dm,
           signingPubkey: 'self',
           relayConfigNotifier: _HuddleRelayConfigNotifier(),
@@ -11292,7 +11296,11 @@ void main() {
           huddleCurrentPubkey: 'self',
           huddleMediaFactory: _HuddleTestMedia.new,
           huddleTransportFactory: (_) => _HuddleTestTransport(
-            connectGate: ++transportCount == 2 ? secondStartGate.future : null,
+            connectGate: switch (++transportCount) {
+              2 => secondStartGate.future,
+              3 => thirdStartGate.future,
+              _ => null,
+            },
             connectError: const HuddleTransportError(
               code: HuddleTransportErrorCode.handshakeTimeout,
               message: 'Timed out waiting for Huddle room admission.',
@@ -11301,7 +11309,12 @@ void main() {
           createChannelActions: (ref) => _FakeChannelActions(
             ref,
             onArchiveChannel: (channelId) async {
-              if (archived.isNotEmpty) await secondArchiveGate.future;
+              final gate = switch (archived.length) {
+                1 => secondArchiveGate.future,
+                2 => thirdArchiveGate.future,
+                _ => null,
+              };
+              if (gate != null) await gate;
               archived.add(channelId);
             },
           ),
@@ -11366,6 +11379,55 @@ void main() {
       expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
       expect(find.byTooltip('Start Huddle'), findsOneWidget);
       expect(archived, hasLength(2));
+
+      // The start's own timeline card cannot rejoin it while it rolls back.
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+      );
+      final starting = container.read(huddleSessionProvider);
+      messages.setMessages([
+        _huddleMsg(
+          id: starting.startedEventId!,
+          kind: EventKind.huddleStarted,
+          pubkey: 'self',
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ephemeralChannelId: starting.ephemeralChannelId!,
+        ),
+      ]);
+      await tester.pump();
+      thirdStartGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.widgetWithText(FilledButton, 'Retry'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(transportCount, 3);
+      thirdArchiveGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      expect(
+        container.read(huddleSessionProvider).phase,
+        HuddleSessionPhase.idle,
+      );
+      expect(container.read(mobileHuddleControllerProvider), isFalse);
+      expect(archived, hasLength(3));
+      // Start again from the header, with the timeline card out of the way.
+      messages.setMessages(const []);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(relay.publishedKinds.where((kind) => kind == 9007), hasLength(4));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
     });
