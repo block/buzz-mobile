@@ -286,7 +286,9 @@ class FrostedScaffold extends HookWidget {
               );
             },
           )
-        : scaffold;
+        // Android keeps its header up with the keyboard; the composer still
+        // needs its height to stay below it.
+        : _HeaderVisibility(bar: appBar, hidden: false, child: scaffold);
     if (!useUtilitySurfaceTheme) return page;
     return Theme(data: utilitySurfaceThemeData(Theme.of(context)), child: page);
   }

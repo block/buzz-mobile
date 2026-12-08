@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
@@ -36,12 +35,13 @@ class ComposerDockSizeReporter extends HookWidget {
           onHeightChanged(height);
         }
 
-        if (previous == null || defaultTargetPlatform != TargetPlatform.iOS) {
+        if (previous == null) {
           publish();
           return;
         }
-        // While the iOS surface animates, a new layout invalidates the
-        // pending height. Publish after one frame with stable geometry.
+        // While the surface animates, a new layout invalidates the pending
+        // height. Publish after one frame with stable geometry, so the page
+        // lays out once per change instead of on every frame.
         WidgetsBinding.instance.addPostFrameCallback((_) => publish());
         WidgetsBinding.instance.scheduleFrame();
       });

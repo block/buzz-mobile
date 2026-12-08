@@ -2387,6 +2387,45 @@ void main() {
       expect(storedText(keysB), 'identity B text\n\nreply for B');
     });
 
+    testWidgets(
+      'a saved draft opens at its full width',
+      (tester) async {
+        final shown = ValueNotifier(false);
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _testUploadService(nostr.Keys.generate().nsec),
+            onSend: (_, _, {mediaTags = const []}) async {},
+            wrapPage: (page) => ValueListenableBuilder<bool>(
+              valueListenable: shown,
+              builder: (_, on, _) =>
+                  on ? page : const SizedBox(key: ValueKey('composer-hidden')),
+            ),
+          ),
+        );
+        ProviderScope.containerOf(
+              tester.element(find.byKey(const ValueKey('composer-hidden'))),
+            )
+            .read(composeDraftsProvider.notifier)
+            .save(
+              key: 'channel-1',
+              channelId: 'channel-1',
+              threadHeadId: null,
+              text: 'Saved',
+            );
+        shown.value = true;
+        await tester.pump();
+        final width = find.byKey(const ValueKey('composer-width-transition'));
+        final opened = tester.getSize(width).width;
+        await tester.pumpAndSettle();
+        expect(find.text('Saved'), findsOneWidget);
+        expect(tester.getSize(width).width, opened);
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
     testWidgets('inserts a community emoji at the cursor from the action row', (
       tester,
     ) async {

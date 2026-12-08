@@ -1083,9 +1083,24 @@ class ComposeBar extends HookConsumerWidget {
       ),
     );
     final turns = _useDictationTurns(voiceNote, reducedMotion);
+    // A saved draft restores just after the first frame. Size the dock for it
+    // from the start so opening a conversation doesn't widen the composer.
+    final mounted = useRef(false);
+    final firstBuild = !mounted.value;
+    mounted.value = true;
+    final restoringDraft =
+        firstBuild &&
+        (ref
+                .read(composeDraftsProvider.notifier)
+                .draftFor(draftKey)
+                ?.text
+                .isNotEmpty ??
+            false);
     return _ComposerDockFrame(
       expansionAnimation: composerExpansionController,
-      hasDraft: draftText.isNotEmpty && !voiceNote.usesInactiveWidth,
+      hasDraft:
+          (draftText.isNotEmpty || restoringDraft) &&
+          !voiceNote.usesInactiveWidth,
       mediaPickerOpen: _androidMediaPickerOpen(attachmentSurface.value),
       forceFullWidth: _voiceNoteFullWidth(voiceNote, attachments.value),
       child: _ComposerInputTray(

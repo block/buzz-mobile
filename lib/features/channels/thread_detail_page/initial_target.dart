@@ -12,15 +12,23 @@ void _useKeepLinkedReplyVisible({
   required ObjectRef<bool> userScrolled,
 }) {
   final context = useContext();
-  final placed = useRef(false);
+  // The inset the row was last placed above. The composer's height settles
+  // after the keyboard does, so a taller composer places the row again.
+  final placedInset = useRef<double?>(null);
   useEffect(() {
-    if (placed.value || !enabled || target == null || height <= 0) return null;
+    final placed = placedInset.value;
+    if ((placed != null && bottomInset <= placed) ||
+        !enabled ||
+        target == null ||
+        height <= 0) {
+      return null;
+    }
     var cancelled = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (cancelled || !context.mounted || !controller.isAttached) return;
       // A reader who scrolled keeps their place from then on.
       if (userScrolled.value) {
-        placed.value = true;
+        placedInset.value = double.infinity;
         return;
       }
       final position = positions.itemPositions.value
@@ -28,7 +36,7 @@ void _useKeepLinkedReplyVisible({
           .firstOrNull;
       final top = _threadHeaderHeight(context);
       final bottom = height - bottomInset - Grid.xs;
-      placed.value = true;
+      placedInset.value = bottomInset;
       // Moving a row that cannot fit between the header and the composer
       // would show only its edge, and would put its neighbours where they
       // are read without being seen.
