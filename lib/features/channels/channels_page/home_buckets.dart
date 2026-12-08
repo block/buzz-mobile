@@ -1,13 +1,13 @@
 part of '../channels_page.dart';
 
 Widget _homeBucket(BuildContext context, Widget child) {
-  final sliver =
-      child is _HomePinsSection &&
-          !usesPhonePinLayout(context, duoPins: child.duoPins)
+  // The padding stays mounted across the phone layout flip, so resizing
+  // doesn't remount the pin row and reset its scroll offset.
+  final sliver = child is _HomePinsSection
       ? SliverPadding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: Grid.gutter - Grid.xs,
-          ),
+          padding: usesPhonePinLayout(context, duoPins: child.duoPins)
+              ? EdgeInsets.zero
+              : const EdgeInsets.symmetric(horizontal: Grid.gutter - Grid.xs),
           sliver: child,
         )
       : child;

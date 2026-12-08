@@ -1,3 +1,4 @@
+import 'package:buzz/features/channels/channel_sections/pin_shortcuts.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
@@ -92,6 +93,7 @@ void main() {
   Future<Widget> buildHome({
     bool longSolo = false,
     bool pinGeneral = false,
+    bool manyPins = false,
     bool inboxUnread = false,
     bool disableAnimations = false,
     Gradient? topSectionGradient,
@@ -110,8 +112,11 @@ void main() {
         defaultAgentProvider.overrideWith(
           (ref) => bestieUpdates ?? Stream.value(bestie),
         ),
-        channelsProvider.overrideWith(_Channels.new),
+        channelsProvider.overrideWith(
+          manyPins ? _ManyChannels.new : _Channels.new,
+        ),
         if (pinGeneral) channelPinsProvider.overrideWith(_GeneralPin.new),
+        if (manyPins) channelPinsProvider.overrideWith(_ManyPins.new),
         if (onSoloRead != null)
           meGroupsProvider.overrideWith((ref) {
             onSoloRead();
@@ -284,12 +289,24 @@ void main() {
       tester.view.padding = tester.view.viewPadding;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await pumpMessages(tester, await buildHome());
+      await pumpMessages(tester, await buildHome(pinGeneral: true));
       await tester.pumpAndSettle();
+      if (platform != null) {
+        // With its conversation beside Messages, the pin stays selected under
+        // the sheet, so its artwork has nothing to rebuild for.
+        await tester.tap(find.bySemanticsLabel('Open pinned General'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('selected-pin-ring')), findsOneWidget);
+      }
       final rebuilds = <String>[];
       debugOnRebuildDirtyWidget = (element, _) {
         final type = '${element.widget.runtimeType}';
-        if (const {'HomePage', 'ChannelsPage', '_ChannelTile'}.contains(type)) {
+        if (const {
+          'HomePage',
+          'ChannelsPage',
+          '_ChannelTile',
+          '_PinArtwork',
+        }.contains(type)) {
           rebuilds.add(type);
         }
       };
@@ -503,11 +520,14 @@ void main() {
     (tester) async {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      for (final inset in [
-        if (defaultTargetPlatform == TargetPlatform.iOS) 76.0,
-        0.0,
+      for (final (size, inset) in [
+        if (defaultTargetPlatform == TargetPlatform.iOS)
+          (const Size(951, 669), 76.0),
+        (const Size(951, 669), 0.0),
+        // A tablet split view without a fold strip.
+        (const Size(1024, 768), 0.0),
       ]) {
-        tester.view.physicalSize = const Size(951, 669);
+        tester.view.physicalSize = size;
         tester.view.viewPadding = FakeViewPadding(right: inset);
         tester.view.padding = tester.view.viewPadding;
         await pumpMessages(
@@ -538,6 +558,33 @@ void main() {
       TargetPlatform.android,
     }),
   );
+
+  testWidgets('pins keep their scroll offset across the phone layout', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(620, 800);
+    addTearDown(tester.view.reset);
+    await pumpMessages(
+      tester,
+      await buildHome(manyPins: true, disableAnimations: true),
+    );
+    ScrollPosition pinScroll() => tester
+        .state<ScrollableState>(
+          find.descendant(
+            of: find.byType(HomePins),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position;
+    pinScroll().jumpTo(300);
+    await tester.pumpAndSettle();
+
+    // Narrowing below 600 pt switches the pins to edge-to-edge scrolling.
+    tester.view.physicalSize = const Size(590, 800);
+    await tester.pumpAndSettle();
+    expect(pinScroll().pixels, 300);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   group('open Duo with a Messages chat selected', () {
     Future<void> openDuo(WidgetTester tester) async {
@@ -1773,6 +1820,37 @@ class _GeneralPin extends ChannelStarsNotifier {
     isReady: true,
     store: ChannelStarStore(
       channels: {'channel': ChannelStarEntry(starred: true, updatedAt: 1)},
+    ),
+  );
+}
+
+class _ManyChannels extends ChannelsNotifier {
+  @override
+  Future<List<Channel>> build() async => [
+    for (var i = 0; i < 20; i++)
+      Channel(
+        id: 'channel-$i',
+        name: 'General $i',
+        description: '',
+        createdBy: 'owner',
+        createdAt: DateTime(2026),
+        memberCount: 1,
+        visibility: 'open',
+        channelType: 'stream',
+        isMember: true,
+      ),
+  ];
+}
+
+class _ManyPins extends ChannelStarsNotifier {
+  @override
+  ChannelStarsState build() => ChannelStarsState(
+    isReady: true,
+    store: ChannelStarStore(
+      channels: {
+        for (var i = 0; i < 20; i++)
+          'channel-$i': const ChannelStarEntry(starred: true, updatedAt: 1),
+      },
     ),
   );
 }
