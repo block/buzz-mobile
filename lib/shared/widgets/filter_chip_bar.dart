@@ -251,21 +251,17 @@ class FilterChipBar<T> extends StatelessWidget {
     ];
 
     if (expandItems) {
+      // Each chip carries the row's vertical padding inside its touch
+      // target, so taps above and below a chip still reach it.
       return Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: horizontalPadding,
-          vertical: barVerticalPadding,
-        ),
+        padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
         child: Row(children: chips),
       );
     }
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      padding: EdgeInsets.symmetric(
-        horizontal: horizontalPadding,
-        vertical: barVerticalPadding,
-      ),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
       child: Row(children: chips),
     );
   }
@@ -354,9 +350,9 @@ class FilterChipBar<T> extends StatelessWidget {
     late BuildContext chipContext;
     void activate() =>
         item.menu == null ? _press(item) : _openMenu(chipContext, item);
-    // The painted chip stays compact while its touch target grows to the
-    // 48dp minimum: taps just outside the chip still reach it. It announces
-    // its own name, such as "Activity type, All", not only its label.
+    // The touch target takes in the row's vertical padding, so it grows
+    // without moving or resizing anything painted. The chip announces its
+    // own name, such as "Activity type, All", not only its label.
     final chip = Semantics(
       key: item.key,
       label: item.hasUnread ? '$semanticLabel, unread' : semanticLabel,
@@ -367,57 +363,53 @@ class FilterChipBar<T> extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onTap: activate,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            minHeight: kMinInteractiveDimension,
-          ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(vertical: barVerticalPadding),
           child: Align(
             widthFactor: 1,
-            child: Builder(
-              builder: (context) {
-                chipContext = context;
-                return FilterChip(
-                  selected: isSelected,
-                  showCheckmark: false,
-                  shape:
-                      useNativeGlass || chromePlatform == TargetPlatform.android
-                      ? const StadiumBorder()
-                      : RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(Radii.lg),
-                        ),
-                  side: side,
-                  label: fillWidth
-                      ? SizedBox(width: double.infinity, child: centeredLabel)
-                      : centeredLabel,
-                  labelPadding: EdgeInsets.zero,
-                  onSelected: (_) => item.menu == null
-                      ? _press(item)
-                      : _openMenu(chipContext, item),
-                  padding: EdgeInsets.symmetric(
-                    horizontal: fillWidth ? Grid.quarter : Grid.twelve,
-                    vertical: chipVerticalPadding,
-                  ),
-                  visualDensity: minControlHeight > 0
-                      ? VisualDensity.standard
-                      : visualDensity,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                );
-              },
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: minControlHeight),
+              child: Builder(
+                builder: (context) {
+                  chipContext = context;
+                  return FilterChip(
+                    selected: isSelected,
+                    showCheckmark: false,
+                    shape:
+                        useNativeGlass ||
+                            chromePlatform == TargetPlatform.android
+                        ? const StadiumBorder()
+                        : RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(Radii.lg),
+                          ),
+                    side: side,
+                    label: fillWidth
+                        ? SizedBox(width: double.infinity, child: centeredLabel)
+                        : centeredLabel,
+                    labelPadding: EdgeInsets.zero,
+                    onSelected: (_) => item.menu == null
+                        ? _press(item)
+                        : _openMenu(chipContext, item),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: fillWidth ? Grid.quarter : Grid.twelve,
+                      vertical: chipVerticalPadding,
+                    ),
+                    visualDensity: minControlHeight > 0
+                        ? VisualDensity.standard
+                        : visualDensity,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  );
+                },
+              ),
             ),
           ),
         ),
       ),
     );
 
-    final sizedChip = minControlHeight > 0
-        ? ConstrainedBox(
-            constraints: BoxConstraints(minHeight: minControlHeight),
-            child: chip,
-          )
-        : chip;
     final control = fillWidth
-        ? SizedBox(width: double.infinity, child: sizedChip)
-        : sizedChip;
+        ? SizedBox(width: double.infinity, child: chip)
+        : chip;
     if (!item.hasUnread) return control;
     return Badge(child: control);
   }

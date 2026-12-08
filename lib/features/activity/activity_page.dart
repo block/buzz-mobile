@@ -625,8 +625,7 @@ class ActivityPage extends HookConsumerWidget {
         key: const ValueKey('activity-filters'),
         useNativeGlass: true,
         horizontalPadding: Grid.gutter,
-        // The chips' padded touch targets fill the row.
-        barVerticalPadding: Grid.quarter,
+        barVerticalPadding: Grid.half,
         selected: null,
         onSelected: (_) {},
         items: [
