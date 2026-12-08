@@ -1,3 +1,4 @@
+import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -51,9 +52,12 @@ class ForumThreadPage extends HookConsumerWidget {
       forumThreadProvider((channelId: channelId, eventId: postEventId)),
     );
 
+    final paneActive = ConversationPaneScope.isActiveOf(context);
     // Periodic refresh (every 10s, matching desktop). A settled deadline
     // pauses polling; reopening the thread is the explicit retry.
     useEffect(() {
+      // A conversation hidden behind another tab doesn't poll.
+      if (!paneActive) return null;
       final provider = forumThreadProvider((
         channelId: channelId,
         eventId: postEventId,
@@ -72,7 +76,7 @@ class ForumThreadPage extends HookConsumerWidget {
         }
       });
       return timer.cancel;
-    }, [channelId, postEventId]);
+    }, [channelId, postEventId, paneActive]);
 
     final isOwnPost =
         threadAsync

@@ -1179,9 +1179,11 @@ class _ClearsBottomControls extends StatelessWidget {
             .dependOnInheritedWidgetOfExactType<_BottomControlsClearance>()
             ?.clearance ??
         0;
-    if (clearance == 0) return child;
+    // One wrapper at every clearance, so crossing the phone/wide breakpoint
+    // doesn't remount the conversation.
     return MediaQueryOverride(
       transform: (media) {
+        if (clearance == 0) return media;
         final bottom = math.max(media.viewPadding.bottom, clearance);
         return media.copyWith(
           viewPadding: media.viewPadding.copyWith(bottom: bottom),

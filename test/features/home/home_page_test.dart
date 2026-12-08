@@ -966,6 +966,14 @@ void main() {
     pane.open('sample', (_) => const Text('Phone chat'), reopen: true);
     await tester.pumpAndSettle();
     expect(find.text('Phone chat'), findsOneWidget);
+    // Unfolding past the phone layout keeps the open chat mounted, so its
+    // draft, voice note and scroll position survive.
+    final phoneChat = tester.element(find.text('Phone chat'));
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = const FakeViewPadding(right: 76);
+    tester.view.physicalSize = const Size(951, 669);
+    await tester.pumpAndSettle();
+    expect(tester.element(find.text('Phone chat')), same(phoneChat));
     expect(tester.takeException(), isNull);
     debugDefaultTargetPlatformOverride = null;
   });
