@@ -106,6 +106,7 @@ class _MessageList extends HookConsumerWidget {
           ? appView.viewInsets.bottom / appView.devicePixelRatio
           : 0.0,
     );
+    final imeDropped = useValueNotifier(false);
     final isJumpToLatestVisible = useState(false);
     final hasUserScrolled = useState(false);
     final distanceFromLatest = useRef(0.0);
@@ -723,28 +724,25 @@ class _MessageList extends HookConsumerWidget {
       return null;
     }, [timelineBottomInset]);
 
-    useEffect(() {
-      final observer = ImeMetricsSettleObserver(
-        view: appView,
-        onAndroidImeDropping: () => settledImeBottomInset.value = 0,
-        onMetricsSettled: () {
-          if (!usesFixedAndroidImeViewport) {
-            realignLatestAfterLayoutChange();
-            return;
-          }
-          final nextInset = androidPageImeInset(context);
-          if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
-            settledImeBottomInset.value = nextInset;
-          }
-          resumeReadingDwell();
-        },
-      );
-      WidgetsBinding.instance.addObserver(observer);
-      return () {
-        WidgetsBinding.instance.removeObserver(observer);
-        observer.dispose();
-      };
-    }, [appView, itemScrollController]);
+    useImeMetricsSettle(
+      view: appView,
+      // The drop moves only the list's layout, not this page's state.
+      onAndroidImeDropping: () {
+        if (settledImeBottomInset.value >= 0.5) imeDropped.value = true;
+      },
+      onMetricsSettled: () {
+        if (!usesFixedAndroidImeViewport) {
+          return realignLatestAfterLayoutChange();
+        }
+        imeDropped.value = false;
+        final nextInset = androidPageImeInset(context);
+        if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
+          settledImeBottomInset.value = nextInset;
+        }
+        resumeReadingDwell();
+      },
+      keys: [appView, itemScrollController],
+    );
 
     _useInitialThreadRoute(context, ref);
 
@@ -908,6 +906,177 @@ class _MessageList extends HookConsumerWidget {
     final channelNamesMap = ref.watch(channelIdsByNameProvider);
     final rowCache = _useRowCache(this, [channelNamesMap]);
 
+    // Rows are keyed by message id; no id can equal the loader's key.
+    Key rowKey(int index) => index >= displayEntries.length
+        ? const ValueKey<int>(0)
+        : ValueKey<String>(
+            displayEntries[displayEntries.length - 1 - index].first.message.id,
+          );
+
+    int? rowIndex(Key key) {
+      if (key == const ValueKey<int>(0)) {
+        return isLoadingOlder.value || showLoadEarlier.value
+            ? displayEntries.length
+            : null;
+      }
+      final chron = key is ValueKey<String> ? slotIndexById[key.value] : null;
+      return chron == null ? null : displayEntries.length - 1 - chron;
+    }
+
+    Widget buildRow(BuildContext context, int index) {
+      if (index >= displayEntries.length && !isLoadingOlder.value) {
+        return _LoadEarlierButton(
+          onPressed: () {
+            showLoadEarlier.value = false;
+            viewportFillPages.value = 0;
+            _fetchOlderPage(
+              context,
+              notifier,
+              isLoadingOlder,
+              olderFetchPaused,
+            );
+          },
+        );
+      }
+      if (index >= displayEntries.length) {
+        return const Padding(
+          padding: EdgeInsets.symmetric(vertical: Grid.xs),
+          child: Center(
+            child: BuzzLoadingIndicator(
+              size: 24,
+              semanticLabel: 'Loading older messages',
+            ),
+          ),
+        );
+      }
+
+      // Reversed list: index 0 = newest (bottom of screen).
+      final chronIdx = displayEntries.length - 1 - index;
+      final entryGroup = displayEntries[chronIdx];
+      final entry = entryGroup.first;
+      final message = entry.message;
+
+      // Day boundary for all messages, against the change that
+      // dates the previous group (see the day index above).
+      final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
+          _rowDisplayFlags(displayEntries, chronIdx);
+      final animate = isRecentLocalMessageSendAnimation(
+        localSendAnimations,
+        message.id,
+      );
+      final isHandoff = isRecentAgentReplyHandoff(
+        handoff.messageIds,
+        message.id,
+      );
+      final inputs = _rowInputs(entryGroup, [
+        chronIdx == 0,
+        index == 0,
+        showDayDivider,
+        showAuthor,
+        showAvatar,
+        endsDay,
+        animate,
+        isHandoff,
+        threadWorking[message.id.toLowerCase()],
+        if (index == 0) ...[displayedTyping, workingAgents],
+      ]);
+      if (rowCache.reuse(message, inputs) case final row?) {
+        return row;
+      }
+      final row = LocalMessageSendTransition(
+        messageId: message.id,
+        channelId: channelId,
+        key: ValueKey('channel-message-send-${message.id}'),
+        animate: animate,
+        startOffsetFactor: showAuthor
+            ? localMessageSendTransitionAvatarStartOffset
+            : localMessageSendTransitionStartOffset,
+        child: Padding(
+          key: ValueKey('channel-message-group-${message.id}'),
+          padding: EdgeInsets.only(bottom: index == 0 ? Grid.xs : 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (chronIdx == 0 &&
+                  notifier.reachedOldest &&
+                  welcomeAgent != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: Grid.md, bottom: Grid.md),
+                  child: BestieWelcome(agent: welcomeAgent!),
+                ),
+              if (showDayDivider)
+                DayDivider(
+                  label: formatDayHeading(message.createdAt),
+                  dayTimestamp: message.createdAt,
+                  stickyDayTimestamp: stickyDayTimestamp,
+                  scrollVisible: dateScrollActivity,
+                ),
+              if (message.isSystem)
+                _SystemMessageRow(
+                  message: message,
+                  startsDay: showDayDivider,
+                  endsDay: endsDay,
+                  groupedMessages: entryGroup.length > 1
+                      ? entryGroup.map((entry) => entry.message).toList()
+                      : null,
+                  channelId: channelId,
+                  currentPubkey: currentPubkey,
+                  huddleEndedAt: entry.huddleEndedAt,
+                  isMember: isMember,
+                  isArchived: isArchived,
+                )
+              else ...[
+                _MessageBubble(
+                  message: message,
+                  startsDay: showDayDivider,
+                  endsDay: endsDay,
+                  showAuthor: showAuthor || isHandoff,
+                  typingHandoff: isHandoff,
+                  showAvatar: showAvatar,
+                  hasReplies: entry.summary != null,
+                  replyFooter:
+                      entry.summary == null &&
+                          !threadWorking.containsKey(message.id.toLowerCase())
+                      ? null
+                      : _ThreadSummaryRow(
+                          summary: entry.summary,
+                          working:
+                              threadWorking[message.id.toLowerCase()] ??
+                              const [],
+                          message: message,
+                          readAllMessages: readAllMessages,
+                          channelId: channelId,
+                          currentPubkey: currentPubkey,
+                          isMember: isMember,
+                          isArchived: isArchived,
+                        ),
+                  channelNames: channelNamesMap,
+                  currentChannelId: channelId,
+                  currentPubkey: currentPubkey,
+                  readAllMessages: readAllMessages,
+                  isMember: isMember,
+                  isArchived: isArchived,
+                  composerFocusNode: composerFocusNode,
+                  restoreComposerFocus: restoreComposerFocus,
+                ),
+              ],
+              if (index == 0 &&
+                  (displayedTyping.isNotEmpty || TypingMotionPreview.enabled))
+                if (TypingMotionPreview.enabled)
+                  TypingMotionPreview(channelId: channelId)
+                else
+                  InlineAgentTyping(
+                    channelId: channelId,
+                    entries: displayedTyping,
+                    knownAgents: workingAgents,
+                  ),
+            ],
+          ),
+        ),
+      );
+      return rowCache.keep(message, inputs, row);
+    }
+
     final timeline = NotificationListener<Notification>(
       onNotification: (notification) {
         if (notification is ScrollMetricsNotification &&
@@ -960,200 +1129,35 @@ class _MessageList extends HookConsumerWidget {
         return false;
       },
       child: KeyboardDismissOnDrag(
-        child: ScrollablePositionedList.builder(
-          key: const ValueKey('channel-message-list'),
-          // Rows are keyed by message id; no id can equal the loader's key.
-          itemKeyBuilder: (index) {
-            final chron = displayEntries.length - 1 - index;
-            return chron < 0
-                ? const ValueKey<int>(0)
-                : ValueKey<String>(displayEntries[chron].first.message.id);
-          },
-          findItemIndex: (key) {
-            if (key == const ValueKey<int>(0)) {
-              return isLoadingOlder.value || showLoadEarlier.value
-                  ? displayEntries.length
-                  : null;
-            }
-            final chron = key is ValueKey<String>
-                ? slotIndexById[key.value]
-                : null;
-            return chron == null ? null : displayEntries.length - 1 - chron;
-          },
-          itemScrollController: itemScrollController,
-          itemPositionsListener: itemPositionsListener,
-          reverse: true,
-          minCacheExtent: timelineCacheExtent(context, timelineBottomInset),
-          padding: EdgeInsets.only(
-            left: messageListHorizontalGutter,
-            right: messageListHorizontalGutter,
-            top: _conversationHeaderHeight(
-              context,
-              titleContentHeight: appBarTitleContentHeight,
-            ),
-            bottom: timelineBottomInset,
-          ),
-          itemCount:
-              displayEntries.length +
-              (isLoadingOlder.value || showLoadEarlier.value ? 1 : 0),
-          itemBuilder: (context, index) {
-            if (index >= displayEntries.length && !isLoadingOlder.value) {
-              return _LoadEarlierButton(
-                onPressed: () {
-                  showLoadEarlier.value = false;
-                  viewportFillPages.value = 0;
-                  _fetchOlderPage(
-                    context,
-                    notifier,
-                    isLoadingOlder,
-                    olderFetchPaused,
-                  );
-                },
-              );
-            }
-            if (index >= displayEntries.length) {
-              return const Padding(
-                padding: EdgeInsets.symmetric(vertical: Grid.xs),
-                child: Center(
-                  child: BuzzLoadingIndicator(
-                    size: 24,
-                    semanticLabel: 'Loading older messages',
-                  ),
+        // The keyboard's drop lays this out closed, rebuilding no rows.
+        child: ValueListenableBuilder<bool>(
+          valueListenable: imeDropped,
+          builder: (context, dropped, _) {
+            final bottomInset = dropped
+                ? composerBottomInset
+                : timelineBottomInset;
+            return ScrollablePositionedList.builder(
+              key: const ValueKey('channel-message-list'),
+              itemKeyBuilder: rowKey,
+              findItemIndex: rowIndex,
+              itemScrollController: itemScrollController,
+              itemPositionsListener: itemPositionsListener,
+              reverse: true,
+              minCacheExtent: timelineCacheExtent(context, bottomInset),
+              padding: EdgeInsets.only(
+                left: messageListHorizontalGutter,
+                right: messageListHorizontalGutter,
+                top: _conversationHeaderHeight(
+                  context,
+                  titleContentHeight: appBarTitleContentHeight,
                 ),
-              );
-            }
-
-            // Reversed list: index 0 = newest (bottom of screen).
-            final chronIdx = displayEntries.length - 1 - index;
-            final entryGroup = displayEntries[chronIdx];
-            final entry = entryGroup.first;
-            final message = entry.message;
-
-            // Day boundary for all messages, against the change that
-            // dates the previous group (see the day index above).
-            final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
-                _rowDisplayFlags(displayEntries, chronIdx);
-            final animate = isRecentLocalMessageSendAnimation(
-              localSendAnimations,
-              message.id,
-            );
-            final isHandoff = isRecentAgentReplyHandoff(
-              handoff.messageIds,
-              message.id,
-            );
-            final inputs = _rowInputs(entryGroup, [
-              chronIdx == 0,
-              index == 0,
-              showDayDivider,
-              showAuthor,
-              showAvatar,
-              endsDay,
-              animate,
-              isHandoff,
-              threadWorking[message.id.toLowerCase()],
-              if (index == 0) ...[displayedTyping, workingAgents],
-            ]);
-            if (rowCache.reuse(message, inputs) case final row?) {
-              return row;
-            }
-            final row = LocalMessageSendTransition(
-              messageId: message.id,
-              channelId: channelId,
-              key: ValueKey('channel-message-send-${message.id}'),
-              animate: animate,
-              startOffsetFactor: showAuthor
-                  ? localMessageSendTransitionAvatarStartOffset
-                  : localMessageSendTransitionStartOffset,
-              child: Padding(
-                key: ValueKey('channel-message-group-${message.id}'),
-                padding: EdgeInsets.only(bottom: index == 0 ? Grid.xs : 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (chronIdx == 0 &&
-                        notifier.reachedOldest &&
-                        welcomeAgent != null)
-                      Padding(
-                        padding: const EdgeInsets.only(
-                          top: Grid.md,
-                          bottom: Grid.md,
-                        ),
-                        child: BestieWelcome(agent: welcomeAgent!),
-                      ),
-                    if (showDayDivider)
-                      DayDivider(
-                        label: formatDayHeading(message.createdAt),
-                        dayTimestamp: message.createdAt,
-                        stickyDayTimestamp: stickyDayTimestamp,
-                        scrollVisible: dateScrollActivity,
-                      ),
-                    if (message.isSystem)
-                      _SystemMessageRow(
-                        message: message,
-                        startsDay: showDayDivider,
-                        endsDay: endsDay,
-                        groupedMessages: entryGroup.length > 1
-                            ? entryGroup.map((entry) => entry.message).toList()
-                            : null,
-                        channelId: channelId,
-                        currentPubkey: currentPubkey,
-                        huddleEndedAt: entry.huddleEndedAt,
-                        isMember: isMember,
-                        isArchived: isArchived,
-                      )
-                    else ...[
-                      _MessageBubble(
-                        message: message,
-                        startsDay: showDayDivider,
-                        endsDay: endsDay,
-                        showAuthor: showAuthor || isHandoff,
-                        typingHandoff: isHandoff,
-                        showAvatar: showAvatar,
-                        hasReplies: entry.summary != null,
-                        replyFooter:
-                            entry.summary == null &&
-                                !threadWorking.containsKey(
-                                  message.id.toLowerCase(),
-                                )
-                            ? null
-                            : _ThreadSummaryRow(
-                                summary: entry.summary,
-                                working:
-                                    threadWorking[message.id.toLowerCase()] ??
-                                    const [],
-                                message: message,
-                                readAllMessages: readAllMessages,
-                                channelId: channelId,
-                                currentPubkey: currentPubkey,
-                                isMember: isMember,
-                                isArchived: isArchived,
-                              ),
-                        channelNames: channelNamesMap,
-                        currentChannelId: channelId,
-                        currentPubkey: currentPubkey,
-                        readAllMessages: readAllMessages,
-                        isMember: isMember,
-                        isArchived: isArchived,
-                        composerFocusNode: composerFocusNode,
-                        restoreComposerFocus: restoreComposerFocus,
-                      ),
-                    ],
-                    if (index == 0 &&
-                        (displayedTyping.isNotEmpty ||
-                            TypingMotionPreview.enabled))
-                      if (TypingMotionPreview.enabled)
-                        TypingMotionPreview(channelId: channelId)
-                      else
-                        InlineAgentTyping(
-                          channelId: channelId,
-                          entries: displayedTyping,
-                          knownAgents: workingAgents,
-                        ),
-                  ],
-                ),
+                bottom: bottomInset,
               ),
+              itemCount:
+                  displayEntries.length +
+                  (isLoadingOlder.value || showLoadEarlier.value ? 1 : 0),
+              itemBuilder: buildRow,
             );
-            return rowCache.keep(message, inputs, row);
           },
         ),
       ),
@@ -1163,6 +1167,7 @@ class _MessageList extends HookConsumerWidget {
       children: [
         AndroidImeFollow(
           settledLift: settledImeLift,
+          dropped: imeDropped,
           enabled: followsLatest.value,
           dockGrowth: composerDockGrowth,
           child: timeline,

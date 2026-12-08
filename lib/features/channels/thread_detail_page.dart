@@ -126,8 +126,7 @@ class ThreadDetailPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // A route can open before profile metadata arrives. Follow the active
-    // signing identity instead of freezing that incomplete route snapshot.
+    // Follow the signing identity, not a route snapshot from before metadata.
     final currentPubkey =
         ref.watch(currentPubkeyProvider) ?? this.currentPubkey;
     // A Solo chat's threads are read-only: its agents answer at top level.
@@ -235,6 +234,7 @@ class ThreadDetailPage extends HookConsumerWidget {
     final tailCorrectionGeneration = useRef(0);
     final activeThreadScrollPosition = useRef<ScrollPosition?>(null);
     final imeDrop = useRef<_ThreadImeDrop?>(null);
+    final imeDropped = useValueNotifier(false);
     final threadMaxScrollExtents = useMemoized(Expando<double>.new);
     final composerHasFocus = useListenable(composerFocusNode).hasFocus;
     final viewportHeight = useListenable(listViewport.height).value;
@@ -267,7 +267,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       tail: () => itemPositionsListener.itemPositions.value
           .where((item) => item.index == replies.length + 1)
           .firstOrNull,
-      bottomInset: timelineBottomInset,
+      bottomInset: imeDropped.value ? bottomObstruction : timelineBottomInset,
       drop: imeDrop.value,
     );
     final settleImeShift = useRef<void Function(double nextInset, bool drops)>(
@@ -280,7 +280,8 @@ class ThreadDetailPage extends HookConsumerWidget {
           ? (metrics: position.copyWith(), inset: timelineBottomInset)
           : null;
       final nextLift = math.max(0.0, nextInset - bottomViewPadding);
-      _keepThreadImeShift(position, threadImeShift(nextLift - settledImeLift));
+      final reservedLift = imeDropped.value ? 0.0 : settledImeLift;
+      _keepThreadImeShift(position, threadImeShift(nextLift - reservedLift));
       imeDrop.value = drop;
     };
 
@@ -956,32 +957,28 @@ class ThreadDetailPage extends HookConsumerWidget {
       if (shouldFollowTail) realignThreadTailAfterMetricsChange();
     }
 
-    useEffect(() {
-      void settleImeAt(double nextInset, {bool drops = false}) {
-        if (!drops) imeDrop.value = null;
-        if ((settledImeBottomInset.value - nextInset).abs() < 0.5) return;
-        settleImeShift.value(nextInset, drops);
-        settledImeBottomInset.value = nextInset;
-      }
-
-      final observer = ImeMetricsSettleObserver(
-        view: appView,
-        onAndroidImeDropping: () => settleImeAt(0, drops: true),
-        onMetricsSettled: () {
-          if (usesFixedAndroidImeViewport) {
-            settleImeAt(androidPageImeInset(context));
-            resumeReadingDwell();
-          } else {
-            realignThreadTailAfterMetricsChange();
-          }
-        },
-      );
-      WidgetsBinding.instance.addObserver(observer);
-      return () {
-        WidgetsBinding.instance.removeObserver(observer);
-        observer.dispose();
-      };
-    }, [appView, itemScrollController]);
+    void settleImeAt(double nextInset, {bool drops = false}) =>
+        _settleThreadIme(
+          nextInset,
+          drops: drops,
+          drop: imeDrop,
+          dropped: imeDropped,
+          settled: settledImeBottomInset,
+          shift: settleImeShift,
+        );
+    useImeMetricsSettle(
+      view: appView,
+      onAndroidImeDropping: () => settleImeAt(0, drops: true),
+      onMetricsSettled: () {
+        if (usesFixedAndroidImeViewport) {
+          settleImeAt(androidPageImeInset(context));
+          resumeReadingDwell();
+        } else {
+          realignThreadTailAfterMetricsChange();
+        }
+      },
+      keys: [appView, itemScrollController],
+    );
 
     useEffect(() {
       if (usesFixedAndroidImeViewport) {
@@ -1061,6 +1058,8 @@ class ThreadDetailPage extends HookConsumerWidget {
         itemScrollController: itemScrollController,
         itemPositionsListener: itemPositionsListener,
         bottomInset: timelineBottomInset,
+        imeDropped: imeDropped,
+        droppedBottomInset: bottomObstruction,
         replies: replies,
         knownAgents: threadTyping.isEmpty
             ? const {}
@@ -1121,6 +1120,7 @@ class ThreadDetailPage extends HookConsumerWidget {
               Expanded(
                 child: AndroidImeFollow(
                   settledLift: timelineFollowsIme ? settledImeLift : 0,
+                  dropped: imeDropped,
                   enabled: true,
                   shiftFor: threadImeShift,
                   dockGrowth: dockGrowth,

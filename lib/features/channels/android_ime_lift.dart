@@ -39,6 +39,10 @@ class AndroidImeFollow extends HookWidget {
   /// The IME lift the timeline's padding already reserves.
   final double settledLift;
 
+  /// Set while the timeline lays out closed for a falling keyboard, so its
+  /// padding reserves no lift whatever [settledLift] says.
+  final ValueListenable<bool>? dropped;
+
   /// Whether the timeline currently follows the IME. When false the rows stay
   /// put and the keyboard covers them.
   final bool enabled;
@@ -61,6 +65,7 @@ class AndroidImeFollow extends HookWidget {
     super.key,
     required this.settledLift,
     required this.enabled,
+    this.dropped,
     this.shiftFor,
     this.dockGrowth,
     required this.child,
@@ -77,6 +82,7 @@ class AndroidImeFollow extends HookWidget {
     final glidePending = useRef(false);
     final last = useRef<({double live, double settled, double target})?>(null);
     useListenable(dockGrowth);
+    useListenable(dropped);
     final glideStarts = useState(0);
     useEffect(() {
       if (glideStarts.value == 0) return null;
@@ -88,6 +94,7 @@ class AndroidImeFollow extends HookWidget {
     if (!usesFixedAndroidImeViewport) return child;
 
     final ime = androidImeLiftOf(context);
+    final settledLift = dropped?.value == true ? 0.0 : this.settledLift;
     final growth = dockGrowth?.value ?? 0;
     // The dock sits on the keyboard, so the live lift includes its growth.
     final live = ime + growth;

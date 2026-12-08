@@ -56,3 +56,27 @@ void _keepThreadImeShift(ScrollPosition? position, double shift) {
   if (shift == 0 || position == null || !position.hasContentDimensions) return;
   position.correctPixels(position.pixels + shift);
 }
+
+/// Settles the thread's keyboard inset at [nextInset], shifting its scroll
+/// position by what the follower painted. A [drops] call, on the keyboard's
+/// first falling frame, lays the list out closed through [dropped] alone, so
+/// the page doesn't rebuild until the keyboard settles.
+void _settleThreadIme(
+  double nextInset, {
+  required bool drops,
+  required ObjectRef<_ThreadImeDrop?> drop,
+  required ValueNotifier<bool> dropped,
+  required ValueNotifier<double> settled,
+  required ObjectRef<void Function(double nextInset, bool drops)> shift,
+}) {
+  if (!drops) drop.value = null;
+  final reserved = dropped.value ? 0.0 : settled.value;
+  final moves = (reserved - nextInset).abs() >= 0.5;
+  if (moves) shift.value(nextInset, drops);
+  if (drops) {
+    if (moves) dropped.value = true;
+    return;
+  }
+  dropped.value = false;
+  if ((settled.value - nextInset).abs() >= 0.5) settled.value = nextInset;
+}

@@ -11,6 +11,10 @@ class _ThreadMessageList extends HookWidget {
   final ItemScrollController itemScrollController;
   final ItemPositionsListener itemPositionsListener;
   final double bottomInset;
+  // Set from the keyboard's first falling frame until it settles, while the
+  // list lays out at [droppedBottomInset].
+  final ValueListenable<bool> imeDropped;
+  final double droppedBottomInset;
   final List<TimelineMessage> replies;
   final List<TypingEntry> inlineTyping;
   final Set<String> knownAgents;
@@ -47,6 +51,8 @@ class _ThreadMessageList extends HookWidget {
     required this.itemScrollController,
     required this.itemPositionsListener,
     required this.bottomInset,
+    required this.imeDropped,
+    required this.droppedBottomInset,
     required this.replies,
     required this.inlineTyping,
     required this.knownAgents,
@@ -243,6 +249,154 @@ class _ThreadMessageList extends HookWidget {
       }
     });
 
+    Widget buildItem(BuildContext context, int index) {
+      if (index == tailAnchorIndex) {
+        return trackActiveScrollPosition(
+          const SizedBox(key: ValueKey('thread-tail-anchor'), height: 1),
+        );
+      }
+      if (index == headIndex) {
+        return Builder(
+          builder: (headContext) {
+            headScrollPosition.value = Scrollable.of(headContext).position;
+            return trackActiveScrollPosition(
+              CompositedTransformTarget(
+                link: headLink,
+                child: SizedBox(height: headHeight),
+              ),
+            );
+          },
+        );
+      }
+
+      // Chronological list: index 1 = oldest reply.
+      final chronologicalIndex = index - 1;
+      final reply = replies[chronologicalIndex];
+      final previousReply = chronologicalIndex > 0
+          ? replies[chronologicalIndex - 1]
+          : null;
+      final previousMessage = previousReply ?? head;
+      final showDayDivider =
+          previousMessage == null ||
+          !isSameDay(previousMessage.createdAt, reply.createdAt);
+      final showAuthor =
+          reply.hasAttachments ||
+          previousReply?.hasAttachments == true ||
+          previousReply == null ||
+          showDayDivider ||
+          previousReply.pubkey.toLowerCase() != reply.pubkey.toLowerCase() ||
+          (reply.createdAt - previousReply.createdAt) > 300;
+
+      final nextReply = chronologicalIndex + 1 < replies.length
+          ? replies[chronologicalIndex + 1]
+          : null;
+      final showAvatar =
+          reply.hasAttachments ||
+          nextReply?.hasAttachments == true ||
+          nextReply == null ||
+          !isSameDay(reply.createdAt, nextReply.createdAt) ||
+          nextReply.pubkey.toLowerCase() != reply.pubkey.toLowerCase() ||
+          nextReply.createdAt - reply.createdAt > 300;
+
+      // Check if this reply itself has children (nested thread).
+      final nestedChildren = savedOnlyIds.contains(reply.id)
+          ? null
+          : childrenByParent[reply.id]
+                ?.where((child) => !savedOnlyIds.contains(child.id))
+                .toList();
+      final endsDay =
+          nextReply != null && !isSameDay(reply.createdAt, nextReply.createdAt);
+      final animate = isRecentLocalMessageSendAnimation(
+        localSendAnimations,
+        reply.id,
+      );
+      final inputs = [
+        showDayDivider,
+        showAuthor,
+        showAvatar,
+        endsDay,
+        animate,
+        reply.id == highlightedMessageId,
+        savedOnlyIds.contains(reply.id),
+        nestedChildren?.length,
+        ...?nestedChildren,
+        if (nextReply == null) ...[inlineTyping.length, ...inlineTyping],
+      ];
+      if (rowCache.reuse(reply, inputs) case final row?) {
+        return row;
+      }
+      final nestedSummary = nestedChildren != null && nestedChildren.isNotEmpty
+          ? _buildNestedSummary(reply.id, nestedChildren)
+          : null;
+
+      final row = trackActiveScrollPosition(
+        LocalMessageSendTransition(
+          messageId: reply.id,
+          channelId: channelId,
+          threadHeadId: headId,
+          key: ValueKey('thread-message-send-${reply.id}'),
+          animate: animate,
+          startOffsetFactor: showAuthor
+              ? localMessageSendTransitionAvatarStartOffset
+              : localMessageSendTransitionStartOffset,
+          child: Padding(
+            key: ValueKey('thread-message-group-${reply.id}'),
+            // Tail spacing comes from the list's own bottom padding now
+            // that the list runs top-down; the reversed list used to
+            // need it here because item 0 sat against the composer.
+            padding: EdgeInsets.zero,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (showDayDivider)
+                  DayDivider(
+                    label: formatDayHeading(reply.createdAt),
+                    dayTimestamp: reply.createdAt,
+                    stickyDayTimestamp: stickyDayTimestamp,
+                    scrollVisible: dateScrollActivity,
+                  ),
+                _ThreadMessage(
+                  message: reply,
+                  startsDay: showDayDivider,
+                  endsDay: endsDay,
+                  channelNames: channelNames,
+                  channelId: channelId,
+                  currentPubkey: currentPubkey,
+                  showAuthor: showAuthor,
+                  showAvatar: showAvatar,
+                  isHighlighted: reply.id == highlightedMessageId,
+                  allMessages: savedOnlyIds.contains(reply.id)
+                      ? null
+                      : liveMessages,
+                  isMember: isMember,
+                  isArchived: isArchived,
+                  composerFocusNode: composerFocusNode,
+                  restoreComposerFocus: restoreComposerFocus,
+                ),
+                if (nestedSummary != null)
+                  _NestedThreadSummaryRow(
+                    summary: nestedSummary,
+                    replyMessage: reply,
+                    allMessages: liveMessages,
+                    channelId: channelId,
+                    currentPubkey: currentPubkey,
+                    isMember: isMember,
+                    isArchived: isArchived,
+                  ),
+                if (nextReply == null && inlineTyping.isNotEmpty)
+                  InlineAgentTyping(
+                    channelId: channelId,
+                    entries: inlineTyping,
+                    knownAgents: knownAgents,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      return rowCache.keep(reply, inputs, row);
+    }
+
     final content = LaidOutViewportReporter(
       viewport: viewport,
       child: KeyboardDismissOnDrag(
@@ -258,198 +412,41 @@ class _ThreadMessageList extends HookWidget {
                   opacity: visible ? 1 : 0,
                   child: IgnorePointer(
                     ignoring: !visible,
-                    child: ScrollablePositionedList.builder(
-                      key: const ValueKey('thread-message-list'),
-                      itemScrollController: itemScrollController,
-                      itemPositionsListener: itemPositionsListener,
-                      // Top-anchored, head first, replies flowing down — matching
-                      // desktop's thread panel. The old reversed list bottom-anchored
-                      // the content, which jammed the head against the composer
-                      // whenever a thread had only a handful of replies.
-                      minCacheExtent: timelineCacheExtent(
-                        context,
-                        Grid.xs + bottomInset,
-                      ),
-                      padding: EdgeInsets.only(
-                        left: messageListHorizontalGutter,
-                        right: messageListHorizontalGutter,
-                        top: frostedAppBarHeight(
-                          context,
-                          alignWithStatusRegion: true,
-                        ),
-                        bottom: Grid.xs + bottomInset,
-                      ),
-                      // Head + replies + a stable zero-content tail target. The
-                      // anchor lets Latest align the end directly rather than
-                      // asking the final reply's leading edge to overshoot the
-                      // viewport and rebound against the scroll extent.
-                      itemCount: replies.length + 2,
-                      itemBuilder: (context, index) {
-                        if (index == tailAnchorIndex) {
-                          return trackActiveScrollPosition(
-                            const SizedBox(
-                              key: ValueKey('thread-tail-anchor'),
-                              height: 1,
+                    // The keyboard's drop lays the list out closed without
+                    // rebuilding this list, its page or its rows.
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: imeDropped,
+                      builder: (context, dropped, _) {
+                        final inset =
+                            Grid.xs +
+                            (dropped ? droppedBottomInset : bottomInset);
+                        return ScrollablePositionedList.builder(
+                          key: const ValueKey('thread-message-list'),
+                          itemScrollController: itemScrollController,
+                          itemPositionsListener: itemPositionsListener,
+                          // Top-anchored, head first, replies flowing down,
+                          // matching desktop's thread panel. The old reversed
+                          // list bottom-anchored the content, which jammed the
+                          // head against the composer whenever a thread had
+                          // only a handful of replies.
+                          minCacheExtent: timelineCacheExtent(context, inset),
+                          padding: EdgeInsets.only(
+                            left: messageListHorizontalGutter,
+                            right: messageListHorizontalGutter,
+                            top: frostedAppBarHeight(
+                              context,
+                              alignWithStatusRegion: true,
                             ),
-                          );
-                        }
-                        if (index == headIndex) {
-                          return Builder(
-                            builder: (headContext) {
-                              headScrollPosition.value = Scrollable.of(
-                                headContext,
-                              ).position;
-                              return trackActiveScrollPosition(
-                                CompositedTransformTarget(
-                                  link: headLink,
-                                  child: SizedBox(height: headHeight),
-                                ),
-                              );
-                            },
-                          );
-                        }
-
-                        // Chronological list: index 1 = oldest reply.
-                        final chronologicalIndex = index - 1;
-                        final reply = replies[chronologicalIndex];
-                        final previousReply = chronologicalIndex > 0
-                            ? replies[chronologicalIndex - 1]
-                            : null;
-                        final previousMessage = previousReply ?? head;
-                        final showDayDivider =
-                            previousMessage == null ||
-                            !isSameDay(
-                              previousMessage.createdAt,
-                              reply.createdAt,
-                            );
-                        final showAuthor =
-                            reply.hasAttachments ||
-                            previousReply?.hasAttachments == true ||
-                            previousReply == null ||
-                            showDayDivider ||
-                            previousReply.pubkey.toLowerCase() !=
-                                reply.pubkey.toLowerCase() ||
-                            (reply.createdAt - previousReply.createdAt) > 300;
-
-                        final nextReply =
-                            chronologicalIndex + 1 < replies.length
-                            ? replies[chronologicalIndex + 1]
-                            : null;
-                        final showAvatar =
-                            reply.hasAttachments ||
-                            nextReply?.hasAttachments == true ||
-                            nextReply == null ||
-                            !isSameDay(reply.createdAt, nextReply.createdAt) ||
-                            nextReply.pubkey.toLowerCase() !=
-                                reply.pubkey.toLowerCase() ||
-                            nextReply.createdAt - reply.createdAt > 300;
-
-                        // Check if this reply itself has children (nested thread).
-                        final nestedChildren = savedOnlyIds.contains(reply.id)
-                            ? null
-                            : childrenByParent[reply.id]
-                                  ?.where(
-                                    (child) => !savedOnlyIds.contains(child.id),
-                                  )
-                                  .toList();
-                        final endsDay =
-                            nextReply != null &&
-                            !isSameDay(reply.createdAt, nextReply.createdAt);
-                        final animate = isRecentLocalMessageSendAnimation(
-                          localSendAnimations,
-                          reply.id,
-                        );
-                        final inputs = [
-                          showDayDivider,
-                          showAuthor,
-                          showAvatar,
-                          endsDay,
-                          animate,
-                          reply.id == highlightedMessageId,
-                          savedOnlyIds.contains(reply.id),
-                          nestedChildren?.length,
-                          ...?nestedChildren,
-                          if (nextReply == null) ...[
-                            inlineTyping.length,
-                            ...inlineTyping,
-                          ],
-                        ];
-                        if (rowCache.reuse(reply, inputs) case final row?) {
-                          return row;
-                        }
-                        final nestedSummary =
-                            nestedChildren != null && nestedChildren.isNotEmpty
-                            ? _buildNestedSummary(reply.id, nestedChildren)
-                            : null;
-
-                        final row = trackActiveScrollPosition(
-                          LocalMessageSendTransition(
-                            messageId: reply.id,
-                            channelId: channelId,
-                            threadHeadId: headId,
-                            key: ValueKey('thread-message-send-${reply.id}'),
-                            animate: animate,
-                            startOffsetFactor: showAuthor
-                                ? localMessageSendTransitionAvatarStartOffset
-                                : localMessageSendTransitionStartOffset,
-                            child: Padding(
-                              key: ValueKey('thread-message-group-${reply.id}'),
-                              // Tail spacing comes from the list's own bottom padding now
-                              // that the list runs top-down; the reversed list used to
-                              // need it here because item 0 sat against the composer.
-                              padding: EdgeInsets.zero,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (showDayDivider)
-                                    DayDivider(
-                                      label: formatDayHeading(reply.createdAt),
-                                      dayTimestamp: reply.createdAt,
-                                      stickyDayTimestamp: stickyDayTimestamp,
-                                      scrollVisible: dateScrollActivity,
-                                    ),
-                                  _ThreadMessage(
-                                    message: reply,
-                                    startsDay: showDayDivider,
-                                    endsDay: endsDay,
-                                    channelNames: channelNames,
-                                    channelId: channelId,
-                                    currentPubkey: currentPubkey,
-                                    showAuthor: showAuthor,
-                                    showAvatar: showAvatar,
-                                    isHighlighted:
-                                        reply.id == highlightedMessageId,
-                                    allMessages: savedOnlyIds.contains(reply.id)
-                                        ? null
-                                        : liveMessages,
-                                    isMember: isMember,
-                                    isArchived: isArchived,
-                                    composerFocusNode: composerFocusNode,
-                                    restoreComposerFocus: restoreComposerFocus,
-                                  ),
-                                  if (nestedSummary != null)
-                                    _NestedThreadSummaryRow(
-                                      summary: nestedSummary,
-                                      replyMessage: reply,
-                                      allMessages: liveMessages,
-                                      channelId: channelId,
-                                      currentPubkey: currentPubkey,
-                                      isMember: isMember,
-                                      isArchived: isArchived,
-                                    ),
-                                  if (nextReply == null &&
-                                      inlineTyping.isNotEmpty)
-                                    InlineAgentTyping(
-                                      channelId: channelId,
-                                      entries: inlineTyping,
-                                      knownAgents: knownAgents,
-                                    ),
-                                ],
-                              ),
-                            ),
+                            bottom: inset,
                           ),
+                          // Head + replies + a stable zero-content tail
+                          // target. The anchor lets Latest align the end
+                          // directly rather than asking the final reply's
+                          // leading edge to overshoot the viewport and rebound
+                          // against the scroll extent.
+                          itemCount: replies.length + 2,
+                          itemBuilder: buildItem,
                         );
-                        return rowCache.keep(reply, inputs, row);
                       },
                     ),
                   ),

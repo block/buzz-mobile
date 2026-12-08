@@ -3,6 +3,7 @@ import 'dart:ui' show FlutterView;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 
 /// How long Android viewport metrics must stay quiet before layout correction.
 const androidImeMetricsSettleDelay = Duration(milliseconds: 120);
@@ -89,3 +90,23 @@ class ImeMetricsSettleObserver with WidgetsBindingObserver {
     _androidTimer = null;
   }
 }
+
+/// Observes [view]'s settling keyboard metrics while [keys] hold, with the
+/// callbacks from the build that started observing.
+void useImeMetricsSettle({
+  required FlutterView view,
+  required VoidCallback onMetricsSettled,
+  VoidCallback? onAndroidImeDropping,
+  required List<Object?> keys,
+}) => useEffect(() {
+  final observer = ImeMetricsSettleObserver(
+    view: view,
+    onAndroidImeDropping: onAndroidImeDropping,
+    onMetricsSettled: onMetricsSettled,
+  );
+  WidgetsBinding.instance.addObserver(observer);
+  return () {
+    WidgetsBinding.instance.removeObserver(observer);
+    observer.dispose();
+  };
+}, keys);
