@@ -11550,15 +11550,55 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('huddle-leave')));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      await confirmStartFromHeader();
-      // Nothing shows that the Start is waiting, so the header ignores a
-      // second Start instead of queueing one the first would cancel.
-      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      // A channel's details row reads its Huddle history before it asks, so
+      // two quick taps there open two confirmations. Confirming both runs
+      // one Start: the second sees the first one waiting.
+      final other = Channel(
+        id: '33333333-1111-4111-a111-111111111111',
+        name: 'Other channel',
+        description: '',
+        channelType: 'stream',
+        visibility: 'public',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+      );
+      unawaited(
+        Navigator.of(
+          tester.element(find.byType(ChannelDetailPage)),
+          rootNavigator: true,
+        ).push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(body: ChannelHuddleRow(channel: other)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final historyGate = relay.historyGate = Completer<void>();
+      await tester.tap(find.text('Start a huddle'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Start a huddle'));
+      await tester.pump(const Duration(milliseconds: 300));
+      historyGate.complete();
+      await tester.pumpAndSettle();
+      final startButton = find.widgetWithText(FilledButton, 'Start Huddle');
+      expect(startButton, findsNWidgets(2));
+      await tester.tap(startButton.hitTestable().last);
+      await tester.pumpAndSettle();
+      await tester.tap(startButton.hitTestable().last);
+      await tester.pumpAndSettle();
+      // Nothing shows that the Start is waiting, so a further Start is
+      // ignored instead of queueing one the first would cancel.
+      await tester.tap(find.text('Start a huddle'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.widgetWithText(FilledButton, 'Start Huddle'), findsNothing);
+      expect(startButton, findsNothing);
       expect(published(9007), 5);
       expect(transportCount, 5);
+      ScaffoldMessenger.of(
+        tester.element(find.byType(ChannelHuddleRow)),
+      ).clearSnackBars();
       fifthArchiveGate.complete();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
@@ -11572,6 +11612,21 @@ void main() {
         container.read(huddleSessionProvider).phase,
         HuddleSessionPhase.connected,
       );
+      final toasts = <String?>{};
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 250));
+        toasts.addAll(
+          tester
+              .widgetList<Text>(
+                find.descendant(
+                  of: find.byType(SnackBar, skipOffstage: false),
+                  matching: find.byType(Text, skipOffstage: false),
+                ),
+              )
+              .map((text) => text.data),
+        );
+      }
+      expect(toasts, isNot(contains('Huddle start was cancelled.')));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
     });
@@ -25521,6 +25576,19 @@ class _TrackingRelaySession extends RelaySessionNotifier {
 
 class _VoiceDmRelaySession extends _IdentityUpdateRelaySession {
   _VoiceDmRelaySession({this.createGate});
+
+  /// Holds Huddle history reads, when set.
+  Completer<void>? historyGate;
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (filter.kinds.contains(EventKind.huddleStarted)) {
+      await historyGate?.future;
+    }
+    return super.fetchHistory(filter, timeout: timeout);
+  }
 
   /// Holds the Huddle backing channel's creation, when set.
   final Future<void>? createGate;

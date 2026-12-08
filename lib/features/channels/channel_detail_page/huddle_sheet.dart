@@ -339,10 +339,11 @@ IosNavigationAction _huddleNavigationAction(
               );
               return;
             }
+            final controller = ref.read(
+              mobileHuddleControllerProvider.notifier,
+            );
             // A Start already waits for a left start's rollback.
-            if (ref.read(mobileHuddleControllerProvider.notifier).startQueued) {
-              return;
-            }
+            if (controller.startQueued) return;
             // The header button is easy to hit by accident, so a new call asks first.
             final confirmed = await showConfirmation(
               context: context,
@@ -353,11 +354,14 @@ IosNavigationAction _huddleNavigationAction(
               confirmLabel: 'Start Huddle',
             );
             if (!confirmed || !context.mounted) return;
+            // Another confirmation may have queued one meanwhile.
+            if (controller.startQueued) return;
             try {
               if (!context.mounted) return;
-              await ref
-                  .read(mobileHuddleControllerProvider.notifier)
-                  .start(parentChannelId: channel.id, agentPubkey: voiceAgent);
+              await controller.start(
+                parentChannelId: channel.id,
+                agentPubkey: voiceAgent,
+              );
               if (!context.mounted) return;
               final started = ref.read(huddleSessionProvider);
               final ephemeralChannelId = started.ephemeralChannelId;
