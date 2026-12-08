@@ -1526,17 +1526,6 @@ void iosControlsTests() {
       tester.view.padding = const FakeViewPadding(bottom: 34);
       addTearDown(tester.view.reset);
       final pickerService = _TrayPickerService();
-      const photoChannel = MethodChannel('buzz/inline_photo_picker');
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        photoChannel,
-        (call) async => true,
-      );
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          photoChannel,
-          null,
-        ),
-      );
       const emojiChannel = MethodChannel('buzz/native_emoji_picker');
       final nativeCalls = <String>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -1653,56 +1642,6 @@ void iosControlsTests() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
-
-  testWidgets('choosing photos without the native popover closes the tray', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(800, 900);
-    addTearDown(tester.view.reset);
-    const photoChannel = MethodChannel('buzz/inline_photo_picker');
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      photoChannel,
-      (call) async => false,
-    );
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        photoChannel,
-        null,
-      ),
-    );
-    Future<void> settle() async {
-      for (var i = 0; i < 20; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-    }
-
-    await tester.pumpWidget(
-      _buildComposeBar(
-        uploadService: _testUploadService(nostr.Keys.generate().nsec),
-        photoLibrary: _FakePhotoLibrary([
-          RecentPhoto(id: 'one', thumbnailBytes: _gifBytes),
-        ]),
-        onSend: (content, mentions, {mediaTags = const []}) async {},
-      ),
-    );
-    await _tapComposerControl(tester, 'Attachments');
-    await settle();
-    expect(find.byKey(const ValueKey('attachment-menu')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('attachment-menu-item-photos')));
-    await settle();
-    await tester.tap(find.byKey(const ValueKey('recent-photo-one')));
-    await settle();
-    await tester.tap(find.text('Add 1 photo'));
-    await settle();
-    expect(
-      find.byWidgetPredicate(
-        (w) => w.runtimeType.toString() == '_ComposerToolStripGlass',
-      ),
-      findsNothing,
-    );
-    await tester.pumpWidget(const SizedBox.shrink());
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('typed mentions and channels preserve the draft and keyboard', (
     tester,

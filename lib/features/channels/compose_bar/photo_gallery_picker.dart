@@ -17,21 +17,21 @@ class _PhotoGalleryPicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fallback = _RecentPhotoGalleryPicker(
-      onBack: onBack,
-      onPickAllPhotos: onPickAllPhotos,
-      onChoosePhotos: onChoosePhotos,
-      onChooseAllPhotos: onChooseAllPhotos,
-      preparePhotos: preparePhotos,
-    );
-    if (defaultTargetPlatform != TargetPlatform.iOS) return fallback;
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      return _RecentPhotoGalleryPicker(
+        onBack: onBack,
+        onPickAllPhotos: onPickAllPhotos,
+        onChoosePhotos: onChoosePhotos,
+        onChooseAllPhotos: onChooseAllPhotos,
+        preparePhotos: preparePhotos,
+      );
+    }
     return _IOSInlinePhotoPicker(
       onBack: onBack,
       onPickAllPhotos: onPickAllPhotos,
       onChoosePhotos: onChoosePhotos,
       onChooseAllPhotos: onChooseAllPhotos,
       preparePhotos: preparePhotos,
-      fallback: fallback,
     );
   }
 }

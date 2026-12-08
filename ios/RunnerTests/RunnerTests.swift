@@ -902,7 +902,6 @@ class RunnerTests: XCTestCase {
 
   @MainActor
   func testCompactConversationLabelsFitAccessibilityXXXL() async throws {
-    guard #available(iOS 17.0, *) else { return }
     for subtitle in ["36 members", "Online"] {
       let parent = UIViewController()
       parent.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge

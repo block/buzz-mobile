@@ -32,8 +32,6 @@ const _transcodeVideoToMp4Method = 'transcodeVideoToMp4';
 const _packageVoiceNoteForUploadMethod = 'packageVoiceNoteForUpload';
 const _generateVideoPosterMethod = 'generateVideoPoster';
 const _transcodeImageToJpegMethod = 'transcodeImageToJpeg';
-const _requiresLegacyMediaStoragePermissionMethod =
-    'requiresLegacyMediaStoragePermission';
 const _readClipboardImageMethod = 'readClipboardImage';
 const _clipboardHasImageMethod = 'clipboardHasImage';
 const _uploadAuthKind = 24242;

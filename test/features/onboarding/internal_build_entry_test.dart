@@ -408,7 +408,6 @@ class _Harness {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('buzz/hosted_hpke'),
       (call) async {
-        if (call.method == 'isSupported') return true;
         final plaintext = (call.arguments as Map)['plaintext'] as Uint8List;
         tenant.sealed = [
           for (final byte in plaintext) byte.toRadixString(16).padLeft(2, '0'),
