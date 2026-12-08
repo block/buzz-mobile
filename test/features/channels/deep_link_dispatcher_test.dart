@@ -154,6 +154,57 @@ void main() {
     expect(destination.link, same(next));
   });
 
+  testWidgets('opens a DM joined since the channel list was loaded', (
+    tester,
+  ) async {
+    // A notification for a DM someone started while the app was closed.
+    const link = MessageDeepLink(channelId: 'new-dm', messageId: 'message-1');
+    final dm = Channel(
+      id: 'new-dm',
+      name: 'friend',
+      channelType: 'dm',
+      visibility: 'private',
+      description: '',
+      createdBy: 'friend',
+      createdAt: DateTime(2026),
+      memberCount: 2,
+      isMember: true,
+    );
+    final pending = _RecordingPendingDeepLinkNotifier(link);
+    final session = _MetadataRelaySession(const []);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pendingDeepLinkProvider.overrideWith(() => pending),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FakeChannelsNotifier(
+              Future.value([_channel]),
+              fresh: [_channel, dm],
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(pending.consumeCalls, 1);
+    final destination = tester.widget<_CapturedDestination>(
+      find.byType(_CapturedDestination),
+    );
+    expect(destination.channel.id, 'new-dm');
+    expect(destination.link, same(link));
+    expect(find.text('Conversation not found here'), findsNothing);
+  });
+
   for (final visibility in ['open', 'private']) {
     testWidgets('resolves an unlisted $visibility channel from the relay', (
       tester,
@@ -1757,12 +1808,19 @@ class _MetadataRelaySession extends RelaySessionNotifier {
 }
 
 class _FakeChannelsNotifier extends ChannelsNotifier {
-  _FakeChannelsNotifier(this.channels);
+  _FakeChannelsNotifier(this.channels, {this.fresh});
 
   final Future<List<Channel>> channels;
 
+  /// What a membership re-read finds; the loaded list when null.
+  final List<Channel>? fresh;
+
   @override
   Future<List<Channel>> build() => channels;
+
+  @override
+  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) async =>
+      fresh ?? await channels;
 }
 
 class _DeferredInviteJoinRecovery implements InviteJoinRecovery {

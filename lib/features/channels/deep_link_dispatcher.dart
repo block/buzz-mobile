@@ -352,9 +352,14 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     Channel? channel;
     Object? failure;
     try {
-      channel = await ref
-          .read(channelsProvider.notifier)
-          .fetchOpenChannel(channelId);
+      final notifier = ref.read(channelsProvider.notifier);
+      // The cached list can predate a channel the link names, such as a DM
+      // someone started while the app was closed, whose notification opened
+      // it. Membership reads first, since only they list private channels.
+      final members = await notifier.fetchFresh();
+      channel =
+          members.where((c) => c.id == channelId).firstOrNull ??
+          await notifier.fetchOpenChannel(channelId);
     } catch (error) {
       failure = error;
     } finally {
