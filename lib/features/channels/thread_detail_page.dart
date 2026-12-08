@@ -293,6 +293,10 @@ class ThreadDetailPage extends HookConsumerWidget {
     final composerHasFocus = useListenable(composerFocusNode).hasFocus;
     final viewportHeight = useListenable(listViewport.height).value;
     final previousViewportHeight = useRef(viewportHeight);
+    // Without a composer, rows and Latest still clear the bottom safe area.
+    final bottomObstruction = canReply && !accessDenied
+        ? composerDockHeight.value
+        : MediaQuery.viewPaddingOf(context).bottom;
     final settledImeLift = usesFixedAndroidImeViewport
         ? (settledImeBottomInset.value -
                   MediaQuery.viewPaddingOf(context).bottom)
@@ -304,13 +308,13 @@ class ThreadDetailPage extends HookConsumerWidget {
         initialMessageId != null &&
         usesFixedAndroidImeViewport;
     final timelineBottomInset =
-        composerDockHeight.value +
+        bottomObstruction +
         (keepLinkedReplyVisible ||
                 followsThreadTail.value ||
                 !initialTailSettle.isComplete
             ? settledImeLift
             : 0);
-    final navigationBottomInset = composerDockHeight.value + settledImeLift;
+    final navigationBottomInset = bottomObstruction + settledImeLift;
     // Keep the route snapshot usable during loading. While the hydrated list
     // settles, the message-list view keeps the original message visible and
     // reveals the positioned list in one frame, for empty and populated threads.
@@ -349,7 +353,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       usesFixedImeViewport: true,
       bottomInset:
           Grid.xs +
-          composerDockHeight.value +
+          bottomObstruction +
           (followsThreadTail.value ? settledImeLift : 0),
     );
 
@@ -636,11 +640,7 @@ class ThreadDetailPage extends HookConsumerWidget {
     final topOverlayFraction = viewportHeight > 0
         ? _threadHeaderHeight(context) / viewportHeight
         : 0.0;
-    final settleGeometry = (
-      composerDockHeight.value,
-      settledImeLift,
-      viewportHeight,
-    );
+    final settleGeometry = (bottomObstruction, settledImeLift, viewportHeight);
     final previousPreview = useRef<List<TimelineMessage>?>(null);
     if (!relayRepliesAvailable) {
       previousPreview.value = showingSavedReplies ? replies : null;
@@ -677,7 +677,7 @@ class ThreadDetailPage extends HookConsumerWidget {
                 : indexForReply(replies.length - 1),
             hiddenTopFraction: topOverlayFraction,
             hiddenBottomFraction:
-                (composerDockHeight.value + settledImeLift) / viewportHeight,
+                (bottomObstruction + settledImeLift) / viewportHeight,
             onSettled: () {
               if (context.mounted) initialViewportReady.value = true;
             },

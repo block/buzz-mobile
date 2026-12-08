@@ -102,7 +102,8 @@ Future<void> openConversation(
   if (open != null && popBackToRoute(open, stack)) return;
   Widget builder(BuildContext _) => target.buildPage();
   final route =
-      routeBuilder?.call(builder) ?? MaterialPageRoute<void>(builder: builder);
+      routeBuilder?.call(builder) ??
+      ConversationPageRoute<void>(builder: builder);
   if (replacing) {
     await stack.pushReplacement(route);
   } else {

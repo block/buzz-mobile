@@ -38,6 +38,7 @@ import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -132,16 +133,135 @@ void main() {
   }
 
   testWidgets('opens on Home before switching to Messages', (tester) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(await buildHome());
     await tester.pumpAndSettle();
-    final bar = tester.widget<MessagesNavigationBar>(
-      find.byType(MessagesNavigationBar),
-    );
-    expect(bar.selectedTab, MobileTab.home);
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    Future<void> select(MobileTab tab) async {
+      bar().selectTab(tab);
+      await tester.pumpAndSettle();
+    }
+
+    expect(bar().selectedTab, MobileTab.home);
     expect(find.byType(CatchUpPage), findsOneWidget);
-    bar.selectTab(MobileTab.messages);
-    await tester.pumpAndSettle();
+    await select(MobileTab.messages);
     expect(find.byType(CatchUpPage), findsNothing);
+
+    // The bar stays up over a chat, so the list is always one tap away.
+    final pane = tester
+        .widget<AdaptiveConversationPane>(find.byType(AdaptiveConversationPane))
+        .controller;
+    // Stands in for a voice note or pending attachments.
+    var keepsWork = false;
+    Future<void> open() async {
+      pane.open(
+        'sample',
+        (_) => HookBuilder(
+          builder: (context) {
+            usePinPopGuard(context, () => keepsWork);
+            return const Scaffold(body: Text('Conversation'));
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    expect(find.text('Conversation'), findsOneWidget);
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    // The chat's bottom inset clears the bar.
+    final chat = tester.element(find.text('Conversation'));
+    expect(
+      874 - MediaQuery.viewPaddingOf(chat).bottom,
+      lessThan(tester.getRect(find.byType(MessagesNavigationBar)).top),
+    );
+    // A sheet over the chat isn't left beneath the bar.
+    unawaited(
+      showModalBottomSheet<void>(
+        context: chat,
+        builder: (_) => const Text('Sheet'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsNothing);
+    Navigator.of(tester.element(find.text('Sheet'))).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    // A root sheet pauses the chat but leaves it shown, so its live
+    // subscriptions stay open.
+    unawaited(
+      showModalBottomSheet<void>(
+        context: chat,
+        useRootNavigator: true,
+        builder: (_) => const Text('Root sheet'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(ConversationPaneScope.isActiveOf(chat), isFalse);
+    expect(ConversationPaneScope.isShownOf(chat), isTrue);
+    Navigator.of(tester.element(find.text('Root sheet'))).pop();
+    await tester.pumpAndSettle();
+    // A thread keeps the bar and its clearance; a details page doesn't.
+    final chatNavigator = Navigator.of(chat);
+    unawaited(
+      chatNavigator.push(
+        ConversationPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('Thread')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    expect(
+      MediaQuery.viewPaddingOf(tester.element(find.text('Thread'))).bottom,
+      MediaQuery.viewPaddingOf(chat).bottom,
+    );
+    chatNavigator.pop();
+    await tester.pumpAndSettle();
+    unawaited(
+      chatNavigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('Details')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsNothing);
+    chatNavigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
+    // Leaving for Home would discard work in progress, so the chat stays.
+    keepsWork = true;
+    await select(MobileTab.home);
+    expect(find.text('Conversation'), findsOneWidget);
+    expect(bar().selectedTab, MobileTab.messages);
+    keepsWork = false;
+    // Home covers a chat opened in Messages, and Messages brings it back.
+    await select(MobileTab.home);
+    expect(find.byType(CatchUpPage), findsOneWidget);
+    expect(pane.selectedId, 'sample');
+    expect(ConversationPaneScope.isShownOf(chat), isFalse);
+    await select(MobileTab.messages);
+    expect(find.text('Conversation'), findsOneWidget);
+    // Tapping Messages again returns to its list, unless leaving would
+    // discard work in progress.
+    keepsWork = true;
+    await select(MobileTab.messages);
+    expect(find.text('Conversation'), findsOneWidget);
+    keepsWork = false;
+    await select(MobileTab.messages);
+    expect(pane.selectedId, isNull);
+    expect(find.text('Conversation'), findsNothing);
+    // A chat opened from Home doesn't follow the user to Messages.
+    await select(MobileTab.home);
+    await open();
+    expect(find.text('Conversation'), findsOneWidget);
+    await select(MobileTab.messages);
+    expect(pane.selectedId, isNull);
+    expect(bar().selectedTab, MobileTab.messages);
   });
 
   testWidgets('navigation hides the Bestie launcher across layouts', (
@@ -838,7 +958,7 @@ void main() {
     tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
     tester.view.padding = const FakeViewPadding(top: 82, bottom: 34);
     await tester.pumpAndSettle();
-    expect(find.byType(MessagesNavigationBar), findsNothing);
+    expect(find.byType(MessagesNavigationBar), findsOneWidget);
     expect(find.text('Personal workspace'), findsNothing);
     expect(find.text('Conversation content'), findsOneWidget);
     expect(pane.selectedId, 'sample');
@@ -896,6 +1016,14 @@ void main() {
     pane.open('sample', (_) => const Text('Phone chat'), reopen: true);
     await tester.pumpAndSettle();
     expect(find.text('Phone chat'), findsOneWidget);
+    // Unfolding past the phone layout keeps the open chat mounted, so its
+    // draft, voice note and scroll position survive.
+    final phoneChat = tester.element(find.text('Phone chat'));
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = const FakeViewPadding(right: 76);
+    tester.view.physicalSize = const Size(951, 669);
+    await tester.pumpAndSettle();
+    expect(tester.element(find.text('Phone chat')), same(phoneChat));
     expect(tester.takeException(), isNull);
     debugDefaultTargetPlatformOverride = null;
   });

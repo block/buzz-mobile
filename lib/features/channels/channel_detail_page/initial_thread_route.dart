@@ -105,7 +105,7 @@ extension on _MessageList {
         } else {
           Navigator.of(
             context,
-          ).push(MaterialPageRoute<void>(builder: (_) => thread));
+          ).push(ConversationPageRoute<void>(builder: (_) => thread));
         }
       });
       return () => cancelled = true;

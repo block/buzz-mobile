@@ -66,9 +66,9 @@ class MessagesNavigationBar extends StatelessWidget {
       bool badge = false,
     }) {
       final selected = selectedTab == destination;
+      // Tapping the selected tab again returns it to its root.
       void select() {
-        if (selected) return;
-        unawaited(HapticFeedback.selectionClick());
+        if (!selected) unawaited(HapticFeedback.selectionClick());
         selectTab(destination);
       }
 
@@ -254,6 +254,7 @@ class _IosHomeTabs extends HookWidget {
       'dot': dot,
     };
     final callback = useRef(onSelect)..value = onSelect;
+    final latest = useRef(appearance)..value = appearance;
     useEffect(() {
       final channel = bridge.value;
       if (channel == null) return null;
@@ -269,6 +270,15 @@ class _IosHomeTabs extends HookWidget {
             case 'agents':
               callback.value(MobileTab.agents);
           }
+          // UIKit highlights a tapped tab before Flutter decides, so a
+          // refused switch has to move the highlight back.
+          unawaited(
+            WidgetsBinding.instance.endOfFrame.then((_) {
+              if (context.mounted) {
+                return channel.invokeMethod<void>('update', latest.value);
+              }
+            }),
+          );
         }
       });
       return () => channel.setMethodCallHandler(null);
