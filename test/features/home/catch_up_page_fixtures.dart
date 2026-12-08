@@ -1,5 +1,16 @@
 part of 'catch_up_page_test.dart';
 
+class _HomeSnapshotWrites extends HomeFeedSnapshotStorage {
+  _HomeSnapshotWrites(super.root, this.io);
+
+  final Zone io;
+  Future<void> written = Future.value();
+
+  @override
+  Future<void> write(HomeFeedSnapshotToken token, List<Object> cards) =>
+      written = io.run(() => super.write(token, cards));
+}
+
 class _ReactionRelay extends RelaySessionNotifier {
   _ReactionRelay({
     this.serveThreadWindow = false,
@@ -8,7 +19,8 @@ class _ReactionRelay extends RelaySessionNotifier {
   final bool serveThreadWindow;
   final SessionStatus initialStatus;
 
-  void setStatus(SessionStatus status) => state = SessionState(status: status);
+  void setStatus(SessionStatus status, {int reconnectAttempt = 0}) =>
+      state = SessionState(status: status, reconnectAttempt: reconnectAttempt);
   final parentEvents = <NostrEvent>[];
   final parents = <NostrFilter>[];
   final queries = <List<NostrFilter>>[];
@@ -20,6 +32,13 @@ class _ReactionRelay extends RelaySessionNotifier {
 
   @override
   SessionState build() => SessionState(status: initialStatus);
+
+  @override
+  Future<void Function()> subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+  }) async => () {};
 
   @override
   Future<List<NostrEvent>> queryRelay(
@@ -176,7 +195,8 @@ class _Channels extends ChannelsNotifier {
       name: {
         if (name == 'mobile')
           for (final id in ['mention', 'reply']) id: _addressed(id),
-        if (name == 'Walkthrough prep' && incoming != null)
+        if (incoming != null &&
+            name == (incoming!.recapEvent?.channelId ?? 'Walkthrough prep'))
           incoming!.id: incoming!,
         if (name == 'design' || name == 'Walkthrough prep' || name == 'DM')
           'earlier': ObservedUnreadEvent(

@@ -92,7 +92,11 @@ class HomeFeedSnapshotStorage {
     if (bytes.length > maxHomeFeedSnapshotBytes) return _discard(token.key);
     _latest[token.key] = raw;
     return _enqueue(() async {
-      if (_epochs[token.key] != token.epoch || _saved[token.key] == raw) return;
+      if (_epochs[token.key] != token.epoch ||
+          _latest[token.key] != raw ||
+          _saved[token.key] == raw) {
+        return;
+      }
       await _directory.create(recursive: true);
       final temp = await File(
         '${_directory.path}/${token.key}.tmp',

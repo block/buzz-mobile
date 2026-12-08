@@ -64,19 +64,19 @@ final _homeSnapshotProvider = Provider<_HomeSnapshot?>((ref) {
   return _HomeSnapshot(storage, storage.capture(pubkey, relay));
 });
 
-/// A saved feed remains visible until all three live Home sources have settled.
-/// An empty snapshot is still a hit.
+/// A saved feed bridges startup until live results can take over.
 final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
   final snapshot = ref.watch(_homeSnapshotProvider);
   if (snapshot == null) return null;
   if (ref.watch(catchUpCountReadyProvider)) {
+    snapshot.cards = null;
     final feed = ref.watch(catchUpFeedProvider);
     if (!identical(snapshot.lastFeed, feed)) {
       snapshot.lastFeed = feed;
       late final observed = ref
           .read(channelsProvider.notifier)
           .observedUnreadEventsByChannel;
-      final cards = snapshot.cards = [
+      final cards = [
         for (final entry in feed)
           _saveHomeCard(
             entry,
@@ -91,8 +91,20 @@ final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
   }
 
   final cards = snapshot.cards;
-  if (cards == null || cards.isEmpty) return cards == null ? null : const [];
-  final channels = ref.watch(channelsProvider).asData?.value ?? [];
+  if (cards == null) return null;
+  if (ref.watch(catchUpIncompleteProvider) &&
+      ref.watch(
+        relaySessionProvider.select(
+          (session) => session.status == SessionStatus.connected,
+        ),
+      )) {
+    // Once live results are visible, a disconnect must not restore old cards.
+    snapshot.cards = null;
+    return null;
+  }
+  final channels = ref.watch(channelsProvider).asData?.value;
+  if (channels == null) return null;
+  if (cards.isEmpty) return const [];
   final joined = {
     for (final channel in channels)
       if (channel.isMember && !channel.isArchived) channel.id: channel,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
@@ -112,6 +113,7 @@ Future<void> _openHome(
   ReadStateNotifier Function()? reads,
   bool restoreChannels = false,
   ValueNotifier<bool>? liveReady,
+  ValueNotifier<bool>? liveIncomplete,
   bool completeWindow = true,
   ValueNotifier<int>? liveCount,
   ValueNotifier<List<CatchUpEntry>>? liveFeed,
@@ -234,7 +236,15 @@ Future<void> _openHome(
           ref.onDispose(() => liveReady.removeListener(ref.invalidateSelf));
           return liveReady.value;
         }),
-        if (liveReady != null)
+        if (liveIncomplete != null)
+          catchUpIncompleteProvider.overrideWith((ref) {
+            liveIncomplete.addListener(ref.invalidateSelf);
+            ref.onDispose(
+              () => liveIncomplete.removeListener(ref.invalidateSelf),
+            );
+            return liveIncomplete.value;
+          })
+        else if (liveReady != null)
           catchUpIncompleteProvider.overrideWithValue(false)
         else if (!historyReady && !completeWindow)
           catchUpIncompleteProvider.overrideWithValue(true),
@@ -936,7 +946,10 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final readiness = ValueNotifier(false);
+    final incomplete = ValueNotifier(false);
     addTearDown(readiness.dispose);
+    addTearDown(incomplete.dispose);
+    final io = (await tester.runAsync(() async => Zone.current))!;
     const a = 'https://a.example.org';
     const b = 'https://b.example.org';
     final channels = ChannelListSnapshotStorage(prefs);
@@ -950,17 +963,19 @@ void main() {
     );
     addTearDown(() => messenger.setMockStreamHandler(connectivity, null));
 
-    File fileFor(String relay, {String viewer = 'reader'}) => File(
+    File fileFor(String relay, {String viewer = root}) => File(
       '${path.path}/home-feed/${HomeFeedSnapshotStorage.key(viewer, relay)}.json',
     );
     Future<void> saveFirstLaunch(String relay, String body) async {
       await tester.pumpWidget(const SizedBox.shrink());
       readiness.value = false;
+      final snapshots = _HomeSnapshotWrites(path, io);
       await _openHome(
         tester,
         existingPrefs: prefs,
         relayUrl: relay,
-        homeSnapshots: HomeFeedSnapshotStorage(path),
+        viewer: root,
+        homeSnapshots: snapshots,
         mentionBody: body,
         liveReady: readiness,
         settle: false,
@@ -975,7 +990,7 @@ void main() {
         tester.element(find.byType(CatchUpPage)),
       );
       await channels.write(
-        channels.capture('reader', relay),
+        channels.capture(root, relay),
         ChannelListSnapshot(
           channels: [
             for (final channel in container.read(channelsProvider).requireValue)
@@ -984,24 +999,21 @@ void main() {
           hiddenDmIds: {},
         ),
       );
-      for (var i = 0; i < 100 && !fileFor(relay).existsSync(); i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 5)),
-        );
-        await tester.pump();
-      }
+      await tester.runAsync(() => snapshots.written);
       expect(fileFor(relay).existsSync(), isTrue);
     }
 
     await saveFirstLaunch(a, 'First community mention');
     await saveFirstLaunch(b, 'Second community mention');
     readiness.value = false;
-    final coldStorage = HomeFeedSnapshotStorage(path);
+    final coldStorage = _HomeSnapshotWrites(path, io);
     Future<void> openSaved(
       String relay, {
-      String viewer = 'reader',
+      String viewer = root,
       _Reads? reads,
       bool restoreChannels = true,
+      bool includeDm = false,
+      _ReactionRelay? session,
     }) async {
       await tester.pumpWidget(const SizedBox.shrink());
       await _openHome(
@@ -1011,9 +1023,13 @@ void main() {
         viewer: viewer,
         homeSnapshots: coldStorage,
         restoreChannels: restoreChannels,
+        includeDm: includeDm,
         reads: reads == null ? null : () => reads,
-        relay: _ReactionRelay(initialStatus: SessionStatus.disconnected),
+        relay:
+            session ??
+            _ReactionRelay(initialStatus: SessionStatus.disconnected),
         liveReady: readiness,
+        liveIncomplete: incomplete,
         settle: false,
         inbox: inboxRows(
           relay == a ? 'First community mention' : 'Second community mention',
@@ -1025,24 +1041,41 @@ void main() {
     expect(find.text('First community mention'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
     expect(find.text('You have 3 updates.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
     expect(
       find.text('Showing saved updates. They may be out of date.'),
       findsOneWidget,
     );
-    await tester.pump(const Duration(seconds: 4));
     expect(find.text('First community mention'), findsOneWidget);
     expect(find.text('Waiting for connection'), findsNothing);
+    const incompleteCopy = 'Some updates couldn’t be loaded.';
+    incomplete.value = true;
+    await tester.pump();
+    expect(find.text(incompleteCopy), findsNothing);
+    incomplete.value = false;
 
-    await openSaved(b);
+    const staleNotice = 'Showing saved updates. They may be out of date.';
+    final starting = _ReactionRelay(initialStatus: SessionStatus.disconnected);
+    await openSaved(b, session: starting);
     expect(find.text('Second community mention'), findsOneWidget);
     expect(find.text('First community mention'), findsNothing);
     expect(find.byType(SkeletonShimmer), findsNothing);
+    expect(find.text(staleNotice), findsNothing);
+    starting.setStatus(SessionStatus.connecting);
+    await tester.pump();
+    expect(find.text(staleNotice), findsNothing);
+    starting.setStatus(SessionStatus.connecting, reconnectAttempt: 1);
+    await tester.pump();
+    expect(find.text(staleNotice), findsOneWidget);
+    starting.setStatus(SessionStatus.connected);
+    await tester.pump();
+    expect(find.text(staleNotice), findsNothing);
     await openSaved(a);
     expect(find.text('First community mention'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
 
-    final members = channels.read('reader', a)!;
-    final memberToken = channels.capture('reader', a);
+    final members = channels.read(root, a)!;
+    final memberToken = channels.capture(root, a);
     await channels.write(
       memberToken,
       ChannelListSnapshot(
@@ -1059,20 +1092,28 @@ void main() {
       ),
     );
     await openSaved(a);
-    expect(find.text('You have 0 updates.'), findsOneWidget);
+    expect(find.text('You’re all caught up.'), findsOneWidget);
     expect(find.text('First community mention'), findsNothing);
     expect(find.text('Walkthrough prep'), findsNothing);
     expect(find.byType(SkeletonShimmer), findsNothing);
     await channels.write(memberToken, members);
 
-    await openSaved(a, viewer: 'another-reader');
+    // A saved feed without a channel list cannot supply the first frame.
+    final previous = channels.read(root, b)!;
+    await channels.remove(root, b);
+    await openSaved(b);
+    expect(find.byType(SkeletonShimmer), findsWidgets);
+    expect(find.text('You’re all caught up.'), findsNothing);
+    await channels.write(channels.capture(root, b), previous);
+
+    await openSaved(a, viewer: author);
     expect(find.text('First community mention'), findsNothing);
     expect(find.byType(SkeletonShimmer), findsWidgets);
 
     final localReads = _Reads(
       initial: const ReadStateState(
         isReady: false,
-        pubkey: 'reader',
+        pubkey: root,
         contexts: {'msg:mention': 99},
         version: 0,
       ),
@@ -1088,7 +1129,7 @@ void main() {
     localReads.apply(
       const ReadStateState(
         isReady: true,
-        pubkey: 'reader',
+        pubkey: root,
         contexts: {'msg:mention': 99},
         version: 1,
       ),
@@ -1103,7 +1144,7 @@ void main() {
     localReads.apply(
       const ReadStateState(
         isReady: true,
-        pubkey: 'reader',
+        pubkey: root,
         contexts: {'msg:mention': 99, 'msg:reply': 100},
         version: 2,
       ),
@@ -1114,6 +1155,84 @@ void main() {
     expect(find.text('You have 1 update.'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
     expect(tester.state(find.byType(Scrollable).first), same(scroll));
+    await tester.runAsync(() => coldStorage.written);
+
+    // An on-disk empty feed uses the same headline as a settled empty feed.
+    await tester.runAsync(
+      () => coldStorage.write(coldStorage.capture(root, b), []),
+    );
+    readiness.value = false;
+    await openSaved(b);
+    expect(find.text('You’re all caught up.'), findsOneWidget);
+    incomplete.value = true;
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text(staleNotice), findsOneWidget);
+    expect(find.text(incompleteCopy), findsNothing);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+    incomplete.value = false;
+
+    final liveRelay = _ReactionRelay(initialStatus: SessionStatus.connecting);
+    await openSaved(
+      a,
+      session: liveRelay,
+      restoreChannels: false,
+      includeDm: true,
+    );
+    await tester.pumpAndSettle();
+    final live = ProviderScope.containerOf(
+      tester.element(find.byType(CatchUpPage)),
+    );
+    final liveChannels = live.read(channelsProvider.notifier) as _Channels;
+    void receiveDm(String id, int at, String message) {
+      liveChannels.deliver(
+        ObservedUnreadEvent(
+          id: id,
+          createdAt: at,
+          rootId: null,
+          highPriority: true,
+          countsTowardBadge: true,
+          recapEvent: NostrEvent(
+            id: id,
+            pubkey: author,
+            createdAt: at,
+            kind: EventKind.streamMessage,
+            tags: const [
+              ['h', 'DM'],
+            ],
+            content: message,
+            sig: '',
+          ),
+        ),
+      );
+    }
+
+    final diskBeforePartial = fileFor(a).readAsStringSync();
+    liveRelay.setStatus(SessionStatus.connected);
+    incomplete.value = true;
+    receiveDm('partial-dm', 111, 'DM received during partial sync');
+    await tester.pumpAndSettle();
+    expect(find.text('DM received during partial sync'), findsOneWidget);
+    expect(find.text('You have 5 updates.'), findsOneWidget);
+    expect(find.text(incompleteCopy), findsOneWidget);
+    expect(fileFor(a).readAsStringSync(), diskBeforePartial);
+
+    liveRelay.setStatus(SessionStatus.reconnecting);
+    await tester.pumpAndSettle();
+    expect(find.text('DM received during partial sync'), findsOneWidget);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+
+    liveRelay.setStatus(SessionStatus.connected);
+    incomplete.value = false;
+    readiness.value = true;
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => coldStorage.written);
+    readiness.value = false;
+    liveRelay.setStatus(SessionStatus.reconnecting);
+    receiveDm('last-live-dm', 112, 'DM from the last live batch');
+    await tester.pumpAndSettle();
+    expect(find.text('DM from the last live batch'), findsOneWidget);
+    expect(find.text(staleNotice), findsNothing);
+    expect(find.byType(SkeletonShimmer), findsNothing);
 
     await tester.runAsync(() async {
       final reopened = HomeFeedSnapshotStorage(path);
@@ -1125,13 +1244,13 @@ void main() {
       ).writeAsStringSync('x' * (maxHomeFeedSnapshotBytes + 1));
       for (final relay in [invalid, oversized]) {
         expect(
-          reopened.read(reopened.capture('reader', relay), (json) => json),
+          reopened.read(reopened.capture(root, relay), (json) => json),
           isNull,
         );
       }
       // A subsequent write completes after discarding both bad files.
       await reopened.write(
-        reopened.capture('reader', 'https://probe.example.org'),
+        reopened.capture(root, 'https://probe.example.org'),
         [],
       );
       expect([

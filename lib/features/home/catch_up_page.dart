@@ -147,12 +147,15 @@ class CatchUpPage extends HookConsumerWidget {
       visible,
       (get) {
         final ready = get(catchUpCountReadyProvider);
+        final cached = get(
+          homeCachedFeedProvider.select((entries) => entries != null),
+        );
         return (
           get(_feedLayoutProvider).rows,
           get(catchUpCountProvider),
           ready,
-          !ready && get(catchUpIncompleteProvider),
-          get(homeCachedFeedProvider.select((entries) => entries != null)),
+          !ready && !cached && get(catchUpIncompleteProvider),
+          cached,
         );
       },
     );
@@ -195,24 +198,25 @@ class CatchUpPage extends HookConsumerWidget {
     final phraseIndex = useState(0);
     final hasShownLoader = useRef(false);
     if (feedPending && visible) hasShownLoader.value = true;
-    final sessionStatus = ref.watch(
-      relaySessionProvider.select((s) => s.status),
+    final (sessionStatus, retrying) = ref.watch(
+      relaySessionProvider.select((s) => (s.status, s.reconnectAttempt > 0)),
     );
-    final showStaleNotice =
-        cached && (sessionStatus != SessionStatus.connected || incomplete);
     final offline =
         sessionStatus == SessionStatus.disconnected ||
         sessionStatus == SessionStatus.reconnecting;
     final waitingForConnection = useState(false);
     useEffect(() {
       waitingForConnection.value = false;
-      if (!offline || !visible || cached) return null;
+      if (!offline || !visible) return null;
       final timer = Timer(
         const Duration(seconds: 3),
         () => waitingForConnection.value = true,
       );
       return timer.cancel;
-    }, [offline, visible, cached]);
+    }, [offline, visible]);
+    // A retry may transition through connecting again before it succeeds.
+    final showStaleNotice =
+        cached && (retrying || (offline && waitingForConnection.value));
     useEffect(() {
       if (!feedPending || !visible || waitingForConnection.value) return null;
       final timer = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -221,7 +225,7 @@ class CatchUpPage extends HookConsumerWidget {
       });
       return timer.cancel;
     }, [feedPending, visible, waitingForConnection.value]);
-    final caughtUp = ready && total == 0 && digest.isEmpty;
+    final caughtUp = (ready || cached) && total == 0 && digest.isEmpty;
     final hasShownCards = useRef(false);
     final displayed = feedPending ? const <_FeedRow>[] : digest;
     if (displayed.isNotEmpty) hasShownCards.value = true;
@@ -537,12 +541,11 @@ class CatchUpPage extends HookConsumerWidget {
                                               context.colors.onSurfaceVariant,
                                         ),
                                       ),
-                                      if (incomplete && !cached)
-                                        Text(
-                                          'Some updates couldn’t be loaded.',
-                                          style: heading,
-                                        )
-                                      else if (!feedPending && total != null)
+                                      if (!feedPending &&
+                                          total != null &&
+                                          (!incomplete ||
+                                              total > 0 ||
+                                              caughtUp))
                                         _LoadingTransition(
                                           child: caughtUp
                                               ? Text(headline, style: heading)
@@ -554,10 +557,18 @@ class CatchUpPage extends HookConsumerWidget {
                                                   count: total,
                                                 ),
                                         ),
-                                      if (showStaleNotice)
-                                        const Text(
-                                          'Showing saved updates. They may be out of date.',
+                                      if (incomplete)
+                                        Text(
+                                          'Some updates couldn’t be loaded.',
+                                          style: heading,
                                         ),
+                                      if (showStaleNotice) ...[
+                                        const SizedBox(height: Grid.xs),
+                                        Text(
+                                          'Showing saved updates. They may be out of date.',
+                                          style: _catchUpEmptyBody(context),
+                                        ),
+                                      ],
                                     ],
                                   ),
                           ),
