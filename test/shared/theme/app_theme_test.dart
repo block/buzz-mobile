@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:buzz/shared/theme/app_colors.dart';
 import 'package:buzz/shared/theme/app_theme.dart';
+import 'package:buzz/shared/theme/buzz_tokens.dart';
 
 void main() {
   test('disables Material touch ripples in every app theme', () {
@@ -14,6 +15,7 @@ void main() {
     final popupTheme = theme.popupMenuTheme;
     final shape = popupTheme.shape! as RoundedRectangleBorder;
     final side = shape.side;
+    final tokens = theme.extension<BuzzTokens>()!;
 
     expect(popupTheme.textStyle?.fontFamily, 'Inter');
     expect(popupTheme.elevation, 8);
@@ -22,7 +24,8 @@ void main() {
       theme.colorScheme.shadow.withValues(alpha: 0.18),
     );
     expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-    expect(side.color, Colors.black.withValues(alpha: 0.04));
+    expect(popupTheme.color, tokens.surfacePopover);
+    expect(side.color, tokens.borderStandard);
     expect(side.width, 1);
   });
 

@@ -3101,9 +3101,8 @@ void main() {
 
       final surface = find.byKey(const ValueKey('channel-suggestions-popover'));
       final material = tester.widget<Material>(surface);
-      final shape = material.shape! as RoundedRectangleBorder;
-      expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-      expect(shape.side.color, Colors.black.withValues(alpha: 0.04));
+      expect(material.shape, appPopoverShape(tester.element(surface)));
+      expect(material.color, appPopoverColor(tester.element(surface)));
       expect(material.elevation, appPopoverElevation);
       expect(
         material.shadowColor,

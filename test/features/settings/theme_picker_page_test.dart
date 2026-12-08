@@ -5,7 +5,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
+import 'package:buzz/shared/widgets/ios_glass_navigation_action.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -66,15 +66,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        // The OS button is the only mocked boundary.
-        IosNavigationAction railAction(String label) => tester
-            .widget<IosNavigationBar>(
-              find.descendant(
-                of: find.byKey(ValueKey('duo-toolbar-$label')),
-                matching: find.byType(IosNavigationBar),
-              ),
-            )
-            .leading!;
+        // The OS buttons are the only mocked boundary.
         IosGlassNavigationButton modeButton() =>
             tester.widget<IosGlassNavigationButton>(
               find.byKey(
@@ -145,7 +137,7 @@ void main() {
             ),
           );
           final top = tester.getRect(
-            find.byKey(const ValueKey('duo-toolbar-Set')),
+            find.byKey(const ValueKey('theme-preview-set')),
           );
           expect(controls.top, greaterThan(top.bottom));
           expect(controls.bottom, lessThanOrEqualTo(size.height));
@@ -177,7 +169,12 @@ void main() {
             Navigator.of(tester.element(grid)).pop();
             await tester.pumpAndSettle();
           } else {
-            expect(controls.center.dx, closeTo(top.center.dx, 1));
+            // The rail controls stay inside the Duo strip beside the content.
+            expect(
+              controls.left,
+              greaterThanOrEqualTo(left ? 0 : size.width - 76),
+            );
+            expect(controls.right, lessThanOrEqualTo(left ? 76 : size.width));
           }
           final swatch = tester.widget<IosGlassNavigationButton>(
             find.descendant(
@@ -197,7 +194,11 @@ void main() {
             findsNothing,
           );
         }
-        railAction('Set').onPressed!();
+        tester
+            .widget<IosGlassNavigationAction>(
+              find.byKey(const ValueKey('theme-preview-set')),
+            )
+            .onPressed!();
         await tester.pumpAndSettle();
         expect(notifier.preferenceWrites, 1);
         expect(instance.getString(appearanceModeKey), ThemeMode.light.name);

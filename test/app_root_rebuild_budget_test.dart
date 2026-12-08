@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:buzz/app.dart';
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
+import 'package:buzz/shared/identity_archives/identity_archives.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:flutter/material.dart';
@@ -33,6 +36,12 @@ void main() {
         appLifecycleProvider.overrideWith(() => lifecycle),
         relaySessionProvider.overrideWith(() => session),
         channelsProvider.overrideWith(_NoChannels.new),
+        // The Agents tab is mounted in the shell and rereads the archive list
+        // on every reconnect. The relay never answers here, as on a slow
+        // network, so the test pins the app root, not this refresh.
+        identityArchivesProvider.overrideWith(
+          (ref) => Completer<Set<String>>().future,
+        ),
       ],
     );
     addTearDown(container.dispose);

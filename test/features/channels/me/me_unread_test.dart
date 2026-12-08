@@ -412,23 +412,21 @@ void main() {
           FontWeight.w600,
         );
         expect(find.bySemanticsLabel('solo, unread'), findsOneWidget);
-        expect(find.text('Project'), findsOneWidget);
-        expect(find.bySemanticsLabel('See all Project'), findsOneWidget);
-        await tester.tap(find.text('Unread'));
+        // The section heading and its quick filter chip share the name.
+        expect(find.text('Project'), findsNWidgets(2));
+        await tester.tap(find.text('Unreads'));
         await tester.pumpAndSettle();
-        expect(find.text('solo').hitTestable(), findsNothing);
-        expect(
-          find.byKey(const ValueKey('solo-section-unread-Project')),
-          findsNothing,
-        );
+        expect(find.text('solo').hitTestable(), findsOneWidget);
+        expect(find.bySemanticsLabel('solo, unread'), findsOneWidget);
+        expect(find.bySemanticsLabel('Solo, unread'), findsNothing);
         reads.read('msg:reply', channels.timestamp);
         await tester.pumpAndSettle();
-        expect(find.text('Project'), findsOneWidget);
-        expect(find.text('Unread'), findsNothing);
-        expect(
-          find.byKey(const ValueKey('solo-section-unread-Project')),
-          findsNothing,
-        );
+        expect(find.text('solo').hitTestable(), findsNothing);
+        expect(find.text("You're all caught up"), findsOneWidget);
+        await tester.tap(find.text('All'));
+        await tester.pumpAndSettle();
+        expect(find.text('Project'), findsNWidgets(2));
+        expect(find.bySemanticsLabel('solo, unread'), findsNothing);
         expect(find.bySemanticsLabel('Solo, unread'), findsNothing);
         channels.reply();
         await tester.pumpAndSettle();
