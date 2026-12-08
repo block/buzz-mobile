@@ -1643,6 +1643,74 @@ void iosControlsTests() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  testWidgets('choosing photos without the native popover closes the tray', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 900);
+    addTearDown(tester.view.reset);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    MethodChannel? pickerChannel;
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      final arguments = call.arguments;
+      if (call.method == 'create' &&
+          arguments is Map &&
+          arguments['viewType'] == 'buzz/inline_photo_picker') {
+        final channel = MethodChannel(
+          'buzz/inline_photo_picker/${arguments['id']}',
+        );
+        pickerChannel = channel;
+        messenger.setMockMethodCallHandler(
+          channel,
+          (call) async => call.method == 'claimSelection',
+        );
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    final photo = await tester.runAsync(() async {
+      final directory = await Directory.systemTemp.createTemp('inline-photo');
+      addTearDown(() => directory.delete(recursive: true));
+      return File('${directory.path}/one.gif')..writeAsBytesSync(_gifBytes);
+    });
+    Future<void> sendToPicker(String method, Object? arguments) =>
+        messenger.handlePlatformMessage(
+          pickerChannel!.name,
+          pickerChannel!.codec.encodeMethodCall(MethodCall(method, arguments)),
+          (_) {},
+        );
+    final toolStrip = find.byWidgetPredicate(
+      (w) => w.runtimeType.toString() == '_ComposerToolStripGlass',
+    );
+
+    await tester.pumpWidget(
+      _buildComposeBar(
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        onSend: (content, mentions, {mediaTags = const []}) async {},
+      ),
+    );
+    await _selectComposerAttachment(tester, 'Photos');
+    expect(toolStrip, findsOneWidget);
+    expect(pickerChannel, isNotNull);
+    await sendToPicker('selectionCountChanged', 1);
+    await sendToPicker('selectionDidChange', [photo!.path]);
+    await tester.pump();
+    await tester.tap(
+      find.byKey(const ValueKey('ios-inline-photo-picker-select')),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(toolStrip, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('typed mentions and channels preserve the draft and keyboard', (
     tester,
   ) async {
