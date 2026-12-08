@@ -55,7 +55,7 @@ jobs:
             # The release branches have no merge queue, so their pull requests
             # always run Native. Changing a pull request's base doesn't rerun
             # CI, so one moved to a release branch needs a new push, or a close
-            # and reopen, before its result counts.
+            # and reopen, before its result can be trusted.
             if [ "$swift" = false ] || { [ -n "$BASE_REF" ] && [ "$BASE_REF" = "$DEFAULT_BRANCH" ] \
               && ! printf '%s\n' "$code" | grep -q -v -E '^(lib|test|assets)/'; }; then
               native=false
