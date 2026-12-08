@@ -4828,6 +4828,51 @@ void main() {
       expect(readState.markedContexts, {'msg:$threadIdRoot': 1000});
     });
 
+    testWidgets('the thread header names its channel and opens it on tap', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root],
+          threadReplies: const {threadIdRoot: []},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([root]).single,
+            allMessages: formatTimeline([root]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final title = find.byKey(const ValueKey('thread-app-bar-title'));
+      final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
+      expect(tester.widget<Text>(title).data, 'Thread');
+      expect(tester.widget<Text>(channelName).data, 'general');
+      expect(
+        tester.getTopLeft(channelName).dy,
+        greaterThan(tester.getTopLeft(title).dy),
+      );
+      expect(find.byType(ChannelDetailPage), findsNothing);
+
+      await tester.tap(channelName);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ChannelDetailPage), findsOneWidget);
+    });
+
     testWidgets('a tall linked thread reply is read when the jump leaves it '
         'cut off', (tester) async {
       final readState = _SynchronousReadStateNotifier(

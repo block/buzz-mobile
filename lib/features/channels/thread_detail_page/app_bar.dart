@@ -46,15 +46,32 @@ FrostedAppBar _threadAppBar(
           )
         : null,
     iconColor: context.colors.primary,
-    title: Padding(
-      padding: EdgeInsets.only(
-        left: usesNativeIosGlassBackButton
-            ? iosGlassChannelHeaderTitleSpacing
-            : 0,
+    // "Thread" over the conversation it belongs to, centered and apart from
+    // Back. Back returns to wherever the thread was opened from; the title
+    // is the way into the conversation itself.
+    centerTitle: true,
+    title: ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: conversationTitleMaxWidth(MediaQuery.sizeOf(context).width),
       ),
-      child: const Text('Thread', key: ValueKey('thread-app-bar-title')),
+      child: HeaderTitleButton(
+        key: const ValueKey('thread-app-bar-title-button'),
+        title: 'Thread',
+        titleKey: const ValueKey('thread-app-bar-title'),
+        subtitle: channelDisplayName,
+        subtitleKey: const ValueKey('thread-app-bar-channel'),
+        tooltip: channel?.isDm ?? false ? 'Open conversation' : 'Open channel',
+        onTap: channel == null
+            ? null
+            : () => unawaited(
+                openConversation(
+                  context,
+                  ConversationTarget(channel: channel),
+                  usePane: false,
+                ),
+              ),
+      ),
     ),
-    titleStyle: channelTitleTextStyle,
   );
 }
 
