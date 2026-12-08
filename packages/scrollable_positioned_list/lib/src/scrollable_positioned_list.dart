@@ -211,6 +211,10 @@ class ItemScrollController {
 
   _ScrollablePositionedListState? _scrollableListState;
 
+  /// The index of the item the attached list lays out from. Padding before
+  /// the items moves them only while this is 0.
+  int? get anchorIndex => _scrollableListState?.primary.target;
+
   /// Immediately, without animation, reconfigure the list so that the item at
   /// [index]'s leading edge is at the given [alignment].
   ///

@@ -102,10 +102,11 @@ void _settleThreadIme(
   required ObjectRef<void Function(double nextInset, bool drops)?> shift,
   required ({VoidCallback pause, VoidCallback resume}) reading,
 }) {
-  if (!drops) drop.value = null;
   final reserved = dropped.value ? 0.0 : settled.value;
   final moves = (reserved - nextInset).abs() >= 0.5;
+  // The shift maps a cancelled close back through the drop's layout.
   if (moves) shift.value?.call(nextInset, drops);
+  if (!drops) drop.value = null;
   if (drops) {
     reading.pause();
     if (moves) dropped.value = true;

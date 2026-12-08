@@ -5386,77 +5386,154 @@ void main() {
       }
     });
 
-    testWidgets('a cancelled keyboard close reads only the rows shown', (
-      tester,
-    ) async {
-      final previousPlatform = debugDefaultTargetPlatformOverride;
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      try {
-        tester.view.physicalSize = const Size(400, 800);
-        tester.view.devicePixelRatio = 1;
-        tester.view.viewPadding = const FakeViewPadding(bottom: 24);
-        addTearDown(tester.view.reset);
-        final readState = _SynchronousReadStateNotifier(
-          const ReadStateState(
-            isReady: true,
-            pubkey: 'self',
-            contexts: {},
-            version: 0,
-          ),
-        );
-        await tester.pumpWidget(
-          _buildTestable(
-            messages: [
-              for (var i = 0; i < 40; i++)
-                _textMsg(
-                  id: 'm$i',
-                  pubkey: 'alice',
-                  content: 'Message $i',
-                  createdAt: 1000 + i,
-                ),
-            ],
-            users: const {
-              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
-            },
-            readStateNotifier: readState,
-          ),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Message'));
-        await tester.pump();
-        tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-        await tester.pump();
-        await tester.pump(androidImeMetricsSettleDelay);
-        await tester.pumpAndSettle();
-
-        // A quick Back swipe is cancelled, so the keyboard returns to its
-        // settled height while the list is still laid out closed and painted
-        // a lift higher. A dwell that ends before the settle, or between the
-        // settle and the frame that lays the list out again, must not read
-        // the rows above the header.
-        for (final (step, hold) in [
-          (const Duration(milliseconds: 50), Duration.zero),
-          (const Duration(milliseconds: 16), const Duration(milliseconds: 300)),
-        ]) {
-          readState.forgetMarks();
-          for (final inset in <double>[295, 290, 285, 290, 295, 300]) {
-            tester.view.viewInsets = FakeViewPadding(bottom: inset);
-            await tester.pump(step);
-          }
-          await tester.pump(hold);
-          for (var i = 0; i < 10; i++) {
-            await tester.pump(step);
-          }
-          // Nothing new came into view, so nothing new is read.
-          expect(
-            readState.markedContexts.keys.where((id) => id.startsWith('msg:')),
-            isEmpty,
+    for (final thread in [false, true]) {
+      testWidgets('a cancelled keyboard close reads only the rows shown'
+          '${thread ? ' in a thread' : ''}', (tester) async {
+        final previousPlatform = debugDefaultTargetPlatformOverride;
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        try {
+          tester.view.physicalSize = const Size(400, 800);
+          tester.view.devicePixelRatio = 1;
+          tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+          addTearDown(tester.view.reset);
+          final readState = _SynchronousReadStateNotifier(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'self',
+              contexts: {},
+              version: 0,
+            ),
           );
+          final root = _textMsg(
+            id: threadIdRoot,
+            pubkey: 'alice',
+            content: 'Thread root',
+            createdAt: 900,
+          );
+          final messages = [
+            for (var i = 0; i < 40; i++)
+              _textMsg(
+                id: 'm$i',
+                pubkey: 'alice',
+                content: 'Message $i',
+                createdAt: 1000 + i,
+                extraTags: [
+                  if (thread) ['e', threadIdRoot, '', 'reply'],
+                ],
+              ),
+          ];
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: thread ? [root] : messages,
+              threadReplies: {if (thread) threadIdRoot: messages},
+              users: const {
+                'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              },
+              readStateNotifier: readState,
+              home: thread
+                  ? ThreadDetailPage(
+                      threadHead: formatTimeline([root]).single,
+                      allMessages: formatTimeline([root, ...messages]),
+                      channelId: _channelId,
+                      currentPubkey: 'self',
+                      isMember: true,
+                      isArchived: false,
+                    )
+                  : null,
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.text(thread ? 'Reply in thread…' : 'Message').hitTestable(),
+          );
+          await tester.pump();
+          tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+          await tester.pump();
+          await tester.pump(androidImeMetricsSettleDelay);
+          await tester.pumpAndSettle();
+
+          // The rows shown are read first. A thread reads them again on each
+          // dwell; a channel reads only what is new.
+          readState.forgetMarks();
+          await tester.pump(const Duration(milliseconds: 300));
+          final shown = readState.markedContexts.keys
+              .where((id) => id.startsWith('msg:'))
+              .toSet();
+
+          // A quick Back swipe is cancelled, so the keyboard returns to its
+          // settled height while the list is still laid out closed and
+          // painted a lift higher. A dwell that ends before the settle, or
+          // between the settle and the frame that lays the list out again,
+          // must not read the rows above the header.
+          for (final (step, hold) in [
+            (const Duration(milliseconds: 50), Duration.zero),
+            (
+              const Duration(milliseconds: 16),
+              const Duration(milliseconds: 300),
+            ),
+          ]) {
+            readState.forgetMarks();
+            for (final inset in <double>[295, 290, 285, 290, 295, 300]) {
+              tester.view.viewInsets = FakeViewPadding(bottom: inset);
+              // The drop lays the list out again without building its item
+              // lists: about 110 widgets, against about 320 when it does.
+              final builds = await _widgetBuildsDuring(() => tester.pump(step));
+              expect(builds, lessThan(200), reason: 'inset $inset');
+            }
+            await tester.pump(hold);
+            for (var i = 0; i < 10; i++) {
+              await tester.pump(step);
+            }
+            // Nothing new came into view, so nothing new is read.
+            expect(
+              readState.markedContexts.keys
+                  .where((id) => id.startsWith('msg:'))
+                  .toSet()
+                  .difference(shown),
+              isEmpty,
+            );
+          }
+
+          // Reads resume. Mark unread the newest reply above the screen; it
+          // holds while hidden, and closing the keyboard reveals it. A
+          // channel at its newest row catches up every row it loads instead.
+          if (!thread) return;
+          final hidden = find
+              .byWidgetPredicate(
+                (widget) => '${widget.key}'.contains('message-group-m'),
+                skipOffstage: false,
+              )
+              .evaluate()
+              .map((row) => row.widget.key! as ValueKey<String>)
+              .where(
+                (key) =>
+                    tester
+                        .getRect(find.byKey(key, skipOffstage: false))
+                        .bottom <=
+                    0,
+              )
+              .map((key) => key.value.split('-').last)
+              .reduce(
+                (a, b) => int.parse(a.substring(1)) > int.parse(b.substring(1))
+                    ? a
+                    : b,
+              );
+          readState.force('msg:$hidden');
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(readState.state.isForcedUnread('msg:$hidden'), isTrue);
+          for (var inset = 270.0; inset >= 0; inset -= 30) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          await tester.pump(androidImeMetricsSettleDelay);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(readState.state.isForcedUnread('msg:$hidden'), isFalse);
+        } finally {
+          debugDefaultTargetPlatformOverride = previousPlatform;
         }
-      } finally {
-        debugDefaultTargetPlatformOverride = previousPlatform;
-      }
-    });
+      });
+    }
 
     testWidgets(
       'a thread tail behind the Android keyboard is not read at the bottom',
@@ -21930,7 +22007,7 @@ void main() {
               currentPubkey: 'self',
               isMember: true,
               isArchived: false,
-              initialMessageId: 'reply-10',
+              initialMessageId: 'reply-19',
               focusComposer: true,
             ),
           ),
@@ -21942,11 +22019,11 @@ void main() {
         await tester.pumpAndSettle();
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
-        final reply = tester.getRect(find.text('Reply 10'));
+        final reply = tester.getRect(find.text('Reply 19'));
         expect(
           reply.top,
           greaterThanOrEqualTo(
-            frostedAppBarHeight(tester.element(find.text('Reply 10'))),
+            frostedAppBarHeight(tester.element(find.text('Reply 19'))),
           ),
         );
         expect(
@@ -21958,7 +22035,21 @@ void main() {
           ),
         );
         expect(tester.testTextInput.isVisible, isTrue);
+
+        // A Back swipe that lowers the keyboard and is cancelled leaves the
+        // reply where it was once the keyboard settles again.
+        for (final inset in <double>[200, 180, 160, 180, 200, 216]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(find.text('Reply 19')).top,
+          closeTo(reply.top, 1),
+        );
       },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
     );
 
     Future<_FakeMessagesNotifier> openLandscapeLinkedReply(
@@ -27329,4 +27420,17 @@ void _ephemeralCountdownTests() {
     });
     debugDefaultTargetPlatformOverride = null;
   });
+}
+
+/// How many widgets [frame] builds.
+Future<int> _widgetBuildsDuring(Future<void> Function() frame) async {
+  var builds = 0;
+  final previous = debugOnRebuildDirtyWidget;
+  debugOnRebuildDirtyWidget = (_, _) => builds++;
+  try {
+    await frame();
+  } finally {
+    debugOnRebuildDirtyWidget = previous;
+  }
+  return builds;
 }

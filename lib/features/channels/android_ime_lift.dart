@@ -57,6 +57,10 @@ class AndroidImeFollow extends HookWidget {
   /// IME.
   final ValueListenable<double>? dockGrowth;
 
+  /// Whether the settled layout moves the rows by [dockGrowth]. A list laid
+  /// out from an older item keeps its rows put when its padding changes.
+  final bool Function()? growthMoves;
+
   /// The timeline to move.
   final Widget child;
 
@@ -68,6 +72,7 @@ class AndroidImeFollow extends HookWidget {
     this.dropped,
     this.shiftFor,
     this.dockGrowth,
+    this.growthMoves,
     required this.child,
   });
 
@@ -95,7 +100,7 @@ class AndroidImeFollow extends HookWidget {
 
     final ime = androidImeLiftOf(context);
     final settledLift = dropped?.value == true ? 0.0 : this.settledLift;
-    final growth = dockGrowth?.value ?? 0;
+    final growth = growthMoves?.call() == false ? 0.0 : dockGrowth?.value ?? 0;
     // The dock sits on the keyboard, so the live lift includes its growth.
     final live = ime + growth;
     final delta = (enabled ? ime - settledLift : 0.0) + growth;

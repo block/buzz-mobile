@@ -699,8 +699,15 @@ class _IosEditingContent extends HookWidget {
         view: view,
         onKeyboardShown: () {},
         onKeyboardHidden: () {},
-        onKeyboardInsetChanged: (pixels) =>
-            keyboardInset.value = pixels / view.devicePixelRatio,
+        onKeyboardInsetChanged: (pixels) {
+          final inset = pixels / view.devicePixelRatio;
+          // Android's keyboard slides closed; holding its height keeps a tall
+          // draft from growing into the space it leaves.
+          keyboardInset.value =
+              defaultTargetPlatform == TargetPlatform.android && inset > 0
+              ? math.max(keyboardInset.value, inset)
+              : inset;
+        },
       );
       WidgetsBinding.instance.addObserver(observer);
       return () {

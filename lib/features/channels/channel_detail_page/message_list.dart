@@ -647,9 +647,8 @@ class _MessageList extends HookConsumerWidget {
           entries.isEmpty) {
         return;
       }
-      // Rows under the app bar, the composer or the keyboard are not read.
-      // The keyboard covers rows even off the tail, so this uses the whole
-      // covered height, not the list's own bottom inset.
+      // Rows under the app bar, composer or keyboard are not read. Off the
+      // tail the keyboard still covers rows, so use the whole covered height.
       final bottomEdge =
           (navigationBottomInset / viewportHeight).clamp(0.0, 1.0) - 0.01;
       final topEdge =
@@ -1170,6 +1169,7 @@ class _MessageList extends HookConsumerWidget {
           dropped: imeDropped,
           enabled: followsLatest.value,
           dockGrowth: composerDockGrowth,
+          growthMoves: () => itemScrollController.anchorIndex == 0,
           child: timeline,
         ),
         if (showUnreadNavigation)
