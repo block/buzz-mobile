@@ -820,11 +820,12 @@ class ChannelsPage extends HookConsumerWidget {
           leading: largeMessagesTitle && strip != null
               ? null
               : messages
+              // Display options always sit in the actions, so a header without
+              // a leading control leaves the slot empty rather than repeat it.
               ? messagesLeadingBuilder?.call(
-                      openCommunityGrid,
-                      communityAvatarKey,
-                    ) ??
-                    _MessagesOptionsButton(onPressed: displayOptions)
+                  openCommunityGrid,
+                  communityAvatarKey,
+                )
               : _CommunityIndicator(
                   onTap: openCommunitySwitcher,
                   avatarKey: communityAvatarKey,

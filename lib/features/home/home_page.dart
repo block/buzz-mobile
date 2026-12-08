@@ -403,7 +403,9 @@ class HomePage extends HookConsumerWidget {
         communityAvatarDestination: () =>
             homeShown.value ? homeCommunityAvatar : null,
         messagesActionsBuilder: (openSwitcher, avatarKey) {
-          if (hasRail) return [];
+          // The rail holds tabs and creation, not Search, so Messages keeps
+          // its own Search like Activity and Agents.
+          if (hasRail) return [if (wide) searchButton()];
           return [
             if (strip == null || wide) ...[
               searchButton(),
@@ -674,30 +676,36 @@ class HomePage extends HookConsumerWidget {
                     child: Column(
                       children: [
                         if (homeSelected)
-                          IosMessageCreateButton(
+                          SizedBox(
                             key: homeCommunityAvatar,
-                            actions: communityActions(
+                            child: communityMenuButton(
                               () => communitySwitcher.value?.call(),
                             ),
-                            avatarUrl: communityIcon,
-                            avatarInitial: communityName.isEmpty
-                                ? '?'
-                                : communityName.characters.first.toUpperCase(),
-                            accessibilityLabel: 'Community menu',
-                            width: 44,
-                            height: 44,
-                            plain: false,
                           )
                         else
                           activityButton(),
                         const SizedBox(height: Grid.xs),
-                        IosMessageCreateButton(
-                          actions: creationActions,
-                          accessibilityLabel: 'New',
-                          width: 44,
-                          height: 44,
-                          plain: false,
-                        ),
+                        // The rail follows the chrome switch like every
+                        // other control: native glass only for native chrome.
+                        chromePlatform == TargetPlatform.iOS
+                            ? IosMessageCreateButton(
+                                key: const ValueKey('home-rail-new'),
+                                actions: creationActions,
+                                accessibilityLabel: 'New',
+                                width: buzzNavigationActionSize,
+                                height: buzzNavigationActionSize,
+                                plain: false,
+                              )
+                            : AndroidExpandingMenuButton(
+                                key: const ValueKey('home-rail-new'),
+                                label: 'New',
+                                actions: creationActions,
+                                width: buzzNavigationActionSize,
+                                height: buzzNavigationActionSize,
+                                trigger: const Icon(BuzzIcons.plus),
+                                blurBackground: true,
+                                floating: true,
+                              ),
                         const Spacer(),
                         navigationBar(Axis.vertical),
                       ],
