@@ -15,6 +15,12 @@ bool pushFilterMatches(BuzzPushFilter filter, NostrEvent event) {
   if (hTags != null && !_hasAnyTag(event, 'h', hTags)) return false;
   final eTags = filter.eTags;
   if (eTags != null && !_hasAnyTag(event, 'e', eTags)) return false;
+  // The relay's `/query` applies the DM scope; a client cannot tell a DM
+  // from its tags, so here it only requires a channel.
+  if (filter.channelTypes != null &&
+      !event.tags.any((t) => t.firstOrNull == 'h')) {
+    return false;
+  }
   return true;
 }
 

@@ -20,9 +20,10 @@ final pushSubscriptionSyncProvider = FutureProvider.autoDispose<void>((
       return;
     }
     final active = ref.watch(activeCommunityProvider).value;
+    final descriptor = ref.watch(currentRelayPushDescriptorProvider).value;
     if (active == null ||
         !active.pushNotificationsEnabled ||
-        ref.watch(currentRelayPushDescriptorProvider).value == null) {
+        descriptor == null) {
       return;
     }
     final channels = ref.watch(channelsProvider).value;
@@ -38,6 +39,7 @@ final pushSubscriptionSyncProvider = FutureProvider.autoDispose<void>((
         for (final entry in mutes.store.channels.entries)
           if (entry.value.muted) entry.key,
       ],
+      dmScope: descriptor.dmScope,
     );
     if (subscriptions == null) return;
     await ref
@@ -53,6 +55,7 @@ List<BuzzPushSubscription>? desiredBuzzPushSubscriptions({
   required Community community,
   required Iterable<Channel> channels,
   required Iterable<String> mutedChannelIds,
+  bool dmScope = false,
 }) {
   final pubkey = community.pubkey ?? pubkeyFromNsec(community.nsec);
   if (pubkey == null || pubkey.isEmpty) return null;
@@ -67,5 +70,10 @@ List<BuzzPushSubscription>? desiredBuzzPushSubscriptions({
         if (channel.isDm && channel.isMember && !channel.isArchived) channel.id,
     ],
     mutedChannelIds: mutedChannelIds,
+    dmScope: dmScope,
+    excludedChannelIds: [
+      for (final channel in channels)
+        if (channel.isDm && channel.isMember && channel.isArchived) channel.id,
+    ],
   );
 }

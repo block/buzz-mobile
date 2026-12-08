@@ -40,6 +40,10 @@ class BuzzPushLeaseDescriptor {
   final int maxEndpointLength;
   final int maxStringLength;
 
+  /// Whether lease filters may use the `channel_types: ["dm"]` scope
+  /// (NIP-11 extension `buzz-push-dm-scope`).
+  final bool dmScope;
+
   const BuzzPushLeaseDescriptor({
     required this.origin,
     this.hGrammar = 'uuid-v4-lowercase',
@@ -52,6 +56,7 @@ class BuzzPushLeaseDescriptor {
     required this.maxPlaintextLength,
     required this.maxEndpointLength,
     required this.maxStringLength,
+    this.dmScope = false,
   });
 
   factory BuzzPushLeaseDescriptor.fromRelayInformation(
@@ -212,6 +217,7 @@ class BuzzPushLeaseDescriptor {
       maxPlaintextLength: limitation['max_plaintext_len'] as int,
       maxEndpointLength: limitation['max_endpoint_len'] as int,
       maxStringLength: maxStringLength,
+      dmScope: extensions.contains('buzz-push-dm-scope'),
     );
   }
 }

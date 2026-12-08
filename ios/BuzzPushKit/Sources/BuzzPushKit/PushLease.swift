@@ -72,6 +72,9 @@ public struct PushLeaseFilter: Codable, Equatable, Sendable {
   public let pTags: [String]?
   public let hTags: [String]?
   public let eTags: [String]?
+  /// The relay's DM scope (`["dm"]`): every DM the user is in. The relay
+  /// applies it to `/query` too.
+  public let channelTypes: [String]?
 
   enum CodingKeys: String, CodingKey {
     case kinds
@@ -79,6 +82,7 @@ public struct PushLeaseFilter: Codable, Equatable, Sendable {
     case pTags = "#p"
     case hTags = "#h"
     case eTags = "#e"
+    case channelTypes = "channel_types"
   }
 
   public init(
@@ -86,13 +90,15 @@ public struct PushLeaseFilter: Codable, Equatable, Sendable {
     authors: [String]? = nil,
     pTags: [String]? = nil,
     hTags: [String]? = nil,
-    eTags: [String]? = nil
+    eTags: [String]? = nil,
+    channelTypes: [String]? = nil
   ) {
     self.kinds = kinds
     self.authors = authors
     self.pTags = pTags
     self.hTags = hTags
     self.eTags = eTags
+    self.channelTypes = channelTypes
   }
 
   public func queryFilter(since: Int?, limit: Int) -> [String: Any] {
@@ -101,6 +107,7 @@ public struct PushLeaseFilter: Codable, Equatable, Sendable {
     if let pTags { filter["#p"] = pTags }
     if let hTags { filter["#h"] = hTags }
     if let eTags { filter["#e"] = eTags }
+    if let channelTypes { filter["channel_types"] = channelTypes }
     if let since { filter["since"] = since }
     return filter
   }
@@ -111,6 +118,9 @@ public struct PushLeaseFilter: Codable, Equatable, Sendable {
     if let pTags, !event.hasAnyTag(named: "p", values: pTags) { return false }
     if let hTags, !event.hasAnyTag(named: "h", values: hTags) { return false }
     if let eTags, !event.hasAnyTag(named: "e", values: eTags) { return false }
+    // A client cannot tell a DM from its tags; the relay's `/query` applies
+    // the scope, so here it only requires a channel.
+    if channelTypes != nil, !event.tags.contains(where: { $0.first == "h" }) { return false }
     return true
   }
 }
