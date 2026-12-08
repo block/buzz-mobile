@@ -300,7 +300,7 @@ void _wesRegressionTests() {
       );
       final full = find.descendant(
         of: card,
-        matching: find.text('See all replies'),
+        matching: find.text('13 more replies'),
       );
       await Scrollable.ensureVisible(tester.element(full), alignment: .5);
       await tester.pumpAndSettle();
@@ -339,13 +339,13 @@ void _wesRegressionTests() {
       ),
       inbox: buildInboxItems([
         feedMessage(root, 'Original mention'),
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 4; i++)
           feedMessage('reply-$i', 'Reply $i', mention: false),
       ]),
     );
     final opener = find.text('Original mention');
     expect(opener, findsOneWidget);
-    expect(find.text('See all replies'), findsOneWidget);
+    expect(find.text('1 more reply'), findsOneWidget);
     relay.deliver(
       'mobile',
       const NostrEvent(
@@ -365,14 +365,14 @@ void _wesRegressionTests() {
     expect(tester.takeException(), isNull);
     await tester.pumpAndSettle();
     expect(opener, findsNothing);
-    final reply = find.text('Reply 4');
+    final reply = find.text('Reply 3');
     await tester.ensureVisible(reply);
     await tester.tap(reply);
     await tester.pumpAndSettle();
     final destination = tester.widget<ChannelDetailPage>(
       find.byType(ChannelDetailPage).last,
     );
-    expect(destination.initialMessageId, 'reply-4');
+    expect(destination.initialMessageId, 'reply-3');
     expect(destination.initialThreadRootId, root);
   });
   testWidgets('Reply on a nested DM opens the immediate parent', (

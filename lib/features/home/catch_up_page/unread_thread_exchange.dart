@@ -48,23 +48,12 @@ class _UnreadThreadExchange extends HookConsumerWidget {
             color: fill,
             borderRadius: _messageBubbleCorners,
           ),
-          child: _ExpandableHomeCard(
-            color: fill,
-            previewHeight: opener
-                ? 2 *
-                      MediaQuery.textScalerOf(
-                        context,
-                      ).scale(messageBodyTextStyle.fontSize!) *
-                      messageBodyTextStyle.height!
-                : null,
-            controlColor: own ? ink : null,
-            child: _CardMessage(
-              effective.content,
-              channelId: item.channel.id,
-              tags: effective.tags,
-              own: own,
-              style: messageBodyTextStyle.copyWith(color: ink),
-            ),
+          child: _CardMessage(
+            effective.content,
+            channelId: item.channel.id,
+            tags: effective.tags,
+            own: own,
+            style: messageBodyTextStyle.copyWith(color: ink),
           ),
         ),
         avatarGutter: avatarSize + Grid.xxs,
@@ -140,20 +129,14 @@ class _UnreadThreadExchange extends HookConsumerWidget {
         if (opener != null) {
           ref.read(userCacheProvider.notifier).requestLinked([opener.pubkey]);
         }
-        final omittedUnread = item.channelMessages.length > replies.length;
         return Column(
           children: [
-            if (opener == null && omittedUnread)
-              TextButton(
-                onPressed: () => openThread(item.replyRootId),
-                child: const Text('See all replies'),
-              ),
             if (opener != null && replies.isEmpty)
               message(opener, opener: true),
             if (opener != null && replies.isNotEmpty)
               _UnreadReplyCount(
                 item: item,
-                omittedUnread: omittedUnread,
+                visibleReplies: replies.length,
                 openerWidget: message(
                   opener,
                   opener: true,
@@ -276,7 +259,7 @@ class _UnreadReplyCount extends StatelessWidget {
     required this.opener,
     required this.own,
     required this.onPressed,
-    required this.omittedUnread,
+    required this.visibleReplies,
     required this.openerWidget,
     required this.openerAvatar,
     required this.next,
@@ -288,7 +271,7 @@ class _UnreadReplyCount extends StatelessWidget {
   final NostrEvent opener;
   final bool own;
   final VoidCallback onPressed;
-  final bool omittedUnread;
+  final int visibleReplies;
   final Widget openerWidget;
   final Widget next;
   final GlobalKey openerAvatar;
@@ -301,10 +284,9 @@ class _UnreadReplyCount extends StatelessWidget {
       initial: null,
       requireCurrentRoute: true,
       // Channel windows serve stream messages only, so forum openers skip the
-      // lookup and show View thread.
+      // lookup and use the replies already known to the preview.
       read: (ref) {
-        if (omittedUnread ||
-            opener.id != item.replyRootId ||
+        if (opener.id != item.replyRootId ||
             !EventKind.channelWindowPageKinds.contains(opener.kind)) {
           return null;
         }
@@ -318,12 +300,13 @@ class _UnreadReplyCount extends StatelessWidget {
         return ref.watch(provider).value;
       },
       builder: (summary) {
-        final count = (summary?.replyCount ?? 0) - item.channelMessages.length;
-        if (!omittedUnread &&
-            summary != null &&
-            !summary.isCountPending &&
-            !summary.isLowerBound &&
-            count <= 0) {
+        final summaryCount = summary == null || summary.isCountPending
+            ? 0
+            : summary.replyCount;
+        final hidden =
+            math.max(item.channelMessages.length, summaryCount) -
+            visibleReplies;
+        if (hidden <= 0) {
           return Column(
             children: [
               openerWidget,
@@ -332,23 +315,15 @@ class _UnreadReplyCount extends StatelessWidget {
             ],
           );
         }
-        final showLoop =
-            omittedUnread || (count > 0 && summary?.isCountPending == false);
-        final label = showLoop ? 'See all replies' : 'View thread';
+        final label = '$hidden more ${hidden == 1 ? 'reply' : 'replies'}';
         return CustomPaint(
-          painter: showLoop
-              ? _ThreadLoopPainter(
-                  Color.lerp(
-                    context.colors.surface,
-                    context.colors.onSurface,
-                    0.08,
-                  )!,
-                  own,
-                  openerAvatar,
-                  countRow,
-                  nextAvatar,
-                )
-              : null,
+          painter: _ThreadLoopPainter(
+            Color.lerp(context.colors.surface, context.colors.onSurface, 0.08)!,
+            own,
+            openerAvatar,
+            countRow,
+            nextAvatar,
+          ),
           child: Column(
             children: [
               openerWidget,

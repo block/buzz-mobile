@@ -131,15 +131,14 @@ final homeThreadSummaryProvider = FutureProvider.autoDispose
       try {
         page = parseChannelWindowResponse(events, target.channelId, cursor);
       } catch (_) {
-        // An unserved or malformed window settles on View thread, unretried.
+        // An unserved or malformed window leaves only the local reply count.
         return null;
       }
       final opener = page.rows
           .where((row) => row.event.id == target.messageId)
           .firstOrNull;
       return threadSummaryFromRelay(target.messageId, opener?.thread);
-      // The count is optional, so a failed lookup settles on View thread
-      // instead of retrying against the relay budget that sends share.
+      // The count is optional. Avoid retrying against the relay budget that sends share.
     }, retry: (_, _) => null);
 
 const _homeThreadSummaryRetention = Duration(minutes: 5);

@@ -1983,62 +1983,55 @@ void main() {
         lessThan(tester.getTopLeft(later).dy),
       );
       final more = find.descendant(of: card, matching: find.text('See more'));
-      if (long) {
-        final before = tester.getTopLeft(earlier).dy;
-        await tester.ensureVisible(more);
-        await tester.tap(more);
-        await tester.pumpAndSettle();
-        expect(find.text('Show less'), findsOneWidget);
-        expect(tester.getTopLeft(earlier).dy, greaterThan(before));
-      } else {
-        expect(more, findsNothing);
-      }
+      expect(more, findsNothing);
       final countLink = find.descendant(
         of: card,
-        matching: find.text(long ? 'View thread' : 'See all replies'),
+        matching: find.text('3 more replies'),
       );
-      if (!long) {
-        final link = find.ancestor(
-          of: countLink,
-          matching: find.byType(TextButton),
-        );
-        expect(tester.getSize(link).height, kMinInteractiveDimension);
-        final loop = find.ancestor(
-          of: countLink,
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is CustomPaint &&
-                widget.painter.runtimeType.toString() == '_ThreadLoopPainter',
-          ),
-        );
-        expect(
-          find.descendant(of: card, matching: find.byType(ReactionRow)),
-          findsOneWidget,
-        );
-        final canvas = TestRecordingCanvas();
-        tester
-            .widget<CustomPaint>(loop)
-            .painter!
-            .paint(canvas, tester.getSize(loop));
-        final stroke = canvas.invocations
-            .singleWhere((call) => call.invocation.memberName == #drawPath)
-            .invocation
-            .positionalArguments;
-        final path = stroke.first as Path;
-        final paint = stroke.last as Paint;
-        final strokeTop =
-            tester.getTopLeft(loop).dy +
-            path.getBounds().top -
-            paint.strokeWidth / 2;
-        final avatar = find
-            .descendant(of: card, matching: find.byType(AvatarImage))
-            .first;
-        expect(strokeTop - tester.getBottomLeft(avatar).dy, closeTo(8, 0.01));
-        expect(
-          tester.getBottomLeft(loop).dy,
-          greaterThan(tester.getBottomLeft(earlier).dy),
-        );
+      if (long) {
+        expect(countLink, findsNothing);
+        return;
       }
+      final link = find.ancestor(
+        of: countLink,
+        matching: find.byType(TextButton),
+      );
+      expect(tester.getSize(link).height, kMinInteractiveDimension);
+      final loop = find.ancestor(
+        of: countLink,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is CustomPaint &&
+              widget.painter.runtimeType.toString() == '_ThreadLoopPainter',
+        ),
+      );
+      expect(
+        find.descendant(of: card, matching: find.byType(ReactionRow)),
+        findsOneWidget,
+      );
+      final canvas = TestRecordingCanvas();
+      tester
+          .widget<CustomPaint>(loop)
+          .painter!
+          .paint(canvas, tester.getSize(loop));
+      final stroke = canvas.invocations
+          .singleWhere((call) => call.invocation.memberName == #drawPath)
+          .invocation
+          .positionalArguments;
+      final path = stroke.first as Path;
+      final paint = stroke.last as Paint;
+      final strokeTop =
+          tester.getTopLeft(loop).dy +
+          path.getBounds().top -
+          paint.strokeWidth / 2;
+      final avatar = find
+          .descendant(of: card, matching: find.byType(AvatarImage))
+          .first;
+      expect(strokeTop - tester.getBottomLeft(avatar).dy, closeTo(8, 0.01));
+      expect(
+        tester.getBottomLeft(loop).dy,
+        greaterThan(tester.getBottomLeft(earlier).dy),
+      );
       await tester.ensureVisible(countLink);
       await tester.tap(countLink);
       await tester.pumpAndSettle();
@@ -2069,7 +2062,7 @@ void main() {
     expect(find.byType(AndroidExpandingMenuButton), findsNothing);
   });
 
-  testWidgets('a forum opener shows View thread without a count lookup', (
+  testWidgets('a forum opener omits the loop without known hidden replies', (
     tester,
   ) async {
     final relay = _ReactionRelay();
@@ -2101,8 +2094,8 @@ void main() {
       matching: find.byType(Card),
     );
     expect(
-      find.descendant(of: card, matching: find.text('View thread')),
-      findsOneWidget,
+      find.descendant(of: card, matching: find.textContaining('more repl')),
+      findsNothing,
     );
     expect(
       relay.queries
