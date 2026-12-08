@@ -3,7 +3,6 @@
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { bridge } from "../../shared/bridge.js";
-import { artifactSync } from "../../shared/artifact-sync.js";
 import { DOC_KIND, DOC_LABEL, DOC_PAGE, DOC_TYPE, UUID, docTag, independentDocStorage, parseDoc }
   from "../vendor/buzz-app/bundled/docs/model.ts";
 
@@ -132,7 +131,7 @@ async function main() {
   // Show the last live set right away (and offline); the sync replaces it.
   const cached = await bridge.call("cacheGet").catch(() => null);
   if (cached) { try { applySnapshot(JSON.parse(cached)); } catch {} }
-  let view = null;
+  let stopSync = null;
   const refresh = async () => {
     let addresses;
     try {
@@ -144,15 +143,15 @@ async function main() {
       if (!state.docs.size) throw error;
       state.live = "stale"; render(); return;
     }
-    view?.dispose();
+    stopSync?.(); stopSync = null;
     if (!addresses.length) {
       state.live = "live"; applySnapshot([]);
       bridge.call("cacheSet", { value: "[]" }).catch(() => {});
       return;
     }
-    view = artifactSync({ kinds: [DOC_KIND], "#h": [...new Set(addresses.map((a) => a.channel))], "#type": [DOC_TYPE] });
-    view.subscribe(() => {
-      const snap = view.snapshot();
+    // The host runs the NIP-AR sync and sends the whole set on each change.
+    const filter = { kinds: [DOC_KIND], "#h": [...new Set(addresses.map((a) => a.channel))], "#type": [DOC_TYPE] };
+    stopSync = await bridge.sync(filter, (snap) => {
       state.live = snap.status;
       if (snap.status !== "live") return render();
       applySnapshot(snap.events);

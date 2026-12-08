@@ -9,22 +9,23 @@ const bridge = (() => {
       pending.delete(id);
       ok ? p.resolve(value) : p.reject(new Error(String(value)));
     },
-    event(subId, event) { listeners.get(subId)?.onEvent(event); },
-    status(subId, status, message) { listeners.get(subId)?.onStatus?.(status, message); },
+    event(subId, event) { listeners.get(subId)?.(event); },
+    snapshot(subId, snapshot) { listeners.get(subId)?.(snapshot); },
   };
   const call = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++seq;
     pending.set(id, { resolve, reject });
     BuzzHost.postMessage(JSON.stringify({ id, method, params }));
   });
-  // With onStatus, the subscription is a NIP-AR sync: the host also reports
-  // "ready" (each EOSE), "retrying" and "closed".
-  const subscribe = async (filter, onEvent, onStatus) => {
+  const listen = (method) => async (filter, listener) => {
     const subId = `s${++seq}`;
-    listeners.set(subId, { onEvent, onStatus });
-    await call("subscribe", { subId, filter, sync: !!onStatus });
+    listeners.set(subId, listener);
+    await call(method, { subId, filter });
     return () => { listeners.delete(subId); call("unsubscribe", { subId }); };
   };
-  return { call, subscribe };
+  // subscribe(filter, onEvent): live events.
+  // sync(filter, onSnapshot): the host's NIP-AR sync of the current head of
+  // each matching artifact; onSnapshot gets {status, events, error} whole.
+  return { call, subscribe: listen("subscribe"), sync: listen("sync") };
 })();
 export { bridge };

@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:buzz/shared/plugins/artifact_sync.dart';
 import 'package:buzz/shared/plugins/plugin_cache.dart';
 import 'package:buzz/shared/plugins/plugin_host.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/relay/relay_session.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -60,17 +62,21 @@ class _Sub {
   final void Function(RelaySubscriptionStatus)? onStatus;
 }
 
-NostrEvent _doc(String id) => NostrEvent(
-  id: id,
-  pubkey: 'author',
-  createdAt: 1,
-  kind: 45010,
-  tags: const [
-    ['h', 'channel-1'],
-  ],
-  content: '# Hi',
-  sig: 'sig',
-);
+NostrEvent _doc(String id, {String d = 'a', String? op, int kind = 45010}) =>
+    NostrEvent(
+      id: id,
+      pubkey: 'author',
+      createdAt: 1,
+      kind: kind,
+      tags: [
+        ['h', 'channel-1'],
+        ['d', d],
+        ['type', 'buzz.doc'],
+        if (op != null) ['op', op],
+      ],
+      content: '# Hi',
+      sig: 'sig',
+    );
 
 void main() {
   late Directory dir;
@@ -143,39 +149,21 @@ void main() {
     ]);
     expect(reply, contains('"id":"a"'));
 
-    // A sync sends no limit, and reports events, each EOSE, retries and a
-    // terminal CLOSED to the page.
+    // A subscription forwards live events; resubscribing under the same id
+    // replaces it, and unsubscribe ends it.
     await call(3, 'subscribe', {
       'subId': 's1',
-      'sync': true,
       'filter': {
-        'kinds': [45010],
-        '#h': ['channel-1'],
-        'artifact': 'current',
-        'limit': null,
+        'kinds': [1],
       },
     });
-    final sub = session.subs.values.single;
-    expect(sub.filter.toJson(), {
-      'kinds': [45010],
-      '#h': ['channel-1'],
-      'artifact': 'current',
-    });
     scripts.clear();
-    sub.onEvent(_doc('b'));
-    sub.onStatus!(RelaySubscriptionStatus.ready);
-    sub.onStatus!(RelaySubscriptionStatus.retrying);
-    sub.onClosed!('auth-required: no');
+    session.subs.values.single.onEvent(_doc('b'));
     await pumpEventQueue();
-    expect(scripts[0], startsWith('window.__buzzHost.event("s1", {"id":"b"'));
-    expect(scripts.sublist(1), [
-      'window.__buzzHost.status("s1", "ready", null)',
-      'window.__buzzHost.status("s1", "retrying", null)',
-      'window.__buzzHost.status("s1", "closed", "auth-required: no")',
-    ]);
-
-    // Resubscribing under the same id replaces the old subscription, and
-    // unsubscribe ends it.
+    expect(
+      scripts.single,
+      startsWith('window.__buzzHost.event("s1", {"id":"b"'),
+    );
     await call(4, 'subscribe', {
       'subId': 's1',
       'filter': {
@@ -211,10 +199,116 @@ void main() {
     expect(opened, hasLength(1));
   });
 
+  test('a page follows docs through the host\'s NIP-AR sync', () {
+    fakeAsync((async) {
+      final snapshots = <Map<String, dynamic>>[];
+      void ids(String status, List<String> expected) {
+        final last = snapshots.last;
+        expect(last['status'], status);
+        expect([for (final e in last['events'] as List) e['id']], expected);
+      }
+
+      host.handleMessage(
+        jsonEncode({
+          'id': 1,
+          'method': 'sync',
+          'params': {
+            'subId': 'docs',
+            'filter': {
+              'kinds': [45010],
+              '#h': ['channel-1'],
+              '#type': ['buzz.doc'],
+            },
+          },
+        }),
+      );
+      async.flushMicrotasks();
+      expect(scripts.single, 'window.__buzzHost.reply(1, true, null)');
+      scripts.clear();
+      void collect() {
+        async.flushMicrotasks();
+        for (final script in scripts) {
+          const prefix = 'window.__buzzHost.snapshot("docs", ';
+          expect(script, startsWith(prefix));
+          snapshots.add(
+            jsonDecode(script.substring(prefix.length, script.length - 1))
+                as Map<String, dynamic>,
+          );
+        }
+        scripts.clear();
+      }
+
+      // The REQ asks for current heads with no limit.
+      final first = session.subs.values.single;
+      expect(first.filter.toJson(), {
+        'kinds': [45010],
+        '#h': ['channel-1'],
+        '#type': ['buzz.doc'],
+        'artifact': 'current',
+      });
+
+      // Nothing shows until EOSE completes the set.
+      first.onEvent(_doc('a1'));
+      first.onEvent(_doc('b1', d: 'b'));
+      collect();
+      expect(snapshots, isEmpty);
+      first.onStatus!(RelaySubscriptionStatus.ready);
+      collect();
+      ids('live', ['a1', 'b1']);
+
+      // After EOSE a new head replaces its doc, and removals drop it.
+      first.onEvent(_doc('a2'));
+      first.onEvent(_doc('b2', d: 'b', op: 'delete'));
+      collect();
+      ids('live', ['a2']);
+      first.onEvent(_doc('c1', d: 'c'));
+      first.onEvent(_doc('c2', d: 'c', kind: artifactRemovedKind));
+      collect();
+      ids('live', ['a2']);
+
+      // A retry may have dropped events: keep the set as stale, ignore the
+      // old stream, and sync again after the backoff.
+      first.onStatus!(RelaySubscriptionStatus.retrying);
+      collect();
+      ids('stale', ['a2']);
+      expect(session.subs, isEmpty);
+      first.onEvent(_doc('a9'));
+      async.elapse(const Duration(milliseconds: 1500));
+      collect();
+      final second = session.subs.values.single;
+      second.onEvent(_doc('a3'));
+      second.onStatus!(RelaySubscriptionStatus.ready);
+      collect();
+      ids('live', ['a3']);
+
+      // A later EOSE (a replay after reconnecting) and a CLOSED resync too.
+      second.onStatus!(RelaySubscriptionStatus.ready);
+      collect();
+      ids('stale', ['a3']);
+      async.elapse(const Duration(seconds: 3));
+      final third = session.subs.values.single;
+      third.onClosed!('auth-required: no');
+      collect();
+      ids('stale', ['a3']);
+      async.elapse(const Duration(seconds: 6));
+      expect(session.subs, hasLength(1));
+
+      // Closing the page ends the sync and its retries, and it hears nothing.
+      final last = session.subs.values.single;
+      host.dispose();
+      expect(session.subs, isEmpty);
+      last.onEvent(_doc('late'));
+      last.onStatus!(RelaySubscriptionStatus.ready);
+      async.elapse(const Duration(minutes: 1));
+      collect();
+      expect(session.subs, isEmpty);
+      expect(snapshots.last['status'], 'stale');
+    });
+  });
+
   test('a closed page stops its subscriptions and hears nothing', () async {
     await call(1, 'subscribe', {
       'subId': 's1',
-      'sync': true,
       'filter': {
         'kinds': [45010],
       },

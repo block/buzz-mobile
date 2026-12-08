@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import '../relay/nostr_models.dart';
 import '../relay/relay_session.dart';
+import 'artifact_sync.dart';
 import 'plugin_cache.dart';
 
 /// Who the plugin page is acting for: the viewer's pubkey and the relay's own
@@ -13,8 +14,8 @@ typedef PluginViewer = ({String? pubkey, String? relayAuthor});
 ///
 /// The page sends `{id, method, params}` as one JSON string; the reply arrives
 /// as `window.__buzzHost.reply(id, ok, value)`. Live events arrive as
-/// `window.__buzzHost.event(subId, event)`, and a sync's status changes as
-/// `window.__buzzHost.status(subId, status, message)`.
+/// `window.__buzzHost.event(subId, event)`, and each state of a sync as
+/// `window.__buzzHost.snapshot(subId, {status, events, error})`.
 ///
 /// The host is read-only: a page can read from the relay and keep its own
 /// cache, but it can't sign or publish anything.
@@ -22,10 +23,11 @@ typedef PluginViewer = ({String? pubkey, String? relayAuthor});
 /// Methods:
 /// - `whoami`: `{pubkey, relayAuthor}`.
 /// - `query {filters}`: the matching events.
-/// - `subscribe {subId, filter, sync}`: live events for [filter]. With
-///   `sync`, a NIP-AR sync that also reports `ready` (each EOSE),
-///   `retrying` and `closed`.
-/// - `unsubscribe {subId}`.
+/// - `subscribe {subId, filter}`: live events for the filter.
+/// - `sync {subId, filter}`: the current head of every artifact matching the
+///   filter, kept up to date through a NIP-AR sync ([ArtifactSync]). Each
+///   change sends the whole set, with `status` `loading`, `live` or `stale`.
+/// - `unsubscribe {subId}`: ends a subscription or a sync.
 /// - `cacheGet` / `cacheSet {value}`: one string the page keeps across
 ///   launches, for this viewer in this community.
 /// - `openUrl {url}`: opens a web link outside the app.
@@ -85,37 +87,33 @@ class PluginHost {
         return events.map((e) => e.toJson()).toList();
       case 'subscribe':
         final subId = params['subId'] as String;
-        final filter = pluginFilter(
-          (params['filter'] as Map).cast<String, dynamic>(),
-        );
         _subscriptions.remove(subId)?.call();
-        void post(List<Object?> args) {
-          if (_disposed) return;
-          unawaited(
-            _call(args.length == 1 ? 'event' : 'status', [subId, ...args]),
-          );
-        }
-
-        // A sync reports each EOSE ("ready"), a retry and a terminal CLOSED,
-        // so the page can commit its set at EOSE and start over once the
-        // stream is no longer exact.
-        final stop = params['sync'] == true
-            ? await session.subscribeWithStatus(
-                filter,
-                (event) => post([event.toJson()]),
-                resumeSince: false,
-                onStatusChanged: (status) => post([status.name, null]),
-                onClosed: (message) => post(['closed', message]),
-              )
-            : await session.subscribe(
-                filter,
-                (event) => post([event.toJson()]),
-              );
+        final stop = await session.subscribe(
+          _pageFilter(params),
+          (event) => _post('event', [subId, event.toJson()]),
+        );
         if (_disposed) {
           stop();
         } else {
           _subscriptions[subId] = stop;
         }
+        return null;
+      case 'sync':
+        final subId = params['subId'] as String;
+        _subscriptions.remove(subId)?.call();
+        final sync = ArtifactSync(
+          session: session,
+          filter: _pageFilter(params),
+          onSnapshot: (snapshot) => _post('snapshot', [
+            subId,
+            {
+              'status': snapshot.status.name,
+              'events': [for (final e in snapshot.events) e.toJson()],
+              'error': snapshot.error,
+            },
+          ]),
+        );
+        _subscriptions[subId] = sync.dispose;
         return null;
       case 'unsubscribe':
         _subscriptions.remove(params['subId'] as String)?.call();
@@ -135,6 +133,13 @@ class PluginHost {
       default:
         throw ArgumentError('Unknown method $method');
     }
+  }
+
+  NostrFilter _pageFilter(Map<String, dynamic> params) =>
+      pluginFilter((params['filter'] as Map).cast<String, dynamic>());
+
+  void _post(String fn, List<Object?> args) {
+    if (!_disposed) unawaited(_call(fn, args));
   }
 
   Future<void> _call(String fn, List<Object?> args) {
