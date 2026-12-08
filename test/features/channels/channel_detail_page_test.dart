@@ -8955,11 +8955,10 @@ void main() {
         }
         await tester.pumpAndSettle();
 
+        // Both platforms open the composer to two rows on focus.
         expect(
           tester.getSize(composerDock).height,
-          defaultTargetPlatform == TargetPlatform.iOS
-              ? greaterThan(compactDockHeight)
-              : equals(compactDockHeight),
+          greaterThan(compactDockHeight),
         );
         expect(
           tester.getBottomLeft(latestMessage).dy,

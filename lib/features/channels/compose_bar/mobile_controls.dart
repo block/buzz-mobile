@@ -5,7 +5,6 @@ const _composerRowGap = 4.0;
 /// Actions share the composer surface with the message field.
 class _MobileComposerControls extends StatelessWidget {
   const _MobileComposerControls({
-    required this.isExpanded,
     required this.expansion,
     required this.dictationTurns,
     required this.reducedMotion,
@@ -29,7 +28,6 @@ class _MobileComposerControls extends StatelessWidget {
   final bool isSending;
   final VoidCallback? onSend;
   final bool hasAttachments;
-  final bool isExpanded;
   final double expansion;
   final TextStyle textStyle;
   final VoidCallback onEmoji;
@@ -88,7 +86,7 @@ class _MobileComposerControls extends StatelessWidget {
                 : compactHeight
                 ? 0.0
                 : expansion;
-            final stacked = rowProgress > 0 || (isExpanded && !compactHeight);
+            final stacked = rowProgress > 0;
             final field = Padding(
               key: useMemoized(() => GlobalKey()),
               // Lay out at the destination width once. Animating the width

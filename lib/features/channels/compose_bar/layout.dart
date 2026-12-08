@@ -459,7 +459,6 @@ class _ComposeBarLayout extends HookWidget {
             ),
             child: showMobileControls
                 ? _MobileComposerControls(
-                    isExpanded: isExpanded,
                     expansion: progress,
                     showSend:
                         hasDraft ||

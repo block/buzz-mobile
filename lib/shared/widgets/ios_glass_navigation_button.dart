@@ -142,6 +142,7 @@ class IosGlassNavigationButton extends HookWidget {
               label: semanticLabel,
               // Like the native control, only a selected button says so.
               selected: isSelected ? true : null,
+              liveRegion: isBusy ? true : null,
               child: ExcludeSemantics(child: _buildFallback(context)),
             ),
           )
@@ -296,6 +297,7 @@ class IosGlassNavigationButton extends HookWidget {
       button: true,
       enabled: enabled,
       selected: isSelected ? true : null,
+      liveRegion: isBusy ? true : null,
       label: semanticLabel,
       onTap: onPressed,
       child: ExcludeSemantics(

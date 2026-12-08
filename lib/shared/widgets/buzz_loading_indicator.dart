@@ -2,12 +2,11 @@ import 'dart:math' show pi;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../theme/theme.dart';
 
 /// The shared mobile loading indicator, matching the desktop arc spinner.
-class BuzzLoadingIndicator extends HookConsumerWidget {
+class BuzzLoadingIndicator extends HookWidget {
   /// The spinner diameter.
   final double size;
 
@@ -26,7 +25,7 @@ class BuzzLoadingIndicator extends HookConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     // A hidden tab keeps its spinner still too.
     final animate =
         !MediaQuery.disableAnimationsOf(context) && Visibility.of(context);
