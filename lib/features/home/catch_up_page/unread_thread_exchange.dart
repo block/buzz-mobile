@@ -271,21 +271,8 @@ class _ThreadLoopPainter extends CustomPainter {
         loopCenter + radius / 6,
         4,
         loopCenter + radius,
-      );
-    // A short reply on the opposite side may end before the stem. Bring
-    // the tail above its nearest top corner, clear of the reply text.
-    final cornerInset = math.min(
-      _messageBubbleCorners.topLeft.x,
-      bubble.size.width / 2,
-    );
-    final targetX = stemX.clamp(
-      bubbleTop.dx + cornerInset,
-      bubbleTop.dx + bubble.size.width - cornerInset,
-    );
-    final shift = opposite ? (targetX - stemX) * (own ? -1 : 1) : 0.0;
-    final tailY = end - inset;
-    final bendY = (loopCenter + radius + tailY) / 2;
-    path.cubicTo(4, bendY, 4 + shift, bendY, 4 + shift, tailY);
+      )
+      ..lineTo(4, end - inset);
     canvas.drawPath(
       path,
       Paint()

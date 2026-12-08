@@ -2064,6 +2064,10 @@ void main() {
       final endAt = ownOpener || viewer == 'earlier-author'
           ? nextBubble
           : nextAvatar;
+      final contour = path.computeMetrics().single;
+      final stem = contour.getTangentForOffset(0)!.position;
+      final tail = contour.getTangentForOffset(contour.length)!.position;
+      expect(tail.dx, closeTo(stem.dx, 0.01));
       final strokeBottom =
           tester.getTopLeft(loop).dy +
           path.getBounds().bottom +
