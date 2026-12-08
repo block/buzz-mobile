@@ -14,7 +14,10 @@ members can be added; give each one added to `BuzzExtension` a default.
 Record every change in meaning in its `CHANGELOG.md` and bump the version:
 a `0.x` minor for anything that could break an extension. See
 [ADR 0009](../docs/adr/0009-build-time-extensions.md), which also describes
-how a distributor's build depends on it.
+how a distributor's build depends on it. It isn't published to pub.dev, so
+every build that uses it, including an extension's own CI, must override it
+with this copy by path and fail if the override is missing. Without the
+override, `pub get` would fetch whatever package has that name on pub.dev.
 
 ## Native packages
 

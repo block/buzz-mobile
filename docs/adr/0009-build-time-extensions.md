@@ -29,7 +29,7 @@ Sending several filters in one REQ needed one change to the shared relay session
 
 ## Building with extensions
 
-An extension package depends on the API by version only, for example `buzz_extension_api: ^0.1.0`. It doesn't name a path or a git source, because pub fails when the app and an extension reach the same package from different sources. The API isn't published to a package host, so the distributor's tooling resolves that constraint to the copy in the app's checkout. It adds a `pubspec_overrides.yaml` next to the app's `pubspec.yaml`, which this repository doesn't track:
+An extension package depends on the API by version only, for example `buzz_extension_api: ^0.1.0`. It doesn't name a path or a git source, because pub fails when the app and an extension reach the same package from different sources. The API isn't published to a package host, so the distributor's tooling resolves that constraint to the copy in the app's checkout. It adds a `pubspec_overrides.yaml` next to the app's `pubspec.yaml`, which this repository doesn't track. The override is required, not optional. Without it, `pub get` looks the name up on pub.dev, where anyone could publish a package by that name and have it pulled into the build. So the distributor's build and each extension's own CI must fail when the override is missing rather than fall back to a package host:
 
 ```yaml
 dependency_overrides:
