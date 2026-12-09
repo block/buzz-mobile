@@ -185,4 +185,49 @@ void main() {
       expect(releases, 1);
     });
   });
+
+  test('a refresh stopped while a stage is waiting starts no later stage, '
+      'so nothing connects after the session is let go', () {
+    fakeAsync((async) {
+      for (final stopIn in ['prepare', 'connect']) {
+        final prepared = Completer<bool>();
+        final connected = Completer<bool>();
+        final stages = <String>[];
+        final refresh = BackgroundRefresh(
+          holdSession: (_) =>
+              () => stages.add('release'),
+          prepare: () {
+            stages.add('prepare');
+            return prepared.future;
+          },
+          connect: (_) {
+            stages.add('connect');
+            return connected.future;
+          },
+          refresh: () async {
+            stages.add('refresh');
+            return true;
+          },
+        );
+        BackgroundRefreshOutcome? outcome;
+        unawaited(refresh.run().then((value) => outcome = value));
+        async.flushMicrotasks();
+        if (stopIn == 'connect') {
+          prepared.complete(true);
+          async.flushMicrotasks();
+        }
+        refresh.expire();
+        async.flushMicrotasks();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        if (stopIn == 'prepare') prepared.complete(true);
+        connected.complete(true);
+        async.flushMicrotasks();
+        expect(stages, [
+          'prepare',
+          if (stopIn == 'connect') 'connect',
+          'release',
+        ], reason: 'stopped in $stopIn');
+      }
+    });
+  });
 }

@@ -92,7 +92,7 @@ class BackgroundRefresh {
     );
     final release = holdSession(budget);
     try {
-      return await Future.any([_work(budget), stop.future]);
+      return await Future.any([_work(budget, stop), stop.future]);
     } finally {
       deadline.cancel();
       release();
@@ -109,10 +109,19 @@ class BackgroundRefresh {
     }
   }
 
-  Future<BackgroundRefreshOutcome> _work(Duration budget) async {
+  /// Runs the stages in turn. Each await may outlast the run, which by then
+  /// has released the session, so a stopped run starts no later stage: a
+  /// connect after that would leave a socket open with no hold to end it.
+  Future<BackgroundRefreshOutcome> _work(
+    Duration budget,
+    Completer<BackgroundRefreshOutcome> stop,
+  ) async {
     final startedAt = clock.stopwatch()..start();
-    if (!await prepare()) return BackgroundRefreshOutcome.signedOut;
+    final signedIn = await prepare();
+    if (stop.isCompleted) return stop.future;
+    if (!signedIn) return BackgroundRefreshOutcome.signedOut;
     final connected = await connect(budget - startedAt.elapsed);
+    if (stop.isCompleted) return stop.future;
     if (!connected) return BackgroundRefreshOutcome.unreachable;
     return await refresh()
         ? BackgroundRefreshOutcome.completed
