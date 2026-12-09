@@ -1604,6 +1604,65 @@ void main() {
     },
   );
 
+  testWidgets('light Unreads reaction outline matches the card', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    await _openHome(
+      tester,
+      relay: relay,
+      page: ChannelUnreadsPage(
+        channelId: 'mobile',
+        channelPageBuilder: (_) => const SizedBox(),
+      ),
+      inbox: buildInboxItems([
+        FeedItem(
+          id: root,
+          kind: EventKind.streamMessage,
+          pubkey: author,
+          content: 'Original mention',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['h', 'mobile'],
+          ],
+          category: 'mention',
+        ),
+      ]),
+    );
+    relay.deliver(
+      'mobile',
+      const NostrEvent(
+        id: 'light-outline-reaction',
+        pubkey: 'another-reader',
+        createdAt: 110,
+        kind: EventKind.reaction,
+        tags: [
+          ['e', root],
+          ['h', 'mobile'],
+        ],
+        content: '👍',
+        sig: '',
+      ),
+    );
+    await tester.pumpAndSettle();
+    final card = find
+        .ancestor(
+          of: find.text('Original mention'),
+          matching: find.byType(Card),
+        )
+        .first;
+    final row = tester.widget<ReactionRow>(
+      find.descendant(of: card, matching: find.byType(ReactionRow)),
+    );
+    expect(
+      tester.widget<Card>(card).color,
+      AppTheme.light().colorScheme.surface,
+    );
+    expect(row.strokeColor, AppTheme.light().colorScheme.surface);
+  });
+
   testWidgets(
     'first reaction opens bubble padding and the emoji peaks before the capsule appears',
     (tester) async {
