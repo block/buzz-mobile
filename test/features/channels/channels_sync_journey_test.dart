@@ -26,6 +26,11 @@ const _dm = '44444444-4444-4444-8444-444444444444';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  // Tests here drive the binding's lifecycle, which the app's lifecycle
+  // provider starts from, so none may leave it in the background.
+  tearDown(
+    () => binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+  );
 
   test('while open, the channel list is read again soon after a live event '
       'says it changed, and only then', () async {
