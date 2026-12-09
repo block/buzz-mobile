@@ -238,12 +238,23 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
-    final age = _CountingAgeSignalNotifier();
+    // The platform reports a minor, so the check's answer is visible.
+    var requests = 0;
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           authProvider.overrideWith(_UnauthenticatedAuthNotifier.new),
-          ageSignalProvider.overrideWith(() => age),
+          ageSignalProvider.overrideWith(
+            () => AgeSignalNotifier(
+              requestSignal: () async {
+                requests++;
+                return {'status': 'signal', 'ageUpper': 17};
+              },
+            ),
+          ),
+          ageRestrictedNotificationPurgerProvider.overrideWithValue(
+            () async {},
+          ),
           savedPrefsProvider.overrideWithValue(prefs),
           relaySessionProvider.overrideWith(_IdleSession.new),
         ],
@@ -254,8 +265,8 @@ void main() {
     // no scene.
     tester.binding.scheduleWarmUpFrame();
     await tester.pump();
-    expect(find.byType(App), findsOneWidget);
-    expect(age.requests, 0);
+    expect(find.byType(AgeRestrictionPage), findsNothing);
+    expect(requests, 0);
 
     // iOS reports `inactive`, then `resumed`. From `detached`, the binding
     // turns that `inactive` into `resumed` then `inactive`, with the scene
@@ -270,9 +281,11 @@ void main() {
     }
 
     await platformReports(AppLifecycleState.inactive);
-    expect(age.requests, 0);
+    expect(requests, 0);
     await platformReports(AppLifecycleState.resumed);
-    expect(age.requests, 1);
+    await tester.pump();
+    expect(find.byType(AgeRestrictionPage), findsOneWidget);
+    expect(requests, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -699,16 +712,6 @@ class _PausedCommunityStorage extends CommunityStorage {
     await release.future;
     await super.save(community);
   }
-}
-
-class _CountingAgeSignalNotifier extends AgeSignalNotifier {
-  int requests = 0;
-
-  @override
-  AgeSignalState build() => AgeSignalState.allowed;
-
-  @override
-  Future<void> request() async => requests++;
 }
 
 class _IdleSession extends RelaySessionNotifier {
