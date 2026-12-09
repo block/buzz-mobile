@@ -1,6 +1,7 @@
 part of '../thread_detail_page.dart';
 
 class _ThreadMessageList extends HookWidget {
+  final ScrollPhysics tailPhysics;
   final DateHeaderScrollActivity dateScrollActivity;
   final double headHeight;
   final ValueChanged<double> onHeadHeightChanged;
@@ -37,6 +38,7 @@ class _ThreadMessageList extends HookWidget {
   final Map<String, List<TimelineMessage>> childrenByParent;
 
   const _ThreadMessageList({
+    required this.tailPhysics,
     required this.dateScrollActivity,
     required this.headHeight,
     required this.onHeadHeightChanged,
@@ -245,6 +247,7 @@ class _ThreadMessageList extends HookWidget {
                       key: const ValueKey('thread-message-list'),
                       itemScrollController: itemScrollController,
                       itemPositionsListener: itemPositionsListener,
+                      physics: tailPhysics,
                       // Top-anchored, head first, replies flowing down — matching
                       // desktop's thread panel. The old reversed list bottom-anchored
                       // the content, which jammed the head against the composer

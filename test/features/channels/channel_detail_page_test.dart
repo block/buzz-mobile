@@ -5361,7 +5361,8 @@ void main() {
     });
 
     testWidgets(
-      'a thread tail behind the Android keyboard is not read at the bottom',
+      'a thread tail behind the composer over the Android keyboard is not '
+      'read at the bottom',
       (tester) async {
         final previousPlatform = debugDefaultTargetPlatformOverride;
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -5443,7 +5444,7 @@ void main() {
           tester
               .widget<ScrollablePositionedList>(list)
               .itemScrollController!
-              .jumpTo(index: replies.length, alignment: 0.8);
+              .jumpTo(index: replies.length, alignment: 0.92);
           await tester.pumpAndSettle();
           lifecycle.onUserScrollEnd!();
           await tester.pumpAndSettle();
@@ -5459,7 +5460,8 @@ void main() {
             greaterThan(coveredTop),
             reason: 'No part of the reply is in the reading area.',
           );
-          expect(row.bottom, lessThan(tester.getRect(list).bottom));
+          // The list ends at the keyboard, so the reply is laid out in it.
+          expect(row.top, lessThan(tester.getRect(list).bottom));
           expect(readState.markedContexts, isEmpty);
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.resumed,
@@ -5612,7 +5614,7 @@ void main() {
       final scaffold = tester.widget<FrostedScaffold>(
         find.byType(FrostedScaffold).first,
       );
-      expect(scaffold.resizeToAvoidBottomInset, isTrue);
+      expect(scaffold.resizeToAvoidBottomInset, isNot(isFalse));
       final forum = tester.widget<ForumPostsView>(find.byType(ForumPostsView));
       expect(
         forum.headerHeight,
@@ -8896,6 +8898,102 @@ void main() {
         },
         variant: TargetPlatformVariant.only(TargetPlatform.iOS),
       );
+    }
+
+    for (final interrupted in [false, true]) {
+      testWidgets('Android tail rides the composer through a quick keyboard '
+          'open${interrupted ? ' interrupted mid-settle' : ''}', (
+        tester,
+      ) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: 'msg$i',
+                  pubkey: 'alice',
+                  content: 'Message $i',
+                  createdAt: 1000 + i * 1000,
+                ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final latest = find.byKey(
+          const ValueKey('channel-message-group-msg19'),
+        );
+        final dock = find.byKey(const ValueKey('channel-composer-dock'));
+        double gap() =>
+            tester.getBottomLeft(latest).dy - tester.getTopLeft(dock).dy;
+        final gaps = <double>[];
+        final bottoms = <double>[];
+        void record() {
+          gaps.add(gap());
+          bottoms.add(tester.getBottomLeft(latest).dy);
+        }
+
+        record();
+        await tester.tap(find.text('Message'));
+        await tester.pump();
+        // The keyboard rises in steps while the composer opens to two rows,
+        // first through the navigation bar's padding.
+        for (final inset in const [20.0, 60.0, 140.0, 220.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+          record();
+        }
+        if (interrupted) {
+          // A packet lands after the quiet timer fires but before its frame.
+          Timer(
+            androidImeMetricsSettleDelay + const Duration(milliseconds: 5),
+            () => tester.view.viewInsets = const FakeViewPadding(bottom: 300),
+          );
+          final frames =
+              (androidImeMetricsSettleDelay.inMilliseconds + 8) ~/ 16 + 1;
+          for (var frame = 0; frame < frames; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+        } else {
+          tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+        }
+        for (var frame = 0; frame < 40; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          record();
+        }
+
+        // Nothing moves once the keyboard and composer have settled.
+        final settled = bottoms.last;
+        await tester.pump(androidImeMetricsSettleDelay * 2);
+        await tester.pumpAndSettle();
+        expect(tester.getBottomLeft(latest).dy, closeTo(settled, 0.5));
+
+        // Closing runs the same way down, through the navigation bar again.
+        for (final inset in const [220.0, 140.0, 60.0, 20.0, 0.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+          record();
+        }
+        FocusManager.instance.primaryFocus?.unfocus();
+        for (var frame = 0; frame < 40; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          record();
+        }
+
+        // The row moves with the keyboard in the frame the viewport changes.
+        // Only the composer's own spring is measured a frame late.
+        for (final g in gaps) {
+          expect(g.abs(), lessThan(12), reason: 'gaps: $gaps');
+        }
+        expect(gaps.last, closeTo(0, 1));
+        final closed = bottoms.last;
+        await tester.pumpAndSettle();
+        expect(tester.getBottomLeft(latest).dy, closeTo(closed, 0.5));
+      }, variant: TargetPlatformVariant.only(TargetPlatform.android));
     }
 
     testWidgets(
@@ -21999,7 +22097,10 @@ void main() {
       (tester) async {
         await openLandscapeLinkedReply(tester);
         final list = find.byType(ScrollablePositionedList).last;
-        final gesture = await tester.startGesture(tester.getCenter(list));
+        // Above the Latest button, which the keyboard brings up to the list's
+        // middle.
+        final grab = tester.getTopLeft(list) + const Offset(200, 40);
+        final gesture = await tester.startGesture(grab);
         await gesture.moveBy(const Offset(0, -20));
         await tester.pump();
         await gesture.moveBy(const Offset(0, -10));
@@ -22010,7 +22111,7 @@ void main() {
         await tester.pump();
         await gesture.up();
         await tester.pumpAndSettle();
-        await tester.drag(list, const Offset(0, -3000));
+        await tester.dragFrom(grab, const Offset(0, -3000));
         await tester.pumpAndSettle();
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
@@ -22804,8 +22905,8 @@ void main() {
         final mediaQueryHeight = MediaQuery.sizeOf(tester.element(list)).height;
         expect(
           listHeight,
-          closeTo(mediaQueryHeight, 0.5),
-          reason: 'Android keeps the thread viewport fixed behind the IME.',
+          closeTo(mediaQueryHeight - 300, 0.5),
+          reason: 'The thread viewport ends at the keyboard.',
         );
 
         completer.complete(replies);

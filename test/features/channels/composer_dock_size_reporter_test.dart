@@ -3,25 +3,60 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('iOS reports the settled height of an animated dock', (
-    tester,
-  ) async {
-    final heights = <double>[];
-    Widget dock(double height) => Align(
-      alignment: Alignment.bottomCenter,
-      child: ComposerDockSizeReporter(
-        onHeightChanged: heights.add,
-        child: AnimatedSize(
-          duration: const Duration(milliseconds: 160),
-          child: SizedBox(width: 100, height: height),
-        ),
-      ),
-    );
-    await tester.pumpWidget(dock(44));
-    await tester.pumpWidget(dock(144));
-    for (var i = 0; i < 12; i++) {
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-    expect(heights, [44, 144]);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets(
+    'reports the dock above its safe area, following each resize',
+    (tester) async {
+      final heights = <double>[];
+      // Like the real dock, the content pads its bottom by the safe area,
+      // which a rising keyboard consumes.
+      Widget dock({required double content, required double safeBottom}) =>
+          MediaQuery(
+            data: MediaQueryData(
+              viewPadding: EdgeInsets.only(bottom: safeBottom),
+            ),
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: ComposerDockSizeReporter(
+                onHeightChanged: heights.add,
+                child: Builder(
+                  builder: (context) => Padding(
+                    padding: EdgeInsets.only(
+                      bottom: MediaQuery.viewPaddingOf(context).bottom,
+                    ),
+                    child: AnimatedSize(
+                      duration: const Duration(milliseconds: 160),
+                      child: SizedBox(width: 100, height: content),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(dock(content: 44, safeBottom: 48));
+      await tester.pump();
+      expect(heights, [44]);
+
+      // The keyboard covering the safe area is not a dock resize.
+      for (final safeBottom in [30.0, 10.0, 0.0]) {
+        await tester.pumpWidget(dock(content: 44, safeBottom: safeBottom));
+        await tester.pump();
+      }
+      expect(heights, [44]);
+
+      // Growth is published as it happens, so the timeline follows it.
+      await tester.pumpWidget(dock(content: 144, safeBottom: 0));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(heights.length, greaterThan(2));
+      expect(heights.last, inExclusiveRange(44, 144));
+      await tester.pumpAndSettle();
+      expect(heights.last, 144);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
 }
