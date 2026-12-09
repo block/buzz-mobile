@@ -569,4 +569,119 @@ void main() {
     expect(find.byKey(const ValueKey('second-action')), findsOneWidget);
     expect(marked, isEmpty);
   });
+
+  testWidgets('scrolling the list closes the open row from any row', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: ListView(
+            children: [
+              for (final id in ['first', 'second', 'third'])
+                SizedBox(
+                  height: 120,
+                  child: SwipeReadAction(
+                    key: ValueKey(id),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: Grid.gutter,
+                    ),
+                    actionKey: ValueKey('$id-action'),
+                    isRead: false,
+                    onMarkRead: () {},
+                    onMarkUnread: () {},
+                    child: const SizedBox.expand(
+                      child: ColoredBox(color: Colors.white),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 1200),
+            ],
+          ),
+        ),
+      ),
+    );
+    final open = await tester.startGesture(
+      tester.getCenter(find.byKey(const ValueKey('first'))),
+    );
+    for (var step = 1; step <= 10; step++) {
+      await open.moveBy(
+        const Offset(10, 0),
+        timeStamp: Duration(milliseconds: step * 50),
+      );
+      await tester.pump();
+    }
+    await open.up(timeStamp: const Duration(milliseconds: 1000));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('first-action')), findsOneWidget);
+
+    // The scroll starts on another row.
+    await tester.drag(
+      find.byKey(const ValueKey('third')),
+      const Offset(0, -60),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('first-action')), findsNothing);
+  });
+
+  group('a flick toward closed always closes', () {
+    // Drags [travel] toward the trailing edge slowly, then flicks back
+    // [flick] quickly before lifting.
+    Future<void> openThenFlickBack(
+      WidgetTester tester, {
+      required double travel,
+      required double flick,
+      required List<int> marked,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: row(onMarkRead: () => marked.add(1)),
+            ),
+          ),
+        ),
+      );
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(SwipeReadAction)),
+      );
+      var at = 0;
+      for (var moved = 0.0; moved < travel; moved += 10) {
+        at += 50;
+        await gesture.moveBy(
+          const Offset(10, 0),
+          timeStamp: Duration(milliseconds: at),
+        );
+        await tester.pump();
+      }
+      for (var step = 0; step < 4; step++) {
+        at += 8;
+        await gesture.moveBy(
+          Offset(-flick / 4, 0),
+          timeStamp: Duration(milliseconds: at),
+        );
+        await tester.pump();
+      }
+      await gesture.up(timeStamp: Duration(milliseconds: at + 8));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('from resting open', (tester) async {
+      final marked = <int>[];
+      // About the resting width, so the row ends at over half of it.
+      await openThenFlickBack(tester, travel: 60, flick: 20, marked: marked);
+      expect(find.byKey(const ValueKey('action')), findsNothing);
+      expect(marked, isEmpty);
+    });
+
+    testWidgets('from past the commit point', (tester) async {
+      final marked = <int>[];
+      await openThenFlickBack(tester, travel: 260, flick: 20, marked: marked);
+      expect(find.byKey(const ValueKey('action')), findsNothing);
+      expect(marked, isEmpty);
+    });
+  });
 }

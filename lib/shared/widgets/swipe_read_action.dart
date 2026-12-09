@@ -11,6 +11,7 @@ import '../theme/theme.dart';
 
 const _actionInset = Grid.half;
 const _commitThreshold = 0.58;
+const _closingFlickSpeed = 200.0;
 
 /// The row whose swipe is in progress or resting open. Starting a swipe
 /// closes any other, so one row stays open at a time.
@@ -97,6 +98,23 @@ class SwipeReadAction extends HookWidget {
         if (_openRow.value == row) _openRow.value = null;
       };
     }, const []);
+    // Scrolling the list closes the open row, wherever the scroll began.
+    final scrolling = Scrollable.maybeOf(
+      context,
+      axis: Axis.vertical,
+    )?.position.isScrollingNotifier;
+    useEffect(() {
+      if (scrolling == null) return null;
+      void closeOnScroll() {
+        if (scrolling.value && _openRow.value == row) {
+          closeActions();
+          _openRow.value = null;
+        }
+      }
+
+      scrolling.addListener(closeOnScroll);
+      return () => scrolling.removeListener(closeOnScroll);
+    }, [scrolling]);
     void toggleReadState() {
       closeActions();
       isRead ? onMarkUnread() : onMarkRead();
@@ -200,6 +218,12 @@ class SwipeReadAction extends HookWidget {
                   dragReveal.value = null;
                   if (_openRow.value != row || released == null) return;
                   final velocity = details.primaryVelocity ?? 0;
+                  // A flick toward closed always closes, whatever the
+                  // distance it ends at.
+                  if ((velocity * swipeDirection) < -_closingFlickSpeed) {
+                    closeActions();
+                    return;
+                  }
                   final shouldCommit =
                       (velocity * swipeDirection) > 900 ||
                       released >= actionExtent * _commitThreshold;
