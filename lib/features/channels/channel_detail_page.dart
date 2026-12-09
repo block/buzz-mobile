@@ -866,6 +866,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               .map((entry) => entry.message)
                               .toList(),
                           appBarTitleContentHeight: appBarTitleContentHeight,
+                          clearsBottomSafeArea: showsComposer,
                         ),
                         loadingSemanticsKey: const Key(
                           'channel-detail-connection-skeleton',
@@ -876,10 +877,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                           _ => 'Loading',
                         },
                         skeletonPadding: EdgeInsets.only(
-                          bottom: showsComposer
-                              ? composerDockHeight.value +
-                                    MediaQuery.viewPaddingOf(context).bottom
-                              : 0,
+                          bottom: showsComposer ? composerDockHeight.value : 0,
                         ),
                         content: messagesState.when(
                           skipLoadingOnReload:
