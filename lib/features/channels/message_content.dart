@@ -815,7 +815,8 @@ class MessageContent extends HookConsumerWidget {
       );
     }
 
-    Future<void> openLink() async {
+    // [fromTap] is a tap on the link itself rather than Open in its sheet.
+    Future<void> openLink({bool fromTap = false}) async {
       final uri = Uri.tryParse(url);
       if (uri == null) return;
 
@@ -844,6 +845,12 @@ class MessageContent extends HookConsumerWidget {
           opened = false;
         }
         if (opened || !context.mounted) return;
+        // A tapped link no app takes (tel: with no phone, localhost:3000)
+        // still offers its destination, Copy and Share, without Open.
+        if (fromTap && !isWebLink) {
+          _showLinkActions(context, url: url, onOpen: null);
+          return;
+        }
         ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
           const SnackBar(content: Text('Could not open link')),
           kind: ToastKind.error,
@@ -903,7 +910,10 @@ class MessageContent extends HookConsumerWidget {
           url: url,
           onOpen: canOpen ? () => unawaited(openLink()) : null,
           highlightColor: highlightColor,
-          child: GestureDetector(onTap: openLink, child: chip),
+          child: GestureDetector(
+            onTap: () => unawaited(openLink(fromTap: true)),
+            child: chip,
+          ),
         ),
       );
     }
@@ -917,7 +927,7 @@ class MessageContent extends HookConsumerWidget {
     final recognizer = recognizers.forLink(url, text)
       ..onTap = (() {
         if (!context.mounted) return;
-        opensOnTap ? unawaited(openLink()) : showActions();
+        opensOnTap ? unawaited(openLink(fromTap: true)) : showActions();
       })
       ..onHold = () {
         if (context.mounted) showActions();

@@ -900,15 +900,40 @@ void main() {
       });
     }
 
-    testWidgets('a link no app can handle shows a toast', (tester) async {
+    for (final throws in [false, true]) {
+      for (final url in ['tel:+15555550100', 'localhost:3000']) {
+        testWidgets('tapping $url that no app takes shows Copy and Share '
+            '(${throws ? 'throws' : 'returns false'})', (tester) async {
+          final launcher = _FakeUrlLauncher()
+            ..result = false
+            ..throws = throws;
+          await tester.pumpWidget(
+            _testable(MessageContent(content: 'Try [us]($url)')),
+          );
+          await tester.tapAt(linkCenter(tester, 'us'));
+          await tester.pumpAndSettle();
+          expect(launcher.launched, [url]);
+          expect(find.text(url), findsOneWidget);
+          expect(find.text('Copy link'), findsOneWidget);
+          expect(find.text('Share link'), findsOneWidget);
+          expect(find.text('Open link'), findsNothing);
+          expect(find.text('Could not open link'), findsNothing);
+        });
+      }
+    }
+
+    testWidgets('Open on a link no app takes shows a toast', (tester) async {
       final launcher = _FakeUrlLauncher()..result = false;
       await tester.pumpWidget(
         _testable(const MessageContent(content: 'Call [us](tel:+15555550100)')),
       );
-      await tester.tapAt(linkCenter(tester, 'us'));
+      await tester.longPressAt(linkCenter(tester, 'us'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open link'));
       await tester.pumpAndSettle();
       expect(launcher.launched, ['tel:+15555550100']);
       expect(find.text('Could not open link'), findsOneWidget);
+      expect(find.text('Copy link'), findsNothing);
     });
 
     for (final (platform, label) in [
@@ -4339,6 +4364,7 @@ class _FakeUrlLauncher extends UrlLauncherPlatform
 
   final launched = <String>[];
   bool result = true;
+  bool throws = false;
 
   @override
   LinkDelegate? get linkDelegate => null;
@@ -4346,6 +4372,7 @@ class _FakeUrlLauncher extends UrlLauncherPlatform
   @override
   Future<bool> launchUrl(String url, LaunchOptions options) async {
     launched.add(url);
+    if (throws) throw PlatformException(code: 'ACTIVITY_NOT_FOUND');
     return result;
   }
 }
