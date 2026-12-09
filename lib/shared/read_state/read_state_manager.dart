@@ -175,9 +175,17 @@ class ReadStateManager {
   // pending edit generation it wrote (0: no pending edit, already synced).
   Future<Map<String, int>> _savedFollows = Future.value(const {});
   bool _saveScheduled = false;
+  // Open for [_readingSaveWindow] after a viewport read saved at once:
+  // further viewport reads inside it share one deferred write.
+  Timer? _readingWindowTimer;
   Timer? _readingSaveTimer;
+  // The deferred write found a page moving; save once motion ends.
+  bool _readingSaveDue = false;
   // How long passive viewport reads wait to share one journal write.
   final Duration _readingSaveWindow;
+  // Whether a reading page is scrolling or in a route transition, when a
+  // deferred journal write would drop a frame.
+  final bool Function() _isReadingMotion;
   Object? syncError;
   // Channels whose synced clear failed. Their error outlives unrelated
   // successful syncs until the clear lands or the override ends.
@@ -295,8 +303,10 @@ class ReadStateManager {
     int Function()? now,
     bool Function()? isConnected,
     Duration readingSaveWindow = const Duration(seconds: 1),
+    bool Function()? isReadingMotion,
     required this.relayUrl,
   }) : _readingSaveWindow = readingSaveWindow,
+       _isReadingMotion = isReadingMotion ?? (() => false),
        _journalKey =
            '$pubkey:${Uri.encodeComponent(normalizeCommunityRelayUrl(relayUrl))}',
        _now = now ?? currentUnixSeconds,
@@ -375,7 +385,7 @@ class ReadStateManager {
     if (advanced || cleared) {
       if (fromReadingDwell && !explicit && !cleared) {
         _unsavedViewportReads[contextId] = unixTimestamp;
-        _scheduleReadingSave();
+        _saveViewportRead();
       } else {
         _persistLocalState();
       }
@@ -487,10 +497,24 @@ class ReadStateManager {
     }
   }
 
+  /// Saves viewport reads still waiting for a shared write, for a reading
+  /// page that closes once its route transition has finished.
+  void flushViewportReads() {
+    if (!_disposed) _flushReadingSave();
+  }
+
+  /// Makes a deferred viewport write that found a page moving, now that no
+  /// reading page is.
+  void readingMotionEnded() {
+    if (_readingSaveDue && !_disposed) _persistLocalState();
+  }
+
   void dispose({bool flushPending = true}) {
     if (_disposed) return;
     _disposed = true;
     _flushReadingSave();
+    _readingWindowTimer?.cancel();
+    _readingWindowTimer = null;
 
     final hadPendingPublish = _debounceTimer != null;
     _debounceTimer?.cancel();

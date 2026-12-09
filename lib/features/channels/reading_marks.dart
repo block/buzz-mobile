@@ -260,14 +260,42 @@ bool isAppInUse(AppLifecycleState? state) =>
 /// restarts it too, for changes that move no rows, such as new content or
 /// the route coming back to the front. The wait is cancelled while
 /// [active] is false. [onDwell] reads the current state when it runs.
+///
+/// [motion] hears whether this page is moving: from a position change until
+/// the dwell fires, and while its route animates. It flushes pending reads
+/// when the page goes away, after any pop transition.
 void useReadingDwell({
   required Listenable positions,
   required bool active,
   required VoidCallback onDwell,
   List<Object?> keys = const [],
+  ReadingMotion? motion,
 }) {
   final callback = useRef(onDwell);
   callback.value = onDwell;
+  final sink = useRef(motion);
+  sink.value = motion;
+  final source = useMemoized(Object.new);
+  final scrolling = useRef(false);
+  final transitioning = useRef(false);
+  void report() => sink.value?.reportReadingMotion(
+    source,
+    moving: scrolling.value || transitioning.value,
+  );
+
+  final animation = ModalRoute.of(useContext())?.animation;
+  useEffect(() {
+    if (animation == null) return null;
+    void status(AnimationStatus value) {
+      transitioning.value = value != AnimationStatus.completed;
+      report();
+    }
+
+    animation.addStatusListener(status);
+    status(animation.status);
+    return () => animation.removeStatusListener(status);
+  }, [animation]);
+
   useEffect(() {
     if (!active) return null;
     Timer? timer;
@@ -276,14 +304,32 @@ void useReadingDwell({
       timer = Timer(readingDwell, () {
         timer = null;
         callback.value();
+        scrolling.value = false;
+        report();
       });
     }
 
-    positions.addListener(restart);
+    void moved() {
+      scrolling.value = true;
+      report();
+      restart();
+    }
+
+    positions.addListener(moved);
     restart();
     return () {
       timer?.cancel();
-      positions.removeListener(restart);
+      positions.removeListener(moved);
+      scrolling.value = false;
+      report();
     };
   }, [positions, active, ...keys]);
+
+  useEffect(
+    () => () {
+      sink.value?.reportReadingMotion(source, moving: false);
+      sink.value?.flushViewportReads();
+    },
+    const [],
+  );
 }

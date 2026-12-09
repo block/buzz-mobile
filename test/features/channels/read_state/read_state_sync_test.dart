@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/activity/inbox_read_state.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -87,6 +88,140 @@ void main() {
         )!.contexts,
   ];
 
+  group('viewport saves land at still moments', () {
+    late List<String> writes;
+    late ReadStateManager phone;
+    var moving = false;
+    const a = '${msgContextPrefix}a';
+    const b = '${msgContextPrefix}b';
+    const c = '${msgContextPrefix}c';
+
+    void open(FakeAsync async) {
+      final store = _FailingStore();
+      SharedPreferencesStorePlatform.instance = store;
+      SharedPreferences.resetStatic();
+      SharedPreferences.getInstance().then((value) => prefs = value);
+      async.flushMicrotasks();
+      writes = [];
+      moving = false;
+      phone = ReadStateManager(
+        pubkey: keys.public,
+        relayUrl: 'https://phone.example',
+        prefs: prefs,
+        crypto: crypto,
+        relaySession: null,
+        signedEventRelay: null,
+        remoteEnabled: false,
+        onChanged: () {},
+        now: () => clock,
+        isReadingMotion: () => moving,
+      );
+      async.flushMicrotasks();
+      store.onJournal = (encoded) async => writes.add(encoded);
+    }
+
+    void dwell(FakeAsync async, String key) {
+      phone.markContextRead(key, clock, fromReadingDwell: true);
+      async.flushMicrotasks();
+    }
+
+    test("the window's first read saves at once; later ones share a write", () {
+      fakeAsync((async) {
+        open(async);
+        dwell(async, a);
+        expect(writes, hasLength(1));
+        expect(writes.single, contains(a));
+
+        async.elapse(const Duration(milliseconds: 200));
+        dwell(async, b);
+        async.elapse(const Duration(milliseconds: 999));
+        expect(writes, hasLength(1));
+        // A window from the deferred read, with nothing moving.
+        async.elapse(const Duration(milliseconds: 1));
+        expect(writes, hasLength(2));
+        expect(writes.last, contains(b));
+        phone.dispose();
+      });
+    });
+
+    test('the deferred write skips motion; the next dwell saves', () {
+      fakeAsync((async) {
+        open(async);
+        dwell(async, a);
+        async.elapse(const Duration(milliseconds: 200));
+        dwell(async, b);
+        moving = true;
+        async.elapse(const Duration(seconds: 2));
+        expect(writes, hasLength(1));
+
+        moving = false;
+        dwell(async, c);
+        expect(writes, hasLength(2));
+        expect(writes.last, allOf(contains(b), contains(c)));
+        phone.dispose();
+      });
+    });
+
+    test('a write that found motion runs once motion ends', () {
+      fakeAsync((async) {
+        open(async);
+        dwell(async, a);
+        // Nothing was deferred, so the end of motion writes nothing.
+        phone.readingMotionEnded();
+        async.flushMicrotasks();
+        expect(writes, hasLength(1));
+
+        async.elapse(const Duration(milliseconds: 200));
+        dwell(async, b);
+        moving = true;
+        async.elapse(const Duration(seconds: 1));
+        expect(writes, hasLength(1));
+
+        // A fling that ends on read rows: no dwell advances anything.
+        moving = false;
+        phone.readingMotionEnded();
+        async.flushMicrotasks();
+        expect(writes, hasLength(2));
+        expect(writes.last, contains(b));
+        phone.dispose();
+      });
+    });
+
+    test('a read after the window saves at once with the pending ones', () {
+      fakeAsync((async) {
+        open(async);
+        dwell(async, a);
+        async.elapse(const Duration(milliseconds: 500));
+        dwell(async, b);
+        async.elapse(const Duration(milliseconds: 500));
+        dwell(async, c);
+        expect(writes, hasLength(2));
+        expect(writes.last, allOf(contains(b), contains(c)));
+
+        // The deferred write finds nothing left to save.
+        async.elapse(const Duration(seconds: 2));
+        expect(writes, hasLength(2));
+        phone.dispose();
+      });
+    });
+
+    test('a closing reading page saves its pending reads', () {
+      fakeAsync((async) {
+        open(async);
+        dwell(async, a);
+        async.elapse(const Duration(milliseconds: 200));
+        dwell(async, b);
+        expect(writes, hasLength(1));
+
+        phone.flushViewportReads();
+        async.flushMicrotasks();
+        expect(writes, hasLength(2));
+        expect(writes.last, contains(b));
+        phone.dispose();
+      });
+    });
+  });
+
   test('disposal retries a viewport read whose batched write failed', () async {
     final store = _FailingStore();
     SharedPreferencesStorePlatform.instance = store;
@@ -123,6 +258,13 @@ void main() {
         'phone',
         readingSaveWindow: const Duration(days: 1),
       );
+      // The window's first read saves at once; the next one waits.
+      phone.markContextRead(
+        '${msgContextPrefix}m0',
+        clock,
+        fromReadingDwell: true,
+      );
+      await pumpEventQueue();
       final fetches = relay.fetches;
 
       final release = Completer<void>();

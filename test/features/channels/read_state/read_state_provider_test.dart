@@ -121,7 +121,7 @@ void main() {
     expect(state().effectiveTimestamp(channelId), state().retentionFloor);
   });
 
-  test('viewport reads batch until the window or app pause', () {
+  test('viewport reads save at once, then batch inside the window', () {
     fakeAsync((async) {
       late ReadStateNotifier notifier;
       late SharedPreferences prefs;
@@ -131,25 +131,51 @@ void main() {
 
       final first = msgContextKey('first');
       final second = msgContextKey('second');
+      // A dwell fires on a still list, so the window's first read saves.
       notifier.markContextRead(first, now, fromReadingDwell: true);
+      async.flushMicrotasks();
+      expect(savedContexts(prefs), {first: now});
+
       async.elapse(const Duration(milliseconds: 600));
       notifier.markContextRead(second, now, fromReadingDwell: true);
-      async.elapse(const Duration(milliseconds: 399));
-      expect(state().contexts, {first: now, second: now});
-      expect(savedContexts(prefs), isEmpty);
-
-      // The second read does not extend the first one's window.
-      async.elapse(const Duration(milliseconds: 1));
-      expect(savedContexts(prefs), {first: now, second: now});
-
-      notifier.markContextRead(msgKey, now, fromReadingDwell: true);
       async.flushMicrotasks();
-      expect(savedContexts(prefs), isNot(contains(msgKey)));
+      expect(state().contexts, {first: now, second: now});
+      expect(savedContexts(prefs), {first: now});
+
       final lifecycle =
           container.read(appLifecycleProvider.notifier) as _FakeAppLifecycle;
       lifecycle.moveTo(AppLifecycleState.paused);
       async.flushMicrotasks();
-      expect(savedContexts(prefs), {first: now, second: now, msgKey: now});
+      expect(savedContexts(prefs), {first: now, second: now});
+    });
+  });
+
+  test('a deferred viewport write waits for every reading page to stop', () {
+    fakeAsync((async) {
+      late ReadStateNotifier notifier;
+      late SharedPreferences prefs;
+      pumpNotifier().then((value) => notifier = value);
+      SharedPreferences.getInstance().then((value) => prefs = value);
+      async.elapse(Duration.zero);
+
+      final first = msgContextKey('first');
+      final second = msgContextKey('second');
+      // Both panes of a split view are on screen.
+      final channelPane = Object();
+      final threadPane = Object();
+      notifier.markContextRead(first, now, fromReadingDwell: true);
+      async.elapse(const Duration(milliseconds: 200));
+      notifier.markContextRead(second, now, fromReadingDwell: true);
+      notifier.reportReadingMotion(channelPane, moving: true);
+      notifier.reportReadingMotion(threadPane, moving: true);
+      // One pane settles while the other is still flinging.
+      notifier.reportReadingMotion(channelPane, moving: false);
+      async.elapse(const Duration(seconds: 1));
+      expect(savedContexts(prefs), {first: now});
+
+      notifier.reportReadingMotion(threadPane, moving: false);
+      async.flushMicrotasks();
+      expect(savedContexts(prefs), {first: now, second: now});
     });
   });
 
@@ -165,6 +191,9 @@ void main() {
           SharedPreferences.getInstance().then((value) => prefs = value);
           async.elapse(Duration.zero);
 
+          // Opens the window, so the next read waits for a shared write.
+          notifier.markContextRead(otherMsgKey, now, fromReadingDwell: true);
+          async.elapse(const Duration(milliseconds: 100));
           notifier.markContextRead(msgKey, now, fromReadingDwell: true);
           async.elapse(const Duration(milliseconds: 200));
           if (explicit) {

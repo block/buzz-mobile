@@ -60,6 +60,8 @@ Map<String, int> _marks({
 );
 
 void main() {
+  _motionTests();
+
   test('hidden endings never advance catch-up past the visible row', () {
     final bottom = _msg('visible', 100);
     final end = TimelineMessage(
@@ -660,4 +662,110 @@ void main() {
     }
     expect(fired, 1);
   });
+}
+
+void _motionTests() {
+  testWidgets('a page is moving from a scroll until its dwell, and stops '
+      'when reading pauses', (tester) async {
+    final positions = ValueNotifier<Object?>(null);
+    addTearDown(positions.dispose);
+    final active = ValueNotifier<bool>(true);
+    addTearDown(active.dispose);
+    final motion = <bool>[];
+    var unmounted = 0;
+    await tester.pumpWidget(
+      ValueListenableBuilder<bool>(
+        valueListenable: active,
+        builder: (_, isActive, _) => HookBuilder(
+          builder: (_) {
+            useReadingDwell(
+              positions: positions,
+              active: isActive,
+              onDwell: () {},
+              motion: _Motion(onMotion: motion.add, onFlush: () => unmounted++),
+            );
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    motion.clear();
+
+    positions.value = 1;
+    expect(motion.last, isTrue);
+    await tester.pump(readingDwell);
+    expect(motion.last, isFalse);
+
+    // A key change, the route covered or the app paused cancels the dwell;
+    // the page must not stay moving.
+    positions.value = 2;
+    expect(motion.last, isTrue);
+    active.value = false;
+    await tester.pump();
+    expect(motion.last, isFalse);
+
+    expect(unmounted, 0);
+    await tester.pumpWidget(const SizedBox());
+    expect(unmounted, 1);
+  });
+
+  testWidgets('a page is moving while its route animates and closes after '
+      'the pop transition', (tester) async {
+    final positions = ValueNotifier<Object?>(null);
+    addTearDown(positions.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    final motion = <bool>[];
+    var unmounted = 0;
+    await tester.pumpWidget(
+      WidgetsApp(
+        navigatorKey: navigator,
+        color: const Color(0xFF000000),
+        onGenerateRoute: (_) =>
+            PageRouteBuilder<void>(pageBuilder: (_, _, _) => const SizedBox()),
+      ),
+    );
+    navigator.currentState!.push(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 300),
+        reverseTransitionDuration: const Duration(milliseconds: 300),
+        pageBuilder: (_, _, _) => HookBuilder(
+          builder: (_) {
+            useReadingDwell(
+              positions: positions,
+              active: true,
+              onDwell: () {},
+              motion: _Motion(onMotion: motion.add, onFlush: () => unmounted++),
+            );
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(motion.last, isTrue);
+    await tester.pumpAndSettle();
+    expect(motion.last, isFalse);
+
+    navigator.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(motion.last, isTrue);
+    expect(unmounted, 0);
+    await tester.pumpAndSettle();
+    expect(unmounted, 1);
+  });
+}
+
+class _Motion implements ReadingMotion {
+  _Motion({required this.onMotion, required this.onFlush});
+  final void Function(bool moving) onMotion;
+  final VoidCallback onFlush;
+
+  @override
+  void reportReadingMotion(Object source, {required bool moving}) =>
+      onMotion(moving);
+
+  @override
+  void flushViewportReads() => onFlush();
 }

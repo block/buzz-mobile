@@ -130,8 +130,21 @@ class ReadStateState {
   }
 }
 
-class ReadStateNotifier extends Notifier<ReadStateState> {
+/// What a reading page tells read state about its motion and closing, so
+/// viewport reads write the journal only while no page is moving.
+abstract interface class ReadingMotion {
+  /// Whether reading page [source] is scrolling or in a route transition.
+  void reportReadingMotion(Object source, {required bool moving});
+
+  /// Saves viewport reads still waiting for a shared journal write.
+  void flushViewportReads();
+}
+
+class ReadStateNotifier extends Notifier<ReadStateState>
+    implements ReadingMotion {
   ReadStateManager? _manager;
+  // Reading pages that are scrolling or in a route transition right now.
+  final Set<Object> _readingMotion = {};
   bool _isInitialized = false;
   // Device-local `msg:` forces: their channel, their thread root, and the
   // merged frontier covering the message when it was set.
@@ -190,6 +203,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       onChanged: () => _emitManagerState(manager),
       isConnected: () =>
           ref.read(relaySessionProvider).status == SessionStatus.connected,
+      isReadingMotion: () => _readingMotion.isNotEmpty,
     );
     _manager = manager;
     // Expiry is semantic even on an idle screen with no incoming events.
@@ -236,6 +250,26 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
 
     return _stateFromManager(manager, isReady: false);
   }
+
+  /// Marks what a reading page's dwell showed as read, letting these
+  /// automatic reads share a journal write.
+  void markViewportReads(Map<String, int> marks) {
+    for (final MapEntry(:key, :value) in marks.entries) {
+      markContextRead(key, value, fromReadingDwell: true);
+    }
+  }
+
+  @override
+  void reportReadingMotion(Object source, {required bool moving}) {
+    if (moving) {
+      _readingMotion.add(source);
+    } else if (_readingMotion.remove(source) && _readingMotion.isEmpty) {
+      _manager?.readingMotionEnded();
+    }
+  }
+
+  @override
+  void flushViewportReads() => _manager?.flushViewportReads();
 
   /// Advance a context's read marker. Clears the forced-unread flag for
   /// exactly this context, if any. An explicit channel-level "Mark read"

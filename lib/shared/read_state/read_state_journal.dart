@@ -168,10 +168,30 @@ extension ReadStateJournal on ReadStateManager {
     return _savedFollows;
   }
 
-  /// Give passive viewport reads a bounded window to share one save.
-  void _scheduleReadingSave() {
+  /// Saves a passive viewport read without landing a write mid-motion.
+  ///
+  /// A dwell fires only once the list has been still, so the first viewport
+  /// read in a window saves at once. Reads inside the window share one
+  /// deferred write, made when the window has passed from the oldest unsaved
+  /// read and no reading page is moving, or else once they all stop.
+  void _saveViewportRead() {
     if (_saveScheduled) return;
-    _readingSaveTimer ??= Timer(_readingSaveWindow, _persistLocalState);
+    if (_readingWindowTimer == null) {
+      _readingWindowTimer = Timer(
+        _readingSaveWindow,
+        () => _readingWindowTimer = null,
+      );
+      _persistLocalState();
+      return;
+    }
+    _readingSaveTimer ??= Timer(_readingSaveWindow, () {
+      _readingSaveTimer = null;
+      if (_isReadingMotion()) {
+        _readingSaveDue = true;
+      } else {
+        _persistLocalState();
+      }
+    });
   }
 
   /// Saves pending viewport reads now, retrying any a failed write left.
@@ -182,6 +202,7 @@ extension ReadStateJournal on ReadStateManager {
   }
 
   Future<void> _persistLocalState() {
+    _readingSaveDue = false;
     _readingSaveTimer?.cancel();
     _readingSaveTimer = null;
     if (_saveScheduled) return _saved;

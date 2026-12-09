@@ -696,15 +696,14 @@ class _MessageList extends HookConsumerWidget {
       if (atBottom && readState.isForcedUnread(channelId)) {
         notifier.clearForcedUnread(channelId);
       }
-      for (final mark in marks.entries) {
-        notifier.markContextRead(mark.key, mark.value, fromReadingDwell: true);
-      }
+      notifier.markViewportReads(marks);
     }
 
     useReadingDwell(
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleRows,
+      motion: ref.read(readStateProvider.notifier),
       keys: [
         channelId,
         readingContentKey(allMessages),

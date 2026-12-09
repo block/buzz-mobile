@@ -826,10 +826,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         isRootThread: threadHead.parentId == null,
         onCatchUp: endCatchUp,
       );
-      final notifier = ref.read(readStateProvider.notifier);
-      for (final mark in marks.entries) {
-        notifier.markContextRead(mark.key, mark.value, fromReadingDwell: true);
-      }
+      ref.read(readStateProvider.notifier).markViewportReads(marks);
     }
 
     final liveContentKey = useMemoized(
@@ -842,6 +839,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       positions: _useDwellInputs(itemPositionsListener, geometry),
       active: readingActive,
       onDwell: readVisibleReplies,
+      motion: ref.read(readStateProvider.notifier),
       keys: [threadHead.id, liveContentKey],
     );
 
