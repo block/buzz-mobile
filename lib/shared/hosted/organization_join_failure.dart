@@ -32,7 +32,6 @@ class OrganizationJoinFailure implements Exception {
     required this.step,
     required this.cause,
     this.pubkey,
-    this.subject,
   });
 
   final OrganizationJoinStep step;
@@ -40,9 +39,6 @@ class OrganizationJoinFailure implements Exception {
 
   /// The key the account is bound to, when the lookup got that far.
   final String? pubkey;
-
-  /// The account's subject identifier, when signed in.
-  final String? subject;
 
   @override
   String toString() => 'OrganizationJoinFailure(${step.name}, $cause)';

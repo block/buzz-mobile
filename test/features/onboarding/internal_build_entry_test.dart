@@ -230,6 +230,18 @@ void main() {
           report: null,
         ),
         (
+          name: 'unbound with saved keys reports a join the relay refuses',
+          bound: (_) => null,
+          backedUp: false,
+          expectedError:
+              'Could not join. Check this community accepts your identity, '
+              'then try again. Your saved keys have been kept.',
+          picks: true,
+          identityStatus: null,
+          refusal: RelayEntryRefused(failure: NetworkFailure.authRefused),
+          report: 'communityPrepare relay.authRefused',
+        ),
+        (
           name: 'an unavailable account reports the status it answered with',
           bound: (stored) => stored.public,
           backedUp: false,
@@ -276,6 +288,8 @@ void main() {
         ..bound = row.bound(stored)
         ..identityStatus = row.identityStatus;
       if (row.backedUp) tenant.backups[_otherKey.public] = _otherKey.secret;
+      // The key a report names is the one bound when the join looked it up.
+      final boundAtLookup = tenant.bound;
       final harness = _Harness(tester, tenant)..refusal = row.refusal;
       await harness.open();
       await harness.signIn();
@@ -290,15 +304,14 @@ void main() {
         ),
         [?row.report],
       );
-      // Until the bound key is known, only the account names the member.
+      // Until the bound key is known, a report names no member.
       for (final failure in harness.reports) {
         expect(
           failure.pubkey,
           failure.step == OrganizationJoinStep.identityLookup
               ? null
-              : tenant.bound,
+              : boundAtLookup,
         );
-        expect(failure.subject, 'member');
       }
       if (row.expectedError != null) {
         expect(find.text(row.expectedError!), findsOneWidget);

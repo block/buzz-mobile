@@ -50,12 +50,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
         ref
             .read(diagnosticReporterProvider)
             .reportError(
-              OrganizationJoinFailure(
-                step: step,
-                cause: cause,
-                pubkey: bound,
-                subject: account.account?.subject,
-              ),
+              OrganizationJoinFailure(step: step, cause: cause, pubkey: bound),
               stackTrace ?? StackTrace.current,
               operation: DiagnosticOperation.organizationJoin,
             );
@@ -113,7 +108,20 @@ class OrganizationAppEntry extends HookConsumerWidget {
             if (error != AccountIdentityFailure.absent || !context.mounted) {
               rethrow;
             }
-            await showSelfHostedEntry(context, relay: relay, name: '');
+            await showSelfHostedEntry(
+              context,
+              relay: relay,
+              name: '',
+              onJoinFailed: (error, stackTrace, admitting) {
+                step = admitting
+                    ? OrganizationJoinStep.admission
+                    : OrganizationJoinStep.communityPrepare;
+                report(
+                  OrganizationJoinFailure.causeOf(error, account),
+                  stackTrace,
+                );
+              },
+            );
             return;
           }
         }

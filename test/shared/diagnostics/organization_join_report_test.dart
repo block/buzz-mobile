@@ -115,8 +115,8 @@ void main() {
     });
   }
 
-  test('a report is tagged with its step, cause and account, is about the '
-      'bound key, and is grouped by step and cause', () async {
+  test('a report is tagged with its step and cause, is about the bound key, '
+      'and is grouped by step and cause', () async {
     const pubkey =
         'aa00000000000000000000000000000000000000000000000000000000000001';
     await hub.captureException(
@@ -124,33 +124,18 @@ void main() {
         step: OrganizationJoinStep.identityLookup,
         cause: 'account.unavailable.timedOut',
         pubkey: pubkey,
-        subject: 'member',
       ),
       stackTrace: StackTrace.current,
     );
     final sent = transport.events.single;
     expect(sent['tags']['join.step'], 'identityLookup');
     expect(sent['tags']['join.cause'], 'account.unavailable.timedOut');
-    expect(sent['tags']['account.subject'], 'member');
     expect(sent['user']['id'], pubkey);
     expect(sent['fingerprint'], [
       '{{ default }}',
       'join.step:identityLookup',
       'join.cause:account.unavailable.timedOut',
     ]);
-  });
-
-  test('before the key is known, a report still carries the account', () async {
-    await hub.captureException(
-      OrganizationJoinFailure(
-        step: OrganizationJoinStep.identityLookup,
-        cause: 'account.unavailable.unreachable',
-        subject: 'member',
-      ),
-      stackTrace: StackTrace.current,
-    );
-    final sent = transport.events.single;
-    expect(sent['tags']['account.subject'], 'member');
   });
 }
 

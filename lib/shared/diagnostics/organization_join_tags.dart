@@ -7,8 +7,7 @@ import '../hosted/organization_join_failure.dart';
 ///
 /// The join runs before its community is active, so no member is set yet:
 /// the report's user is the account's bound key when known, the same form
-/// as every other report's member, and the account's subject identifier is
-/// added so a failure before the key is known can still be found.
+/// as every other report's member.
 abstract final class OrganizationJoinTags {
   /// Tag naming the [OrganizationJoinStep].
   static const stepTag = 'join.step';
@@ -16,10 +15,7 @@ abstract final class OrganizationJoinTags {
   /// Tag naming the cause, from [OrganizationJoinFailure.cause].
   static const causeTag = 'join.cause';
 
-  /// Tag carrying the account's subject identifier.
-  static const subjectTag = 'account.subject';
-
-  static const tags = {stepTag, causeTag, subjectTag};
+  static const tags = {stepTag, causeTag};
 
   /// Adds the tags and user to [event], and splits its issue by step and
   /// cause, so an unreachable relay and a missing backup are not one issue.
@@ -28,12 +24,7 @@ abstract final class OrganizationJoinTags {
     final failure = event.throwable;
     if (failure is! OrganizationJoinFailure) return event;
     final step = failure.step.name;
-    event.tags = {
-      ...?event.tags,
-      stepTag: step,
-      causeTag: failure.cause,
-      subjectTag: ?failure.subject,
-    };
+    event.tags = {...?event.tags, stepTag: step, causeTag: failure.cause};
     if (failure.pubkey case final pubkey?) event.user = SentryUser(id: pubkey);
     event.fingerprint = [
       SentryEvent.defaultFingerprint,
