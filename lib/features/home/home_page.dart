@@ -129,10 +129,16 @@ class HomePage extends HookConsumerWidget {
     // State, so reopening the selected chat from Home, which leaves the pane
     // unchanged, still rebuilds Home to show it.
     final openedOnHome = useState(false);
+    // The latest [changeTab], for callbacks set up once.
+    final changeTabLater = useRef<bool Function(MobileTab)>((_) => true);
     useEffect(() {
       conversations.onOpen = () {
-        if (revealMessagesOnOpen.value) selectedTab.value = MobileTab.messages;
+        if (revealMessagesOnOpen.value &&
+            !changeTabLater.value(MobileTab.messages)) {
+          return false;
+        }
         openedOnHome.value = selectedTab.value == MobileTab.home;
+        return true;
       };
       return () => conversations.onOpen = null;
     }, [conversations]);
@@ -144,7 +150,7 @@ class HomePage extends HookConsumerWidget {
       openedOnHome.value = false;
       if (conversations.selectedId == null) return null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) selectedTab.value = MobileTab.messages;
+        if (context.mounted) changeTabLater.value(MobileTab.messages);
       });
       return null;
     }, [revealsMessages]);
@@ -274,19 +280,6 @@ class HomePage extends HookConsumerWidget {
         : homeSelected
         ? MobileTab.home
         : MobileTab.messages;
-    void selectHomeTab(MobileTab selected) {
-      if (selected == MobileTab.agents && agentsTabBuilder == null) {
-        onAgents(context);
-        return;
-      }
-      if (currentTab == MobileTab.activity && selected != MobileTab.activity) {
-        activityConversations
-          ..clear()
-          ..detailCovered.value = false;
-      }
-      selectedTab.value = selected;
-    }
-
     // Messages' conversation on screen, beside the list or over it.
     final messagesChatShown = conversations.selectedId != null && !expandHome;
     final chatShown = messagesChatShown && !wide;
@@ -301,48 +294,61 @@ class HomePage extends HookConsumerWidget {
       MobileTab.home =>
         expandsWorkspace(MobileTab.home) || (!wide && !openedOnHome.value),
     };
-    // Every tab change goes through here: the tab bar, the rail, the native
-    // tab bar, the keyboard shortcut and the community menu's Agents.
+    // The one rule for leaving a tab, and the only writer of the selected
+    // tab. Hiding Messages' chat ends a voice note being recorded, though
+    // staged attachments survive it. Leaving Activity closes it with its
+    // chat, so any work there keeps it. A refusal says why.
+    bool mayLeaveFor(MobileTab tab) {
+      if (tab == currentTab) return true;
+      if (messagesChatShown &&
+          hidesMessagesChat(tab) &&
+          conversations.losesWorkWhenHidden) {
+        refuseLeaving(recording: true);
+        return false;
+      }
+      if (currentTab == MobileTab.activity && activityConversations.holdsWork) {
+        refuseLeaving(recording: activityConversations.losesWorkWhenHidden);
+        return false;
+      }
+      return true;
+    }
+
+    bool changeTab(MobileTab tab) {
+      if (tab == currentTab) return true;
+      if (!mayLeaveFor(tab)) return false;
+      if (currentTab == MobileTab.activity) {
+        activityConversations
+          ..clear()
+          ..detailCovered.value = false;
+      }
+      if (tab == MobileTab.agents && agentsTabBuilder == null) {
+        onAgents(context);
+      } else {
+        selectedTab.value = tab;
+      }
+      return true;
+    }
+
+    changeTabLater.value = changeTab;
+    // A tap on a tab: the tab bar, the rail, the native tab bar, the keyboard
+    // shortcut and the community menu's Agents. Tapping the tab under an open
+    // phone chat returns to that tab's root, as does leaving a chat opened
+    // from Home; that closes the chat, so any work in it keeps it.
     void trySelectTab(MobileTab tab) {
-      if (chatShown) {
-        // Tapping the tab under an open chat returns to that tab's root, as
-        // does leaving a chat opened from Home. A chat opened in Messages
-        // stays behind Home until Messages is tapped again. Either way, work
-        // in progress keeps the chat, and so does a page that refuses to
-        // close.
+      if (chatShown && (tab == currentTab || openedOnHome.value)) {
         if (conversations.holdsWork) {
           refuseLeaving(recording: conversations.losesWorkWhenHidden);
           return;
         }
-        if ((tab == currentTab || openedOnHome.value) &&
-            !conversations.popCompactConversation()) {
-          return;
+        if (!conversations.popCompactConversation()) return;
+      } else if (activityChatShown && tab == MobileTab.activity) {
+        if (!activityConversations.popCompactConversation() &&
+            activityConversations.holdsWork) {
+          refuseLeaving(recording: activityConversations.losesWorkWhenHidden);
         }
-      } else if (messagesChatShown &&
-          hidesMessagesChat(tab) &&
-          conversations.losesWorkWhenHidden) {
-        // Hiding a chat ends a voice note being recorded; staged attachments
-        // survive it.
-        refuseLeaving(recording: true);
         return;
       }
-      if (currentTab == MobileTab.activity) {
-        if (tab == MobileTab.activity) {
-          // Activity's tab returns from its chat to its list on a phone.
-          if (activityChatShown &&
-              !activityConversations.popCompactConversation() &&
-              activityConversations.holdsWork) {
-            refuseLeaving(recording: activityConversations.losesWorkWhenHidden);
-          }
-          return;
-        }
-        // Leaving Activity closes it, and its conversation with it.
-        if (activityConversations.holdsWork) {
-          refuseLeaving(recording: activityConversations.losesWorkWhenHidden);
-          return;
-        }
-      }
-      selectHomeTab(tab);
+      changeTab(tab);
     }
 
     // A folded Android Duo has no tab bar: Home and Activity push over
@@ -1022,8 +1028,11 @@ class HomePage extends HookConsumerWidget {
         switch (conversationStepper.step) {
           null => null,
           final step => () {
+            // Checked before stepping, so a refusal opens nothing; the key
+            // is still handled, so it doesn't fall through.
+            if (!mayLeaveFor(MobileTab.messages)) return true;
             if (!step(forward: forward, unreadOnly: unreadOnly)) return false;
-            selectedTab.value = MobileTab.messages;
+            changeTab(MobileTab.messages);
             return true;
           },
         };

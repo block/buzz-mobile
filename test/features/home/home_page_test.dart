@@ -298,11 +298,13 @@ void main() {
     chatNavigator.pop();
     await tester.pumpAndSettle();
     expect(find.byType(MessagesNavigationBar), findsOneWidget);
-    // Leaving for Home would discard work in progress, so the chat stays.
+    // Home only hides a chat opened in Messages, so staged work waits with
+    // it behind Home.
     keepsWork = true;
     await select(MobileTab.home);
+    expect(bar().selectedTab, MobileTab.home);
+    await select(MobileTab.messages);
     expect(find.text('Conversation'), findsOneWidget);
-    expect(bar().selectedTab, MobileTab.messages);
     keepsWork = false;
     // Home covers a chat opened in Messages, and Messages brings it back.
     await select(MobileTab.home);
@@ -570,6 +572,112 @@ void main() {
       expect(activityPane(tester).selectedId, isNull, reason: '$size');
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+
+  testWidgets('stepping or opening into Messages respects Activity\'s work', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    // Option+Arrow steps on a wide Android layout; the open Duo's rail
+    // reveals Messages for any chat opened into it.
+    for (final scenario in [
+      (size: const Size(1024, 768), rail: 0.0, ios: false),
+      (size: const Size(951, 669), rail: 76.0, ios: true),
+    ]) {
+      debugDefaultTargetPlatformOverride = scenario.ios
+          ? TargetPlatform.iOS
+          : null;
+      tester.view.physicalSize = scenario.size;
+      tester.view.viewPadding = FakeViewPadding(right: scenario.rail);
+      tester.view.padding = tester.view.viewPadding;
+      await pumpMessages(tester, await buildHome());
+      MessagesNavigationBar bar() =>
+          tester.widget(find.byType(MessagesNavigationBar));
+      Future<void> stepDown() async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.pumpAndSettle();
+      }
+
+      void openFromElsewhere() => messagesPane(tester).open(
+        'elsewhere',
+        (_) => const Scaffold(body: Text('Opened elsewhere')),
+      );
+      bar().selectTab(MobileTab.activity);
+      await tester.pumpAndSettle();
+      var staged = true;
+      openWorkingChat(
+        tester,
+        activityPane(tester),
+        staged: () => staged,
+        label: 'Activity chat',
+      );
+      await tester.pumpAndSettle();
+      final attempts = <(String, Future<void> Function())>[
+        ('step', stepDown),
+        if (scenario.ios) ('open', () async => openFromElsewhere()),
+      ];
+      for (final (name, attempt) in attempts) {
+        await attempt();
+        await tester.pumpAndSettle();
+        final why = '$scenario $name';
+        expect(find.text(attachmentsNotice), findsOneWidget, reason: why);
+        expect(bar().selectedTab, MobileTab.activity, reason: why);
+        expect(find.text('Activity chat'), findsOneWidget, reason: why);
+        expect(messagesPane(tester).selectedId, isNull, reason: why);
+        ScaffoldMessenger.of(
+          tester.element(find.byType(HomePage)),
+        ).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+      }
+      // Without work, the step leaves Activity for Messages and its next
+      // chat, and Activity starts fresh on return.
+      staged = false;
+      await stepDown();
+      expect(bar().selectedTab, MobileTab.messages, reason: '$scenario');
+      expect(messagesPane(tester).selectedId, isNotNull, reason: '$scenario');
+      bar().selectTab(MobileTab.activity);
+      await tester.pumpAndSettle();
+      expect(find.text('Activity chat'), findsNothing, reason: '$scenario');
+      expect(activityPane(tester).selectedId, isNull, reason: '$scenario');
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('a phone chat with attachments waits behind Activity', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    var staged = true;
+    final chat = openWorkingChat(
+      tester,
+      messagesPane(tester),
+      staged: () => staged,
+    );
+    await tester.pumpAndSettle();
+    // Activity only hides the chat, which keeps its attachments.
+    bar().selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    expect(bar().selectedTab, MobileTab.activity);
+    expect(find.text(attachmentsNotice), findsNothing);
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    expect(find.text('Conversation'), findsOneWidget);
+    expect(chat.mounts(), 1);
+    expect(staged, isTrue);
+    // Tapping Messages again would close the chat, so attachments keep it.
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    expect(find.text('Conversation'), findsOneWidget);
+    expect(find.text(attachmentsNotice), findsOneWidget);
   });
 
   testWidgets('Activity keeps its own conversation beside its list', (
@@ -944,7 +1052,8 @@ void main() {
       final optionsAtRest = tester.getCenter(options);
       expect(optionsAtRest.dx, greaterThan(tester.getCenter(bar).dx));
       expect(navigation.prefersSoftTopEdge, isTrue);
-      final tabs = tester.widget<MessagesNavigationBar>(
+      // Read the bar each time: its taps belong to the build that drew it.
+      MessagesNavigationBar tabs() => tester.widget<MessagesNavigationBar>(
         find.byType(MessagesNavigationBar),
       );
       final railPlus = find.byWidgetPredicate(
@@ -955,7 +1064,7 @@ void main() {
       // The slot above New keeps its place whichever tab shows.
       final controlsAtRest = Offset(newPosition.dx, 118 + 22);
       expect(newPosition.dy, controlsAtRest.dy + 60);
-      tabs.selectTab(MobileTab.home);
+      tabs().selectTab(MobileTab.home);
       await tester.pumpAndSettle();
       final home = find.byType(CatchUpPage);
       final feed = find.descendant(
@@ -980,15 +1089,15 @@ void main() {
             w.accessibilityLabel == 'Community menu',
       );
       expect(tester.getCenter(community), controlsAtRest);
-      tabs.selectTab(MobileTab.messages);
+      tabs().selectTab(MobileTab.messages);
       await tester.pumpAndSettle();
-      tabs.selectTab(MobileTab.home);
+      tabs().selectTab(MobileTab.home);
       await tester.pumpAndSettle();
       expect(
         tester.state<ScrollableState>(feedScrollable),
         same(homeScrollState),
       );
-      tabs.selectTab(MobileTab.messages);
+      tabs().selectTab(MobileTab.messages);
       await tester.pumpAndSettle();
       final originalHeaderRect = tester.getRect(bar);
       final scrollable = find.byType(Scrollable).first;
