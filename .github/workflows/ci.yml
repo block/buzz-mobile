@@ -251,19 +251,6 @@ jobs:
       - name: Generate iOS build configuration
         if: matrix.lane == 'native'
         run: flutter build ios --simulator --debug --no-pub --config-only
-      # TEMPORARY: tells an iOS 27.2 axisBehavior change from a device difference.
-      - name: Diagnose axisBehavior on iPhone Duo
-        if: matrix.lane == 'native'
-        continue-on-error: true
-        run: |
-          xcrun simctl list runtimes
-          duo=$(xcrun simctl create "Duo diagnostic" "iPhone Duo")
-          trap 'xcrun simctl delete "$duo"' EXIT
-          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner \
-            -configuration Debug -destination "platform=iOS Simulator,id=$duo" \
-            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
-            -only-testing:RunnerTests/ProfileSetupRecoveryTests test 2>&1 \
-            | grep -E 'error: -\[|Test Case .* (passed|failed)|Executed|\*\* TEST'
       # Build the complete simulator app and RunnerTests once, in the
       # background, while the simulator boots and runs the native-control
       # scripts. The build also guards Apple Silicon simulator linking (block/buzz#7646).
