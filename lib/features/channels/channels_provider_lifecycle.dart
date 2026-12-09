@@ -281,6 +281,20 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     _unreadCatchUpRetry.cancel();
   }
 
+  /// On a new connection, retires an in-flight read that background work
+  /// started and has since ended, so this connection's read starts now
+  /// rather than after the old one's requests time out. The read reports
+  /// failure. A read the app started for itself is left to finish.
+  void _retireReadOfEndedWork() {
+    final run = _listReadRun;
+    if (!_backgroundRefreshInFlight || run == null || !run()) return;
+    _listReadToken = null;
+    _backgroundRefreshInFlight = false;
+    _backgroundRefreshQueued = false;
+    final read = _listReadCompleter;
+    if (read != null && !read.isCompleted) read.complete(false);
+  }
+
   Future<void> _refreshInBackground({bool queueIfBusy = false}) async {
     if (_lifecycleRef.read(relaySessionProvider).status !=
         SessionStatus.connected) {
@@ -297,7 +311,8 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         ? null
         : (_connections, _backgroundSpells);
     _listReadRun = _runningBackgroundWork;
-    final read = Completer<bool>();
+    final token = _listReadToken = Object();
+    final read = _listReadCompleter = Completer<bool>();
     _listRead = read.future;
     var installed = false;
     try {
@@ -312,8 +327,9 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
       // Work waiting on this read learns whether it installed the list, not
       // just whether the list is current, which a read that a newer one
       // retired can't vouch for.
-      read.complete(installed && complete);
-      if (generation == _buildGeneration) {
+      if (!read.isCompleted) read.complete(installed && complete);
+      // A retired read leaves the in-flight state to its replacement.
+      if (generation == _buildGeneration && identical(_listReadToken, token)) {
         _backgroundRefreshInFlight = false;
         final queued = _backgroundRefreshQueued;
         _backgroundRefreshQueued = false;

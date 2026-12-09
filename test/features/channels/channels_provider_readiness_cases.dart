@@ -220,6 +220,37 @@ void _unreadReadinessCases() {
     );
     expect(notifier.listReadsStarted, 1);
   });
+  test('a reconnect leaves the app\'s own list read to finish', () async {
+    final session = _FakeRelaySession(
+      memberships: [_membership(_channelA, 'me')],
+      metadata: [_meta(id: _channelA, name: 'Alpha')],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    await notifier.waitForUnreadCatchUp();
+    // Background work that ended earlier names no read the app starts later.
+    notifier.noteBackgroundWork(() => true);
+
+    session.setStatus(SessionStatus.reconnecting);
+    session.pauseNextHiddenDmQuery();
+    final reading = session.nextHiddenDmQueryStarted;
+    session.setStatus(SessionStatus.connected);
+    await reading;
+    final duringRead = session.membershipRequestCount;
+    session.setStatus(SessionStatus.reconnecting);
+    session.setStatus(SessionStatus.connected);
+    await _settle();
+    expect(
+      session.membershipRequestCount,
+      duringRead,
+      reason: 'The second connection waits for the read already out',
+    );
+    session.resumePausedHiddenDmQuery();
+    await _settle();
+    expect(session.membershipRequestCount, greaterThan(duringRead));
+  });
   test('background work reports a read a newer refresh retired', () async {
     final session = _FakeRelaySession(
       memberships: [_membership(_channelA, 'me')],

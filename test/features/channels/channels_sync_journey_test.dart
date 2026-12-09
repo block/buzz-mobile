@@ -1065,6 +1065,28 @@ void main() {
         slowMetadata.complete();
         settle();
 
+        // The same holds when the read was waiting on its membership query,
+        // which goes over HTTP and ends with no socket.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        final slowMemberships = relay.holdQuery();
+        runRefresh();
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        now = now.add(const Duration(minutes: 3));
+        final readsBeforeHttpOpen = membershipReads();
+        open();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeHttpOpen + 1);
+        slowMemberships.complete();
+        settle();
+        expect(
+          names(),
+          unorderedEquals(['general', 'added', 'third', 'fourth']),
+        );
+
         // Opening Buzz inside the grace period keeps the socket. A read the
         // ended refresh left out no longer has anyone waiting on it, so the
         // open reads the list at once rather than wait for that one.

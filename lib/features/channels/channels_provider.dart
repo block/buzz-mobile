@@ -154,6 +154,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   // the latest list read started for, if any was running then.
   bool Function()? _backgroundWork;
   bool Function()? _listReadRun;
+  // The background list read in flight, so one that was retired can tell it
+  // no longer owns the in-flight state.
+  Object? _listReadToken;
+  Completer<bool>? _listReadCompleter;
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -362,6 +366,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         // Live events sent while disconnected are not replayed, so the list
         // may have changed. Counting that lets a failed read be retried.
         _channelListChanges++;
+        _retireReadOfEndedWork();
         unawaited(_refreshInBackground(queueIfBusy: true));
       }
     });
