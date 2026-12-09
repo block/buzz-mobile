@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/features/activity/feed_item.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';

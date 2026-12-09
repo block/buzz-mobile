@@ -11,6 +11,8 @@ class _MessageList extends HookConsumerWidget {
   final List<TimelineMessage> allMessages;
   final String? initialMessageId;
   final String? initialThreadRootId;
+  final ChannelMessageTarget? messageTarget;
+  final ChannelMessageTarget? pendingTarget;
   final bool focusComposer;
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
   final Set<String> initialOrdinaryUnreadMessageIds;
@@ -21,13 +23,20 @@ class _MessageList extends HookConsumerWidget {
   final String? welcomeAgent;
   final ChannelMessagesNotifier notifier;
   final bool relayHistoryReady;
+  final SavedPageCoverage savedPage;
   final bool isDm;
   final bool flat;
   final String? currentPubkey;
   final bool isMember;
   final bool isArchived;
   final double appBarTitleContentHeight;
+
+  /// What covers the timeline's bottom, above the bottom safe area.
   final double composerBottomInset;
+
+  /// Whether the timeline also clears the bottom safe area, which the
+  /// keyboard shrinks as it rises.
+  final bool clearsBottomSafeArea;
   final FocusNode? composerFocusNode;
   final VoidCallback? restoreComposerFocus;
 
@@ -41,6 +50,8 @@ class _MessageList extends HookConsumerWidget {
     required this.initialMessageId,
     this.focusComposer = false,
     required this.initialThreadRootId,
+    this.messageTarget,
+    this.pendingTarget,
     required this.initialThreadRouteBehavior,
     required this.initialOrdinaryUnreadMessageIds,
     required this.initialOldestOrdinaryUnreadMessageId,
@@ -50,6 +61,7 @@ class _MessageList extends HookConsumerWidget {
     this.welcomeAgent,
     required this.notifier,
     required this.relayHistoryReady,
+    this.savedPage = (gapless: true, revision: null),
     required this.isDm,
     required this.flat,
     required this.currentPubkey,
@@ -57,6 +69,7 @@ class _MessageList extends HookConsumerWidget {
     required this.isArchived,
     required this.appBarTitleContentHeight,
     required this.composerBottomInset,
+    this.clearsBottomSafeArea = false,
     this.composerFocusNode,
     this.restoreComposerFocus,
   });
@@ -66,11 +79,21 @@ class _MessageList extends HookConsumerWidget {
     final handoff = useAgentReplyHandoffs(channelId, inlineTyping, allMessages);
     final displayedTyping = handoff.typing;
     final workingAgents = {for (final ids in threadWorking.values) ...ids};
-    final appView = View.of(context);
     final localSendAnimations = ref.watch(
       localMessageSendAnimationProvider(channelId),
     );
-    final displayEntries = groupMembershipTimelineEntries(entries);
+    final displayEntries = useMemoized(
+      () => groupMembershipTimelineEntries(entries),
+      [entries],
+    );
+    final slotIndexById = useMemoized(
+      () => <String, int>{
+        for (var i = 0; i < displayEntries.length; i++)
+          displayEntries[i].first.message.id: i,
+      },
+      [displayEntries],
+    );
+    final readAllMessages = useLatestMessagesReader(allMessages);
     final itemScrollController = useMemoized(ItemScrollController.new);
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
     final stickyDayTimestamp = useValueNotifier<int?>(null);
@@ -84,11 +107,6 @@ class _MessageList extends HookConsumerWidget {
     final showLoadEarlier = useState(false);
     final oldestNavigationGeneration = useRef(0);
     final isAtLatest = useState(true);
-    final settledImeBottomInset = useState(
-      usesFixedAndroidImeViewport
-          ? appView.viewInsets.bottom / appView.devicePixelRatio
-          : 0.0,
-    );
     final isJumpToLatestVisible = useState(false);
     final hasUserScrolled = useState(false);
     final distanceFromLatest = useRef(0.0);
@@ -97,8 +115,6 @@ class _MessageList extends HookConsumerWidget {
       initialMessageId == null && initialThreadRootId == null,
     );
     final isAutoScrolling = useRef(false);
-    final latestNavigationRequest = useState(0);
-    final latestNavigationTargetId = useRef<String?>(null);
     final latestRealignmentQueued = useRef(false);
     final latestEntryId = entries.isEmpty ? null : entries.last.message.id;
     final previousLatestEntryId = useRef<String?>(null);
@@ -107,6 +123,12 @@ class _MessageList extends HookConsumerWidget {
     // The target's last placed index. Releasing also ends a pending jump.
     final initialMessageAnchor = useRef<int?>(null);
     final initialMessagePlacement = useRef(0);
+    useEffect(() {
+      didJumpToInitialMessage.value = false;
+      initialMessageAnchor.value = null;
+      initialMessagePlacement.value++;
+      return null;
+    }, [messageTarget]);
     final isUnreadNavigationDismissed = useState(false);
     final detachedWhileUnreadShown = useRef(false);
     final oldestUnreadMessageId = useState<String?>(null);
@@ -121,15 +143,13 @@ class _MessageList extends HookConsumerWidget {
     final dayTimestampByReversedIndex = <int, int>{};
     final dayStartByReversedIndex = <int, int>{};
     final dayHeaderTimestampByReversedIndex = <int, int>{};
-    final settledImeLift = usesFixedAndroidImeViewport
-        ? (settledImeBottomInset.value -
-                  MediaQuery.viewPaddingOf(context).bottom)
-              .clamp(0.0, double.infinity)
-              .toDouble()
-        : settledImeBottomInset.value;
+    // Added in the frame the keyboard changes it, so the timeline's bottom
+    // stays on the dock while the Scaffold resizes.
     final timelineBottomInset =
-        composerBottomInset + (followsLatest.value ? settledImeLift : 0);
-    final navigationBottomInset = composerBottomInset + settledImeLift;
+        composerBottomInset +
+        (clearsBottomSafeArea ? MediaQuery.viewPaddingOf(context).bottom : 0);
+    // A landscape keyboard can hide the header, leaving only the status bar.
+    final headerYielded = FrostedScaffold.headerYieldedOf(context);
     var currentDayTimestamp =
         displayEntries.firstOrNull?.first.message.createdAt;
     var currentDayStartIndex = displayEntries.isEmpty
@@ -383,62 +403,39 @@ class _MessageList extends HookConsumerWidget {
       );
     }
 
-    Future<void> performLatestNavigation() async {
-      if (!context.mounted || !itemScrollController.isAttached) {
-        isAutoScrolling.value = false;
-        return;
-      }
-      try {
-        final targetIndex =
-            reversedIndexOf(latestNavigationTargetId.value) ?? 0;
-        if (latestNavigationTargetId.value != null) {
-          itemScrollController.jumpTo(
-            index: targetIndex,
-            // Index zero already includes the composer padding.
-            alignment: targetIndex == 0 ? 0 : latestAlignment(),
-          );
-          return;
-        }
-        await itemScrollController.scrollTo(
-          index: targetIndex,
-          alignment: latestAlignment(),
-          duration: jumpToLatestScrollDuration,
-          curve: jumpToLatestScrollCurve,
-        );
-        if (context.mounted && !hasUserScrolled.value) {
-          isAtLatest.value = targetIndex == 0;
-          isJumpToLatestVisible.value = false;
-        }
-      } finally {
-        isAutoScrolling.value = false;
+    // A thread target is placed by its thread push, even when the list
+    // also positions on its root.
+    void markTargetPlaced() {
+      final pending = pendingTarget;
+      if (pending != null && (pending.threadRootId == null || flat)) {
+        pending.placed = true;
       }
     }
 
     void releaseInitialMessage() {
       didJumpToInitialMessage.value = true;
       initialMessageAnchor.value = null;
+      markTargetPlaced();
     }
 
-    void scrollToLatest({String? targetMessageId}) {
-      if (!itemScrollController.isAttached || isAutoScrolling.value) return;
-      releaseInitialMessage();
-      isAutoScrolling.value = true;
-      followsLatest.value = true;
-      hasUserScrolled.value = false;
-      hasUnseenLatestEntry.value = false;
-      latestNavigationTargetId.value = targetMessageId;
-      latestNavigationRequest.value += 1;
-    }
-
-    useEffect(() {
-      if (latestNavigationRequest.value == 0) return null;
-      var cancelled = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (cancelled) return;
-        unawaited(performLatestNavigation());
-      });
-      return () => cancelled = true;
-    }, [latestNavigationRequest.value]);
+    final scrollToLatest = _useScrollToLatest(
+      context,
+      itemScrollController: itemScrollController,
+      isAutoScrolling: isAutoScrolling,
+      reversedIndexOf: reversedIndexOf,
+      latestAlignment: latestAlignment,
+      onStart: () {
+        releaseInitialMessage();
+        followsLatest.value = true;
+        hasUserScrolled.value = false;
+        hasUnseenLatestEntry.value = false;
+      },
+      onArrived: (index) {
+        if (hasUserScrolled.value) return;
+        isAtLatest.value = index == 0;
+        isJumpToLatestVisible.value = false;
+      },
+    );
 
     Future<void> scrollToOldestUnread() async {
       final targetIndex = reversedIndexOf(oldestUnreadMessageId.value);
@@ -493,7 +490,7 @@ class _MessageList extends HookConsumerWidget {
               context,
               titleContentHeight: appBarTitleContentHeight,
             ) -
-            composerBottomInset,
+            timelineBottomInset,
       );
       final hidesJumpToLatest = shouldHideChannelJumpToLatest(
         isAtLatest: latestIsAtBoundary(),
@@ -612,7 +609,7 @@ class _MessageList extends HookConsumerWidget {
         entries.length,
         itemPositionsListener,
         appBarTitleContentHeight,
-        composerBottomInset,
+        timelineBottomInset,
         relayHistoryReady,
         showUnreadNavigation,
         stickyDateHeaderState,
@@ -652,15 +649,14 @@ class _MessageList extends HookConsumerWidget {
       // the latest message, so this uses the whole covered height, not the
       // list's own bottom inset.
       final bottomEdge =
-          (navigationBottomInset / viewportHeight).clamp(0.0, 1.0) - 0.01;
-      final topEdge =
-          1 -
-          _conversationHeaderHeight(
-                context,
-                titleContentHeight: appBarTitleContentHeight,
-              ) /
-              viewportHeight +
-          0.01;
+          (timelineBottomInset / viewportHeight).clamp(0.0, 1.0) - 0.01;
+      final top = headerYielded
+          ? MediaQuery.viewPaddingOf(context).top
+          : _conversationHeaderHeight(
+              context,
+              titleContentHeight: appBarTitleContentHeight,
+            );
+      final topEdge = 1 - top / viewportHeight + 0.01;
       final visible = <TimelineMessage>[];
       for (final position in itemPositionsListener.itemPositions.value) {
         if (position.index >= displayEntries.length) continue;
@@ -680,7 +676,8 @@ class _MessageList extends HookConsumerWidget {
           itemPositionsListener.itemPositions.value.any(
             (position) =>
                 position.index == 0 && position.itemLeadingEdge >= bottomEdge,
-          );
+          ) &&
+          (relayHistoryReady || _showsAllUnread(ref, readState, visible));
       // Displaying a row ends its device-local unread before it is read.
       final endCatchUp = clearCovered(visible);
       final marks = readingMarks(
@@ -708,7 +705,14 @@ class _MessageList extends HookConsumerWidget {
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleRows,
-      keys: [channelId, readingContentKey(allMessages), navigationBottomInset],
+      keys: [
+        channelId,
+        readingContentKey(allMessages),
+        timelineBottomInset,
+        headerYielded,
+        relayHistoryReady,
+        savedPage,
+      ],
     );
 
     useEffect(() {
@@ -726,28 +730,19 @@ class _MessageList extends HookConsumerWidget {
 
     useEffect(() {
       final observer = ImeMetricsSettleObserver(
-        onMetricsSettled: () {
-          if (!usesFixedAndroidImeViewport) {
-            realignLatestAfterLayoutChange();
-            return;
-          }
-          final nextInset =
-              appView.viewInsets.bottom / appView.devicePixelRatio;
-          if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
-            settledImeBottomInset.value = nextInset;
-          }
-        },
+        onMetricsSettled: realignLatestAfterLayoutChange,
       );
       WidgetsBinding.instance.addObserver(observer);
       return () {
         WidgetsBinding.instance.removeObserver(observer);
         observer.dispose();
       };
-    }, [appView, itemScrollController]);
+    }, [itemScrollController]);
 
     _useInitialThreadRoute(context, ref);
 
     // Pages and live posts move the target's index; re-place it until released.
+    final target = (messageTarget, initialMessageId, initialThreadRootId);
     final initialTargetIndex = reversedIndexOf(initialMessageId);
     useEffect(() {
       final placed = initialMessageAnchor.value;
@@ -772,9 +767,10 @@ class _MessageList extends HookConsumerWidget {
         hasUserScrolled.value = false;
         isAtLatest.value = false;
         itemScrollController.jumpTo(index: initialTargetIndex, alignment: 0.35);
+        markTargetPlaced();
       });
       return null;
-    }, [initialMessageId, initialThreadRootId, initialTargetIndex]);
+    }, [target, initialTargetIndex]);
 
     useEffect(() {
       final previous = previousLatestEntryId.value;
@@ -808,8 +804,12 @@ class _MessageList extends HookConsumerWidget {
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
-        if (followsLatest.value && !hasUserScrolled.value) {
-          scrollToLatest(targetMessageId: localSendId);
+        final awaitingTarget =
+            pendingTarget?.placed == false &&
+            initialThreadRootId == null &&
+            localSendId == null;
+        if (followsLatest.value && !hasUserScrolled.value && !awaitingTarget) {
+          scrollToLatest(targetMessageId: localSendId, afterArrival: true);
           return;
         }
         final positions = itemPositionsListener.itemPositions.value;
@@ -862,7 +862,7 @@ class _MessageList extends HookConsumerWidget {
             messageListHorizontalGutter,
             0,
             messageListHorizontalGutter,
-            composerBottomInset,
+            timelineBottomInset,
           ),
           child: _aboveHiddenHistory(
             hiddenHistory,
@@ -882,7 +882,7 @@ class _MessageList extends HookConsumerWidget {
         return _welcomeMessages(
           context,
           appBarTitleContentHeight: appBarTitleContentHeight,
-          composerBottomInset: composerBottomInset,
+          composerBottomInset: timelineBottomInset,
           children: [
             BestieWelcome(agent: welcomeAgent!),
             ?hiddenHistory,
@@ -899,7 +899,7 @@ class _MessageList extends HookConsumerWidget {
     }
 
     final channelNamesMap = ref.watch(channelIdsByNameProvider);
-    final rowCache = _useRowCache(this, [channelNamesMap, localSendAnimations]);
+    final rowCache = _useRowCache(this, [channelNamesMap]);
 
     return Stack(
       children: [
@@ -960,6 +960,24 @@ class _MessageList extends HookConsumerWidget {
           child: KeyboardDismissOnDrag(
             child: ScrollablePositionedList.builder(
               key: const ValueKey('channel-message-list'),
+              // Rows are keyed by message id; no id can equal the loader's key.
+              itemKeyBuilder: (index) {
+                final chron = displayEntries.length - 1 - index;
+                return chron < 0
+                    ? const ValueKey<int>(0)
+                    : ValueKey<String>(displayEntries[chron].first.message.id);
+              },
+              findItemIndex: (key) {
+                if (key == const ValueKey<int>(0)) {
+                  return isLoadingOlder.value || showLoadEarlier.value
+                      ? displayEntries.length
+                      : null;
+                }
+                final chron = key is ValueKey<String>
+                    ? slotIndexById[key.value]
+                    : null;
+                return chron == null ? null : displayEntries.length - 1 - chron;
+              },
               itemScrollController: itemScrollController,
               itemPositionsListener: itemPositionsListener,
               reverse: true,
@@ -1010,37 +1028,8 @@ class _MessageList extends HookConsumerWidget {
 
                 // Day boundary for all messages, against the change that
                 // dates the previous group (see the day index above).
-                final prevEntry = chronIdx > 0
-                    ? displayEntries[chronIdx - 1].first
-                    : null;
-                final prevMessage = prevEntry?.message;
-                final showDayDivider =
-                    prevMessage == null ||
-                    !isSameDay(prevMessage.createdAt, message.createdAt);
-
-                final showAuthor =
-                    !message.isSystem &&
-                    (message.hasAttachments ||
-                        prevMessage?.hasAttachments == true ||
-                        prevMessage == null ||
-                        prevMessage.isSystem ||
-                        showDayDivider ||
-                        prevMessage.pubkey.toLowerCase() !=
-                            message.pubkey.toLowerCase() ||
-                        (message.createdAt - prevMessage.createdAt) > 300);
-
-                final nextMessage = chronIdx + 1 < displayEntries.length
-                    ? displayEntries[chronIdx + 1].first.message
-                    : null;
-                final showAvatar =
-                    message.hasAttachments ||
-                    nextMessage == null ||
-                    nextMessage.isSystem ||
-                    nextMessage.hasAttachments ||
-                    !isSameDay(message.createdAt, nextMessage.createdAt) ||
-                    nextMessage.pubkey.toLowerCase() !=
-                        message.pubkey.toLowerCase() ||
-                    nextMessage.createdAt - message.createdAt > 300;
+                final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
+                    _rowDisplayFlags(displayEntries, chronIdx);
                 final animate = isRecentLocalMessageSendAnimation(
                   localSendAnimations,
                   message.id,
@@ -1049,12 +1038,13 @@ class _MessageList extends HookConsumerWidget {
                   handoff.messageIds,
                   message.id,
                 );
-                final endsDay =
-                    nextMessage != null &&
-                    !isSameDay(message.createdAt, nextMessage.createdAt);
                 final inputs = _rowInputs(entryGroup, [
-                  prevMessage,
-                  nextMessage,
+                  chronIdx == 0,
+                  index == 0,
+                  showDayDivider,
+                  showAuthor,
+                  showAvatar,
+                  endsDay,
                   animate,
                   isHandoff,
                   threadWorking[message.id.toLowerCase()],
@@ -1104,7 +1094,7 @@ class _MessageList extends HookConsumerWidget {
                                 : null,
                             channelId: channelId,
                             currentPubkey: currentPubkey,
-                            allMessages: allMessages,
+                            huddleEndedAt: entry.huddleEndedAt,
                             isMember: isMember,
                             isArchived: isArchived,
                           )
@@ -1130,7 +1120,7 @@ class _MessageList extends HookConsumerWidget {
                                             .toLowerCase()] ??
                                         const [],
                                     message: message,
-                                    allMessages: allMessages,
+                                    readAllMessages: readAllMessages,
                                     channelId: channelId,
                                     currentPubkey: currentPubkey,
                                     isMember: isMember,
@@ -1139,7 +1129,7 @@ class _MessageList extends HookConsumerWidget {
                             channelNames: channelNamesMap,
                             currentChannelId: channelId,
                             currentPubkey: currentPubkey,
-                            allMessages: allMessages,
+                            readAllMessages: readAllMessages,
                             isMember: isMember,
                             isArchived: isArchived,
                             composerFocusNode: composerFocusNode,
@@ -1184,7 +1174,7 @@ class _MessageList extends HookConsumerWidget {
           Positioned(
             left: 0,
             right: 0,
-            bottom: navigationBottomInset + Grid.xs,
+            bottom: timelineBottomInset + Grid.xs,
             child: Center(
               child: JumpToLatestSwitcher(
                 id: 'channel',

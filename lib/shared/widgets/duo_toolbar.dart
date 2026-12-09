@@ -9,6 +9,30 @@ import 'ios_navigation_bar.dart';
 /// The package estimate describes the cover display's taller status cluster.
 const double duoInnerDisplayEstimatedRailClearance = 110;
 
+/// The open display has one rail for the whole window. Use the fold strip
+/// shared by both tabs, including before a native header reports its geometry.
+Offset duoRailAnchor(
+  Size window,
+  FoldStrip strip,
+  IosNavigationMetrics metrics,
+) {
+  if (window.shortestSide >= 600 && window.width > window.height) {
+    final clearance = strip.isClearanceEstimated
+        ? duoInnerDisplayEstimatedRailClearance
+        : strip.topClearance;
+    final inward = strip.side == FoldStripSide.left ? 6.0 : -6.0;
+    return Offset(
+      strip.rect.center.dx + inward,
+      strip.rect.top + clearance + 8,
+    );
+  }
+  final top = metrics.windowSize == window ? metrics.railTopClearance : null;
+  return Offset(
+    metrics.railCenter(window, strip.rect.center.dx),
+    strip.rect.top + (top == null ? strip.topClearance : top + 12),
+  );
+}
+
 /// Space above the 44-point controls of an iOS pane header on Duo.
 ///
 /// Duo panes report no top safe area, so headers reserve this room below the
@@ -29,6 +53,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
   const DuoToolbarScope({
     required this.strip,
     required this.active,
+    this.showsAdjacentConversation = false,
     this.contentInsets = EdgeInsets.zero,
     this.leadingSlots = 0,
     required super.child,
@@ -37,12 +62,14 @@ class DuoToolbarScope extends InheritedModel<Object> {
 
   final FoldStrip? strip;
   final bool active;
+  final bool showsAdjacentConversation;
   final EdgeInsets contentInsets;
 
   /// Space above detail actions for the workspace's persistent rail controls.
   final int leadingSlots;
 
   static const Object _stripAspect = #strip;
+  static const Object _adjacentAspect = #adjacent;
 
   static DuoToolbarScope? maybeOf(BuildContext context) =>
       InheritedModel.inheritFrom<DuoToolbarScope>(context);
@@ -57,8 +84,18 @@ class DuoToolbarScope extends InheritedModel<Object> {
         aspect: _stripAspect,
       )?.strip;
 
+  /// Whether the adjacent pane shows the selected conversation, depending on
+  /// nothing else, so pins don't rebuild when [active] flips under a route.
+  static bool showsAdjacentConversationOf(BuildContext context) =>
+      InheritedModel.inheritFrom<DuoToolbarScope>(
+        context,
+        aspect: _adjacentAspect,
+      )?.showsAdjacentConversation ??
+      false;
+
   @override
   bool updateShouldNotify(DuoToolbarScope oldWidget) =>
+      showsAdjacentConversation != oldWidget.showsAdjacentConversation ||
       strip != oldWidget.strip ||
       active != oldWidget.active ||
       contentInsets != oldWidget.contentInsets ||
@@ -68,12 +105,20 @@ class DuoToolbarScope extends InheritedModel<Object> {
   bool updateShouldNotifyDependent(
     DuoToolbarScope oldWidget,
     Set<Object> dependencies,
-  ) => strip != oldWidget.strip;
+  ) =>
+      (dependencies.contains(_stripAspect) && strip != oldWidget.strip) ||
+      (dependencies.contains(_adjacentAspect) &&
+          showsAdjacentConversation != oldWidget.showsAdjacentConversation) ||
+      (dependencies.contains(#contentInsets) &&
+          contentInsets != oldWidget.contentInsets);
 }
 
 /// Content clearance for a pane, or a full-window route outside a pane.
 EdgeInsets duoContentInsetsOf(BuildContext context) {
-  final pane = DuoToolbarScope.maybeOf(context);
+  final pane = InheritedModel.inheritFrom<DuoToolbarScope>(
+    context,
+    aspect: #contentInsets,
+  );
   if (pane != null) return pane.contentInsets;
   final strip = FoldGeometry.of(context).strip;
   return EdgeInsets.only(
@@ -111,30 +156,17 @@ class DuoToolbarPortal extends HookConsumerWidget {
         }
         final windowSize =
             View.of(context).physicalSize / View.of(context).devicePixelRatio;
-        // The package fallback describes the cover display. The inner display's
-        // status cluster is shorter; keep this estimated until regions arrive.
-        final metrics = IosNavigationMetrics.of(context);
-        final measuredTop = metrics.windowSize == windowSize
-            ? metrics.railTopClearance
-            : null;
+        final anchor = duoRailAnchor(
+          windowSize,
+          strip,
+          IosNavigationMetrics.of(context),
+        );
         final actionOffset =
             (DuoToolbarScope.maybeOf(context)?.leadingSlots ?? 0) * 60.0;
-        final topClearance =
-            (measuredTop != null
-                ? measuredTop + 12
-                : strip.isClearanceEstimated && windowSize.shortestSide >= 600
-                ? duoInnerDisplayEstimatedRailClearance
-                : strip.topClearance) +
-            actionOffset;
+        final topClearance = anchor.dy - strip.rect.top + actionOffset;
         return Positioned(
-          left:
-              IosNavigationMetrics.of(context).railCenter(
-                View.of(context).physicalSize /
-                    View.of(context).devicePixelRatio,
-                strip.rect.center.dx,
-              ) -
-              strip.width / 2,
-          top: strip.rect.top + topClearance,
+          left: anchor.dx - strip.width / 2,
+          top: anchor.dy + actionOffset,
           width: strip.width,
           child: Offstage(
             offstage: !active,
@@ -157,16 +189,18 @@ class DuoToolbarPortal extends HookConsumerWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      for (final action in actions)
+                      for (final (index, action) in actions.indexed) ...[
+                        if (index > 0) const SizedBox(height: 16),
                         SizedBox(
                           key: ValueKey('duo-toolbar-${action.label}'),
-                          height: 60,
+                          height: 44,
                           child: IosNavigationBar(
                             title: '',
                             standaloneControl: true,
                             leading: action,
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ),

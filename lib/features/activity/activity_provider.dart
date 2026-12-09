@@ -10,7 +10,7 @@ import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
-import 'feed_item.dart';
+import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
 
 typedef DmResurfaceAction = Future<String> Function(List<String> pubkeys);

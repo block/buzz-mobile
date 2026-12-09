@@ -54,6 +54,71 @@ class _FakeVoiceNotePlayer extends VoiceNotePlayerController {
 
 void voiceNotePreviewTests() {
   testWidgets(
+    'retapping a pin preserves a thread voice note through keyboard dismissal and recording',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final pane = ConversationPaneController();
+      addTearDown(pane.dispose);
+      await tester.pumpWidget(
+        _buildComposeBar(
+          threadHeadId: 'thread',
+          uploadService: _TrayPickerService(),
+          voiceNoteRecorderFactory: _FakeVoiceNoteRecorder.new,
+          onSend: (_, _, {mediaTags = const []}) async {},
+          wrapPage: (reply) => AdaptiveConversationPane(
+            controller: pane,
+            list: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => openPinnedConversation(
+                  context,
+                  'channel-1',
+                  (context) => Scaffold(
+                    body: TextButton(
+                      onPressed: () => Navigator.of(
+                        context,
+                      ).push(MaterialPageRoute<void>(builder: (_) => reply)),
+                      child: const Text('Open thread'),
+                    ),
+                  ),
+                ),
+                child: const Text('Pin'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Pin'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open thread'));
+      await tester.pumpAndSettle();
+      await _tapComposerControl(tester, 'Attachments');
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('attachment-menu-item-voice note')),
+      );
+      await tester.pumpAndSettle();
+      final reply = tester.element(find.byType(ComposeBar));
+      await tester.tap(find.text('Pin'));
+      await tester.pumpAndSettle();
+      expect(tester.element(find.byType(ComposeBar)), same(reply));
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      final stop = find.byKey(const ValueKey('voice-note-recorder-stop'));
+      expect(stop, findsOneWidget);
+      await tester.tap(find.text('Pin'));
+      await tester.pumpAndSettle();
+      await tester.tap(stop);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Play voice note'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
     'iOS queued voice note preserves playback through caption layout changes',
     (tester) async {
       tester.view.devicePixelRatio = 1;

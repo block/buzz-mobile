@@ -1,3 +1,5 @@
+import '../../../shared/widgets/unread_count_badge.dart';
+import '../../../shared/widgets/inventory_status_slot.dart';
 import '../channel_sections/section_show_more.dart';
 import '../channel_mutes/channel_mutes_provider.dart';
 import '../channel_stars/channel_stars_provider.dart';
@@ -493,11 +495,15 @@ class _SoloFilterSection extends HookConsumerWidget {
     final mutes = display.messages
         ? ref.watch(channelMutesProvider).store.channels
         : null;
+    final pins = display.messages
+        ? ref.watch(channelPinsProvider).store.channels
+        : null;
     final sectionChats = chats
         .where(
           (c) =>
               !display.messages ||
-              !(unread.contains(c.id) ||
+              !(pins?[c.id]?.enabled == true ||
+                  unread.contains(c.id) ||
                   targets.containsKey(c.id) ||
                   mutes?[c.id]?.muted == true),
         )

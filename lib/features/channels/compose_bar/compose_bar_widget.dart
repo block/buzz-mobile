@@ -97,7 +97,8 @@ class ComposeBar extends HookConsumerWidget {
     useEffect(
       () => () {
         androidImeFallbackTimer.value?.cancel();
-        _dismissComposerKeyboard(focusNode);
+        // A replacement route may already own the keyboard.
+        if (focusNode.hasFocus) _dismissComposerKeyboard(focusNode);
       },
       [focusNode],
     );
@@ -159,6 +160,14 @@ class ComposeBar extends HookConsumerWidget {
       uploadError: uploadError,
       draftRevision: draftRevision,
       attachments: attachments,
+    );
+    usePinPopGuard(
+      context,
+      () =>
+          attachments.value.isNotEmpty ||
+          preparingAttachments.value > 0 ||
+          uploadingCount.value > 0,
+      lostWhenCovered: () => voiceNote.isPreparing || voiceNote.isRecording,
     );
     final voiceNoteRef = useRef(voiceNote)..value = voiceNote;
     final mentions = useListenableSelector(

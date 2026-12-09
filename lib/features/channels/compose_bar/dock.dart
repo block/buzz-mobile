@@ -8,6 +8,9 @@ bool _androidMediaPickerOpen(_AttachmentSurface surface) =>
 /// Height of the conversation fade behind the composer with the keyboard up.
 const _keyboardUpBackdropHeight = 100.0;
 
+/// Compact offset the recording composer's side gutters are derived from.
+const _recordingGutterVerticalOffset = Grid.twelve + Grid.quarter;
+
 class _ComposerDockFrame extends HookWidget {
   final Animation<double> expansionAnimation;
   final bool forceFullWidth;
@@ -48,15 +51,28 @@ class _ComposerDockFrame extends HookWidget {
       }
       return null;
     }, [expandDock, reducedMotion]);
-    const compactVerticalOffset = Grid.twelve + Grid.quarter;
+    // The compact composer settles part of the way into the bottom safe
+    // area. On iOS that is the home indicator's empty band; on Android it is
+    // the navigation bar (buttons or a gesture handle), so there the composer
+    // drops only through its own gutter and stays clear of it.
+    final compactVerticalOffset =
+        defaultTargetPlatform == TargetPlatform.android
+        ? Grid.xxs
+        : Grid.twelve + Grid.quarter;
+    final appView = View.of(context);
+    // The recorder's side gutters follow the screen's rounded corners, so
+    // they come from the device's own bottom inset. A tab bar under the
+    // composer also widens the dock's padding and would crowd the recorder.
+    final cornerInset = math.min(
+      MediaQuery.viewPaddingOf(context).bottom,
+      appView.viewPadding.bottom / appView.devicePixelRatio,
+    );
+    // Uses the shared offset so the recording composer keeps its width on Android.
     final visibleBottomGutter = math.max(
       Grid.twelve,
-      MediaQuery.viewPaddingOf(context).bottom +
-          Grid.xxs -
-          compactVerticalOffset,
+      cornerInset + Grid.xxs - _recordingGutterVerticalOffset,
     );
     final recordingGutterDelta = visibleBottomGutter - Grid.twelve;
-    final appView = View.of(context);
     final restingBackdropHeight = mobileTabFooterBackdropHeight(context);
     // The fade gives up one point per point of keyboard travel until it
     // reaches its keyboard-up height, so it is continuous while the keyboard

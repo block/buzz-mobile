@@ -9,6 +9,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/theme/buzz_icons.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'channels_provider.dart';
 import 'thread_detail_page.dart';
 import 'message_reply_drag_target.dart';
@@ -21,6 +22,10 @@ import 'timeline_message.dart';
 class MessageSwipeReply extends HookConsumerWidget {
   final TimelineMessage message;
   final List<TimelineMessage>? allMessages;
+
+  /// Lazy snapshot reader used by cached timeline rows so opening a thread
+  /// reads the current timeline at swipe time without invalidating row cache.
+  final List<TimelineMessage> Function()? readAllMessages;
   final String channelId;
   final String? currentPubkey;
   final bool isMember;
@@ -36,7 +41,8 @@ class MessageSwipeReply extends HookConsumerWidget {
   const MessageSwipeReply({
     super.key,
     required this.message,
-    required this.allMessages,
+    this.allMessages,
+    this.readAllMessages,
     required this.channelId,
     required this.currentPubkey,
     required this.isMember,
@@ -60,9 +66,9 @@ class MessageSwipeReply extends HookConsumerWidget {
     final didHaptic = useRef(false);
     final cancelled = useRef(false);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final messages = allMessages;
+    final canReadMessages = allMessages != null || readAllMessages != null;
     final startsThreads = ref.watch(channelStartsThreadsProvider(channelId));
-    if (messages == null || message.isSystem || !startsThreads) return child;
+    if (!canReadMessages || message.isSystem || !startsThreads) return child;
 
     void reset() {
       pulse.stop();
@@ -88,8 +94,10 @@ class MessageSwipeReply extends HookConsumerWidget {
         onReply!();
         return;
       }
+      final messages = readAllMessages?.call() ?? allMessages;
+      if (messages == null) return;
       Navigator.of(context).push(
-        MaterialPageRoute<void>(
+        ConversationPageRoute<void>(
           builder: (_) => ThreadDetailPage(
             threadHead: message,
             allMessages: messages,

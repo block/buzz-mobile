@@ -42,7 +42,6 @@ import os.log
   private var privateStorageChannel: FlutterMethodChannel?
   private var shareSuggestions: ShareSuggestions?
   private var qrScannerChannel: FlutterMethodChannel?
-  private var inlinePhotoPickerSupportChannel: FlutterMethodChannel?
   private var ageSignalChannel: FlutterMethodChannel?
   var requestPlatformAgeSignal: @MainActor (UIViewController) async throws -> [String: Any] =
     AppDelegate.platformAgeSignal
@@ -81,6 +80,14 @@ import os.log
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BuzzAvatarVideo") {
+      let caches = appGroupIdentifier.flatMap {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+      }?.appendingPathComponent("Library/Caches", isDirectory: true)
+      registrar.register(
+        AvatarVideoFactory(messenger: registrar.messenger(), cachesDirectory: caches),
+        withId: "buzz/avatar-video")
+    }
     engineBridge.pluginRegistry.registrar(forPlugin: "BuzzToastLayer")?.register(
       ToastLayerFactory(), withId: "buzz/toast_layer")
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ActiveDaysWheel") {
@@ -121,14 +128,7 @@ import os.log
     browserAuthBridge = BuzzBrowserAuthBridge(messenger: messenger)
     hostedHpkeChannel = FlutterMethodChannel(name: "buzz/hosted_hpke", binaryMessenger: messenger)
     hostedHpkeChannel?.setMethodCallHandler { call, result in
-      if call.method == "isSupported" {
-        if #available(iOS 17.0, *) { result(true) } else { result(false) }
-        return
-      }
       guard call.method == "seal" else { result(FlutterMethodNotImplemented); return }
-      guard #available(iOS 17.0, *) else {
-        result(FlutterError(code: "unsupported", message: "Backup requires iOS 17 or later", details: nil)); return
-      }
       guard let args = call.arguments as? [String: Any],
         let recipient = args["recipient"] as? FlutterStandardTypedData,
         let plaintext = args["plaintext"] as? FlutterStandardTypedData,
@@ -244,22 +244,6 @@ import os.log
     qrScannerChannel?.setMethodCallHandler { call, result in
       Self.handleQrScannerMethodCall(call, result: result)
     }
-    inlinePhotoPickerSupportChannel = FlutterMethodChannel(
-      name: "buzz/inline_photo_picker",
-      binaryMessenger: messenger
-    )
-    inlinePhotoPickerSupportChannel?.setMethodCallHandler { call, result in
-      guard call.method == "isSupported" else {
-        result(FlutterMethodNotImplemented)
-        return
-      }
-      if #available(iOS 17.0, *) {
-        result(true)
-      } else {
-        result(false)
-      }
-    }
-
     ageSignalChannel = FlutterMethodChannel(
       name: "buzz/age_signal",
       binaryMessenger: messenger
@@ -598,8 +582,7 @@ import os.log
     case "previewRotationQuarterTurns":
       // The plugin reads connectedScenes.first, which can be the inactive
       // cover scene on Duo. Resolve the angle against the visible preview host.
-      if #available(iOS 17.0, *),
-         let scene = UIApplication.shared.connectedScenes
+      if let scene = UIApplication.shared.connectedScenes
            .compactMap({ $0 as? UIWindowScene })
            .first(where: { $0.activationState == .foregroundActive }),
          let window = scene.windows.first(where: { $0.isKeyWindow }),

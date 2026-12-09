@@ -15,6 +15,7 @@ import '../../shared/channels/saved_message_store.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
+import 'channel_messages_provider.dart' show channelMessagesProvider;
 import 'channel_management_provider.dart'
     show ChannelMember, channelDetailsProvider;
 import 'channel_mutes/channel_mutes_provider.dart';
@@ -367,7 +368,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       await connected.future;
     }
     if (!ref.mounted || buildGeneration != _buildGeneration) {
-      throw const _StaleChannelRefresh();
+      throw const StaleChannelRefresh();
     }
 
     final channels = await _fetch(subscribeLive: true);
@@ -1022,7 +1023,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         fetchDirectory: false,
       );
       state = AsyncData(channels);
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       return;
     } catch (error) {
       debugPrint('[ChannelsNotifier] background list read failed: $error');
@@ -1036,7 +1037,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   ///
   /// Unlike background refresh, failures (including disconnection or a retired
   /// request) propagate. Cached UI state stays visible while the request runs.
-  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) async {
+  ///
+  /// [fetchLastMessage] false skips re-reading the latest message of channels
+  /// already listed, for reads that only need memberships.
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) async {
     final generation = _buildGeneration;
     try {
       await future;
@@ -1044,13 +1051,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // A failed initial list must not prevent an explicit network retry.
     }
     if (!ref.mounted || generation != _buildGeneration) {
-      throw const _StaleChannelRefresh();
+      throw const StaleChannelRefresh();
     }
     if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
       throw StateError('Connect to the community before refreshing channels.');
     }
     final channels = await _fetch(
       subscribeLive: true,
+      fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
     );
     state = AsyncData(channels);
@@ -1070,7 +1078,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (sessionState.status != SessionStatus.connected) return;
     try {
       await fetchFresh(fetchDirectory: fetchDirectory);
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       return;
     } catch (error, stackTrace) {
       // A refresh failure cannot make already-fetched content disappear.
@@ -1180,7 +1188,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           fetchDirectory: true,
         ),
       );
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       // A community or identity switch retired this request. Its response
       // describes a scope the user has left, so write neither the channel list
       // nor the load status; the new scope owns both now.

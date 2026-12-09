@@ -652,7 +652,8 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       button.accessibilityIdentifier = "channel-navigation-title"
       let enabled = args["titleEnabled"] as? Bool == true
       let accessibleTitle = [item.title ?? "", subtitle].filter { !$0.isEmpty }.joined(separator: ", ")
-      button.accessibilityLabel = enabled ? "Open settings for \(accessibleTitle)" : accessibleTitle
+      button.accessibilityLabel = args["titleAccessibilityLabel"] as? String
+        ?? (enabled ? "Open settings for \(accessibleTitle)" : accessibleTitle)
       button.accessibilityTraits = enabled ? .button : .header
       button.isUserInteractionEnabled = enabled
       if enabled {

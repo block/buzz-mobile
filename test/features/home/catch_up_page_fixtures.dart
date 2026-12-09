@@ -1,6 +1,11 @@
 part of 'catch_up_page_test.dart';
 
 class _ReactionRelay extends RelaySessionNotifier {
+  _ReactionRelay({this.serveThreadWindow = false});
+  final bool serveThreadWindow;
+  Future<int>? nextDescendantCount;
+  Future<List<NostrEvent>>? parentResponse;
+
   void setStatus(SessionStatus status) => state = SessionState(status: status);
   final parentEvents = <NostrEvent>[];
   final parents = <NostrFilter>[];
@@ -20,6 +25,44 @@ class _ReactionRelay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queries.add(filters);
+    final filter = filters.first;
+    if (serveThreadWindow &&
+        filter.extensions['include_summaries'] == true &&
+        filter.tags['#h']?.single == 'mobile' &&
+        filter.until == 50 &&
+        filter.extensions['before_id'] == '${root.substring(0, 63)}a') {
+      NostrEvent row(
+        String id,
+        int kind,
+        List<List<String>> tags,
+        String content,
+      ) => NostrEvent(
+        id: id,
+        pubkey: author,
+        createdAt: 50,
+        kind: kind,
+        tags: tags,
+        content: content,
+        sig: '',
+      );
+      final total = await nextDescendantCount ?? 5;
+      return [
+        row(root, EventKind.streamMessage, const [
+          ['h', 'mobile'],
+        ], 'Opener'),
+        row(
+          'summary',
+          EventKind.channelThreadSummary,
+          const [
+            ['e', root],
+          ],
+          '{"reply_count":2,"descendant_count":$total,"last_reply_at":100,"participants":[]}',
+        ),
+        row('bounds', EventKind.channelWindowBounds, [
+          ['d', 'mobile:50:${filter.extensions['before_id']}'],
+        ], '{"has_more":false,"next_cursor":null}'),
+      ];
+    }
     return const [];
   }
 
@@ -29,7 +72,7 @@ class _ReactionRelay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     parents.add(filter);
-    return parentEvents;
+    return await parentResponse ?? parentEvents;
   }
 
   void deliver(String channel, NostrEvent event) {
@@ -56,12 +99,14 @@ class _Channels extends ChannelsNotifier {
   bool hasCompleteUnreadWindow(String id) => completeWindow;
   _Channels({
     this.extraChannel = false,
+    this.forum = false,
     this.includeDm = false,
     this.groupDm = false,
     this.completeWindow = true,
   });
   final bool includeDm, groupDm, completeWindow;
   final bool extraChannel;
+  final bool forum;
   ObservedUnreadEvent? incoming;
   void deliver(ObservedUnreadEvent event) {
     incoming = event;
@@ -81,7 +126,11 @@ class _Channels extends ChannelsNotifier {
       Channel(
         id: name,
         name: name,
-        channelType: name == 'DM' ? 'dm' : 'stream',
+        channelType: name == 'DM'
+            ? 'dm'
+            : forum && name == 'mobile'
+            ? 'forum'
+            : 'stream',
         participantPubkeys: name == 'DM'
             ? [root, author, if (groupDm) 'other']
             : [],
@@ -172,9 +221,38 @@ class _Channels extends ChannelsNotifier {
   };
 }
 
+class _Reads extends ReadStateNotifier {
+  @override
+  ReadStateState build() => const ReadStateState(
+    isReady: true,
+    pubkey: 'reader',
+    contexts: {},
+    version: 0,
+  );
+
+  @override
+  void markContextRead(
+    String contextId,
+    int unixTimestamp, {
+    bool clearForcedMessages = false,
+    bool explicit = false,
+  }) {
+    state = state.copyWithContext(contextId, unixTimestamp);
+  }
+}
+
 class _LoadedTimeline extends ChannelMessagesNotifier {
   _LoadedTimeline(super.channelId, this.events);
   final List<NostrEvent> events;
   @override
-  AsyncValue<List<NostrEvent>> build() => AsyncData(events);
+  AsyncValue<List<NostrEvent>> build() {
+    ref.watch(relaySessionProvider.select((session) => session.status));
+    ref.onResume(() => resumes++);
+    return AsyncData(events);
+  }
+
+  int resumes = 0;
+
+  /// Delivers history late, as a relay does after the chat opens.
+  void deliver(List<NostrEvent> events) => state = AsyncData(events);
 }

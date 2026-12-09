@@ -285,7 +285,7 @@ void main() {
     await _pump(tester, roster, channelType: 'dm');
     Finder menuFor(String name) => find.descendant(
       of: find.ancestor(of: find.text(name), matching: find.byType(ListTile)),
-      matching: find.byIcon(BuzzIcons.ellipsis),
+      matching: find.byTooltip('Member actions'),
     );
     expect(menuFor('Person 1'), findsNothing);
     await tester.tap(menuFor('Agent 2'));

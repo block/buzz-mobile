@@ -81,7 +81,6 @@ class NativePhotoZoomPreview {
     final session = ++_session;
     _PhotoWindow? window;
     try {
-      if (await channel.invokeMethod<bool>('isSupported') != true) return true;
       if (!context.mounted) return false;
       final configuration = createLocalImageConfiguration(context);
       final reduceMotion = MediaQuery.disableAnimationsOf(context);

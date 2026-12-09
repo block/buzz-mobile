@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-import '../../shared/relay/thread_reference.dart';
+import '../relay/thread_reference.dart';
 
 @immutable
 class FeedItem {

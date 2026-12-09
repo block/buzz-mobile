@@ -14,13 +14,8 @@ final class NativePhotoZoomCoordinator {
     parent = parentViewController
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self else { result("unavailable"); return }
-      if call.method == "isSupported" {
-        if #available(iOS 18.0, *) { result(true) } else { result(false) }
-        return
-      }
       if call.method == "imageFrame" {
-        if #available(iOS 18.0, *),
-          let args = call.arguments as? [String: Any],
+        if let args = call.arguments as? [String: Any],
           let session = args["session"] as? Int, session == self.activeSession,
           let index = args["index"] as? Int,
           let bytes = args["bytes"] as? FlutterStandardTypedData,
@@ -32,7 +27,7 @@ final class NativePhotoZoomCoordinator {
         return
       }
       guard call.method == "present" else { result(FlutterMethodNotImplemented); return }
-      guard #available(iOS 18.0, *), self.active == nil,
+      guard self.active == nil,
         let args = call.arguments as? [String: Any],
         let bytes = args["bytes"] as? FlutterStandardTypedData,
         let image = UIImage(data: bytes.data),
@@ -149,7 +144,6 @@ final class NativePhotoZoomCoordinator {
 
 }
 
-@available(iOS 18.0, *)
 private final class NativePhotoZoomViewController: UIViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
   private let pager = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal)
   private let indicator = UIPageControl()
@@ -547,7 +541,6 @@ private final class NativePhotoZoomViewController: UIViewController, UIPageViewC
   override func accessibilityPerformEscape() -> Bool { closePhoto(); return true }
 }
 
-@available(iOS 18.0, *)
 private final class NativePhotoPage: UIViewController, UIScrollViewDelegate {
   let index: Int
   let isVideo: Bool
