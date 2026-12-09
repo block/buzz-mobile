@@ -78,7 +78,7 @@ import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 part 'compose_bar_test/exact_mention_tests.dart';
-part 'compose_bar_test/ios_controls_tests.dart';
+part 'compose_bar_test/composer_controls_tests.dart';
 part 'compose_bar_test/voice_note_preview_tests.dart';
 part 'compose_bar_test/mixed_gallery_tests.dart';
 part 'compose_bar_test/solo_draft_tests.dart';
@@ -987,7 +987,7 @@ void main() {
             ),
           );
           final surface = find.byKey(
-            const ValueKey('composer-ios-concentric-surface'),
+            const ValueKey('composer-concentric-surface'),
           );
           expect(
             tester.getTopRight(pill).dx,
@@ -2085,7 +2085,7 @@ void main() {
       await tester.pumpAndSettle();
 
       final heightMotion = find.descendant(
-        of: find.byKey(const ValueKey('ios-composer-controls')),
+        of: find.byKey(const ValueKey('composer-controls')),
         matching: find.byType(AnimatedSize),
       );
       final animation = tester.widget<AnimatedSize>(heightMotion);
@@ -2143,10 +2143,7 @@ void main() {
       );
 
       await _expandComposer(tester);
-      expect(
-        find.byKey(const ValueKey('ios-composer-controls')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('composer-controls')), findsOneWidget);
       expect(find.byType(AnimatedSize), findsNothing);
     });
 
@@ -4193,10 +4190,7 @@ void main() {
         find.byKey(const ValueKey('mention-suggestions-popover')),
         findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey('ios-composer-controls')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('composer-controls')), findsOneWidget);
       final controller = tester
           .widget<TextField>(find.byType(TextField))
           .controller!;
@@ -6380,31 +6374,6 @@ void main() {
         TextSelection(baseOffset: pastedText.length, extentOffset: 0),
       );
     });
-
-    testWidgets('uses the primary color for formatting actions', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        _buildComposeBar(
-          uploadService: _testUploadService(nostr.Keys.generate().nsec),
-          onSend:
-              (
-                content,
-                mentionPubkeys, {
-                mediaTags = const <List<String>>[],
-              }) async {},
-        ),
-      );
-
-      await _expandComposer(tester);
-      await tester.tap(find.byIcon(BuzzIcons.aLargeSmall));
-      await tester.pumpAndSettle();
-
-      final boldFinder = find.byIcon(BuzzIcons.bold);
-      final boldIcon = tester.widget<Icon>(boldFinder);
-      final colors = tester.element(boldFinder).colors;
-      expect(boldIcon.color, colors.primary);
-    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
     testWidgets('pasted image follows the attachment preview and send path', (
       tester,

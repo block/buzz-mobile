@@ -105,7 +105,7 @@ class _ComposerControls extends StatelessWidget {
               ),
             );
             return Stack(
-              key: const ValueKey('ios-composer-controls'),
+              key: const ValueKey('composer-controls'),
               children: [
                 ClipRect(
                   child: OverflowBox(
@@ -134,11 +134,10 @@ class _ComposerControls extends StatelessWidget {
                   child: Center(
                     child: _AttachmentTrigger(
                       turns: dictationTurns,
-                      key: const ValueKey('ios-composer-plus'),
+                      key: const ValueKey('composer-plus'),
                       size: buttonWidth,
                       enabled: enabled,
                       surface: attachmentSurface,
-                      formattingOpen: false,
                       onTap: onAttachments,
                     ),
                   ),

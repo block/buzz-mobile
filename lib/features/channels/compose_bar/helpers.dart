@@ -604,32 +604,6 @@ List<MentionCandidate> _typedMemberCandidates({
   ownerByAgentPubkey: agentOwners ?? const {},
 );
 
-/// Insert [trigger] (e.g. `@` or `#`) at the cursor position, prefixed with
-/// a space if needed for word separation. Used by `triggerMention` and
-/// `triggerChannel`.
-void _insertTriggerAtCursor(
-  TextEditingController controller,
-  FocusNode focusNode,
-  String trigger,
-) {
-  final text = controller.text;
-  final cursor = controller.selection.isValid
-      ? controller.selection.baseOffset
-      : text.length;
-  final needsSpace =
-      cursor > 0 && text[cursor - 1] != ' ' && text[cursor - 1] != '\n';
-  final insert = needsSpace ? ' $trigger' : trigger;
-  // Inserted at the caret, never over a selection: a selected chip stays.
-  _replaceComposerRange(
-    controller,
-    start: cursor,
-    end: cursor,
-    replacement: insert,
-    caret: cursor + insert.length,
-  );
-  focusNode.requestFocus();
-}
-
 /// Outcome of the non-member mention prompt. `null` (dialog dismissed)
 /// cancels the send and keeps the draft.
 enum _NonMemberMentionChoice { invite, sendWithoutInviting }
