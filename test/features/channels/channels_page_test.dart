@@ -4,6 +4,7 @@ import '../../helpers/widget_helpers.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
+import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_provider.dart';
@@ -765,6 +766,131 @@ void main() {
       action.values.single();
       await tester.pumpAndSettle();
       expect(read.markedContexts[team.id], now - 10);
+    });
+  }
+
+  for (final row in ['channel', 'Solo', 'DM']) {
+    testWidgets('Android long press on a $row keeps main\'s actions', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 900);
+      addTearDown(tester.view.reset);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final team = Channel(
+        id: 'menu-team',
+        name: 'menu-team',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'aabb',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+      );
+      final solo = Channel(
+        id: 'menu-solo',
+        name: 'Menu planning',
+        channelType: 'stream',
+        labels: const ['buzz.solo'],
+        visibility: 'private',
+        description: '',
+        createdBy: 'aabb',
+        createdAt: DateTime(2025),
+        memberCount: 1,
+        isMember: true,
+      );
+      final dm = testChannels.last;
+      expect(dm.isDm, isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('messages-display.v1:menus', '{"mode":"all"}');
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          prefs: prefs,
+          soloSliver: const MePage(sliver: true),
+          overrides: [
+            mobileSectionOrderKeyProvider.overrideWithValue('menus'),
+            currentPubkeyProvider.overrideWithValue('aabb'),
+            channelsProvider.overrideWith(
+              () => _FakeNotifier([team, solo, dm]),
+            ),
+            for (final channel in [team, solo])
+              channelMembersProvider(channel.id).overrideWith(
+                (_) async => [
+                  ChannelMember(
+                    pubkey: 'aabb',
+                    role: 'owner',
+                    joinedAt: DateTime(2025),
+                  ),
+                ],
+              ),
+            meGroupsProvider.overrideWith(
+              (_) => Stream.value(const MeGroups()),
+            ),
+            readStateProvider.overrideWith(
+              () => _FakeReadStateNotifier(
+                ReadStateState(
+                  isReady: true,
+                  pubkey: 'aabb',
+                  contexts: {team.id: now, solo.id: now, dm.id: now},
+                  version: 1,
+                ),
+              ),
+            ),
+            activityProvider.overrideWith(
+              () => _MessagesActivityTestFeed(
+                HomeFeedResponse(
+                  mentions: const [],
+                  needsAction: const [],
+                  activity: const [],
+                  agentActivity: const [],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Main showed channels and Solo through the same popover item builder
+      // (natively on Android), and DMs through the actions sheet.
+      if (row != 'DM') {
+        await tester.longPress(
+          find.text(row == 'Solo' ? solo.name : team.name).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(BottomSheet), findsNothing);
+        expect(
+          [
+            for (final item in tester.widgetList<AppMenuRow>(
+              find.byType(AppMenuRow),
+            ))
+              item.label,
+          ],
+          ['Mark unread', 'Pin', 'Rename', 'Move to section…', 'Archive'],
+        );
+      } else {
+        await tester.longPress(find.byKey(ValueKey(dm.id)).first);
+        await tester.pumpAndSettle();
+        expect(find.byType(AppMenuRow), findsNothing);
+        final sheet = find.byType(BottomSheet);
+        for (final action in [
+          'Mark Unread',
+          'Mute conversation',
+          'Pin',
+          'Star',
+          'Copy conversation name',
+          'Copy conversation ID',
+        ]) {
+          expect(
+            find.descendant(of: sheet, matching: find.text(action)),
+            findsOneWidget,
+          );
+        }
+      }
+      debugDefaultTargetPlatformOverride = null;
     });
   }
 
