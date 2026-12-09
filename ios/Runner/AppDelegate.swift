@@ -397,15 +397,6 @@ import os.log
       NativeHomeTabsFactory(messenger: messenger), withId: "buzz/home_tabs"
     )
 
-    if let segmentedControlRegistrar = engine.registrar(
-      forPlugin: "BuzzNativeSegmentedControl"
-    ) {
-      segmentedControlRegistrar.register(
-        NativeSegmentedControlFactory(messenger: messenger),
-        withId: "buzz/native_segmented_control"
-      )
-    }
-
     if let toolStripRegistrar = engine.registrar(
       forPlugin: "BuzzComposerToolStripGlass"
     ) {
