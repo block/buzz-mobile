@@ -54,11 +54,6 @@ class ProfileSetupAvatarEditor extends HookConsumerWidget {
     }, const []);
     final openingDraft = useMemoized(() => initialDraft, const []);
     final draft = useState<ProfileAvatarDraft?>(openingDraft);
-    final mode = useState(switch (openingDraft) {
-      ProfileAnimatedAvatarDraft() => ProfileAvatarMode.animated,
-      _ => ProfileAvatarMode.image,
-    });
-    final prepare = useState<Future<ProfileAvatarDraft?> Function()?>(null);
     final busy = useState(false);
     final returningToEmpty = useState(false);
     final error = useState(false);
@@ -78,19 +73,13 @@ class ProfileSetupAvatarEditor extends HookConsumerWidget {
           };
     final routeIsCurrent = ModalRoute.isCurrentOf(context) ?? true;
     final VoidCallback? done =
-        busy.value ||
-            !routeIsCurrent ||
-            (draft.value == null && prepare.value == null)
+        busy.value || !routeIsCurrent || draft.value == null
         ? null
         : () async {
             busy.value = true;
             error.value = false;
             try {
-              final result =
-                  mode.value == ProfileAvatarMode.animated &&
-                      prepare.value != null
-                  ? await prepare.value!()
-                  : draft.value;
+              final result = draft.value;
               if (context.mounted && result != null) {
                 if (onFinished != null) {
                   onFinished!(result);
@@ -189,15 +178,8 @@ class ProfileSetupAvatarEditor extends HookConsumerWidget {
                     emptyPreview: const ProfileSetupEmptyAvatar(),
                     returningToEmpty: returningToEmpty.value,
                     draft: draft.value,
-                    mode: mode.value,
                     transition: transition,
-                    onModeChanged: (value) {
-                      mode.value = value;
-                      draft.value = null;
-                      prepare.value = null;
-                    },
                     onDraftChanged: (value) => draft.value = value,
-                    onAnimatedPrepareChanged: (value) => prepare.value = value,
                     onImageCameraActiveChanged: (_) {},
                   ),
                 ),
@@ -260,23 +242,13 @@ class ProfileSetupAvatarEditor extends HookConsumerWidget {
                           : constraints.maxHeight,
                       child: ProfileAvatarEditor(
                         previewKey: previewKey,
-                        headerGap: Grid.lg,
                         previewOpacity: previewVisible.value ? 1 : 0,
                         currentAvatarUrl: null,
                         fallbackInitial: '+',
                         emptyPreview: const ProfileSetupEmptyAvatar(),
                         draft: draft.value,
-                        mode: mode.value,
                         transition: transition,
-                        onModeChanged: (value) {
-                          mode.value = value;
-                          draft.value = null;
-                          prepare.value = null;
-                        },
                         onDraftChanged: (value) => draft.value = value,
-                        onAnimatedPrepareChanged: (value) {
-                          prepare.value = value;
-                        },
                         onImageCameraActiveChanged: (_) {},
                       ),
                     ),

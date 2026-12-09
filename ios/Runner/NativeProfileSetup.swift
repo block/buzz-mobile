@@ -62,8 +62,6 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
       }
       controller.prepareAvatar = { [weak self, weak controller] in
         guard let self, let controller else { return }
-        // Animated mode acquires the camera, so only prepare passive modes.
-        guard self.avatarDraft?["type"] as? String != "animated" else { return }
         self.openAvatar(from: controller, args: args, session: session, preparing: true)
       }
       controller.closeAvatar = { [weak self, weak controller] in
@@ -181,7 +179,6 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
     configureEditorEngine(engine)
     let messenger = engine.binaryMessenger
     engine.registrar(forPlugin: "BuzzNavigationGlassButton")?.register(NavigationGlassButtonFactory(messenger: messenger), withId: "buzz/navigation_glass")
-    engine.registrar(forPlugin: "BuzzNativeSegmentedControl")?.register(NativeSegmentedControlFactory(messenger: messenger), withId: "buzz/native_segmented_control")
     let editor = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
     avatarController = editor
     engine.registrar(forPlugin: "BuzzToastLayer")?.register(ToastLayerFactory(), withId: "buzz/toast_layer")
