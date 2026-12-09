@@ -5018,6 +5018,21 @@ void main() {
       await press.cancel();
       await tester.pumpAndSettle();
 
+      // Screen readers get the tap action too, not just the label.
+      final semantics = tester.ensureSemantics();
+      expect(
+        tester.getSemantics(button),
+        matchesSemantics(
+          label: 'Thread, general',
+          hint: 'Open channel',
+          isButton: true,
+          isEnabled: true,
+          hasEnabledState: true,
+          hasTapAction: true,
+        ),
+      );
+      semantics.dispose();
+
       await tester.tap(channelName);
       await tester.pumpAndSettle();
 

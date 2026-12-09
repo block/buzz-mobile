@@ -5,6 +5,7 @@ import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
 import '../../shared/widgets/navigation_button_surface.dart';
 
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -303,35 +304,35 @@ class _IosHomeTabs extends HookWidget {
 
 /// Squeezes a tab slightly while pressed and springs it back on release, the
 /// pill's press response in place of a ripple.
-class _PressSpring extends StatefulWidget {
+///
+/// The squeeze is paint only: the tab's hit region keeps its full size, so a
+/// tap near its edge still lands while it springs back. Only the primary
+/// button squeezes, since a secondary press never activates the tab.
+class _PressSpring extends HookWidget {
   const _PressSpring({required this.enabled, required this.child});
 
   final bool enabled;
   final Widget child;
 
   @override
-  State<_PressSpring> createState() => _PressSpringState();
-}
-
-class _PressSpringState extends State<_PressSpring> {
-  var _pressed = false;
-
-  void _set(bool pressed) {
-    if (_pressed != pressed) setState(() => _pressed = pressed);
-  }
-
-  @override
   Widget build(BuildContext context) {
-    if (!widget.enabled) return widget.child;
+    final pressed = useState(false);
+    if (!enabled) return child;
     return Listener(
-      onPointerDown: (_) => _set(true),
-      onPointerUp: (_) => _set(false),
-      onPointerCancel: (_) => _set(false),
-      child: AnimatedScale(
-        scale: _pressed ? 0.88 : 1,
+      onPointerDown: (event) =>
+          pressed.value = event.buttons & kPrimaryButton != 0,
+      onPointerUp: (_) => pressed.value = false,
+      onPointerCancel: (_) => pressed.value = false,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: pressed.value ? 0.88 : 1),
         duration: BuzzMotion.selection,
         curve: BuzzMotion.pressCurve,
-        child: widget.child,
+        builder: (context, scale, child) => Transform.scale(
+          scale: scale,
+          transformHitTests: false,
+          child: child,
+        ),
+        child: child,
       ),
     );
   }

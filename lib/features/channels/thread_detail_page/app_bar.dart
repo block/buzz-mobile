@@ -23,6 +23,18 @@ FrostedAppBar _threadAppBar(
       Navigator.canPop(context) &&
       Theme.of(context).platform == TargetPlatform.iOS;
 
+  // The title is the way into the conversation; native iOS and Flutter chrome
+  // share this one action.
+  final openConversationFromTitle = channel == null
+      ? null
+      : () => unawaited(
+          openConversation(
+            context,
+            ConversationTarget(channel: channel),
+            usePane: false,
+          ),
+        );
+
   return FrostedAppBar(
     horizontalInset: Theme.of(context).platform == TargetPlatform.android
         ? Grid.gutter
@@ -34,6 +46,7 @@ FrostedAppBar _threadAppBar(
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: 'Thread',
     nativeSubtitle: channelDisplayName,
+    onNativeTitlePressed: openConversationFromTitle,
     leading: usesNativeIosGlassBackButton
         ? IosGlassNavigationButton(
             key: const ValueKey('thread-ios-glass-back'),
@@ -61,15 +74,7 @@ FrostedAppBar _threadAppBar(
         subtitle: channelDisplayName,
         subtitleKey: const ValueKey('thread-app-bar-channel'),
         hint: channel?.isDm ?? false ? 'Open conversation' : 'Open channel',
-        onTap: channel == null
-            ? null
-            : () => unawaited(
-                openConversation(
-                  context,
-                  ConversationTarget(channel: channel),
-                  usePane: false,
-                ),
-              ),
+        onTap: openConversationFromTitle,
       ),
     ),
   );

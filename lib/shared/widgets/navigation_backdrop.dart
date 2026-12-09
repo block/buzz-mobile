@@ -58,9 +58,14 @@ class NavigationBackdrop extends StatelessWidget {
     }
     if (scrim) {
       if (!active) return child;
-      final page =
+      // Gradient themes make the Scaffold transparent; the scrim must still
+      // hide rows scrolled under it, so fall back to the opaque surface.
+      final scaffoldColor =
           Scaffold.maybeOf(context)?.widget.backgroundColor ??
           Theme.of(context).scaffoldBackgroundColor;
+      final page = scaffoldColor.a == 1
+          ? scaffoldColor
+          : context.colors.surface;
       final scrolledUnder =
           FrostedScrollUnderScope.maybeOf(context)?.isScrolledUnder ?? false;
       return Stack(

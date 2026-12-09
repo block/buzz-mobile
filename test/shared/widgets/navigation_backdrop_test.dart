@@ -105,4 +105,39 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Android scrim stays opaque over a transparent gradient page', (
+    tester,
+  ) async {
+    final theme = AppTheme.light();
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: Stack(
+              children: [
+                FrostedAppBar(
+                  automaticallyImplyLeading: false,
+                  alwaysFrosted: true,
+                  title: const Text('Messages'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final surface = tester.widget<ColoredBox>(
+      find
+          .descendant(
+            of: find.byType(NavigationBackdrop),
+            matching: find.byType(ColoredBox),
+          )
+          .first,
+    );
+    expect(surface.color.a, 1);
+    expect(surface.color, theme.colorScheme.surface);
+  });
 }

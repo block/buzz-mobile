@@ -37,7 +37,6 @@ import '../channels/channels_page.dart';
 import '../search/search_page.dart';
 import 'catch_up_page.dart';
 import 'home_screen_shortcut_host.dart';
-import 'material_home_navigation.dart';
 import 'messages_navigation_bar.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
 
@@ -164,10 +163,7 @@ class HomePage extends HookConsumerWidget {
     // The phone tab bar stays up in conversations and threads, so the list is
     // always one tap away.
     final phoneNavigation = strip == null && !wide;
-    // Material's bar sizes itself and pads the body; only the pill floats.
-    final materialNavigation = phoneNavigation && showsMaterialHomeNavigation;
-    final pillNavigation = phoneNavigation && !materialNavigation;
-    final tabBarReserve = pillNavigation
+    final tabBarReserve = phoneNavigation
         ? mobileTabBarHeight + mobileTabBarBottomGap
         : 0.0;
     final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
@@ -259,6 +255,7 @@ class HomePage extends HookConsumerWidget {
       (label: 'New chat', symbol: 'message.circle', onPressed: newChat.value),
       (label: 'New channel', symbol: 'number', onPressed: newChannel.value),
       (label: 'New DM', symbol: 'person.circle', onPressed: newDm.value),
+      (label: 'New workspace', symbol: 'folder', onPressed: newWorkspace.value),
     ];
     // The community avatar menu that leads every top-level page header.
     Widget communityMenuButton(VoidCallback openSwitcher) =>
@@ -509,6 +506,21 @@ class HomePage extends HookConsumerWidget {
       newDm.value,
       newChannel.value,
     ]);
+    // Activity and Agents end above the floating bar's real top, which grows
+    // with the system's bottom inset, not above a fixed reserve.
+    MediaQueryData overviewTabMedia(MediaQueryData media) {
+      final inset = media.viewPadding.copyWith(
+        bottom: phoneNavigation ? barTop : media.viewPadding.bottom,
+      );
+      return media.copyWith(padding: inset, viewPadding: inset);
+    }
+
+    // Activity and Agents build on first selection and stay alive after, so
+    // typing in a chat doesn't rebuild a tab nobody opened, and Agents only
+    // loads its inventory once someone asks for it.
+    final builtTabs = useRef(<MobileTab>{});
+    if (activitySelected) builtTabs.value.add(MobileTab.activity);
+    if (agentsSelected) builtTabs.value.add(MobileTab.agents);
     final destinations = IndexedStack(
       index: agentsSelected
           ? 3
@@ -583,18 +595,14 @@ class HomePage extends HookConsumerWidget {
               ),
             ),
           ),
-        if (!ios && strip != null && !wide)
+        if ((!ios && strip != null && !wide) ||
+            !builtTabs.value.contains(MobileTab.activity))
           const SizedBox.shrink()
         else
           PauseWhenCovered(
             enabled: activitySelected,
             child: MediaQueryOverride(
-              transform: (media) {
-                final inset = media.viewPadding.copyWith(
-                  bottom: media.viewPadding.bottom,
-                );
-                return media.copyWith(padding: inset, viewPadding: inset);
-              },
+              transform: overviewTabMedia,
               child: ActivityPage(
                 showClose: false,
                 leading: communityMenuButton(
@@ -604,16 +612,12 @@ class HomePage extends HookConsumerWidget {
               ),
             ),
           ),
-        if (agentsTabBuilder case final build?)
+        if (agentsTabBuilder case final build?
+            when builtTabs.value.contains(MobileTab.agents))
           PauseWhenCovered(
             enabled: agentsSelected,
             child: MediaQueryOverride(
-              transform: (media) {
-                final inset = media.viewPadding.copyWith(
-                  bottom: media.viewPadding.bottom,
-                );
-                return media.copyWith(padding: inset, viewPadding: inset);
-              },
+              transform: overviewTabMedia,
               child: Builder(
                 builder: (context) => build(
                   context,
@@ -704,6 +708,9 @@ class HomePage extends HookConsumerWidget {
                     hasScrollBody: false,
                     child: Column(
                       children: [
+                        // Activity is its own tab here, so the rail has no
+                        // second way in. The slot stays, so New holds its
+                        // place as the tabs change.
                         if (homeSelected)
                           SizedBox(
                             key: homeCommunityAvatar,
@@ -712,7 +719,9 @@ class HomePage extends HookConsumerWidget {
                             ),
                           )
                         else
-                          activityButton(),
+                          const SizedBox.square(
+                            dimension: buzzNavigationActionSize,
+                          ),
                         const SizedBox(height: Grid.xs),
                         // The rail follows the chrome switch like every
                         // other control: native glass only for native chrome.
@@ -749,16 +758,7 @@ class HomePage extends HookConsumerWidget {
       body: Scaffold(
         resizeToAvoidBottomInset: false,
         extendBody: true,
-        floatingActionButton: materialNavigation
-            ? MaterialNewMessageButton(actions: creationActions)
-            : null,
-        bottomNavigationBar: materialNavigation
-            ? MaterialHomeNavigationBar(
-                selectedTab: currentTab,
-                activityUnread: hasUnreadInbox,
-                selectTab: selectHomeTab,
-              )
-            : phoneNavigation
+        bottomNavigationBar: phoneNavigation
             ? Padding(
                 padding: EdgeInsets.only(bottom: barBottom),
                 child: SizedBox(
@@ -816,7 +816,7 @@ class HomePage extends HookConsumerWidget {
             // gets it back, so a chat and its sheets lay out as they would
             // on the full screen.
             MediaQueryOverride(
-              transform: (media) => !pillNavigation
+              transform: (media) => !phoneNavigation
                   ? media
                   : media.copyWith(
                       viewPadding: media.viewPadding.copyWith(
@@ -837,7 +837,7 @@ class HomePage extends HookConsumerWidget {
                 child: AdaptiveConversationPane(
                   controller: conversations,
                   pauseCoveredList: false,
-                  detailBottomClearance: pillNavigation
+                  detailBottomClearance: phoneNavigation
                       ? conversationClearance
                       : 0,
                   strip: strip,
@@ -873,12 +873,12 @@ class HomePage extends HookConsumerWidget {
                           MediaQueryOverride(
                             transform: (paneMedia) => paneMedia.copyWith(
                               padding: paneMedia.padding.copyWith(
-                                bottom: pillNavigation
+                                bottom: phoneNavigation
                                     ? barTop + tabBarReserve
                                     : paneMedia.padding.bottom + footer,
                               ),
                               viewPadding: paneMedia.viewPadding.copyWith(
-                                bottom: pillNavigation
+                                bottom: phoneNavigation
                                     ? tabBarReserve
                                     : paneMedia.viewPadding.bottom + footer,
                               ),
@@ -982,7 +982,9 @@ class HomePage extends HookConsumerWidget {
       actionFor: (shortcut) => switch (shortcut) {
         AppShortcut.search => handles(openSearch),
         AppShortcut.newChat => handles(newChat.value),
-        AppShortcut.activity => handles(openInbox),
+        AppShortcut.activity => handles(
+          () => selectHomeTab(MobileTab.activity),
+        ),
         AppShortcut.settings => handles(openSettings),
         AppShortcut.focusComposer => handles(shortcutComposerFocus()),
         AppShortcut.previousConversation => step(forward: false),

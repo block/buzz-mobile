@@ -9,6 +9,7 @@ import '../theme/theme.dart';
 
 const _actionInset = Grid.half;
 const _labelMinWidth = Grid.xxl;
+const double _iconSize = 18;
 const _labelRevealWidth = _labelMinWidth + (_actionInset * 2);
 const _restingRevealWidth = 132.0;
 const _commitThreshold = 0.58;
@@ -175,24 +176,34 @@ class _SwipeActionButton extends StatelessWidget {
             if (constraints.maxWidth < Grid.lg) {
               return const SizedBox.shrink();
             }
-            final showLabel = constraints.maxWidth >= _labelMinWidth;
+            // The label is one line under the icon; a short row or a large
+            // text size drops it rather than overflowing.
+            final labelStyle = context.textTheme.labelSmall?.copyWith(
+              color: foregroundColor,
+              fontWeight: FontWeight.w600,
+            );
+            final labelHeight =
+                MediaQuery.textScalerOf(
+                  context,
+                ).scale(labelStyle?.fontSize ?? 11) *
+                (labelStyle?.height ?? 1.5);
+            final showLabel =
+                constraints.maxWidth >= _labelMinWidth &&
+                _iconSize + Grid.quarter + labelHeight <= constraints.maxHeight;
             return Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(icon, size: 18, color: foregroundColor),
+                Icon(icon, size: _iconSize, color: foregroundColor),
                 if (showLabel) ...[
                   const SizedBox(height: Grid.quarter),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: Grid.xxs),
                     child: Text(
                       label,
-                      maxLines: 2,
-                      softWrap: true,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
-                      style: context.textTheme.labelSmall?.copyWith(
-                        color: foregroundColor,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: labelStyle,
                     ),
                   ),
                 ],

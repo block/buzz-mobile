@@ -1,0 +1,64 @@
+import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/swipe_read_action.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  // The revealed label must fit the row it sits in: a 44dp Messages row, an
+  // Activity-sized row, and larger text, without overflowing.
+  for (final (rowHeight, textScale, labelShown) in [
+    (44.0, 1.0, true),
+    (44.0, 1.5, false),
+    (72.0, 1.0, true),
+    (72.0, 1.5, true),
+  ]) {
+    testWidgets('swipe label in a ${rowHeight}dp row at ${textScale}x text', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(textScale)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 360,
+                height: rowHeight,
+                child: SwipeReadAction(
+                  isRead: false,
+                  onMarkRead: () {},
+                  onMarkUnread: () {},
+                  child: const SizedBox.expand(
+                    child: ColoredBox(color: Colors.white),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(SwipeReadAction)),
+      );
+      for (var step = 1; step <= 12; step++) {
+        await gesture.moveBy(
+          const Offset(-10, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+      expect(tester.takeException(), isNull);
+      expect(
+        find.text('Mark as read'),
+        labelShown ? findsOneWidget : findsNothing,
+      );
+      await gesture.up();
+      await tester.pumpAndSettle();
+    });
+  }
+}

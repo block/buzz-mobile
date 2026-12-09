@@ -206,15 +206,13 @@ private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDeleg
     }.withRenderingMode(.alwaysTemplate)
   }
 
-  private var selectedName = "home"
-
   private func update(_ arguments: Any?) {
     guard let values = arguments as? [String: Any] else { return }
     applyTabColors(values, to: host.bar, images: tabImages)
     if let name = values["selected"] as? String, let index = names.firstIndex(of: name) {
-      selectedName = name
       if index != host.bar.selectedItem?.tag { host.bar.selectedItem = host.bar.items?[index] }
     }
+    applyActivityDot(values, to: host.bar.items ?? [], rotated: true)
   }
 
   func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
@@ -227,7 +225,7 @@ private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDeleg
 
 /// Marks the Activity tab with a small dot, like the header bell had, while
 /// anything in it is unread. Runs after the tab colors reset its images.
-private func applyActivityDot(_ values: [String: Any], to items: [UITabBarItem]) {
+private func applyActivityDot(_ values: [String: Any], to items: [UITabBarItem], rotated: Bool = false) {
   guard items.count > 1 else { return }
   let item = items[1]
   let unread = values["activityUnread"] as? Bool == true
@@ -235,14 +233,16 @@ private func applyActivityDot(_ values: [String: Any], to items: [UITabBarItem])
   guard unread, let bits = (values["dot"] as? NSNumber)?.uint32Value else { return }
   let dot = UIColor(red: CGFloat((bits >> 16) & 255) / 255, green: CGFloat((bits >> 8) & 255) / 255,
                     blue: CGFloat(bits & 255) / 255, alpha: CGFloat(bits >> 24) / 255)
-  item.image = item.image.map { dotted($0, color: dot) }
-  item.selectedImage = item.selectedImage.map { dotted($0, color: dot) }
+  item.image = item.image.map { dotted($0, color: dot, rotated: rotated) }
+  item.selectedImage = item.selectedImage.map { dotted($0, color: dot, rotated: rotated) }
 }
 
-private func dotted(_ icon: UIImage, color: UIColor) -> UIImage {
+/// [rotated] icons are pre-turned for the rail's rotated bar, so the corner
+/// that reads as top right on screen is the bitmap's top left.
+private func dotted(_ icon: UIImage, color: UIColor, rotated: Bool = false) -> UIImage {
   let diameter: CGFloat = 8
   let ring: CGFloat = 2
-  let rect = CGRect(x: icon.size.width - diameter, y: 0, width: diameter, height: diameter)
+  let rect = CGRect(x: rotated ? 0 : icon.size.width - diameter, y: 0, width: diameter, height: diameter)
   return UIGraphicsImageRenderer(size: icon.size).image { context in
     icon.draw(at: .zero)
     // Clear a ring so the dot reads apart from the bell's outline.

@@ -40,6 +40,8 @@ class HeaderTitleButton extends StatelessWidget {
     );
     return Semantics(
       button: onTap != null,
+      enabled: onTap != null,
+      onTap: onTap,
       label: hasSubtitle ? '$title, $subtitle' : title,
       hint: onTap == null ? null : hint,
       excludeSemantics: true,

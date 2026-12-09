@@ -668,6 +668,7 @@ class ActivityPage extends HookConsumerWidget {
       return IosScrollToTop(
         child: TopLevelPageScaffold(
           title: 'Activity',
+          pinLargeTitle: true,
           leading: leading,
           actions: actions,
           body: Padding(

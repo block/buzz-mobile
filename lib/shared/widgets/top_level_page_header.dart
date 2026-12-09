@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
+import 'duo_toolbar.dart';
 import 'frosted_app_bar.dart';
 import 'frosted_scaffold.dart';
 
@@ -44,8 +47,16 @@ class TopLevelPageScaffold extends StatelessWidget {
     required this.body,
     this.leading,
     this.actions = const [],
+    this.pinLargeTitle = false,
     super.key,
   });
+
+  /// Keeps iOS's large title expanded however far [body] scrolls. For a body
+  /// whose own first row, such as Activity's filters, stays put under the
+  /// header: a collapsing title would leave a gap above it. A body that
+  /// scrolls from under the header, like Agents, leaves this off and
+  /// collapses the title with its content.
+  final bool pinLargeTitle;
 
   final String title;
   final Widget? leading;
@@ -61,6 +72,9 @@ class TopLevelPageScaffold extends StatelessWidget {
         color: navigationPrimaryForeground(context),
       );
       return FrostedScaffold(
+        navigationScrollOffset: pinLargeTitle
+            ? const AlwaysStoppedAnimation(0.0)
+            : null,
         backgroundColor: context.colors.surface,
         appBar: FrostedAppBar(
           nativeTitle: title,
@@ -83,44 +97,65 @@ class TopLevelPageScaffold extends StatelessWidget {
       );
     }
     final top = MediaQuery.paddingOf(context).top;
+    // Keep the header and body clear of a landscape cutout and a Duo rail.
+    final safe = MediaQuery.paddingOf(context);
+    final rail = duoContentInsetsOf(context);
+    final sideInsets = EdgeInsets.only(
+      left: math.max(safe.left, rail.left),
+      right: math.max(safe.right, rail.right),
+    );
     return Material(
       color: context.colors.surface,
-      child: Stack(
-        children: [
-          Positioned.fill(child: body),
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: topLevelPageContentTop(context),
-            child: ColoredBox(
-              color: context.colors.surface,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(Grid.gutter, top, Grid.gutter, 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      height: kToolbarHeight,
-                      child: Row(
-                        children: [?leading, const Spacer(), ...actions],
-                      ),
+      child: Padding(
+        padding: sideInsets,
+        // The insets are applied here, so the body doesn't apply them again.
+        child: MediaQuery.removePadding(
+          context: context,
+          removeLeft: true,
+          removeRight: true,
+          child: Stack(
+            children: [
+              Positioned.fill(child: body),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: topLevelPageContentTop(context),
+                child: ColoredBox(
+                  color: context.colors.surface,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      Grid.gutter,
+                      top,
+                      Grid.gutter,
+                      0,
                     ),
-                    Semantics(
-                      header: true,
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: _titleStyle(context),
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          height: kToolbarHeight,
+                          child: Row(
+                            children: [?leading, const Spacer(), ...actions],
+                          ),
+                        ),
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _titleStyle(context),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

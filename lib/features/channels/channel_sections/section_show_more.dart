@@ -569,13 +569,16 @@ class _SectionChatsPage extends HookConsumerWidget {
                               nativePaneSoftEdge: true,
                               automaticallyImplyLeading: false,
                               alwaysFrosted: true,
+                              // Portrait draws Options as a Flutter button
+                              // below; the native bar adds it otherwise.
                               nativeActions: [
-                                if (onOptions case final open?)
-                                  IosNavigationAction(
-                                    label: '$title options',
-                                    symbol: 'ellipsis',
-                                    onPressed: () => open(context),
-                                  ),
+                                if (!portrait)
+                                  if (onOptions case final open?)
+                                    IosNavigationAction(
+                                      label: '$title options',
+                                      symbol: 'ellipsis',
+                                      onPressed: () => open(context),
+                                    ),
                               ],
                               actions: [
                                 if (portrait && onOptions != null)
