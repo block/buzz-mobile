@@ -293,6 +293,9 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     final generation = _buildGeneration;
     _backgroundRefreshInFlight = true;
     _listReadsStarted++;
+    _listReadSince = _lifecycleRef.read(appForegroundProvider)
+        ? null
+        : (_connections, _backgroundSpells);
     final read = Completer<bool>();
     _listRead = read.future;
     try {

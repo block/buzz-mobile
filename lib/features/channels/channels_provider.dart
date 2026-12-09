@@ -144,6 +144,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _backgroundRefreshQueued = false;
   int _listReadsStarted = 0;
   Future<bool> _listRead = Future.value(false);
+  // Counts the session's connections and the app's moves to the background.
+  // The latest background list read notes both when it starts with the app
+  // in the background.
+  int _connections = 0;
+  int _backgroundSpells = 0;
+  (int, int)? _listReadSince;
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -306,14 +312,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         ? null
         : _captureSnapshotWriter(pubkey, relayBaseUrl);
     final connected = Completer<void>();
-    var connectionVersion = 0;
     final sessionState = ref.read(relaySessionProvider);
     final waitingForInitialConnection =
         sessionState.status != SessionStatus.connected;
     ref.listen(relaySessionProvider, (previous, next) {
       if (next.status != SessionStatus.connected) return;
       if (previous?.status != SessionStatus.connected) {
-        connectionVersion++;
+        _connections++;
         _checkSavedDirectoryOnConnect();
       }
       if (waitingForInitialConnection && !connected.isCompleted) {
@@ -340,19 +345,38 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // Re-fetch when the app returns to foreground so channels created on
     // another device while mobile was backgrounded appear immediately.
     ref.listen(appForegroundProvider, (_, foreground) {
-      if (!foreground) return;
+      if (!foreground) {
+        _backgroundSpells++;
+        return;
+      }
       // Resume is published before the session hears it. Let the session
       // decide first: one that reconnects reconciles when it connects, so
       // refreshing here too would fetch the same list twice.
-      final versionBeforeResume = connectionVersion;
+      final versionBeforeResume = _connections;
       scheduleMicrotask(() {
         if (!ref.mounted) return;
         // A fast reconnect may already have reconciled before this callback.
-        if (connectionVersion == versionBeforeResume &&
+        if (_connections == versionBeforeResume &&
             ref.read(relaySessionProvider).status == SessionStatus.connected) {
+          final generation = _buildGeneration;
+          if (_backgroundRefreshInFlight &&
+              _listReadSince == (_connections, _backgroundSpells)) {
+            // A read started in the background on this connection, as a
+            // background refresh's does, is still out. It started after the
+            // app left, so join it rather than read the list twice.
+            unawaited(
+              _listRead.then((complete) {
+                if (!complete &&
+                    ref.mounted &&
+                    generation == _buildGeneration) {
+                  _listReadRetry.schedule(_readListIfChanged);
+                }
+              }),
+            );
+            return;
+          }
           // As for a reconnect, a failed read is retried.
           final changes = ++_channelListChanges;
-          final generation = _buildGeneration;
           unawaited(
             refresh().then((_) {
               if (ref.mounted &&

@@ -128,6 +128,8 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   final Map<Object, String> _visibleChannelsByOwner = {};
   final Map<Object, Future<void> Function()> _beforePauseCallbacks = {};
   int _backgroundWorkHolds = 0;
+  // The connection generation background work started, if any.
+  int? _backgroundWorkConnection;
   bool _socketConnected = false;
   bool _closedRetryReplayScheduled = false;
   String? _relayUrl;
