@@ -1,66 +1,144 @@
+import 'dart:async';
+
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/swipe_read_action.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  // The revealed label must fit the row it sits in: a 44dp Messages row, an
-  // Activity-sized row, and larger text, without overflowing.
-  for (final (rowHeight, textScale, labelShown) in [
-    (44.0, 1.0, true),
-    (44.0, 1.5, false),
-    (72.0, 1.0, true),
-    (72.0, 1.5, true),
-  ]) {
-    testWidgets('swipe label in a ${rowHeight}dp row at ${textScale}x text', (
+  Widget row({
+    TextDirection direction = TextDirection.ltr,
+    VoidCallback? onMarkRead,
+  }) => Directionality(
+    textDirection: direction,
+    child: SizedBox(
+      width: 360,
+      height: 44,
+      child: SwipeReadAction(
+        isRead: false,
+        actionKey: const ValueKey('action'),
+        onMarkRead: onMarkRead ?? () {},
+        onMarkUnread: () {},
+        child: const SizedBox.expand(
+          key: ValueKey('row'),
+          child: ColoredBox(color: Colors.white),
+        ),
+      ),
+    ),
+  );
+
+  // Mail's swipe: the row slides toward its trailing side and rests open on
+  // an icon-only action at its leading edge, in either text direction.
+  for (final direction in TextDirection.values) {
+    testWidgets('a ${direction.name} swipe rests open on a leading icon', (
       tester,
     ) async {
+      final semantics = tester.ensureSemantics();
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light(),
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(
-              context,
-            ).copyWith(textScaler: TextScaler.linear(textScale)),
-            child: child!,
-          ),
           home: Scaffold(
-            body: Center(
-              child: SizedBox(
-                width: 360,
-                height: rowHeight,
-                child: SwipeReadAction(
-                  isRead: false,
-                  onMarkRead: () {},
-                  onMarkUnread: () {},
-                  child: const SizedBox.expand(
-                    child: ColoredBox(color: Colors.white),
-                  ),
-                ),
-              ),
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: row(direction: direction),
             ),
           ),
         ),
       );
+      final toTrailing = direction == TextDirection.ltr ? 1.0 : -1.0;
       final gesture = await tester.startGesture(
         tester.getCenter(find.byType(SwipeReadAction)),
       );
-      for (var step = 1; step <= 12; step++) {
+      for (var step = 1; step <= 6; step++) {
         await gesture.moveBy(
-          const Offset(-10, 0),
+          Offset(10 * toTrailing, 0),
           timeStamp: Duration(milliseconds: step * 50),
         );
         await tester.pump();
       }
-      expect(tester.takeException(), isNull);
-      expect(
-        find.text('Mark as read'),
-        labelShown ? findsOneWidget : findsNothing,
-      );
-      await gesture.up();
+      await gesture.up(timeStamp: const Duration(milliseconds: 1000));
       await tester.pumpAndSettle();
+
+      final action = tester.getRect(find.byKey(const ValueKey('action')));
+      final rowRect = tester.getRect(find.byKey(const ValueKey('row')));
+      expect(action.width, Grid.xl);
+      if (direction == TextDirection.ltr) {
+        expect(action.left, Grid.half);
+        expect(rowRect.left, Grid.xl + Grid.half * 2);
+      } else {
+        expect(action.right, 360 - Grid.half);
+        expect(rowRect.right, 360 - Grid.xl - Grid.half * 2);
+      }
+      expect(find.text('Mark as read'), findsNothing);
+      expect(find.bySemanticsLabel('Mark as read'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
     });
   }
+
+  testWidgets('a full swipe toward the trailing edge commits', (tester) async {
+    var marked = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: row(onMarkRead: () => marked++),
+          ),
+        ),
+      ),
+    );
+    await tester.drag(find.byType(SwipeReadAction), const Offset(300, 0));
+    await tester.pumpAndSettle();
+    expect(marked, 1);
+    // A swipe toward the leading edge does nothing.
+    await tester.drag(find.byType(SwipeReadAction), const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    expect(marked, 1);
+    expect(find.byKey(const ValueKey('action')), findsNothing);
+  });
+
+  testWidgets('the iOS back swipe from the leading edge still pops', (
+    tester,
+  ) async {
+    var marked = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light().copyWith(platform: TargetPlatform.iOS),
+        home: const Scaffold(body: Text('Root')),
+      ),
+    );
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: row(onMarkRead: () => marked++),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Root'), findsNothing);
+
+    final start = Offset(
+      Grid.half,
+      tester.getCenter(find.byType(SwipeReadAction)).dy,
+    );
+    final gesture = await tester.startGesture(start);
+    for (var step = 1; step <= 60; step++) {
+      await gesture.moveBy(const Offset(10, 0));
+      await tester.pump();
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Root'), findsOneWidget);
+    expect(marked, 0);
+  });
 
   testWidgets('swiping a row closes the one already open', (tester) async {
     await tester.pumpWidget(
@@ -96,7 +174,7 @@ void main() {
       );
       for (var step = 1; step <= 10; step++) {
         await gesture.moveBy(
-          const Offset(-10, 0),
+          const Offset(10, 0),
           timeStamp: Duration(milliseconds: step * 50),
         );
         await tester.pump();
@@ -148,7 +226,7 @@ void main() {
         pointer: pointer,
       );
       for (var step = 1; step <= 8; step++) {
-        await gesture.moveBy(const Offset(-10, 0));
+        await gesture.moveBy(const Offset(10, 0));
         await tester.pump();
       }
       return gesture;
@@ -158,7 +236,7 @@ void main() {
     final second = await startSwipe('second', 2);
     // The first finger carries on far past the commit point and lets go.
     for (var step = 1; step <= 30; step++) {
-      await first.moveBy(const Offset(-10, 0));
+      await first.moveBy(const Offset(10, 0));
       await tester.pump();
     }
     await first.up();

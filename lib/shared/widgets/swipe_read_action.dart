@@ -9,20 +9,21 @@ import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
 
 const _actionInset = Grid.half;
-const _labelMinWidth = Grid.xxl;
-const double _iconSize = 18;
-const _labelRevealWidth = _labelMinWidth + (_actionInset * 2);
-const _restingRevealWidth = 132.0;
+
+/// A swipe rests open on an icon-only action as wide as its touch target.
+const _restingRevealWidth = Grid.xl + (_actionInset * 2);
 const _commitThreshold = 0.58;
 
 /// The row whose swipe is in progress or resting open. Starting a swipe
 /// closes any other, so one row stays open at a time.
 final _openRow = ValueNotifier<Object?>(null);
 
-/// Swipe a conversation row toward the leading edge to toggle its read
-/// state. A short swipe rests open on the action; a long or fast swipe
-/// commits it. Tap and long-press stay with [child], so the swipe has one
-/// clear, easily undone outcome.
+/// Swipe a conversation row toward its trailing edge to toggle its read
+/// state, as Mail does: the row slides toward its empty trailing side and
+/// the action appears at the leading edge. A short swipe rests open on the
+/// action; a long or fast swipe commits it. Tap and long-press stay with
+/// [child], so the swipe has one clear, easily undone outcome. Inside a
+/// pushed route, the route's back swipe keeps its leading edge strip.
 ///
 /// [child] must paint its own opaque background so the action stays hidden
 /// until revealed.
@@ -49,7 +50,7 @@ class SwipeReadAction extends HookWidget {
   Widget build(BuildContext context) {
     final revealAmount = useState(0.0);
     final isDragging = useState(false);
-    final labelHapticFired = useRef(false);
+    final openHapticFired = useRef(false);
 
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final swipeDirection = Directionality.of(context) == TextDirection.ltr
@@ -94,7 +95,7 @@ class SwipeReadAction extends HookWidget {
                 if (revealedWidth > 0)
                   PositionedDirectional(
                     top: 0,
-                    end: 0,
+                    start: 0,
                     bottom: 0,
                     width: revealedWidth,
                     child: Padding(
@@ -105,14 +106,14 @@ class SwipeReadAction extends HookWidget {
                         color: actionColor,
                         foregroundColor: contrastForeground(actionColor),
                         icon: isRead ? BuzzIcons.mail : BuzzIcons.mailOpen,
-                        label: actionLabel,
+                        semanticLabel: actionLabel,
                         onTap: toggleReadState,
                       ),
                     ),
                   ),
                 AnimatedSlide(
                   offset: Offset(
-                    -swipeDirection * revealAmount.value / constraints.maxWidth,
+                    swipeDirection * revealAmount.value / constraints.maxWidth,
                     0,
                   ),
                   duration: reducedMotion || isDragging.value
@@ -124,7 +125,7 @@ class SwipeReadAction extends HookWidget {
                     onHorizontalDragStart: (_) {
                       _openRow.value = row;
                       isDragging.value = true;
-                      labelHapticFired.value = false;
+                      openHapticFired.value = false;
                     },
                     // A swipe another row has since taken over does nothing.
                     onHorizontalDragUpdate: (details) {
@@ -132,13 +133,13 @@ class SwipeReadAction extends HookWidget {
                       isDragging.value = true;
                       final previous = revealAmount.value;
                       final next =
-                          (previous - (details.delta.dx * swipeDirection))
+                          (previous + (details.delta.dx * swipeDirection))
                               .clamp(0, actionExtent)
                               .toDouble();
-                      if (!labelHapticFired.value &&
-                          previous < _labelRevealWidth &&
-                          next >= _labelRevealWidth) {
-                        labelHapticFired.value = true;
+                      if (!openHapticFired.value &&
+                          previous < _restingRevealWidth &&
+                          next >= _restingRevealWidth) {
+                        openHapticFired.value = true;
                         unawaited(HapticFeedback.selectionClick());
                       }
                       revealAmount.value = next;
@@ -148,13 +149,13 @@ class SwipeReadAction extends HookWidget {
                       if (_openRow.value != row) return;
                       final velocity = details.primaryVelocity ?? 0;
                       final shouldCommit =
-                          (velocity * swipeDirection) < -900 ||
+                          (velocity * swipeDirection) > 900 ||
                           revealAmount.value >= actionExtent * _commitThreshold;
                       if (shouldCommit) {
                         toggleReadState();
                       } else {
                         revealAmount.value =
-                            (velocity * swipeDirection) < -200 ||
+                            (velocity * swipeDirection) > 200 ||
                                 revealAmount.value >= _restingRevealWidth / 2
                             ? _restingRevealWidth
                             : 0;
@@ -180,7 +181,7 @@ class _SwipeActionButton extends StatelessWidget {
   final Color color;
   final Color foregroundColor;
   final IconData icon;
-  final String label;
+  final String semanticLabel;
   final VoidCallback onTap;
 
   const _SwipeActionButton({
@@ -188,7 +189,7 @@ class _SwipeActionButton extends StatelessWidget {
     required this.color,
     required this.foregroundColor,
     required this.icon,
-    required this.label,
+    required this.semanticLabel,
     required this.onTap,
   });
 
@@ -202,46 +203,19 @@ class _SwipeActionButton extends StatelessWidget {
       borderRadius: BorderRadius.circular(Radii.full),
       child: Semantics(
         button: true,
-        label: label,
+        label: semanticLabel,
+        excludeSemantics: true,
+        // The icon shows once the action has room for it.
         child: LayoutBuilder(
-          builder: (context, constraints) {
-            if (constraints.maxWidth < Grid.lg) {
-              return const SizedBox.shrink();
-            }
-            // The label is one line under the icon; a short row or a large
-            // text size drops it rather than overflowing.
-            final labelStyle = context.textTheme.labelSmall?.copyWith(
-              color: foregroundColor,
-              fontWeight: FontWeight.w600,
-            );
-            final labelHeight =
-                MediaQuery.textScalerOf(
-                  context,
-                ).scale(labelStyle?.fontSize ?? 11) *
-                (labelStyle?.height ?? 1.5);
-            final showLabel =
-                constraints.maxWidth >= _labelMinWidth &&
-                _iconSize + Grid.quarter + labelHeight <= constraints.maxHeight;
-            return Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, size: _iconSize, color: foregroundColor),
-                if (showLabel) ...[
-                  const SizedBox(height: Grid.quarter),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Grid.xxs),
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: labelStyle,
-                    ),
+          builder: (context, constraints) => constraints.maxWidth < Grid.lg
+              ? const SizedBox.shrink()
+              : Center(
+                  child: Icon(
+                    icon,
+                    size: Grid.inventoryIconSize,
+                    color: foregroundColor,
                   ),
-                ],
-              ],
-            );
-          },
+                ),
         ),
       ),
     ),

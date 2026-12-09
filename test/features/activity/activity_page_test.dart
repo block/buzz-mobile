@@ -829,7 +829,7 @@ void main() {
 
     await tester.drag(
       find.byKey(const ValueKey('inbox-row-dm-r2')),
-      const Offset(-500, 0),
+      const Offset(500, 0),
     );
     await tester.pumpAndSettle();
 
@@ -1032,7 +1032,7 @@ void main() {
       await _chooseActivityType(tester, 'Threads');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-dm-reply')),
-        const Offset(-500, 0),
+        const Offset(500, 0),
       );
       await tester.pumpAndSettle();
       expect(
@@ -1092,7 +1092,7 @@ void main() {
       await chooseSender('People');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-p1')),
-        const Offset(-500, 0),
+        const Offset(500, 0),
       );
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('inbox-unread-dot-p1')), findsNothing);
@@ -1108,7 +1108,7 @@ void main() {
       await chooseSender('Agents');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-g1')),
-        const Offset(-500, 0),
+        const Offset(500, 0),
       );
       await tester.pumpAndSettle();
       // With the agent reply read too, the synced marker covers both.
@@ -1639,10 +1639,10 @@ void main() {
 
     final row = find.byKey(const ValueKey('inbox-row-m1'));
     final originalLeft = tester.getTopLeft(row).dx;
-    await tester.drag(row, const Offset(-200, 0));
+    await tester.drag(row, const Offset(200, 0));
     await tester.pumpAndSettle();
 
-    expect(tester.getTopLeft(row).dx, lessThan(originalLeft));
+    expect(tester.getTopLeft(row).dx, greaterThan(originalLeft));
     expect(find.byKey(const ValueKey('inbox-swipe-read-m1')), findsOneWidget);
     expect(find.byKey(const ValueKey('inbox-swipe-open-m1')), findsNothing);
     expect(
@@ -1667,7 +1667,7 @@ void main() {
 
     expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsOneWidget);
 
-    await tester.drag(row, const Offset(-200, 0));
+    await tester.drag(row, const Offset(200, 0));
     await tester.pumpAndSettle();
     final markReadAction = find.byKey(const ValueKey('inbox-swipe-read-m1'));
     final markReadMaterial = tester.widget<Material>(
@@ -1677,7 +1677,7 @@ void main() {
     expect(markReadMaterial.color, isNot(markUnreadMaterial.color));
   });
 
-  testWidgets('swipe action reveals its label with one threshold haptic', (
+  testWidgets('swipe action is icon-only with one haptic once fully open', (
     tester,
   ) async {
     final hapticCalls = <MethodCall>[];
@@ -1704,7 +1704,7 @@ void main() {
     final gesture = await tester.startGesture(tester.getCenter(row));
     for (var step = 1; step <= 7; step++) {
       await gesture.moveBy(
-        const Offset(-10, 0),
+        const Offset(10, 0),
         timeStamp: Duration(milliseconds: step * 50),
       );
       await tester.pump();
@@ -1719,24 +1719,31 @@ void main() {
     expect(find.text('Mark unread'), findsNothing);
     expect(hapticCalls, isEmpty);
 
-    for (var step = 8; step <= 10; step++) {
+    for (var step = 8; step <= 9; step++) {
       await gesture.moveBy(
-        const Offset(-10, 0),
+        const Offset(10, 0),
         timeStamp: Duration(milliseconds: step * 50),
       );
       await tester.pump();
     }
-    expect(find.text('Mark unread'), findsOneWidget);
+    expect(find.text('Mark unread'), findsNothing);
+    expect(
+      find.descendant(
+        of: action,
+        matching: find.bySemanticsLabel('Mark unread'),
+      ),
+      findsOneWidget,
+    );
     expect(hapticCalls, hasLength(1));
     expect(hapticCalls.single.arguments, 'HapticFeedbackType.selectionClick');
 
     await gesture.moveBy(
-      const Offset(20, 0),
+      const Offset(-20, 0),
       timeStamp: const Duration(milliseconds: 550),
     );
     await tester.pump();
     await gesture.moveBy(
-      const Offset(-20, 0),
+      const Offset(20, 0),
       timeStamp: const Duration(milliseconds: 600),
     );
     await tester.pump();
@@ -1757,7 +1764,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final row = find.byKey(const ValueKey('inbox-row-m1'));
-    await tester.drag(row, const Offset(-500, 0));
+    await tester.drag(row, const Offset(500, 0));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsOneWidget);
@@ -1863,7 +1870,7 @@ void main() {
         }
 
         final row = find.byKey(ValueKey('inbox-row-${scenario.row}'));
-        await tester.drag(row, const Offset(-200, 0));
+        await tester.drag(row, const Offset(200, 0));
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('inbox-swipe-read-${scenario.row}')),

@@ -728,7 +728,7 @@ void main() {
         final row = find.byKey(ValueKey(channel.id)).first;
         await tester.ensureVisible(row);
         await tester.pumpAndSettle();
-        await tester.drag(row, Offset(-tester.getSize(row).width * .85, 0));
+        await tester.drag(row, Offset(tester.getSize(row).width * .85, 0));
         await tester.pumpAndSettle();
       }
 
