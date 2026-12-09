@@ -1,0 +1,103 @@
+import Foundation
+import XCTest
+@testable import BuzzPushKit
+
+final class BackgroundRefreshCoordinatorTests: XCTestCase {
+    private var clock = Date(timeIntervalSince1970: 1_000)
+
+    private func makeCoordinator() -> BackgroundRefreshCoordinator {
+        BackgroundRefreshCoordinator(now: { self.clock })
+    }
+
+    func testRunStartedBeforeDartAttachesWaitsAndReportsTimeSpentWaiting() {
+        let coordinator = makeCoordinator()
+        var completions: [Bool] = []
+        coordinator.begin { completions.append($0) }
+        XCTAssertTrue(coordinator.isWaitingForDart)
+
+        clock.addTimeInterval(4)
+        var delivered: [BackgroundRefreshDelivery] = []
+        coordinator.attach { delivered.append($0) }
+
+        XCTAssertEqual(delivered, [.run(elapsed: 4)])
+        XCTAssertFalse(coordinator.isWaitingForDart)
+        XCTAssertTrue(completions.isEmpty)
+
+        XCTAssertTrue(coordinator.finish(success: true))
+        XCTAssertEqual(completions, [true])
+        XCTAssertFalse(coordinator.isRunning)
+    }
+
+    func testRunStartedAfterDartAttachesIsDeliveredAtOnce() {
+        let coordinator = makeCoordinator()
+        var delivered: [BackgroundRefreshDelivery] = []
+        coordinator.attach { delivered.append($0) }
+        coordinator.begin { _ in }
+        XCTAssertEqual(delivered, [.run(elapsed: 0)])
+    }
+
+    func testEachRunCompletesExactlyOnce() {
+        let coordinator = makeCoordinator()
+        var completions: [Bool] = []
+        var delivered: [BackgroundRefreshDelivery] = []
+        coordinator.attach { delivered.append($0) }
+        coordinator.begin { completions.append($0) }
+
+        // Dart's answer arrives, then iOS's expiry, then a second answer.
+        XCTAssertTrue(coordinator.finish(success: true))
+        XCTAssertEqual(coordinator.expire(), .idle)
+        XCTAssertFalse(coordinator.finish(success: false))
+        XCTAssertEqual(completions, [true])
+        XCTAssertEqual(delivered, [.run(elapsed: 0)])
+    }
+
+    func testExpiryTellsDartToStopAndCompletesFailedWithoutWaitingForDart() {
+        let coordinator = makeCoordinator()
+        var completions: [Bool] = []
+        var delivered: [BackgroundRefreshDelivery] = []
+        coordinator.attach { delivered.append($0) }
+        coordinator.begin { completions.append($0) }
+
+        XCTAssertEqual(coordinator.expire(), .stoppedDart)
+        XCTAssertEqual(delivered, [.run(elapsed: 0), .expire])
+        XCTAssertEqual(completions, [false])
+
+        // Dart answers after the expiry: nothing completes twice.
+        XCTAssertFalse(coordinator.finish(success: true))
+        XCTAssertEqual(completions, [false])
+    }
+
+    func testExpiryBeforeDartAttachesFailsTheRunAndNeverDeliversIt() {
+        let coordinator = makeCoordinator()
+        var completions: [Bool] = []
+        coordinator.begin { completions.append($0) }
+
+        XCTAssertEqual(coordinator.expire(), .neverDelivered)
+        XCTAssertEqual(completions, [false])
+
+        var delivered: [BackgroundRefreshDelivery] = []
+        coordinator.attach { delivered.append($0) }
+        XCTAssertTrue(delivered.isEmpty)
+    }
+
+    func testSecondRunWhileOneIsInProgressFailsWithoutDisturbingTheFirst() {
+        let coordinator = makeCoordinator()
+        var first: [Bool] = []
+        var second: [Bool] = []
+        XCTAssertTrue(coordinator.begin { first.append($0) })
+        XCTAssertFalse(coordinator.begin { second.append($0) })
+        XCTAssertEqual(second, [false])
+        XCTAssertTrue(first.isEmpty)
+        XCTAssertTrue(coordinator.isRunning)
+    }
+
+    func testNextRunStartsAfterTheLastEnded() {
+        let coordinator = makeCoordinator()
+        var delivered: [BackgroundRefreshDelivery] = []
+        coordinator.attach { delivered.append($0) }
+        coordinator.begin { _ in }
+        coordinator.finish(success: false)
+        XCTAssertTrue(coordinator.begin { _ in })
+        XCTAssertEqual(delivered, [.run(elapsed: 0), .run(elapsed: 0)])
+    }
+}

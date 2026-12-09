@@ -15,6 +15,7 @@ import os.log
   private let apnsRegistrationBuffer = APNsRegistrationBuffer()
   private let pushNavigationBuffer = BuzzPushNavigationBuffer()
   private var apnsDeviceToken: Data?
+  private let backgroundRefresh = BuzzBackgroundRefresh()
   private lazy var endpointGrantStore = BuzzPushEndpointGrantKeychainStore(
     accessGroup: Bundle.main.object(forInfoDictionaryKey: "BuzzKeychainAccessGroup") as? String
   )
@@ -75,6 +76,9 @@ import os.log
     // Flutter. No age-related storage or platform request may delay launch.
     UNUserNotificationCenter.current().delegate = self
     BuzzNotificationReplyBridge.registerCategory()
+    // iOS requires every background task handler to be registered before
+    // launch finishes.
+    backgroundRefresh.register()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -164,6 +168,7 @@ import os.log
     apnsRegistrationBuffer.attach { [weak self] update in
       self?.pushChannel?.invokeMethod(update.method, arguments: update.arguments)
     }
+    backgroundRefresh.attach(messenger: messenger)
     notificationReplyBridge.notifyFlutter = { [weak self] in
       self?.pushChannel?.invokeMethod("notificationReplyAvailable", arguments: nil)
     }

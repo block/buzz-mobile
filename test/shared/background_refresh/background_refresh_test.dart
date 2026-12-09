@@ -1,0 +1,188 @@
+import 'dart:async';
+
+import 'package:buzz/shared/background_refresh/background_refresh.dart';
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// The app's side of one background refresh, with the relay and providers
+/// replaced by what each step answers.
+class _App {
+  var signedIn = true;
+  var connects = true;
+  var historyComplete = true;
+  final connectTimeouts = <Duration>[];
+  final holds = <Duration>[];
+  var releases = 0;
+  var refreshStarted = false;
+  final _refreshDone = Completer<bool>();
+
+  void finishRefresh() => _refreshDone.complete(historyComplete);
+
+  BackgroundRefresh refresh() => BackgroundRefresh(
+    holdSession: (maxHold) {
+      holds.add(maxHold);
+      return () => releases++;
+    },
+    prepare: () async => signedIn,
+    connect: (timeout) async {
+      connectTimeouts.add(timeout);
+      return connects;
+    },
+    refresh: () {
+      refreshStarted = true;
+      return _refreshDone.future;
+    },
+  );
+}
+
+const _codec = StandardMethodCodec();
+
+/// Plays iOS: calls Dart's handler like native does, and keeps its answer.
+class _Native {
+  final answers = <String, Object?>{};
+  final errors = <String, PlatformException>{};
+
+  void call(String method, [Object? arguments, String? as]) {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+          backgroundRefreshChannel.name,
+          _codec.encodeMethodCall(MethodCall(method, arguments)),
+          (data) {
+            try {
+              answers[as ?? method] = _codec.decodeEnvelope(data!);
+            } on PlatformException catch (error) {
+              errors[as ?? method] = error;
+            }
+          },
+        );
+  }
+}
+
+Future<void> _attach(
+  BackgroundRefresh refresh,
+  List<String> nativeCalls,
+) async {
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(backgroundRefreshChannel, (call) async {
+        nativeCalls.add(call.method);
+        return null;
+      });
+  await attachBackgroundRefresh(refresh);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  tearDown(() {
+    detachBackgroundRefresh();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(backgroundRefreshChannel, null);
+  });
+
+  test('a refresh native hands over ends as the app finishes it, at the '
+      'deadline or when iOS expires the task, and always lets go of the '
+      'session', () {
+    fakeAsync((async) {
+      final app = _App();
+      final nativeCalls = <String>[];
+      final native = _Native();
+      unawaited(_attach(app.refresh(), nativeCalls));
+      async.flushMicrotasks();
+      expect(nativeCalls, ['attach']);
+
+      // The app finishes before the deadline: success.
+      native.call('run', {'elapsedMs': 0});
+      async.flushMicrotasks();
+      expect(app.refreshStarted, isTrue);
+      expect(app.connectTimeouts, [backgroundRefreshSoftDeadline]);
+      expect(app.holds, [backgroundRefreshSoftDeadline]);
+      expect(native.answers, isEmpty, reason: 'still refreshing');
+      app.finishRefresh();
+      async.flushMicrotasks();
+      expect(native.answers['run'], isTrue);
+      expect(app.releases, 1);
+
+      // Time already spent before Dart attached counts against the deadline,
+      // and a refresh that is not done by then reports failure.
+      final slow = _App();
+      detachBackgroundRefresh();
+      unawaited(_attach(slow.refresh(), nativeCalls));
+      async.flushMicrotasks();
+      native.call('run', {'elapsedMs': 20000}, 'slow');
+      async.flushMicrotasks();
+      expect(slow.holds, [const Duration(seconds: 5)]);
+      expect(slow.connectTimeouts, [const Duration(seconds: 5)]);
+      async.elapse(const Duration(seconds: 4));
+      expect(native.answers, isNot(contains('slow')));
+      async.elapse(const Duration(seconds: 1));
+      async.flushMicrotasks();
+      expect(native.answers['slow'], isFalse);
+      expect(slow.releases, 1);
+
+      // iOS ends the task early: Dart stops at once, though the refresh is
+      // still going, and the session is released.
+      final expired = _App();
+      detachBackgroundRefresh();
+      unawaited(_attach(expired.refresh(), nativeCalls));
+      async.flushMicrotasks();
+      native.call('run', {'elapsedMs': 0}, 'expired');
+      async.flushMicrotasks();
+      async.elapse(const Duration(seconds: 3));
+      native.call('expire');
+      async.flushMicrotasks();
+      expect(native.answers['expire'], isNull);
+      expect(native.answers['expired'], isFalse);
+      expect(expired.releases, 1);
+      // The refresh finishing later changes nothing.
+      expired.finishRefresh();
+      async.elapse(backgroundRefreshSoftDeadline);
+      expect(expired.releases, 1);
+    });
+  });
+
+  test('a refresh with nothing to do, or no relay, reports failure and '
+      'releases the session', () {
+    fakeAsync((async) {
+      final outcomes = <BackgroundRefreshOutcome>[];
+      for (final app in [
+        _App()..signedIn = false,
+        _App()..connects = false,
+        _App()..historyComplete = false,
+      ]) {
+        unawaited(app.refresh().run().then(outcomes.add));
+        async.flushMicrotasks();
+        if (app.signedIn && app.connects) app.finishRefresh();
+        async.flushMicrotasks();
+        expect(app.releases, 1);
+        expect(app.refreshStarted, app.signedIn && app.connects);
+      }
+      expect(outcomes, [
+        BackgroundRefreshOutcome.signedOut,
+        BackgroundRefreshOutcome.unreachable,
+        BackgroundRefreshOutcome.incomplete,
+      ]);
+    });
+  });
+
+  test('a refresh that fails reaches native as an error, with the session '
+      'released', () {
+    fakeAsync((async) {
+      final native = _Native();
+      var releases = 0;
+      final refresh = BackgroundRefresh(
+        holdSession: (_) =>
+            () => releases++,
+        prepare: () async => throw StateError('no auth'),
+        connect: (_) async => true,
+        refresh: () async => true,
+      );
+      unawaited(_attach(refresh, []));
+      async.flushMicrotasks();
+      native.call('run', {'elapsedMs': 0});
+      async.flushMicrotasks();
+      expect(native.errors['run']?.message, contains('no auth'));
+      expect(releases, 1);
+    });
+  });
+}
