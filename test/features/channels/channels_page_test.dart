@@ -636,7 +636,12 @@ void main() {
       final rowHeight = tester
           .getSize(find.byKey(const ValueKey('team-0')))
           .height;
-      await tester.ensureVisible(find.text('See all'));
+      // Mid-screen, clear of the header and its chips.
+      await Scrollable.ensureVisible(
+        tester.element(find.text('See all')),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('See all'));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(first).dx, left);
@@ -891,7 +896,7 @@ void main() {
 
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets(
-      'the chips sit as far above the first heading as below search on ${platform.name}',
+      'the chips sit evenly between the title and search on ${platform.name}',
       (tester) async {
         debugDefaultTargetPlatformOverride = platform;
         tester.view.devicePixelRatio = 1;
@@ -951,18 +956,34 @@ void main() {
               )
               .first,
         );
-        final bar = tester.getRect(
-          find.byWidgetPredicate((w) => w is FilterChipBar),
-        );
         final heading = tester.getRect(
           find.descendant(
             of: find.widgetWithText(SectionHeadingLabel, 'Team'),
             matching: find.text('Team'),
           ),
         );
-        // The label's line box carries Grid.half above its capitals, so
-        // its letters sit as far below the chips as the chips below search.
-        expect(heading.top + Grid.half - bar.bottom, bar.top - search.bottom);
+        final chip = tester.getRect(
+          find
+              .descendant(
+                of: find.byWidgetPredicate((w) => w is FilterChipBar),
+                matching: find.byType(
+                  platform == TargetPlatform.iOS
+                      ? IosGlassNavigationButton
+                      : FilterChip,
+                ),
+              )
+              .first,
+        );
+        // The chips are in the header, above search. The label's line box
+        // carries Grid.half above its capitals.
+        expect(heading.top + Grid.half - search.bottom, Grid.xs);
+        // Android draws the title in Flutter: the chips sit as far below it
+        // as search sits below them. iOS's native title and glass chips are
+        // checked by screenshot.
+        if (platform == TargetPlatform.android) {
+          final title = tester.getRect(find.text('Messages').first);
+          expect(chip.top - title.bottom, search.top - chip.bottom);
+        }
         debugDefaultTargetPlatformOverride = null;
       },
     );
@@ -1438,7 +1459,12 @@ void main() {
       tester.element(find.byType(HomePage)),
     );
     expect(container.read(channelSortProvider).store.groups, isEmpty);
-    await tester.ensureVisible(find.text('See all'));
+    // Mid-screen, clear of the header and its chips.
+    await Scrollable.ensureVisible(
+      tester.element(find.text('See all')),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
     double top(int i) => tester.getTopLeft(find.text('Team chat $i')).dy;

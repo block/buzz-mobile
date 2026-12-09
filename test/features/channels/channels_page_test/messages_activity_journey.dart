@@ -265,11 +265,10 @@ void _messagesActivityJourney(
     // shows no unread, so the unread Solo chat keeps its row too.
     expect(find.text(solo.name), findsNWidgets(2));
     expect(find.byType(SoloChatTile), findsOneWidget);
-    // The pins sit below the quick filter chips as far as the chips sit
-    // below search. Measure from the painted chip, not its taller touch
-    // target.
-    final chips = find
-        .descendant(of: chipBar, matching: find.byType(FilterChip))
+    // The chips are in the header, so the pins sit right below search.
+    // Measure from the painted search pill, not its padding.
+    final search = find
+        .ancestor(of: find.text('Search...'), matching: find.byType(Material))
         .first;
     final pin = find.byTooltip('general');
     final artwork = find
@@ -280,12 +279,10 @@ void _messagesActivityJourney(
           ),
         )
         .first;
-    final search = find
-        .ancestor(of: find.text('Search...'), matching: find.byType(Material))
-        .first;
+    // The pins sit below search as far as a first heading would.
     expect(
-      tester.getTopLeft(artwork).dy - tester.getBottomLeft(chips).dy,
-      closeTo(tester.getTopLeft(chips).dy - tester.getBottomLeft(search).dy, 1),
+      tester.getTopLeft(artwork).dy - tester.getBottomLeft(search).dy,
+      closeTo(Grid.xs, 1),
     );
     // The gap from the pins' captions to the next heading holds.
     expect(

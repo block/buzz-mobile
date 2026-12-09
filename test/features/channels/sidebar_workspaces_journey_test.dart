@@ -126,8 +126,7 @@ void main() {
       of: find.byType(CustomScrollView),
       matching: find.text(text),
     );
-    // A quick filter chip can share a section's name; the heading is last.
-    double top(String text) => tester.getTopLeft(inList(text).last).dy;
+    double top(String text) => tester.getTopLeft(inList(text)).dy;
 
     for (final label in ['Old', 'Solo']) {
       final header = find
@@ -370,7 +369,8 @@ void main() {
       find.byKey(const ValueKey('channel-icon-general')),
     );
     // The section heading and its quick filter chip.
-    expect(inList('Favorites'), findsNWidgets(2));
+    expect(inList('Favorites'), findsOneWidget);
+    expect(find.text('Favorites'), findsNWidgets(2));
     expect(inList('solo-star'), findsOneWidget);
     expect(find.byTooltip('solo-star'), findsNothing);
     expect(
