@@ -4,7 +4,7 @@ status: proposed
 
 # Background work runs in the app's own Flutter engine
 
-When iOS wakes the mobile app in the background, for example for a [quick send](../../CONTEXT.md#quick-send), the work runs in the app's normal Dart code, in the same Flutter engine the window uses. The app starts its engine when the process launches, so a cold background launch, with or without a window, runs `main()` before the intent's `perform()` asks Dart for anything. On an iPhone SE running a release build, Dart answered the intent 19 ms after `perform()` began.
+When iOS wakes the mobile app in the background, for example for a [quick send](../../CONTEXT.md#quick-send), the work runs in the app's normal Dart code, in the same Flutter engine the window uses. The app starts its engine when the process launches, so a cold background launch, with or without a window, runs `main()` before the intent's `perform()` asks Dart for anything. The engine stops when the window's scene disconnects, and work that arrives after that, before a new scene, starts a fresh one the same way. On an iPhone SE running a release build, Dart answered the intent 19 ms after `perform()` began.
 
 ## Considered options
 

@@ -39,6 +39,15 @@ class SceneDelegate: FlutterSceneDelegate {
     }
   }
 
+  override func sceneDidDisconnect(_ scene: UIScene) {
+    super.sceneDidDisconnect(scene)
+    // iOS may connect a new scene later in this process. Like a scene that
+    // made its own engine, this one's engine goes with it, and the next
+    // scene, or background work that comes first, starts a fresh one.
+    window = nil
+    (UIApplication.shared.delegate as? AppDelegate)?.discardEngine()
+  }
+
   override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
     let links = URLContexts.filter { !HomeScreenShortcuts.shared.open($0.url) }
     if !links.isEmpty {

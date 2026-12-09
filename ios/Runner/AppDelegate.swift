@@ -12,6 +12,8 @@ import os.log
   /// The app's one root Flutter engine. It starts when the process launches, so
   /// Dart runs even when iOS launches the app with no scene, for example to
   /// deliver a notification action. The scene's view controller attaches to it.
+  /// It stops when that scene disconnects, and `ensureEngine()` starts a new
+  /// one for the next scene or for background work that arrives first.
   private var flutterEngine: FlutterEngine?
   private var nativeMessagePresentationCoordinator: NativeMessagePresentationCoordinator?
   private var mediaUploadChannel: FlutterMethodChannel?
@@ -79,23 +81,73 @@ import os.log
     // Flutter. No age-related storage or platform request may delay launch.
     UNUserNotificationCenter.current().delegate = self
     BuzzNotificationReplyBridge.registerCategory()
+    QuickSendBridge.shared.startEngine = { [weak self] in self?.ensureEngine() }
     // The engine and its plugins come before super, which forwards the launch
     // to the plugins registered so far.
+    ensureEngine()
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  /// The running engine, started first if none is: at launch, when a scene
+  /// connects after the last one's engine stopped, and for work that arrives
+  /// with no scene in between, such as a notification action.
+  @discardableResult
+  func ensureEngine() -> FlutterEngine {
+    if let flutterEngine { return flutterEngine }
     let engine = FlutterEngine(name: "buzz")
     let started = engine.run()
     precondition(started, "The Flutter engine failed to start.")
     flutterEngine = engine
     configure(engine)
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    return engine
   }
 
-  /// The scene's root view controller, showing the app's engine. Call it once
-  /// for each scene that connects; nothing else may create a view controller
-  /// for this engine, or a second engine would run the app again.
-  func makeFlutterViewController() -> BuzzFlutterViewController {
-    guard let engine = flutterEngine else {
-      preconditionFailure("A scene connected before the Flutter engine started.")
+  /// Stops the engine when its scene disconnects, as the scene's own engine
+  /// stopped before the app started one at launch. Dart work still running
+  /// ends with it. Native requests waiting on Dart finish now, and updates for
+  /// Dart wait for the next engine.
+  func discardEngine() {
+    guard let engine = flutterEngine else { return }
+    cancelAgeSignalRequest()
+    notificationReplyBridge.engineStopped()
+    apnsRegistrationBuffer.detach()
+    QuickSendBridge.shared.detach()
+    HomeScreenShortcuts.shared.detach()
+    if let observer = communityKeyboardObserver {
+      NotificationCenter.default.removeObserver(observer)
     }
+    communityKeyboardObserver = nil
+    detachCoordinators()
+    nativeProfileSetupCoordinator = nil
+    nativeCommunityEntryCoordinator = nil
+    conversationMenu = nil
+    identityFilePlugin = nil
+    photoLibrarySaver = nil
+    shareSuggestions = nil
+    browserAuthBridge = nil
+    deviceTranscriptionPlugin = nil
+    huddleMediaPlugin = nil
+    communityKeyboardChannel = nil
+    hostedHpkeChannel = nil
+    mediaUploadChannel = nil
+    pushChannel = nil
+    appGroupChannel = nil
+    diagnosticsChannel = nil
+    privateStorageChannel = nil
+    hapticsChannel = nil
+    qrScannerChannel = nil
+    ageSignalChannel = nil
+    concentricSheetSurfaceChannel = nil
+    flutterEngine = nil
+    engine.destroyContext()
+  }
+
+  /// The scene's root view controller, showing the app's engine, which starts
+  /// first if the last scene's engine stopped. Call it once for each scene
+  /// that connects; nothing else may create a view controller for this
+  /// engine, or a second engine would run the app again.
+  func makeFlutterViewController() -> BuzzFlutterViewController {
+    let engine = ensureEngine()
     let controller = BuzzFlutterViewController(engine: engine, nibName: nil, bundle: nil)
     // A controller made with an engine shows black until the first frame;
     // the launch screen covers that gap, as the storyboard's controller did.
@@ -392,9 +444,8 @@ import os.log
     nativeCommunityEntryCoordinator = NativeCommunityEntryCoordinator(messenger: messenger)
   }
 
-  /// The coordinators that present on the scene's view controller. A scene can
-  /// disconnect and a new one connect while the engine keeps running, so each
-  /// connection builds them again, replacing the channel handlers of the last.
+  /// The coordinators that present on the scene's view controller. Each
+  /// scene's engine gets its own.
   private func attachCoordinators(
     to controller: FlutterViewController, messenger: FlutterBinaryMessenger
   ) {
@@ -416,6 +467,18 @@ import os.log
       messenger: messenger, parentViewController: controller)
     nativeProfileTextEditorCoordinator = NativeProfileTextEditorCoordinator(
       messenger: messenger, parentViewController: controller)
+  }
+
+  private func detachCoordinators() {
+    nativeMessagePresentationCoordinator = nil
+    nativePhotoZoomCoordinator = nil
+    nativeAttachmentPopoverCoordinator = nil
+    nativeEmojiPickerCoordinator = nil
+    nativeCreateChannelSheetCoordinator = nil
+    nativeChannelActionsSheetCoordinator = nil
+    nativeAddMembersSheetCoordinator = nil
+    nativeConfirmationDialogCoordinator = nil
+    nativeProfileTextEditorCoordinator = nil
   }
 
   func handleAgeSignalMethodCall(
@@ -678,6 +741,8 @@ import os.log
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
+    // The scene that ran the engine may have disconnected since launch.
+    ensureEngine()
     if notificationReplyBridge.handle(response, center: center, completion: completionHandler) {
       return
     }
