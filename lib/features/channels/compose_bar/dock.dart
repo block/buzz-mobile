@@ -48,7 +48,12 @@ class _ComposerDockFrame extends HookWidget {
       initialValue: hasDraft ? 1 : 0,
     );
     useEffect(() {
-      hasDraft ? draftWidth.forward() : draftWidth.reverse();
+      // An expanded composer is already full width: snap, don't tick.
+      if (expansionAnimation.value >= 1) {
+        draftWidth.value = hasDraft ? 1 : 0;
+      } else {
+        hasDraft ? draftWidth.forward() : draftWidth.reverse();
+      }
       return null;
     }, [hasDraft, reducedMotion]);
     useEffect(() {

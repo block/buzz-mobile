@@ -224,10 +224,12 @@ void _useComposerKeyboardMetrics({
     // inset that settles above 0, or rises again, re-expands it.
     var peakInset = appView.viewInsets.bottom;
     var lastInset = peakInset;
+    var rising = false;
     Timer? settle;
     void followAndroidInset(double inset) {
       settle?.cancel();
-      final rising = inset > lastInset;
+      // A callback for another metric repeats the inset: keep its direction.
+      if (inset != lastInset) rising = inset > lastInset;
       lastInset = inset;
       if (inset <= 0) {
         peakInset = 0;

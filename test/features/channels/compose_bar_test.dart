@@ -1461,7 +1461,14 @@ void main() {
         tester.view.viewInsets = const FakeViewPadding(bottom: 140);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 60));
-        expect(tester.getSize(widthFinder).width, greaterThan(collapsingWidth));
+        final reopeningWidth = tester.getSize(widthFinder).width;
+        expect(reopeningWidth, greaterThan(collapsingWidth));
+
+        // A callback for another metric repeats the inset; it is still up.
+        tester.view.padding = const FakeViewPadding(top: 24);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(tester.getSize(widthFinder).width, greaterThan(reopeningWidth));
 
         // So does one that settles above zero: that was a resize.
         await tester.pumpAndSettle();
