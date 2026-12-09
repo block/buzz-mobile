@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:duo_kit/duo_kit.dart';
 
 import '../../shared/widgets/duo_toolbar.dart';
+import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/pause_when_hidden.dart';
 import '../../shared/widgets/skeleton.dart';
 
@@ -409,10 +410,6 @@ class CatchUpPage extends HookConsumerWidget {
     final pushed = route?.isFirst == false;
     final messageMenuOpen = isMessageActionsSheetOpen(route);
     final sharedHeader = defaultTargetPlatform == TargetPlatform.iOS && !pushed;
-    final androidButtonColor =
-        defaultTargetPlatform == TargetPlatform.android && !dark
-        ? Colors.white
-        : null;
     Widget summaryScaffold(Widget body) => FrostedScaffold(
       useUtilitySurfaceTheme: !dark,
       backgroundColor: colors.background,
@@ -458,16 +455,15 @@ class CatchUpPage extends HookConsumerWidget {
             )
           else if (communityActions.isNotEmpty)
             AndroidExpandingMenuButton(
-              backgroundColor: androidButtonColor,
               key: communityAvatarKey,
               label: 'Community menu',
-              width: 48,
-              height: 48,
+              width: androidNavigationActionSize,
+              height: androidNavigationActionSize,
               actions: communityActions,
               trigger: CommunityAvatar(
                 name: communityName,
                 relayUrl: communityRelay,
-                size: 36,
+                size: buzzNavigationAvatarSize,
               ),
             ),
           if (creationActions.isNotEmpty) ...[
@@ -484,12 +480,11 @@ class CatchUpPage extends HookConsumerWidget {
               )
             else
               AndroidExpandingMenuButton(
-                backgroundColor: androidButtonColor,
                 label: 'New',
                 actions: creationActions,
                 dividerBefore: const {3},
-                width: 48,
-                height: 48,
+                width: androidNavigationActionSize,
+                height: androidNavigationActionSize,
                 trigger: const Icon(BuzzIcons.plus),
               ),
           ],

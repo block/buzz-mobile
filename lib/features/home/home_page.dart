@@ -281,16 +281,9 @@ class HomePage extends HookConsumerWidget {
                         foregroundColor: context.colors.onSurface,
                         onPressed: () => openInboxFrom(gateContext),
                       )
-                    : IconButton.filledTonal(
+                    : IconButton(
                         tooltip: inboxLabel,
-                        style: IconButton.styleFrom(
-                          side: context.navigationControlStroke,
-                          shape: const CircleBorder(),
-                          backgroundColor:
-                              context.colors.surfaceContainerHighest,
-                          foregroundColor: context.colors.onSurface,
-                          minimumSize: const Size.square(48),
-                        ),
+                        style: androidNavigationButtonStyle(context),
                         icon: const Icon(BuzzIcons.bell),
                         onPressed: () => openInboxFrom(gateContext),
                       ),
@@ -324,9 +317,7 @@ class HomePage extends HookConsumerWidget {
                                         color:
                                             defaultTargetPlatform ==
                                                 TargetPlatform.android
-                                            ? context
-                                                  .colors
-                                                  .surfaceContainerHighest
+                                            ? context.buzz.surfaceApp
                                             : context.controlSurface,
                                         width: 2,
                                       ),
@@ -406,17 +397,16 @@ class HomePage extends HookConsumerWidget {
                       )
                     : AndroidExpandingMenuButton(
                         label: 'Community menu',
-                        backgroundColor: context.colors.surfaceContainerHighest,
                         actions: communityActions(openSwitcher),
                         dividerBefore: OrganizationEnvironment.enabled
                             ? const {}
                             : const {1},
-                        width: 48,
-                        height: 48,
+                        width: androidNavigationActionSize,
+                        height: androidNavigationActionSize,
                         trigger: CommunityAvatar(
                           name: communityName,
                           relayUrl: community?.relayUrl,
-                          size: 36,
+                          size: buzzNavigationAvatarSize,
                         ),
                       ),
               ),
