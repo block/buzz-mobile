@@ -7,6 +7,7 @@ import '../../shared/widgets/native_route_controls.dart';
 import 'package:duo_kit/duo_kit.dart';
 
 import '../../shared/widgets/adaptive_conversation_pane.dart';
+import '../../shared/widgets/feedback_snackbar.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/duo_workspace_scaffold.dart';
 import '../../shared/widgets/duo_toolbar.dart';
@@ -92,6 +93,13 @@ class HomePage extends HookConsumerWidget {
     ]);
     useEffect(() => conversations.dispose, [conversations]);
     useListenable(conversations);
+    // Activity's own conversation, beside its list or over it. Cleared when
+    // the tab is left, so each visit starts fresh.
+    final activityConversations = useMemoized(ConversationPaneController.new, [
+      communityId,
+    ]);
+    useEffect(() => activityConversations.dispose, [activityConversations]);
+    useListenable(activityConversations);
     final strip = FoldGeometry.of(context).strip;
     final wide = usesConversationPanes(context, strip: strip);
     final sidebarWidth =
@@ -187,8 +195,6 @@ class HomePage extends HookConsumerWidget {
     final messagesLayout = useRef<(double, double, EdgeInsets)?>(null);
     // Read by the memoized Messages page, which a tab switch doesn't rebuild.
     final homeShown = useRef(homeSelected)..value = homeSelected;
-    // Home's route, kept by a leaf that depends on it, for tab changes.
-    final homeRoute = useRef<Route<dynamic>?>(null);
     final communitySwitcher = useValueNotifier<VoidCallback?>(null);
     final hasUnreadInbox = ref.watch(inboxHasUnreadProvider);
     final inboxLabel = hasUnreadInbox ? 'Activity, unread items' : 'Activity';
@@ -239,12 +245,25 @@ class HomePage extends HookConsumerWidget {
         reducedMotion: reducedMotion,
       ),
     );
-    // Activity covers the open conversation, beside the list on wide layouts
-    // and the Duo rail too, which would cancel a voice note being recorded.
-    // [gateContext] already depends on Home's route.
+    // Says why a tab or page didn't open over a conversation.
+    void refuseLeaving({required bool recording}) =>
+        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+          SnackBar(
+            content: Text(
+              recording
+                  ? 'Finish or discard your voice note first'
+                  : 'Send or remove your attachments first',
+            ),
+          ),
+          kind: ToastKind.error,
+        );
+    // Activity covers the open conversation, which would end a voice note
+    // being recorded.
     void openInboxFrom(BuildContext gateContext) {
-      final route = gateContext.mounted ? ModalRoute.of(gateContext) : null;
-      if (route != null && coveringConversationPaneLosesWork(route)) return;
+      if (conversations.losesWorkWhenHidden) {
+        refuseLeaving(recording: true);
+        return;
+      }
       openInbox();
     }
 
@@ -260,37 +279,68 @@ class HomePage extends HookConsumerWidget {
         onAgents(context);
         return;
       }
+      if (currentTab == MobileTab.activity && selected != MobileTab.activity) {
+        activityConversations
+          ..clear()
+          ..detailCovered.value = false;
+      }
       selectedTab.value = selected;
     }
 
-    final chatShown = conversations.selectedId != null && !wide && !expandHome;
-    // Every tab change: the tab bar, the rail, the keyboard shortcut and the
-    // community menu's Agents. [homeRoute] is read on the tap, so looking it
-    // up doesn't subscribe HomePage to every later push and pop.
+    // Messages' conversation on screen, beside the list or over it.
+    final messagesChatShown = conversations.selectedId != null && !expandHome;
+    final chatShown = messagesChatShown && !wide;
+    final activityChatShown =
+        activitySelected && activityConversations.selectedId != null && !wide;
+    // Whether choosing [tab] hides Messages' conversation: Activity and Agents
+    // take the whole workspace, and Home covers a chat opened in Messages
+    // unless it sits beside it.
+    bool hidesMessagesChat(MobileTab tab) => switch (tab) {
+      MobileTab.messages => false,
+      MobileTab.activity || MobileTab.agents => true,
+      MobileTab.home =>
+        expandsWorkspace(MobileTab.home) || (!wide && !openedOnHome.value),
+    };
+    // Every tab change goes through here: the tab bar, the rail, the native
+    // tab bar, the keyboard shortcut and the community menu's Agents.
     void trySelectTab(MobileTab tab) {
-      final route = homeRoute.value;
-      if (route == null) {
-        selectHomeTab(tab);
-        return;
-      }
-      // Tapping the tab under an open chat returns to that tab's root, as
-      // does leaving a chat opened from Home. A chat opened in Messages stays
-      // behind Home until Messages is tapped again.
       if (chatShown) {
-        // Work in progress, such as a voice note, keeps the chat, and so
-        // does a page that refuses to close.
-        if (compactConversationHoldsWork(route)) return;
-        if ((tab == currentTab || openedOnHome.value) &&
-            !popCompactConversationDestination(route)) {
+        // Tapping the tab under an open chat returns to that tab's root, as
+        // does leaving a chat opened from Home. A chat opened in Messages
+        // stays behind Home until Messages is tapped again. Either way, work
+        // in progress keeps the chat, and so does a page that refuses to
+        // close.
+        if (conversations.holdsWork) {
+          refuseLeaving(recording: conversations.losesWorkWhenHidden);
           return;
         }
-      } else if (conversations.selectedId != null &&
-          !expandHome &&
-          expandsWorkspace(tab) &&
-          coveringConversationPaneLosesWork(route)) {
-        // A tab that takes the whole workspace hides the conversation beside
-        // the list, which would end a voice note being recorded.
+        if ((tab == currentTab || openedOnHome.value) &&
+            !conversations.popCompactConversation()) {
+          return;
+        }
+      } else if (messagesChatShown &&
+          hidesMessagesChat(tab) &&
+          conversations.losesWorkWhenHidden) {
+        // Hiding a chat ends a voice note being recorded; staged attachments
+        // survive it.
+        refuseLeaving(recording: true);
         return;
+      }
+      if (currentTab == MobileTab.activity) {
+        if (tab == MobileTab.activity) {
+          // Activity's tab returns from its chat to its list on a phone.
+          if (activityChatShown &&
+              !activityConversations.popCompactConversation() &&
+              activityConversations.holdsWork) {
+            refuseLeaving(recording: activityConversations.losesWorkWhenHidden);
+          }
+          return;
+        }
+        // Leaving Activity closes it, and its conversation with it.
+        if (activityConversations.holdsWork) {
+          refuseLeaving(recording: activityConversations.losesWorkWhenHidden);
+          return;
+        }
       }
       selectHomeTab(tab);
     }
@@ -567,30 +617,6 @@ class HomePage extends HookConsumerWidget {
       return media.copyWith(padding: inset, viewPadding: inset);
     }
 
-    // Activity keeps its own conversations, never Messages': beside its list
-    // on wide layouts, as when it was a page over the workspace, and pushed
-    // over everything on a phone.
-    Widget activityTab() {
-      final page = ActivityPage(
-        showClose: false,
-        leading: communityMenuButton(() => communitySwitcher.value?.call()),
-        actions: [searchButton()],
-      );
-      return wide
-          ? AdaptiveConversationDestination(
-              preferredListWidth: sidebarWidth,
-              child: page,
-            )
-          : ConversationPaneScope.none(child: page);
-    }
-
-    // Activity and Agents build on first selection and stay alive while the
-    // layout keeps their tabs, so typing in a chat doesn't rebuild a tab
-    // nobody opened, and Agents only loads its inventory once someone asks
-    // for it. Folding an Android Duo drops Activity's tab.
-    final builtTabs = useRef(<MobileTab>{});
-    if (activitySelected) builtTabs.value.add(MobileTab.activity);
-    if (agentsSelected) builtTabs.value.add(MobileTab.agents);
     final destinations = IndexedStack(
       index: agentsSelected
           ? 3
@@ -625,7 +651,9 @@ class HomePage extends HookConsumerWidget {
                       ? messages
                       : DuoToolbarScope(
                           strip: pane.strip,
-                          active: pane.active,
+                          // Hidden behind another tab, Messages owns no
+                          // controls or Back.
+                          active: pane.active && !overviewSelected,
                           showsAdjacentConversation:
                               pane.showsAdjacentConversation,
                           contentInsets: heldInsets,
@@ -665,40 +693,51 @@ class HomePage extends HookConsumerWidget {
               ),
             ),
           ),
-        if (tabless || !builtTabs.value.contains(MobileTab.activity))
-          const SizedBox.shrink()
-        else
-          // Hidden, a tab keeps its scroll and filters but runs no tickers.
-          TickerMode(
-            enabled: activitySelected,
-            child: PauseWhenCovered(
-              enabled: activitySelected,
-              child: MediaQueryOverride(
-                transform: overviewTabMedia,
-                child: activityTab(),
-              ),
-            ),
-          ),
-        if (agentsTabBuilder case final build?
-            when builtTabs.value.contains(MobileTab.agents))
-          TickerMode(
-            enabled: agentsSelected,
-            child: PauseWhenCovered(
-              enabled: agentsSelected,
-              child: MediaQueryOverride(
-                transform: overviewTabMedia,
-                child: Builder(
-                  builder: (context) => build(
-                    context,
-                    leading: communityMenuButton(
-                      () => communitySwitcher.value?.call(),
-                    ),
-                    actions: [searchButton()],
+        // Activity and Agents are open only while selected, as when they
+        // were pages over the workspace: leaving closes them, and each visit
+        // starts fresh. Activity keeps its own conversation pane at every
+        // width, so resizing keeps its list and chat.
+        if (activitySelected)
+          PauseWhenCovered(
+            enabled: true,
+            child: MediaQueryOverride(
+              transform: overviewTabMedia,
+              child: AdaptiveConversationDestination(
+                controller: activityConversations,
+                preferredListWidth: sidebarWidth,
+                detailBottomClearance: phoneNavigation
+                    ? conversationClearance
+                    : 0,
+                child: ActivityPage(
+                  showClose: false,
+                  leading: communityMenuButton(
+                    () => communitySwitcher.value?.call(),
                   ),
+                  actions: [searchButton()],
                 ),
               ),
             ),
-          ),
+          )
+        else
+          const SizedBox.shrink(),
+        if (agentsTabBuilder case final build? when agentsSelected)
+          PauseWhenCovered(
+            enabled: true,
+            child: MediaQueryOverride(
+              transform: overviewTabMedia,
+              child: Builder(
+                builder: (context) => build(
+                  context,
+                  leading: communityMenuButton(
+                    () => communitySwitcher.value?.call(),
+                  ),
+                  actions: [searchButton()],
+                ),
+              ),
+            ),
+          )
+        else
+          const SizedBox.shrink(),
       ],
     );
     Widget navigationBar(
@@ -808,8 +847,11 @@ class HomePage extends HookConsumerWidget {
                   // The bar stays with a chat and its threads, and steps aside
                   // for a sheet, viewer or other page opened over them.
                   child: ValueListenableBuilder(
-                    valueListenable: conversations.detailCovered,
-                    builder: (_, detailCovered, _) => detailCovered && chatShown
+                    valueListenable: activitySelected
+                        ? activityConversations.detailCovered
+                        : conversations.detailCovered,
+                    builder: (_, detailCovered, _) =>
+                        detailCovered && (chatShown || activityChatShown)
                         ? const SizedBox.shrink()
                         : _HiddenUnderKeyboard(
                             child: _NativeControlsGate(
@@ -827,7 +869,6 @@ class HomePage extends HookConsumerWidget {
             : null,
         body: Stack(
           children: [
-            _RouteProbe(route: homeRoute),
             if (defaultTargetPlatform == TargetPlatform.iOS)
               ConversationPaneScope(
                 controller: conversations,
@@ -1062,20 +1103,6 @@ class _NativeControlsGate extends HookWidget {
   @override
   Widget build(BuildContext context) {
     return builder(context, useNativeRouteControlsVisible(context));
-  }
-}
-
-/// Records Home's route in [route]. Only this leaf depends on it, so a push
-/// or pop above Home doesn't rebuild the workspace.
-class _RouteProbe extends StatelessWidget {
-  const _RouteProbe({required this.route});
-
-  final ObjectRef<Route<dynamic>?> route;
-
-  @override
-  Widget build(BuildContext context) {
-    route.value = ModalRoute.of(context);
-    return const SizedBox.shrink();
   }
 }
 

@@ -266,15 +266,21 @@ class CenteredConversationColumn extends StatelessWidget {
   }
 }
 
-final _compactPaneNavigators = Expando<GlobalKey<NavigatorState>>();
-final _paneNavigators = Expando<GlobalKey<NavigatorState>>();
+/// The panes mounted on each route. A route may hold several, such as
+/// Home's Messages and the tab beside it; each registers its own controller.
+final _routePanes = Expando<Set<ConversationPaneController>>();
+
+/// The pane on [route] whose conversation is shown and in use. At most one
+/// is: a pane hidden behind another tab is inactive.
+ConversationPaneController? _activePane(Route<dynamic> route) =>
+    _routePanes[route]?.where((pane) => pane._detailActive).firstOrNull;
 
 /// The sheet, dialog or page pushed onto the detail pane's own navigator over
 /// the selected conversation, in any layout, or null when none is. Shortcuts
 /// leave a sheet or dialog every key, and a page the keys that would replace
 /// the conversation, so they can't discard an unsaved edit.
 Route<dynamic>? conversationPaneDetailCover(Route<dynamic> route) {
-  final navigator = _paneNavigators[route]?.currentState;
+  final navigator = _activePane(route)?._detail;
   if (navigator == null) return null;
   Route<dynamic>? top;
   // A predicate that accepts the first route it sees pops nothing.
@@ -288,11 +294,14 @@ Route<dynamic>? conversationPaneDetailCover(Route<dynamic> route) {
 /// Unwinds a compact destination or a centered conversation for a shortcut
 /// or tab, without bypassing page vetoes or composer work. Returns false for
 /// other routes or when a nested page refuses to close.
-bool popCompactConversationDestination(Route<dynamic> route) {
-  final navigator = switch (route) {
-    CenteredConversationRoute(:final _column) => _column,
-    _ => _compactPaneNavigators[route],
-  }?.currentState;
+bool popCompactConversationDestination(Route<dynamic> route) => switch (route) {
+  CenteredConversationRoute(:final _column) => _popToFirst(
+    _column.currentState,
+  ),
+  _ => _activePane(route)?.popCompactConversation() ?? false,
+};
+
+bool _popToFirst(NavigatorState? navigator) {
   if (navigator == null || _holdsWork(navigator)) return false;
   var cleared = false;
   navigator.popUntil((nested) {
@@ -303,26 +312,12 @@ bool popCompactConversationDestination(Route<dynamic> route) {
   return cleared;
 }
 
-/// Whether leaving the compact chat over [route] loses work like a voice note.
-bool compactConversationHoldsWork(Route<dynamic> route) {
-  final navigator = _compactPaneNavigators[route]?.currentState;
-  return navigator != null && _holdsWork(navigator);
-}
-
-/// Whether a page pushed over [route] would lose work in the conversation
-/// pane, in any layout, such as a voice note being recorded. Staged
-/// attachments and uploads survive being covered, so they don't count.
-bool coveringConversationPaneLosesWork(Route<dynamic> route) {
-  final navigator = _paneNavigators[route]?.currentState;
-  return navigator != null &&
-      _coverGuards.entries.any(
-        (entry) =>
-            entry.key.navigator == navigator &&
-            entry.value.any((guard) => guard()),
-      );
-}
-
 bool _holdsWork(NavigatorState navigator) => _pinPopGuards.entries.any(
+  (entry) =>
+      entry.key.navigator == navigator && entry.value.any((guard) => guard()),
+);
+
+bool _losesWorkWhenHidden(NavigatorState navigator) => _coverGuards.entries.any(
   (entry) =>
       entry.key.navigator == navigator && entry.value.any((guard) => guard()),
 );
@@ -394,6 +389,33 @@ class ConversationPaneController extends ChangeNotifier {
   // when Navigator removes the previous page.
   LocalKey get selectionKey => ValueKey((selectedId, _request));
 
+  // Kept by the one pane hosting this controller.
+  GlobalKey<NavigatorState>? _navigator;
+  bool _detailActive = false;
+  bool _compactSelection = false;
+
+  NavigatorState? get _detail =>
+      _detailActive ? _navigator?.currentState : null;
+
+  /// Whether closing this pane's conversation would lose work: staged
+  /// attachments, an upload or a voice note being recorded.
+  bool get holdsWork {
+    final navigator = _navigator?.currentState;
+    return navigator != null && _holdsWork(navigator);
+  }
+
+  /// Whether hiding or covering this pane's conversation would lose work,
+  /// such as a voice note being recorded. Staged attachments and uploads
+  /// survive being hidden, so they don't count.
+  bool get losesWorkWhenHidden {
+    final navigator = _navigator?.currentState;
+    return navigator != null && _losesWorkWhenHidden(navigator);
+  }
+
+  /// Returns a compact pane from its conversation to the list, without
+  /// bypassing page vetoes or composer work. False when nothing closed.
+  bool popCompactConversation() => _compactSelection && _popToFirst(_detail);
+
   void open(
     String id,
     WidgetBuilder builder, {
@@ -435,11 +457,6 @@ class ConversationPaneScope
          notifier: controller,
          child: _ConversationPaneActive(active: active, child: child),
        );
-
-  /// Hides any enclosing pane, so conversations opened below push ordinary
-  /// routes over the workspace instead of replacing its conversation.
-  const ConversationPaneScope.none({required super.child, super.key})
-    : super(notifier: null);
 
   /// Only the selected page owns the pane's implicit root navigation.
   /// Imperatively pushed pages retain ordinary Back navigation.
@@ -578,16 +595,20 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     final navigator = useMemoized(() => GlobalKey<NavigatorState>());
     final ownerRoute = ModalRoute.of(context);
     useEffect(() {
+      final panes = ownerRoute == null
+          ? null
+          : (_routePanes[ownerRoute] ??= {});
+      panes?.add(controller);
       return () {
-        if (ownerRoute != null &&
-            _compactPaneNavigators[ownerRoute] == navigator) {
-          _compactPaneNavigators[ownerRoute] = null;
-        }
-        if (ownerRoute != null && _paneNavigators[ownerRoute] == navigator) {
-          _paneNavigators[ownerRoute] = null;
+        panes?.remove(controller);
+        if (controller._navigator == navigator) {
+          controller
+            .._navigator = null
+            .._detailActive = false
+            .._compactSelection = false;
         }
       };
-    }, [ownerRoute, navigator]);
+    }, [ownerRoute, controller]);
     // The compact detail route that fully covers the list. While a detail
     // pushes, pops or follows a back swipe, the list stays painted beneath it.
     final coveringDetail = useValueNotifier<Route<Object?>?>(null);
@@ -619,11 +640,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             final detailActive = active && !expandList;
             final detailShown =
                 detailActive && (ModalRoute.isCurrentOf(context) ?? true);
-            if (ownerRoute != null) {
-              _compactPaneNavigators[ownerRoute] =
-                  detailActive && !wide && selected != null ? navigator : null;
-              _paneNavigators[ownerRoute] = detailActive ? navigator : null;
-            }
+            controller
+              .._navigator = navigator
+              .._detailActive = detailActive
+              .._compactSelection = !wide && selected != null;
             // Pane surfaces meet at the fold so their header backdrops remain
             // continuous. Content insets below keep controls out of its bounds.
             final listWidth = wide
@@ -1101,18 +1121,16 @@ void openPinnedConversation(
   String id,
   WidgetBuilder builder,
 ) {
-  if (ConversationPaneScope.maybeOf(context)?.selectedId == id) {
-    final owner = ModalRoute.of(context);
-    if (owner != null) {
-      _paneNavigators[owner]?.currentState?.popUntil(
-        (route) =>
-            route.settings is Page ||
-            route.isFirst ||
-            route is! PageRoute ||
-            (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
-            route.popDisposition == RoutePopDisposition.doNotPop,
-      );
-    }
+  final pane = ConversationPaneScope.maybeOf(context);
+  if (pane != null && pane.selectedId == id) {
+    pane._detail?.popUntil(
+      (route) =>
+          route.settings is Page ||
+          route.isFirst ||
+          route is! PageRoute ||
+          (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
+          route.popDisposition == RoutePopDisposition.doNotPop,
+    );
     return;
   }
   openConversationPane(context, id, builder);
@@ -1144,11 +1162,15 @@ class AdaptiveConversationDestination extends HookConsumerWidget {
     this.requireFoldForSplit = false,
     this.listToolbarSlots = 0,
     this.preferredListWidth,
+    this.detailBottomClearance = 0,
     super.key,
   });
 
   /// Optional list share of the usable width; defaults to the compact sidebar.
   final ConversationPaneController? controller;
+
+  /// See [AdaptiveConversationPane.detailBottomClearance].
+  final double detailBottomClearance;
   final bool persistentSelection;
   final bool requireFoldForSplit;
 
@@ -1182,6 +1204,7 @@ class AdaptiveConversationDestination extends HookConsumerWidget {
             persistentSelection: persistentSelection,
             requireFoldForSplit: requireFoldForSplit,
             listToolbarSlots: listToolbarSlots,
+            detailBottomClearance: detailBottomClearance,
             emptyLabel: emptyLabel,
             listWidthFraction: listWidthFraction,
             preferredListWidth: preferredListWidth,

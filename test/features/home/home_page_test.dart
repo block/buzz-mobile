@@ -26,6 +26,10 @@ import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/profile/profile_edit_page.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/shared/relay/relay_provider.dart';
+import 'package:buzz/shared/widgets/duo_toolbar.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_groups.dart';
 import 'package:buzz/shared/me/me_sync.dart';
@@ -113,6 +117,8 @@ void main() {
     ValueChanged<String>? onOpenBestie,
     VoidCallback? onSoloRead,
     bool agentsTab = false,
+    bool hiddenDm = false,
+    List<Override> overrides = const [],
   }) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -124,7 +130,11 @@ void main() {
           (ref) => bestieUpdates ?? Stream.value(bestie),
         ),
         channelsProvider.overrideWith(
-          manyPins ? _ManyChannels.new : _Channels.new,
+          manyPins
+              ? _ManyChannels.new
+              : hiddenDm
+              ? _HiddenDmChannels.new
+              : _Channels.new,
         ),
         if (pinGeneral) channelPinsProvider.overrideWith(_GeneralPin.new),
         if (manyPins) channelPinsProvider.overrideWith(_ManyPins.new),
@@ -136,6 +146,7 @@ void main() {
         // Lifecycle changes here exercise Home, not the relay connection.
         appLifecycleProvider.overrideWith(_Lifecycle.new),
         activityProvider.overrideWith(_Activity.new),
+        ...overrides,
       ],
       child: MaterialApp(
         theme: AppTheme.light(topSectionGradient: topSectionGradient),
@@ -338,35 +349,75 @@ void main() {
     }
   });
 
-  /// Opens a chat in Messages' pane holding staged attachments, and a voice
-  /// note when [recording] is set. Like the real recorder, the voice note
-  /// ends once the chat is hidden, so a test sees what a hidden chat loses.
-  ({bool Function() recording, void Function(bool) record}) openWorkingChat(
-    WidgetTester tester, {
+  ConversationPaneController messagesPane(WidgetTester tester) => tester
+      .widget<AdaptiveConversationPane>(
+        find.byType(AdaptiveConversationPane).first,
+      )
+      .controller;
+  ConversationPaneController activityPane(WidgetTester tester) =>
+      ConversationPaneScope.maybeOf(
+        tester.element(find.byType(ActivityPage, skipOffstage: false)),
+      )!;
+
+  /// Opens a chat in [pane] holding staged attachments while [staged], and a
+  /// voice note once recording. Like the real recorder, the voice note ends
+  /// once the chat is no longer active, so a test sees what hiding it loses.
+  ({
+    bool Function() recording,
+    void Function(bool) record,
+    BuildContext Function() context,
+    int Function() mounts,
+  })
+  openWorkingChat(
+    WidgetTester tester,
+    ConversationPaneController pane, {
     required bool Function() staged,
+    String label = 'Conversation',
   }) {
     var recording = false;
-    tester
-        .widget<AdaptiveConversationPane>(
-          find.byType(AdaptiveConversationPane).first,
-        )
-        .controller
-        .open(
-          'sample',
-          (_) => HookBuilder(
-            builder: (context) {
-              final active = ConversationPaneScope.isActiveOf(context);
-              useEffect(() {
-                if (!active) recording = false;
-                return null;
-              }, [active]);
-              usePinPopGuard(context, staged, lostWhenCovered: () => recording);
-              return const Scaffold(body: Text('Conversation'));
-            },
-          ),
-        );
-    return (recording: () => recording, record: (on) => recording = on);
+    var mounts = 0;
+    BuildContext? chat;
+    pane.open(
+      label,
+      (_) => HookBuilder(
+        builder: (context) {
+          chat = context;
+          useEffect(() {
+            mounts++;
+            return null;
+          }, const []);
+          final active = ConversationPaneScope.isActiveOf(context);
+          useEffect(() {
+            if (!active) recording = false;
+            return null;
+          }, [active]);
+          usePinPopGuard(context, staged, lostWhenCovered: () => recording);
+          return Scaffold(body: Text(label));
+        },
+      ),
+    );
+    return (
+      recording: () => recording,
+      record: (on) => recording = on,
+      context: () => chat!,
+      mounts: () => mounts,
+    );
   }
+
+  /// Cmd+Shift+A on iOS, Ctrl+Shift+A elsewhere.
+  Future<void> pressActivityShortcut(WidgetTester tester) async {
+    final mod = defaultTargetPlatform == TargetPlatform.iOS
+        ? LogicalKeyboardKey.metaLeft
+        : LogicalKeyboardKey.controlLeft;
+    await tester.sendKeyDownEvent(mod);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(mod);
+  }
+
+  const voiceNoteNotice = 'Finish or discard your voice note first';
+  const attachmentsNotice = 'Send or remove your attachments first';
 
   testWidgets('a tab that would hide a recording chat stays put', (
     tester,
@@ -374,10 +425,21 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     // A wide layout's tab bar beside an open conversation pane, and an open
-    // Duo's native rail.
+    // Duo's native rail. Each first visits Activity across a resize, which
+    // rebuilds its pane, so a stale pane can't answer for Messages'.
     for (final scenario in [
-      (size: const Size(1024, 768), rail: 0.0, ios: false),
-      (size: const Size(951, 669), rail: 76.0, ios: true),
+      (
+        size: const Size(1024, 768),
+        resized: const Size(402, 874),
+        rail: 0.0,
+        ios: false,
+      ),
+      (
+        size: const Size(951, 669),
+        resized: const Size(466, 678),
+        rail: 76.0,
+        ios: true,
+      ),
     ]) {
       debugDefaultTargetPlatformOverride = scenario.ios
           ? TargetPlatform.iOS
@@ -388,8 +450,20 @@ void main() {
       await pumpMessages(tester, await buildHome(agentsTab: true));
       MessagesNavigationBar bar() =>
           tester.widget(find.byType(MessagesNavigationBar));
+      bar().selectTab(MobileTab.activity);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = scenario.resized;
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = scenario.size;
+      await tester.pumpAndSettle();
+      bar().selectTab(MobileTab.messages);
+      await tester.pumpAndSettle();
       var staged = true;
-      final chat = openWorkingChat(tester, staged: () => staged);
+      final chat = openWorkingChat(
+        tester,
+        messagesPane(tester),
+        staged: () => staged,
+      );
       await tester.pumpAndSettle();
       expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
       // New sits beside the tablet's tabs, and in the Duo's rail.
@@ -404,18 +478,12 @@ void main() {
       );
       // Activity and Agents take the whole workspace, which would hide the
       // chat and end its voice note, so every way of choosing them is
-      // refused while it records.
+      // refused while it records, with a word on why.
       chat.record(true);
       for (final choose in <Future<void> Function()>[
         () async => bar().selectTab(MobileTab.activity),
+        () => pressActivityShortcut(tester),
         () async => bar().selectTab(MobileTab.agents),
-        () async {
-          await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-          await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-          await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
-          await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-          await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
-        },
         if (scenario.ios) () => selectNativeTab('activity'),
       ]) {
         homeTabsParams = null;
@@ -424,6 +492,11 @@ void main() {
         expect(bar().selectedTab, MobileTab.messages, reason: '$scenario');
         expect(chat.recording(), isTrue, reason: '$scenario');
         expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
+        expect(find.text(voiceNoteNotice), findsOneWidget, reason: '$scenario');
+        ScaffoldMessenger.of(
+          tester.element(find.byType(HomePage)),
+        ).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
       }
       // UIKit highlighted the refused tab, so the bridge moves it back.
       if (scenario.ios) expect(homeTabsParams?['selected'], 'messages');
@@ -437,9 +510,65 @@ void main() {
       bar().selectTab(MobileTab.messages);
       await tester.pumpAndSettle();
       expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
+      expect(chat.mounts(), 1, reason: '$scenario');
       expect(staged, isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
       debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('leaving Activity keeps a chat there that holds work', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final size in [const Size(1024, 768), const Size(402, 874)]) {
+      tester.view.physicalSize = size;
+      await pumpMessages(tester, await buildHome());
+      MessagesNavigationBar bar() =>
+          tester.widget(find.byType(MessagesNavigationBar));
+      bar().selectTab(MobileTab.activity);
+      await tester.pumpAndSettle();
+      var staged = true;
+      final chat = openWorkingChat(
+        tester,
+        activityPane(tester),
+        staged: () => staged,
+        label: 'Activity chat',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Activity chat'), findsOneWidget, reason: '$size');
+      // Leaving closes Activity, so attachments and a voice note both keep
+      // it open.
+      for (final (attached, recording, notice) in [
+        (true, false, attachmentsNotice),
+        (false, true, voiceNoteNotice),
+      ]) {
+        staged = attached;
+        chat.record(recording);
+        bar().selectTab(MobileTab.messages);
+        await tester.pumpAndSettle();
+        expect(bar().selectedTab, MobileTab.activity, reason: '$size');
+        expect(find.text('Activity chat'), findsOneWidget, reason: '$size');
+        expect(find.text(notice), findsOneWidget, reason: '$size');
+        ScaffoldMessenger.of(
+          tester.element(find.byType(HomePage)),
+        ).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+      }
+      expect(chat.recording(), isTrue);
+      chat.record(false);
+      staged = false;
+      bar().selectTab(MobileTab.messages);
+      await tester.pumpAndSettle();
+      expect(bar().selectedTab, MobileTab.messages, reason: '$size');
+      expect(find.byType(ActivityPage, skipOffstage: false), findsNothing);
+      // Activity starts fresh, without the chat.
+      bar().selectTab(MobileTab.activity);
+      await tester.pumpAndSettle();
+      expect(find.text('Activity chat'), findsNothing, reason: '$size');
+      expect(activityPane(tester).selectedId, isNull, reason: '$size');
+      await tester.pumpWidget(const SizedBox.shrink());
     }
   });
 
@@ -460,12 +589,15 @@ void main() {
     const live = ValueKey('inbox-row-live');
     await select(MobileTab.activity);
     expect(find.byKey(live), findsNothing);
-    final activity = tester.state(find.byType(ActivityPage));
     await select(MobileTab.messages);
     // Staged attachments in the Messages chat.
-    final chat = openWorkingChat(tester, staged: () => true);
+    final chat = openWorkingChat(
+      tester,
+      messagesPane(tester),
+      staged: () => true,
+    );
     await tester.pumpAndSettle();
-    // A live event reaches Activity while it's hidden.
+    // A live event arrives while Activity is closed.
     final feed = ProviderScope.containerOf(
       tester.element(find.byType(HomePage)),
     ).read(activityProvider.notifier);
@@ -490,29 +622,124 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    // Returning finds the same Activity, now showing it.
     await select(MobileTab.activity);
-    expect(tester.state(find.byType(ActivityPage)), same(activity));
     expect(find.byKey(live), findsOneWidget);
+    // The Messages chat behind Activity is inactive, so it reads nothing
+    // that arrives and owns no Back.
+    expect(ConversationPaneScope.isActiveOf(chat.context()), isFalse);
+    expect(ConversationPaneScope.isShownOf(chat.context()), isFalse);
+    expect(
+      DuoToolbarScope.maybeOf(
+        tester.element(find.byType(ChannelsPage, skipOffstage: false)),
+      )?.active,
+      isFalse,
+    );
     // Opening it fills Activity's own pane, beside its list, and leaves the
     // Messages chat and its attachments where they were.
     await tester.tap(find.byKey(live));
     await tester.pumpAndSettle();
     expect(find.byType(ChannelDetailPage), findsOneWidget);
     expect(find.byType(ActivityPage), findsOneWidget);
-    expect(chat.recording(), isFalse);
     await select(MobileTab.messages);
     expect(find.text('Conversation'), findsOneWidget);
-    expect(
-      tester
-          .widget<AdaptiveConversationPane>(
-            find.byType(AdaptiveConversationPane).first,
-          )
-          .controller
-          .selectedId,
-      'sample',
-    );
+    expect(messagesPane(tester).selectedId, 'Conversation');
+    expect(chat.mounts(), 1);
+    expect(ConversationPaneScope.isActiveOf(chat.context()), isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('resizing keeps Activity\'s list and chat', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 768);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    final list = tester.state(find.byType(ActivityPage));
+    final chat = openWorkingChat(
+      tester,
+      activityPane(tester),
+      staged: () => false,
+      label: 'Activity chat',
+    );
+    await tester.pumpAndSettle();
+    for (final size in [const Size(402, 874), const Size(1024, 768)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(find.text('Activity chat'), findsOneWidget, reason: '$size');
+      expect(
+        tester.state(find.byType(ActivityPage, skipOffstage: false)),
+        same(list),
+        reason: '$size',
+      );
+      expect(chat.mounts(), 1, reason: '$size');
+    }
+    expect(find.byType(ActivityPage), findsOneWidget);
+  });
+
+  testWidgets('a DM Activity is still reopening goes nowhere once left', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 768);
+    addTearDown(tester.view.reset);
+    final members = Completer<List<ChannelMember>>();
+    await pumpMessages(
+      tester,
+      await buildHome(
+        hiddenDm: true,
+        overrides: [
+          myPubkeyProvider.overrideWithValue('a' * 64),
+          channelMembersProvider('dm').overrideWith((ref) => members.future),
+        ],
+      ),
+    );
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    bar().selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    ).read(activityProvider.notifier).state = AsyncData(
+      HomeFeedResponse(
+        mentions: [
+          FeedItem(
+            id: 'dm-message',
+            kind: 9,
+            pubkey: 'b' * 64,
+            content: 'In a hidden DM',
+            createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+            channelId: 'dm',
+            channelName: 'DM',
+            tags: const [],
+            category: 'mention',
+          ),
+        ],
+        needsAction: const [],
+        activity: const [],
+        agentActivity: const [],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('inbox-row-dm-message')));
+    await tester.pump();
+    // The user moves on before the DM's members load.
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    members.complete([
+      ChannelMember(pubkey: 'a' * 64, role: 'member', joinedAt: DateTime(2026)),
+      ChannelMember(pubkey: 'b' * 64, role: 'member', joinedAt: DateTime(2026)),
+    ]);
+    await tester.pumpAndSettle();
+    expect(bar().selectedTab, MobileTab.messages);
+    expect(messagesPane(tester).selectedId, isNull);
+    expect(find.byType(ChannelDetailPage), findsNothing);
+    expect(
+      Navigator.of(tester.element(find.byType(HomePage))).canPop(),
+      isFalse,
+    );
   });
 
   testWidgets('keyboard in a phone conversation does not rebuild Home', (
@@ -1975,14 +2202,14 @@ void main() {
         // The phone's Activity lives in the tab bar, not in the header.
         expect(find.byTooltip('Activity'), findsNothing);
       }
-      // Activity builds when first selected, then stays alive behind Messages.
+      // Activity is open only while selected, as a page over Messages was.
       expect(find.byType(ActivityPage, skipOffstage: false), findsNothing);
       await selectNativeTab('activity');
       await tester.pumpAndSettle();
       expect(find.byType(ActivityPage), findsOneWidget);
       await selectNativeTab('messages');
       await tester.pumpAndSettle();
-      expect(find.byType(ActivityPage, skipOffstage: false), findsOneWidget);
+      expect(find.byType(ActivityPage, skipOffstage: false), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       debugDefaultTargetPlatformOverride = null;
     },
@@ -2154,6 +2381,11 @@ class _Channels extends ChannelsNotifier {
       isMember: true,
     ),
   ];
+}
+
+class _HiddenDmChannels extends _Channels {
+  @override
+  Set<String> get hiddenDmIds => const {'dm'};
 }
 
 class _Activity extends ActivityNotifier {

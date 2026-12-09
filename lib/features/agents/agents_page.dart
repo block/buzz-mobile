@@ -277,8 +277,8 @@ class _AgentsNavigation extends HookConsumerWidget {
                     },
                     onSelect: (pubkey) async {
                       final strip = DuoToolbarScope.maybeOf(listContext)?.strip;
-                      // Decided from the room Agents has, as its workspace
-                      // is, not the window: a tab may get less than all of it.
+                      // Decided from the size Home gives the tab, its whole
+                      // workspace, not the window: the rail may take some.
                       final wide =
                           defaultTargetPlatform == TargetPlatform.iOS &&
                           usesConversationPanes(context, strip: strip);
