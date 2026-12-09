@@ -722,9 +722,9 @@ class _SliverChannelsList extends HookConsumerWidget {
           : sortChannelsForList(buckets[key] ?? const <Channel>[], mode);
     }
 
-    // Under a chip a section lists every row its View settings show,
-    // expanded whatever its collapsed state, and the list and Next Unread
-    // read the same rows.
+    // Under a chip a section stays expanded whatever its collapsed state and
+    // keeps its View settings and See all; Next Unread reads the rows the
+    // View shows.
     final chipRows = <String, List<Channel>>{};
     List<Channel> chipRowsFor(String key) => chipRows[key] ??= orderedRows(
       key,
@@ -732,16 +732,15 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool expandedFor(String key) => filtered || sectionExpanded(key);
     VoidCallback? toggleFor(String key) =>
         filtered ? null : () => toggleSection(key);
-    // Chip rows already passed the View settings.
     bool Function(Channel) visibleIn(String group) =>
-        filtered ? (_) => true : (c) => visible(group, c);
+        (c) => visible(group, c);
 
     Widget? sectionFor(String key) {
       final rows = buckets[key] ?? const <Channel>[];
       final group = sidebarGroupKey(key);
       ChannelSortMode mode() => display.sortFor(sortState.store, group);
       if (key == 'solo') return soloSliver;
-      final channels = filtered ? chipRowsFor(key) : orderedRows(key);
+      final channels = orderedRows(key);
       final previewLimit = filtered
           ? null
           : display.limitFor(filters?.store, group);
@@ -836,9 +835,11 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool sectionShown(String key) => switch (quickFilter) {
       _QuickFilter.all => true,
       _QuickFilter.unreads => false,
-      _QuickFilter.favorites => key == 'starred' && chipRowsFor(key).isNotEmpty,
+      // A bucket with only hidden rows still shows, with See all.
+      _QuickFilter.favorites =>
+        key == 'starred' && buckets[key]?.isNotEmpty == true,
       _QuickFilter.project =>
-        key == project.value && chipRowsFor(key).isNotEmpty,
+        key == project.value && buckets[key]?.isNotEmpty == true,
     };
     bool exists(String key) => key == 'solo'
         ? soloSliver != null
@@ -1028,10 +1029,8 @@ class _SliverChannelsList extends HookConsumerWidget {
               child: _QuickFilterBar(
                 selected: quickFilter,
                 projects: {
-                  for (final key in keys)
-                    if (key.startsWith('group:'))
-                      if (layout.section(key.substring(6)) case final section?)
-                        key: section.name,
+                  for (final key in labels.keys)
+                    if (key.startsWith('group:')) key: labels[key]!,
                 },
                 project: project.value,
                 onSelected: (filter, projectKey) {

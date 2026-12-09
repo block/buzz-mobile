@@ -49,15 +49,15 @@ class _CustomChannelSection extends StatelessWidget {
         sectionKey: 'group:${section.id}',
         title: section.name,
         // The sheet shows the sort the list uses, read when it opens.
-        onOptions: onSortModeChange == null
-            ? null
-            : (context) => showSectionViewSheet(
-                context,
-                title: section.name,
-                group: sectionSortGroupKey(section.id),
-                sortMode: sortMode,
-                onSort: onSortModeChange!,
-              ),
+        // The sheet stays available when Sort is read-only: it disables
+        // only Sort.
+        onOptions: (context) => showSectionViewSheet(
+          context,
+          title: section.name,
+          group: sectionSortGroupKey(section.id),
+          sortMode: sortMode,
+          onSort: (mode) => onSortModeChange?.call(mode),
+        ),
         buildDetail: buildDetail,
         previewLimit: previewLimit,
         expanded: expanded,
@@ -386,14 +386,14 @@ class _ChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: group,
         title: title,
-        onOptions: sortMode == null || onSortModeChange == null
+        onOptions: sortMode == null
             ? null
             : (context) => showSectionViewSheet(
                 context,
                 title: title,
                 group: group,
                 sortMode: sortMode,
-                onSort: onSortModeChange!,
+                onSort: (mode) => onSortModeChange?.call(mode),
               ),
         buildDetail: buildDetail,
         previewLimit: previewLimit,

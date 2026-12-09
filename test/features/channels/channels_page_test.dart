@@ -10,6 +10,7 @@ import 'package:buzz/shared/widgets/section_state_chevron.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_provider.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_manager.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_store.dart';
@@ -119,6 +120,7 @@ part 'channels_page_test/filter_feedback_tests.dart';
 part 'channels_page_test/home_community_flight.dart';
 part 'channels_page_test/read_seed_journey.dart';
 part 'channels_page_test/messages_activity_journey.dart';
+part 'channels_page_test/messages_chip_tests.dart';
 part 'channels_page_test/live_list_work.dart';
 
 Future<void> _chooseSectionOption(
@@ -277,6 +279,7 @@ void main() {
   ];
 
   _messagesActivityJourney(buildTestable, () => emptyPrefs, testChannels);
+  _messagesChipTests(buildTestable, () => emptyPrefs);
   _liveListWorkTests(buildTestable, testChannels);
 
   testWidgets('See all uses the portrait row throughout the route push', (
