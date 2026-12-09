@@ -171,7 +171,18 @@ extension ReadStateJournal on ReadStateManager {
   /// Give passive viewport reads a bounded window to share one save.
   void _scheduleReadingSave() {
     if (_saveScheduled) return;
-    _readingSaveTimer ??= Timer(_readingSaveWindow, _persistLocalState);
+    _readingSaveTimer ??= Timer(_readingSaveWindow, () {
+      // A whole-journal save during a fling or route transition drops frames,
+      // so wait for animations to settle, but not past a bounded delay. The
+      // bound becomes the pending timer, so whichever save runs cancels it.
+      final bound = _readingSaveTimer = Timer(
+        ReadStateManager._readingSaveMaxDefer,
+        _persistLocalState,
+      );
+      _runWhenStill(() {
+        if (_readingSaveTimer == bound) _persistLocalState();
+      });
+    });
   }
 
   /// Saves pending viewport reads now, retrying any a failed write left.

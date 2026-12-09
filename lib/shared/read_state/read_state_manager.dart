@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -178,6 +179,18 @@ class ReadStateManager {
   Timer? _readingSaveTimer;
   // How long passive viewport reads wait to share one journal write.
   final Duration _readingSaveWindow;
+  // Runs a task once no animation is running.
+  final void Function(VoidCallback task) _runWhenStill;
+  static const _readingSaveMaxDefer = Duration(seconds: 4);
+
+  /// Runs [task] at the end of the first frame with no ticker scheduled for
+  /// the next one, so a fling or route transition finishes first.
+  static void _afterAnimations(VoidCallback task) {
+    final scheduler = SchedulerBinding.instance;
+    if (scheduler.transientCallbackCount == 0) return task();
+    scheduler.addPostFrameCallback((_) => _afterAnimations(task));
+  }
+
   Object? syncError;
   // Channels whose synced clear failed. Their error outlives unrelated
   // successful syncs until the clear lands or the override ends.
@@ -295,8 +308,10 @@ class ReadStateManager {
     int Function()? now,
     bool Function()? isConnected,
     Duration readingSaveWindow = const Duration(seconds: 1),
+    void Function(VoidCallback task)? runWhenStill,
     required this.relayUrl,
   }) : _readingSaveWindow = readingSaveWindow,
+       _runWhenStill = runWhenStill ?? _afterAnimations,
        _journalKey =
            '$pubkey:${Uri.encodeComponent(normalizeCommunityRelayUrl(relayUrl))}',
        _now = now ?? currentUnixSeconds,

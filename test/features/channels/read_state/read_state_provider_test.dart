@@ -10,7 +10,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// the forced-unread map removal or the manager-emission path fails here
 /// instead of being masked by a fake notifier.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   const channelId = 'chan-1';
   const otherChannelId = 'chan-2';
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -150,6 +151,26 @@ void main() {
       lifecycle.moveTo(AppLifecycleState.paused);
       async.flushMicrotasks();
       expect(savedContexts(prefs), {first: now, second: now, msgKey: now});
+    });
+  });
+
+  test('a batched save waits for running animations, within a bound', () {
+    fakeAsync((async) {
+      late ReadStateNotifier notifier;
+      late SharedPreferences prefs;
+      pumpNotifier().then((value) => notifier = value);
+      SharedPreferences.getInstance().then((value) => prefs = value);
+      async.elapse(Duration.zero);
+
+      // A pending frame callback stands in for a fling or route transition.
+      SchedulerBinding.instance.scheduleFrameCallback((_) {});
+      final first = msgContextKey('first');
+      notifier.markContextRead(first, now, fromReadingDwell: true);
+      async.elapse(const Duration(seconds: 1));
+      expect(savedContexts(prefs), isEmpty);
+
+      async.elapse(const Duration(seconds: 4));
+      expect(savedContexts(prefs), {first: now});
     });
   });
 
