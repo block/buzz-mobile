@@ -13,6 +13,25 @@ import 'avatar_image.dart';
 import 'duo_toolbar.dart';
 import 'native_route_controls.dart';
 
+/// The width of a native glass chip showing [label]: the room a plain chip
+/// keeps around its label, plus, for a menu chip, native's 8pt image padding
+/// and the chevron.
+double nativeGlassChipWidth(
+  BuildContext context,
+  String label, {
+  bool menu = false,
+}) =>
+    (TextPainter(
+      text: TextSpan(
+        text: label,
+        style: filterChipTextStyle.copyWith(fontWeight: FontWeight.w600),
+      ),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: Directionality.of(context),
+    )..layout()).width +
+    28 +
+    (menu ? Grid.xxs + Grid.menuChevronSize : 0);
+
 /// The four desktop creation destinations, presented by UIKit on iOS.
 class IosMessageCreateButton extends HookConsumerWidget {
   const IosMessageCreateButton({

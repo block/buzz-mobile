@@ -64,12 +64,6 @@ class FilterChipItem<T> {
   });
 }
 
-/// Room a menu chip's chevron and its gap take beside the label.
-const double _menuChevronWidth = Grid.menuChevronSize + Grid.half;
-
-/// Space a native glass chip adds around its label.
-const double _nativeChipPadding = 28;
-
 /// A horizontally-scrolling row of Material [FilterChip]s.
 ///
 /// This is the single shared filter/segment selector used across Search and
@@ -130,18 +124,7 @@ class FilterChipBar<T> extends StatelessWidget {
     if (useNativeGlass && defaultTargetPlatform == TargetPlatform.iOS) {
       final widths = [
         for (final item in items)
-          (TextPainter(
-                text: TextSpan(
-                  text: item.label,
-                  style: filterChipTextStyle.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                textScaler: MediaQuery.textScalerOf(context),
-                textDirection: Directionality.of(context),
-              )..layout()).width +
-              _nativeChipPadding +
-              (item.menu == null ? 0 : _menuChevronWidth),
+          nativeGlassChipWidth(context, item.label, menu: item.menu != null),
       ];
       final height = math.max(
         MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16,

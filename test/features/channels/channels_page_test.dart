@@ -953,6 +953,82 @@ void main() {
     );
   }
 
+  testWidgets('Solo stays collapsed when the Unread section above it goes', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 900);
+    addTearDown(tester.view.reset);
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    Channel solo(String id, String name) => Channel(
+      id: id,
+      name: name,
+      channelType: 'stream',
+      labels: const ['buzz.solo'],
+      visibility: 'private',
+      description: '',
+      createdBy: 'aabb',
+      createdAt: DateTime(2025),
+      memberCount: 1,
+      isMember: true,
+    );
+    final unread = solo('collapse-unread', 'Unread planning');
+    final quiet = solo('collapse-quiet', 'Quiet planning');
+    final read = _FakeReadStateNotifier(
+      ReadStateState(
+        isReady: true,
+        pubkey: 'aabb',
+        contexts: {unread.id: now - 60, quiet.id: now},
+        version: 1,
+      ),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('messages-display.v1:collapse', '{"mode":"all"}');
+    await tester.pumpWidget(
+      buildTestable(
+        messages: true,
+        prefs: prefs,
+        soloSliver: const MePage(sliver: true),
+        overrides: [
+          mobileSectionOrderKeyProvider.overrideWithValue('collapse'),
+          channelsProvider.overrideWith(
+            () => _FakeNotifier(
+              [unread, quiet],
+              observedEventsByChannel: {
+                unread.id: [_observed(id: 'unread-post', createdAt: now - 5)],
+              },
+            ),
+          ),
+          meGroupsProvider.overrideWith((_) => Stream.value(const MeGroups())),
+          readStateProvider.overrideWith(() => read),
+          activityProvider.overrideWith(
+            () => _MessagesActivityTestFeed(
+              HomeFeedResponse(
+                mentions: const [],
+                needsAction: const [],
+                activity: const [],
+                agentActivity: const [],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Unread'), findsOneWidget);
+    expect(find.text(quiet.name), findsOneWidget);
+
+    await tester.tap(find.text('Solo'));
+    await tester.pumpAndSettle();
+    expect(find.text(quiet.name), findsNothing);
+
+    read.markContextRead(unread.id, now);
+    await tester.pumpAndSettle();
+    expect(find.text('Unread'), findsNothing);
+    expect(find.text('Solo'), findsOneWidget);
+    expect(find.text(quiet.name), findsNothing);
+  });
+
   for (final row in ['channel', 'Solo', 'DM']) {
     testWidgets('Android long press on a $row keeps main\'s actions', (
       tester,
