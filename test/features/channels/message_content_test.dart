@@ -877,6 +877,50 @@ void main() {
         semantics.dispose();
       },
     );
+    testWidgets(
+      'a visible link follows screen reader changes on the next activation',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+        final launcher = _FakeUrlLauncher();
+        final accessible = ValueNotifier(false);
+        addTearDown(accessible.dispose);
+        await tester.pumpWidget(
+          _testable(
+            ValueListenableBuilder<bool>(
+              valueListenable: accessible,
+              builder: (context, on, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(accessibleNavigation: on),
+                child: child!,
+              ),
+              child: const MessageContent(
+                content: 'Write to [support](mailto:support@example.com)',
+              ),
+            ),
+          ),
+        );
+
+        accessible.value = true;
+        await tester.pumpAndSettle();
+        tester.semantics.tap(find.semantics.byLabel('support'));
+        await tester.pumpAndSettle();
+        expect(launcher.launched, isEmpty);
+        expect(find.text('Copy link'), findsOneWidget);
+        await tester.tap(find.text('Open link'));
+        await tester.pumpAndSettle();
+        expect(launcher.launched, ['mailto:support@example.com']);
+
+        accessible.value = false;
+        await tester.pumpAndSettle();
+        tester.semantics.tap(find.semantics.byLabel('support'));
+        await tester.pumpAndSettle();
+        expect(launcher.launched, [
+          'mailto:support@example.com',
+          'mailto:support@example.com',
+        ]);
+        expect(find.text('Copy link'), findsNothing);
+        semantics.dispose();
+      },
+    );
 
     for (final url in [
       'mailto:support@example.com',
@@ -920,6 +964,68 @@ void main() {
           expect(find.text('Could not open link'), findsNothing);
         });
       }
+    }
+
+    testWidgets(
+      'a tapped link no app takes shows nothing once the user has moved on',
+      (tester) async {
+        final launcher = _FakeUrlLauncher()..pending = Completer<bool>();
+        await tester.pumpWidget(
+          _testable(
+            const MessageContent(content: 'Call [us](tel:+15555550100)'),
+          ),
+        );
+        await tester.tapAt(linkCenter(tester, 'us'));
+        await tester.pump();
+        expect(launcher.launched, ['tel:+15555550100']);
+        unawaited(
+          Navigator.of(tester.element(find.byType(MessageContent))).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('Thread')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        launcher.pending!.complete(false);
+        await tester.pumpAndSettle();
+        expect(find.text('Thread'), findsOneWidget);
+        expect(find.text('Copy link'), findsNothing);
+        expect(find.text('Could not open link'), findsNothing);
+      },
+    );
+
+    for (final nested in [false, true]) {
+      testWidgets(
+        'two failed taps show one sheet${nested ? ' in a nested navigator' : ''}',
+        (tester) async {
+          debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          final launcher = _FakeUrlLauncher()..pending = Completer<bool>();
+          const message = MessageContent(
+            content: 'Call [us](tel:+15555550100)',
+          );
+          await tester.pumpWidget(
+            _testable(
+              nested
+                  ? Navigator(
+                      onGenerateRoute: (_) => MaterialPageRoute<void>(
+                        builder: (_) => const Scaffold(body: message),
+                      ),
+                    )
+                  : message,
+            ),
+          );
+          await tester.tapAt(linkCenter(tester, 'us'));
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.tapAt(linkCenter(tester, 'us'));
+          await tester.pump();
+          expect(launcher.launched, ['tel:+15555550100', 'tel:+15555550100']);
+          launcher.pending!.complete(false);
+          await tester.pumpAndSettle();
+          expect(find.text('Copy link'), findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        },
+      );
     }
 
     testWidgets('Open on a link no app takes shows a toast', (tester) async {
@@ -4366,6 +4472,9 @@ class _FakeUrlLauncher extends UrlLauncherPlatform
   bool result = true;
   bool throws = false;
 
+  /// When set, a launch waits for this instead of returning [result].
+  Completer<bool>? pending;
+
   @override
   LinkDelegate? get linkDelegate => null;
 
@@ -4373,6 +4482,6 @@ class _FakeUrlLauncher extends UrlLauncherPlatform
   Future<bool> launchUrl(String url, LaunchOptions options) async {
     launched.add(url);
     if (throws) throw PlatformException(code: 'ACTIVITY_NOT_FOUND');
-    return result;
+    return pending?.future ?? result;
   }
 }

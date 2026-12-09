@@ -1,4 +1,5 @@
 import 'message_reply_drag_target.dart';
+import 'open_channel_routes.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
@@ -846,9 +847,16 @@ class MessageContent extends HookConsumerWidget {
         }
         if (opened || !context.mounted) return;
         // A tapped link no app takes (tel: with no phone, localhost:3000)
-        // still offers its destination, Copy and Share, without Open.
+        // still offers its destination, Copy and Share, without Open, unless
+        // something else is on screen by now: another page, or the sheet of
+        // an earlier failed tap. The sheet goes on the root navigator, above
+        // any nested conversation navigator.
         if (fromTap && !isWebLink) {
-          _showLinkActions(context, url: url, onOpen: null);
+          final route = ModalRoute.of(context);
+          final root = Navigator.of(context, rootNavigator: true);
+          if (route == null || isOpenChannelShown(route, root)) {
+            _showLinkActions(context, url: url, onOpen: null);
+          }
           return;
         }
         ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
@@ -879,12 +887,18 @@ class MessageContent extends HookConsumerWidget {
     // A screen reader can only activate a text link, never hold it, so a
     // link only another app can open (mailto:, tel:) shows its actions on
     // activation: Open is there, and so are its destination, Copy and Share.
-    final opensOnTap =
+    // The flag is read at activation, since the built spans can outlive a
+    // change to it.
+    bool opensOnTap() =>
         canOpen &&
         (scheme == 'buzz' ||
             scheme == 'http' ||
             scheme == 'https' ||
-            !MediaQuery.accessibleNavigationOf(context));
+            !(context
+                    .getInheritedWidgetOfExactType<MediaQuery>()
+                    ?.data
+                    .accessibleNavigation ??
+                false));
     void showActions() => _showLinkActions(
       context,
       url: url,
@@ -927,7 +941,7 @@ class MessageContent extends HookConsumerWidget {
     final recognizer = recognizers.forLink(url, text)
       ..onTap = (() {
         if (!context.mounted) return;
-        opensOnTap ? unawaited(openLink(fromTap: true)) : showActions();
+        opensOnTap() ? unawaited(openLink(fromTap: true)) : showActions();
       })
       ..onHold = () {
         if (context.mounted) showActions();
