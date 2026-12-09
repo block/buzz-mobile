@@ -11,8 +11,6 @@
 **/DerivedData/
 BuzzPushKit/Package.resolved
 Icon?
-**/Pods/
-**/.symlinks/
 profile
 xcuserdata
 **/.generated/
@@ -20,7 +18,6 @@ Flutter/App.framework
 Flutter/AppOverrides.xcconfig
 Flutter/WorktreeOverrides.xcconfig
 Flutter/Flutter.framework
-Flutter/Flutter.podspec
 Flutter/Generated.xcconfig
 Flutter/ephemeral/
 Flutter/app.flx
