@@ -598,12 +598,16 @@ class _ComposerEditingContent extends HookWidget {
         keyboardOpen &&
         attachmentStrip != null &&
         (landscape || maxHeight < minEditor * 2 + 80);
-    final errorBudget = math.max(
-      0.0,
-      maxHeight -
-          minEditor -
-          (attachmentStrip != null && !inlineAttachment ? 80 : 0),
-    );
+    // An upload or send error always gets a line, even when the keyboard
+    // leaves the editor only its minimum, so a failure never goes unseen.
+    final roomForError =
+        maxHeight -
+        minEditor -
+        (attachmentStrip != null && !inlineAttachment ? 80 : 0);
+    final errorBudget = math.max(minEditor, roomForError);
+    final errorOverflow = errorLabel == null
+        ? 0.0
+        : math.max(0.0, minEditor - roomForError);
     final content = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -632,7 +636,7 @@ class _ComposerEditingContent extends HookWidget {
       ],
     );
     return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxHeight),
+      constraints: BoxConstraints(maxHeight: maxHeight + errorOverflow),
       child: Row(
         children: [
           if (inlineAttachment)

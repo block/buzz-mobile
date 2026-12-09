@@ -1079,6 +1079,7 @@ class ComposeBar extends HookConsumerWidget {
       hasDraft: draftText.isNotEmpty && !voiceNote.usesInactiveWidth,
       mediaPickerOpen: _androidMediaPickerOpen(attachmentSurface.value),
       forceFullWidth: _voiceNoteFullWidth(voiceNote, attachments.value),
+      reducedMotion: reducedMotion,
       child: _ComposerInputTray(
         tool: inputTool,
         attachments: buildOverlayPanel,

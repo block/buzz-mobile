@@ -16,6 +16,7 @@ class _ComposerDockFrame extends HookWidget {
   final bool forceFullWidth;
   final bool hasDraft;
   final bool mediaPickerOpen;
+  final bool reducedMotion;
   final Widget child;
 
   const _ComposerDockFrame({
@@ -23,12 +24,12 @@ class _ComposerDockFrame extends HookWidget {
     required this.forceFullWidth,
     required this.hasDraft,
     required this.mediaPickerOpen,
+    required this.reducedMotion,
     required this.child,
   });
 
   @override
   Widget build(BuildContext context) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final expandDock = forceFullWidth || mediaPickerOpen;
     final widthTransition = useAnimationController(
       duration: reducedMotion
