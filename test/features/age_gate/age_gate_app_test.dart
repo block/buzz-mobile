@@ -257,14 +257,21 @@ void main() {
     expect(find.byType(App), findsOneWidget);
     expect(age.requests, 0);
 
-    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-      SystemChannels.lifecycle.name,
-      SystemChannels.lifecycle.codec.encodeMessage(
-        AppLifecycleState.resumed.toString(),
-      ),
-      (_) {},
-    );
-    await tester.pump();
+    // iOS reports `inactive`, then `resumed`. From `detached`, the binding
+    // turns that `inactive` into `resumed` then `inactive`, with the scene
+    // not yet active.
+    Future<void> platformReports(AppLifecycleState state) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        SystemChannels.lifecycle.name,
+        SystemChannels.lifecycle.codec.encodeMessage(state.toString()),
+        (_) {},
+      );
+      await tester.pump();
+    }
+
+    await platformReports(AppLifecycleState.inactive);
+    expect(age.requests, 0);
+    await platformReports(AppLifecycleState.resumed);
     expect(age.requests, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });

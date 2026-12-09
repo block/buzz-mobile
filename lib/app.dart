@@ -402,14 +402,18 @@ class App extends HookConsumerWidget {
           return;
         }
         untilForeground = AppLifecycleListener(
-          onResume: () {
+          onResume: () => Future.microtask(() {
+            if (untilForeground == null || !isSettledResume()) return;
             untilForeground?.dispose();
             untilForeground = null;
             request();
-          },
+          }),
         );
       });
-      return () => untilForeground?.dispose();
+      return () {
+        untilForeground?.dispose();
+        untilForeground = null;
+      };
     }, const []);
 
     // A quick action menu can outlive its session (the app stopped during
