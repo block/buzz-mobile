@@ -69,6 +69,11 @@ class ReadStateStorage {
   bool ownsJournal(String key, Object owner) =>
       identical(_lanes[_prefs]?[key]?.owner, owner);
 
+  /// Viewport advances waiting for a successful write. Owner replacement
+  /// preserves them while continuing to fence the previous writer.
+  Map<String, int> unsavedViewportReads(String key) =>
+      _lanes[_prefs]![key]!.viewportReads;
+
   ReadStateStorage(this._prefs);
 
   String getOrCreateClientId(String pubkey, String relayUrl) => _getOrCreateId(
@@ -288,6 +293,7 @@ bool _isValidSlotId(String? value) {
 }
 
 class _JournalLane {
+  final viewportReads = <String, int>{};
   Object? owner;
   Future<void> saved = Future.value();
 }

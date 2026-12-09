@@ -142,6 +142,15 @@ extension ReadStateJournal on ReadStateManager {
         ),
       );
     }
+    // A successor can hydrate before its predecessor's queued save reaches
+    // the owner fence. The lane holds these advances until a write covers them.
+    for (final MapEntry(:key, :value) in _unsavedViewportReads.entries) {
+      _advanceContext(
+        key,
+        value,
+        publishable: !key.startsWith(msgContextPrefix),
+      );
+    }
     _persistLocalState();
   }
 
@@ -159,7 +168,19 @@ extension ReadStateJournal on ReadStateManager {
     return _savedFollows;
   }
 
+  /// Give passive viewport reads a bounded window to share one save.
+  void _scheduleReadingSave() {
+    if (_saveScheduled) return;
+    _readingSaveTimer ??= Timer(const Duration(seconds: 1), _persistLocalState);
+  }
+
+  void _flushReadingSave() {
+    if (_readingSaveTimer != null) _persistLocalState();
+  }
+
   Future<void> _persistLocalState() {
+    _readingSaveTimer?.cancel();
+    _readingSaveTimer = null;
     if (_saveScheduled) return _saved;
     _saveScheduled = true;
     Future<Map<String, int>> save() async {
@@ -167,6 +188,7 @@ extension ReadStateJournal on ReadStateManager {
       if (!_ownsJournal) {
         throw StateError('Read-state journal writer retired');
       }
+      final viewportReads = Map.of(_unsavedViewportReads);
       _discardOverrides();
       final observed = pruneStaleContexts(
         _effectiveState,
@@ -224,6 +246,11 @@ extension ReadStateJournal on ReadStateManager {
         for (final key in threadFollows.keys) key: _followEdits[key] ?? 0,
       };
       await _storage.writeJournal(_journalKey, encoded, owner: _journalOwner);
+      for (final MapEntry(:key, :value) in viewportReads.entries) {
+        if (_unsavedViewportReads[key] == value) {
+          _unsavedViewportReads.remove(key);
+        }
+      }
       // Only a saved watermark is safe to compare against; a failed save
       // leaves the next expiry check asking again.
       _savedExpiryWatermark = max(_savedExpiryWatermark, watermark);

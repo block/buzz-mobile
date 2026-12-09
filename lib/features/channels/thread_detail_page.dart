@@ -828,7 +828,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       );
       final notifier = ref.read(readStateProvider.notifier);
       for (final mark in marks.entries) {
-        notifier.markContextRead(mark.key, mark.value);
+        notifier.markContextRead(mark.key, mark.value, fromReadingDwell: true);
       }
     }
 

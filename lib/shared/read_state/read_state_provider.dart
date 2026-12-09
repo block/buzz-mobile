@@ -246,12 +246,14 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   ///
   /// [explicit] marks a user's Mark read: a `msg:` frontier is published
   /// only then, so other devices see it. A channel read also ends that
-  /// channel's synced manual unread.
+  /// channel's synced manual unread. [fromReadingDwell] lets automatic
+  /// viewport reads share a journal write.
   void markContextRead(
     String contextId,
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     var removed = _forcedUnreadContexts.remove(contextId) != null;
     if (clearForcedMessages) {
@@ -265,6 +267,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       contextId,
       unixTimestamp,
       explicit: explicit,
+      fromReadingDwell: fromReadingDwell,
     );
     if (removed) _refreshForcedState();
     if (explicit) clearCovered(scope: contextId);

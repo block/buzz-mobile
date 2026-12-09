@@ -158,6 +158,7 @@ class ReadStateManager {
   final bool Function() _isConnected;
 
   late final Object _journalOwner;
+  late final Map<String, int> _unsavedViewportReads;
   bool get _ownsJournal => _storage.ownsJournal(_journalKey, _journalOwner);
 
   late String _clientId;
@@ -174,6 +175,7 @@ class ReadStateManager {
   // pending edit generation it wrote (0: no pending edit, already synced).
   Future<Map<String, int>> _savedFollows = Future.value(const {});
   bool _saveScheduled = false;
+  Timer? _readingSaveTimer;
   Object? syncError;
   // Channels whose synced clear failed. Their error outlives unrelated
   // successful syncs until the clear lands or the override ends.
@@ -302,6 +304,7 @@ class ReadStateManager {
        _onChanged = onChanged,
        _isConnected = isConnected ?? (() => true) {
     _journalOwner = _storage.claimJournal(_journalKey);
+    _unsavedViewportReads = _storage.unsavedViewportReads(_journalKey);
     _clientId = _storage.getOrCreateClientId(pubkey, relayUrl);
     _slotId = _storage.getOrCreateSlotId(pubkey, relayUrl);
     _slots.add(_slotId);
@@ -349,8 +352,14 @@ class ReadStateManager {
     String contextId,
     int unixTimestamp, {
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
-    if (_disposed || isOverrideContext(contextId) || unixTimestamp < 0) return;
+    if (_disposed ||
+        !_ownsJournal ||
+        isOverrideContext(contextId) ||
+        unixTimestamp < 0) {
+      return;
+    }
     final publishable = explicit || !contextId.startsWith(msgContextPrefix);
     // Decide the clear before the read passes the baseline; save both.
     final cleared = _clearChannelOverride(contextId) == true;
@@ -360,7 +369,12 @@ class ReadStateManager {
       publishable: publishable,
     );
     if (advanced || cleared) {
-      _persistLocalState();
+      if (fromReadingDwell && !explicit && !cleared) {
+        _unsavedViewportReads[contextId] = unixTimestamp;
+        _scheduleReadingSave();
+      } else {
+        _persistLocalState();
+      }
       _onChanged();
       if (publishable || cleared) _schedulePublish();
     }
@@ -416,8 +430,11 @@ class ReadStateManager {
   Future<void> flush() async {
     _debounceTimer?.cancel();
     _debounceTimer = null;
-    if (!_remoteEnabled || _remoteUnsupported || _disposed) return;
-    await _publish();
+    if (_disposed) return;
+    _flushReadingSave();
+    if (_remoteEnabled && !_remoteUnsupported) await _publish();
+    // The journal already records and reports save failures.
+    await _saved.onError((_, _) {});
   }
 
   /// Catch up after a reconnect. The session replays the live subscription
@@ -469,6 +486,7 @@ class ReadStateManager {
   void dispose({bool flushPending = true}) {
     if (_disposed) return;
     _disposed = true;
+    _flushReadingSave();
 
     final hadPendingPublish = _debounceTimer != null;
     _debounceTimer?.cancel();

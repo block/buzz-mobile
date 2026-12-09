@@ -83,6 +83,46 @@ void main() {
         )!.contexts,
   ];
 
+  test(
+    'publishing flushes a pending viewport read before network I/O',
+    () async {
+      final store = _FailingStore();
+      SharedPreferencesStorePlatform.instance = store;
+      SharedPreferences.resetStatic();
+      prefs = await SharedPreferences.getInstance();
+      final phone = await device('phone');
+      final fetches = relay.fetches;
+
+      final release = Completer<void>();
+      final reachedStorage = Completer<void>();
+      var viewportWrites = 0;
+      store.onJournal = (encoded) async {
+        viewportWrites++;
+        if (viewportWrites != 1) return;
+        expect((jsonDecode(encoded) as Map)['local'], {channel: clock});
+        reachedStorage.complete();
+        await release.future;
+      };
+
+      phone.markContextRead(channel, clock, fromReadingDwell: true);
+      await pumpEventQueue();
+      expect(reachedStorage.isCompleted, isFalse);
+
+      final publishing = phone.flush();
+      await pumpEventQueue();
+      try {
+        expect(reachedStorage.isCompleted, isTrue);
+        expect(viewportWrites, 1);
+        expect(relay.fetches, fetches);
+        expect(relay.retained, isEmpty);
+      } finally {
+        release.complete();
+      }
+      await publishing;
+      expect(readStateBlobs().any((blob) => blob[channel] == clock), isTrue);
+    },
+  );
+
   /// [from]'s own unread record, as it last published it.
   Map<String, int> ownUnread(ReadStateManager from) {
     final journal = ReadStateStorage(prefs).readJournal(

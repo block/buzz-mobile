@@ -66,6 +66,14 @@ void main() {
 
   ReadStateState state() => container.read(readStateProvider);
 
+  Map<String, dynamic> savedContexts(SharedPreferences prefs) {
+    final key = prefs.getKeys().singleWhere(
+      (key) => key.startsWith('buzz.nip-rs.journal'),
+    );
+    final journal = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
+    return journal['observed'] as Map<String, dynamic>;
+  }
+
   Future<void> flushMicrotasks() async {
     for (var i = 0; i < 10; i++) {
       await Future<void>.delayed(Duration.zero);
@@ -94,7 +102,7 @@ void main() {
       },
     );
     expect(state().contexts, isEmpty);
-    notifier.markContextRead(msgKey, readAt);
+    notifier.markContextRead(msgKey, readAt, fromReadingDwell: true);
 
     // Each community keeps its own marks, even for a channel with the same id.
     config.switchTo('http://localhost:2');
@@ -112,6 +120,68 @@ void main() {
     expect(state().contexts[channelId], isNull);
     expect(state().effectiveTimestamp(channelId), state().retentionFloor);
   });
+
+  test('viewport reads batch until the window or app pause', () {
+    fakeAsync((async) {
+      late ReadStateNotifier notifier;
+      late SharedPreferences prefs;
+      pumpNotifier().then((value) => notifier = value);
+      SharedPreferences.getInstance().then((value) => prefs = value);
+      async.elapse(Duration.zero);
+
+      final first = msgContextKey('first');
+      final second = msgContextKey('second');
+      notifier.markContextRead(first, now, fromReadingDwell: true);
+      async.elapse(const Duration(milliseconds: 600));
+      notifier.markContextRead(second, now, fromReadingDwell: true);
+      async.elapse(const Duration(milliseconds: 399));
+      expect(state().contexts, {first: now, second: now});
+      expect(savedContexts(prefs), isEmpty);
+
+      // The second read does not extend the first one's window.
+      async.elapse(const Duration(milliseconds: 1));
+      expect(savedContexts(prefs), {first: now, second: now});
+
+      notifier.markContextRead(msgKey, now, fromReadingDwell: true);
+      async.flushMicrotasks();
+      expect(savedContexts(prefs), isNot(contains(msgKey)));
+      final lifecycle =
+          container.read(appLifecycleProvider.notifier) as _FakeAppLifecycle;
+      lifecycle.moveTo(AppLifecycleState.paused);
+      async.flushMicrotasks();
+      expect(savedContexts(prefs), {first: now, second: now, msgKey: now});
+    });
+  });
+
+  for (final explicit in [false, true]) {
+    test(
+      'same-scope rebuild keeps viewport reads '
+      '${explicit ? 'when an immediate save is fenced' : 'inside the window'}',
+      () {
+        fakeAsync((async) {
+          late ReadStateNotifier notifier;
+          late SharedPreferences prefs;
+          pumpNotifier().then((value) => notifier = value);
+          SharedPreferences.getInstance().then((value) => prefs = value);
+          async.elapse(Duration.zero);
+
+          notifier.markContextRead(msgKey, now, fromReadingDwell: true);
+          async.elapse(const Duration(milliseconds: 200));
+          if (explicit) {
+            notifier.markContextRead(channelId, now, explicit: true);
+          }
+          container.invalidate(readStateProvider);
+          container.read(readStateProvider);
+          async.elapse(Duration.zero);
+
+          expect(state().contexts[msgKey], now);
+          unawaited(prefs.reload());
+          async.flushMicrotasks();
+          expect(savedContexts(prefs)[msgKey], now);
+        });
+      },
+    );
+  }
 
   test('the minute tick publishes nothing when only the clock moved', () async {
     SharedPreferences.setMockInitialValues({});
@@ -642,4 +712,6 @@ class _FakeRelaySession extends RelaySessionNotifier {
 class _FakeAppLifecycle extends AppLifecycleNotifier {
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
+
+  void moveTo(AppLifecycleState next) => state = next;
 }
