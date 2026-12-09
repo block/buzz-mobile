@@ -2566,6 +2566,33 @@ void main() {
     );
   }
 
+  testWidgets('a custom section with a built-in ID sits beside that section', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      buildTestable(
+        messages: true,
+        overrides: [
+          channelsProvider.overrideWith(() => _FakeNotifier(testChannels)),
+          channelSectionsProvider.overrideWith(
+            () => _FakeChannelSectionsNotifier(
+              const ChannelSectionStore(
+                sections: [
+                  ChannelSection(id: 'channels', name: 'Launch', order: 0),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Launch'), findsOneWidget);
+    expect(find.text('Team'), findsOneWidget);
+  });
+
   testWidgets('truncates long custom section names beside the menu', (
     tester,
   ) async {

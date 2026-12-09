@@ -776,7 +776,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       final teamId = teamIdOf(key);
       final team = teamSections.where((s) => s.id == teamId).firstOrNull;
       return _CustomChannelSection(
-        key: ValueKey(section.id),
+        key: ValueKey(key),
         section: section,
         channels: channels,
         isVisible: visibleIn(group),
