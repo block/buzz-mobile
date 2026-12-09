@@ -839,7 +839,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       [allMsgs, savedOnlyIds],
     );
     useReadingDwell(
-      positions: itemPositionsListener.itemPositions,
+      positions: _useDwellInputs(itemPositionsListener, geometry),
       active: readingActive,
       onDwell: readVisibleReplies,
       keys: [threadHead.id, liveContentKey],

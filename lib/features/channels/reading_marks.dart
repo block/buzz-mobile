@@ -3,7 +3,6 @@ import 'dart:async';
 
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
@@ -262,7 +261,7 @@ bool isAppInUse(AppLifecycleState? state) =>
 /// the route coming back to the front. The wait is cancelled while
 /// [active] is false. [onDwell] reads the current state when it runs.
 void useReadingDwell({
-  required ValueListenable<Object?> positions,
+  required Listenable positions,
   required bool active,
   required VoidCallback onDwell,
   List<Object?> keys = const [],

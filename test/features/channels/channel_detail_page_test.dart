@@ -5631,8 +5631,10 @@ void main() {
               pubkey: 'bob',
               content: 'Reply $i',
               createdAt: 1100 + i,
+              // Mentions, so each reply carries its own read mark.
               extraTags: const [
                 ['e', threadIdRoot, '', 'reply'],
+                ['p', 'self'],
               ],
             ),
         ];
@@ -5666,7 +5668,11 @@ void main() {
         await tester.pump();
         await tester.pump(androidImeMetricsSettleDelay);
         await tester.pumpAndSettle();
-        await tester.drag(messageList, const Offset(0, -150));
+        // A tall draft covers more of the list while it scrolls.
+        final field = find.byType(TextField);
+        await tester.enterText(field, List.filled(6, 'line').join('\n'));
+        await tester.pumpAndSettle();
+        await tester.drag(messageList, const Offset(0, -400));
         await tester.pumpAndSettle();
         readState.markedContexts.clear();
         await tester.pump(const Duration(milliseconds: 300));
@@ -5698,6 +5704,33 @@ void main() {
         // Replies sit under the keyboard. Replies above it were read
         // before the keyboard opened, so they need no new marks.
         expect(hiddenRows, greaterThan(0));
+
+        // Clearing the draft shrinks the composer over a still list. The
+        // replies it uncovers are read after the dwell, without a scroll.
+        final tallTop = coveredTop;
+        await tester.enterText(field, '');
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 600));
+        final shortTop = tester
+            .getTopLeft(find.byKey(const ValueKey('thread-composer-dock')))
+            .dy;
+        expect(shortTop, greaterThan(tallTop));
+        var uncovered = 0;
+        for (var i = 0; i < 40; i++) {
+          final row = find.byKey(ValueKey('thread-message-group-reply$i'));
+          if (row.evaluate().isEmpty) continue;
+          final rect = tester.getRect(row);
+          // The list keeps a small gap above the composer.
+          if (rect.bottom > tallTop && rect.bottom <= shortTop - Grid.xs) {
+            uncovered++;
+            expect(
+              readState.markedContexts.keys,
+              contains('msg:reply$i'),
+              reason: 'reply$i',
+            );
+          }
+        }
+        expect(uncovered, greaterThan(0));
       } finally {
         debugDefaultTargetPlatformOverride = previousPlatform;
       }

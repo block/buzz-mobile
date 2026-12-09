@@ -88,3 +88,14 @@ class _ThreadLatestPosition extends StatelessWidget {
     child: child,
   );
 }
+
+/// What restarts the reading dwell: the list moving, and the dock resizing,
+/// which uncovers rows without moving them because the composer overlays the
+/// list.
+Listenable _useDwellInputs(
+  ItemPositionsListener positions,
+  _ThreadGeometry geometry,
+) => useMemoized(
+  () => Listenable.merge([positions.itemPositions, geometry.dock]),
+  [positions, geometry],
+);
