@@ -867,7 +867,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               .map((entry) => entry.message)
                               .toList(),
                           appBarTitleContentHeight: appBarTitleContentHeight,
-                          clearsBottomSafeArea: showsComposer,
+                          clearsBottomSafeArea:
+                              showsComposer &&
+                              ComposerDockSizeReporter.timelineAddsSafeArea,
                         ),
                         loadingSemanticsKey: const Key(
                           'channel-detail-connection-skeleton',
@@ -953,8 +955,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                                   : 0,
                               // A read-only DM has no notice below to clear
                               // the bottom safe area, so its timeline does.
-                              clearsBottomSafeArea:
-                                  showsComposer || resolvedChannel.isDm,
+                              clearsBottomSafeArea: showsComposer
+                                  ? ComposerDockSizeReporter
+                                        .timelineAddsSafeArea
+                                  : resolvedChannel.isDm,
                               composerFocusNode: showsComposer
                                   ? composerFocusNode
                                   : null,

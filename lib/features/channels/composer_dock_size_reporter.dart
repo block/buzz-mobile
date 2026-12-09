@@ -2,16 +2,25 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
-/// Reports the laid-out height of a floating composer dock, less its bottom
-/// safe area.
+/// Reports the laid-out height of a floating composer dock.
 ///
 /// Message timelines use that height as scroll padding while still painting
 /// beneath the dock, which lets the dock's fade reveal real timeline content.
 /// The dock pads its bottom by `MediaQuery.viewPaddingOf(context).bottom`,
-/// which a resizing keyboard shrinks frame by frame. A report arrives a frame
-/// late, so timelines add their own bottom view padding in the frame it
-/// changes instead.
+/// which a resizing keyboard shrinks frame by frame. Outside iOS, a report
+/// arrives a frame late, so it leaves that safe area out and timelines add
+/// their own bottom view padding in the frame it changes; see
+/// [timelineAddsSafeArea].
 class ComposerDockSizeReporter extends HookWidget {
+  /// Whether reports leave out the dock's bottom safe area, for the timeline
+  /// above to add live.
+  ///
+  /// iOS reports the whole dock: it publishes only once the dock settles, so
+  /// a live safe area would leave the timeline while the composer's growth
+  /// from the same keyboard is still unreported.
+  static bool get timelineAddsSafeArea =>
+      defaultTargetPlatform != TargetPlatform.iOS;
+
   final ValueChanged<double> onHeightChanged;
   final Widget child;
 
@@ -26,7 +35,9 @@ class ComposerDockSizeReporter extends HookWidget {
     final sizeKey = useMemoized(GlobalKey.new);
     final lastHeight = useRef<double?>(null);
     final safeBottom = useRef(0.0)
-      ..value = MediaQuery.viewPaddingOf(context).bottom;
+      ..value = timelineAddsSafeArea
+          ? MediaQuery.viewPaddingOf(context).bottom
+          : 0;
 
     final revision = useRef(0);
     void reportHeight() {

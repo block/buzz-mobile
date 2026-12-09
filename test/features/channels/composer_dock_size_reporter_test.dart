@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
-    'reports the dock above its safe area, following each resize',
+    'reports the dock, following each resize',
     (tester) async {
       final heights = <double>[];
       // Like the real dock, the content pads its bottom by the safe area,
@@ -34,25 +34,36 @@ void main() {
             ),
           );
 
+      final iOS = defaultTargetPlatform == TargetPlatform.iOS;
       await tester.pumpWidget(dock(content: 44, safeBottom: 48));
       await tester.pump();
-      expect(heights, [44]);
+      // iOS reports the whole dock, which its timeline uses alone.
+      expect(heights, [iOS ? 92 : 44]);
 
-      // The keyboard covering the safe area is not a dock resize.
       for (final safeBottom in [30.0, 10.0, 0.0]) {
         await tester.pumpWidget(dock(content: 44, safeBottom: safeBottom));
         await tester.pump();
       }
-      expect(heights, [44]);
+      if (iOS) {
+        // The keyboard covering the safe area shrinks the iOS dock, which
+        // publishes each height once it holds for a frame.
+        await tester.pump();
+        expect(heights.last, 44);
+      } else {
+        // Elsewhere the timeline follows the safe area itself, so the
+        // keyboard covering it is not a dock resize.
+        expect(heights, [44]);
+      }
+      final beforeGrowth = heights.length;
 
       await tester.pumpWidget(dock(content: 144, safeBottom: 0));
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 16));
       }
-      if (defaultTargetPlatform == TargetPlatform.iOS) {
+      if (iOS) {
         // An animating iOS dock publishes once it settles, so its page
         // doesn't rebuild on every frame.
-        expect(heights, [44]);
+        expect(heights, hasLength(beforeGrowth));
       } else {
         // Growth is published as it happens, so the timeline follows it.
         expect(heights.length, greaterThan(2));
@@ -60,9 +71,7 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(heights.last, 144);
-      if (defaultTargetPlatform == TargetPlatform.iOS) {
-        expect(heights, [44, 144]);
-      }
+      if (iOS) expect(heights, hasLength(beforeGrowth + 1));
     },
     variant: const TargetPlatformVariant({
       TargetPlatform.iOS,

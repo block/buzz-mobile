@@ -9145,99 +9145,123 @@ void main() {
     }
 
     for (final interrupted in [false, true]) {
-      testWidgets('Android tail rides the composer through a quick keyboard '
-          'open${interrupted ? ' interrupted mid-settle' : ''}', (
-        tester,
-      ) async {
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1;
-        tester.view.viewPadding = const FakeViewPadding(bottom: 48);
-        addTearDown(tester.view.reset);
-        await tester.pumpWidget(
-          _buildTestable(
-            messages: [
-              for (var i = 0; i < 20; i++)
-                _textMsg(
-                  id: 'msg$i',
-                  pubkey: 'alice',
-                  content: 'Message $i',
-                  createdAt: 1000 + i * 1000,
-                ),
-            ],
-          ),
-        );
-        await tester.pumpAndSettle();
-        final latest = find.byKey(
-          const ValueKey('channel-message-group-msg19'),
-        );
-        final dock = find.byKey(const ValueKey('channel-composer-dock'));
-        double gap() =>
-            tester.getBottomLeft(latest).dy - tester.getTopLeft(dock).dy;
-        final gaps = <double>[];
-        final bottoms = <double>[];
-        void record() {
-          gaps.add(gap());
-          bottoms.add(tester.getBottomLeft(latest).dy);
-        }
-
-        record();
-        await tester.tap(find.text('Message'));
-        await tester.pump();
-        // The keyboard rises in steps while the composer opens to two rows,
-        // first through the navigation bar's padding.
-        for (final inset in const [20.0, 60.0, 140.0, 220.0]) {
-          tester.view.viewInsets = FakeViewPadding(bottom: inset);
-          await tester.pump(const Duration(milliseconds: 16));
-          record();
-        }
-        if (interrupted) {
-          // A packet lands after the quiet timer fires but before its frame.
-          Timer(
-            androidImeMetricsSettleDelay + const Duration(milliseconds: 5),
-            () => tester.view.viewInsets = const FakeViewPadding(bottom: 300),
+      testWidgets(
+        'tail rides the composer through a quick keyboard '
+        'open${interrupted ? ' interrupted mid-settle' : ''}',
+        (tester) async {
+          tester.view.physicalSize = const Size(390, 844);
+          tester.view.devicePixelRatio = 1;
+          tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: [
+                for (var i = 0; i < 20; i++)
+                  _textMsg(
+                    id: 'msg$i',
+                    pubkey: 'alice',
+                    content: 'Message $i',
+                    createdAt: 1000 + i * 1000,
+                  ),
+              ],
+            ),
           );
-          final frames =
-              (androidImeMetricsSettleDelay.inMilliseconds + 8) ~/ 16 + 1;
-          for (var frame = 0; frame < frames; frame++) {
+          await tester.pumpAndSettle();
+          final latest = find.byKey(
+            const ValueKey('channel-message-group-msg19'),
+          );
+          final dock = find.byKey(const ValueKey('channel-composer-dock'));
+          double gap() =>
+              tester.getBottomLeft(latest).dy - tester.getTopLeft(dock).dy;
+          final gaps = <double>[];
+          final bottoms = <double>[];
+          void record() {
+            gaps.add(gap());
+            bottoms.add(tester.getBottomLeft(latest).dy);
+          }
+
+          record();
+          await tester.tap(find.text('Message'));
+          await tester.pump();
+          // The keyboard rises in steps while the composer opens to two rows,
+          // first through the navigation bar's padding.
+          for (final inset in const [20.0, 60.0, 140.0, 220.0]) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
             await tester.pump(const Duration(milliseconds: 16));
             record();
           }
-        } else {
-          tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-        }
-        for (var frame = 0; frame < 40; frame++) {
-          await tester.pump(const Duration(milliseconds: 16));
-          record();
-        }
+          if (interrupted) {
+            // A packet lands after the quiet timer fires but before its frame.
+            Timer(
+              androidImeMetricsSettleDelay + const Duration(milliseconds: 5),
+              () => tester.view.viewInsets = const FakeViewPadding(bottom: 300),
+            );
+            final frames =
+                (androidImeMetricsSettleDelay.inMilliseconds + 8) ~/ 16 + 1;
+            for (var frame = 0; frame < frames; frame++) {
+              await tester.pump(const Duration(milliseconds: 16));
+              record();
+            }
+          } else {
+            tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+          }
+          for (var frame = 0; frame < 40; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
 
-        // Nothing moves once the keyboard and composer have settled.
-        final settled = bottoms.last;
-        await tester.pump(androidImeMetricsSettleDelay * 2);
-        await tester.pumpAndSettle();
-        expect(tester.getBottomLeft(latest).dy, closeTo(settled, 0.5));
+          final opened = gaps.length;
 
-        // Closing runs the same way down, through the navigation bar again.
-        for (final inset in const [220.0, 140.0, 60.0, 20.0, 0.0]) {
-          tester.view.viewInsets = FakeViewPadding(bottom: inset);
-          await tester.pump(const Duration(milliseconds: 16));
-          record();
-        }
-        FocusManager.instance.primaryFocus?.unfocus();
-        for (var frame = 0; frame < 40; frame++) {
-          await tester.pump(const Duration(milliseconds: 16));
-          record();
-        }
+          // Nothing moves once the keyboard and composer have settled.
+          final settled = bottoms.last;
+          await tester.pump(androidImeMetricsSettleDelay * 2);
+          await tester.pumpAndSettle();
+          expect(tester.getBottomLeft(latest).dy, closeTo(settled, 0.5));
 
-        // The row moves with the keyboard in the frame the viewport changes.
-        // Only the composer's own spring is measured a frame late.
-        for (final g in gaps) {
-          expect(g.abs(), lessThan(12), reason: 'gaps: $gaps');
-        }
-        expect(gaps.last, closeTo(0, 1));
-        final closed = bottoms.last;
-        await tester.pumpAndSettle();
-        expect(tester.getBottomLeft(latest).dy, closeTo(closed, 0.5));
-      }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+          // Closing runs the same way down, through the navigation bar again.
+          for (final inset in const [220.0, 140.0, 60.0, 20.0, 0.0]) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+          FocusManager.instance.primaryFocus?.unfocus();
+          for (var frame = 0; frame < 40; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+
+          if (defaultTargetPlatform == TargetPlatform.iOS) {
+            // As on main, iOS publishes the whole dock once it settles. The
+            // list then catches up in one step by the dock's net change: the
+            // composer's 36 growth less the 48 safe area the keyboard
+            // covered, not the growth alone.
+            final settledGap = gaps[opened - 1];
+            final beforeSettle = gaps
+                .take(opened)
+                .lastWhere((g) => (g - settledGap).abs() >= 0.5);
+            expect(
+              (settledGap - beforeSettle).abs(),
+              lessThanOrEqualTo(12.5),
+              reason: 'gaps: $gaps',
+            );
+          } else {
+            // The row moves with the keyboard in the frame the viewport
+            // changes. Only the composer's own spring is measured a frame
+            // late.
+            for (final g in gaps) {
+              expect(g.abs(), lessThan(12), reason: 'gaps: $gaps');
+            }
+          }
+          expect(gaps.last, closeTo(0, 1));
+          final closed = bottoms.last;
+          await tester.pumpAndSettle();
+          expect(tester.getBottomLeft(latest).dy, closeTo(closed, 0.5));
+        },
+        variant: const TargetPlatformVariant({
+          TargetPlatform.android,
+          TargetPlatform.iOS,
+        }),
+      );
     }
 
     testWidgets(

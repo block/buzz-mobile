@@ -7,7 +7,8 @@ part of '../thread_detail_page.dart';
 /// [_ThreadObstruction]. The page reads it when it acts, so it does not
 /// rebuild for each frame.
 class _ThreadGeometry {
-  /// The composer dock's height above the bottom safe area.
+  /// The composer dock's height, less its bottom safe area where
+  /// [ComposerDockSizeReporter.timelineAddsSafeArea].
   final dock = ValueNotifier(0.0);
 
   /// The keyboard height as of the latest build of [_ThreadObstruction].
@@ -19,9 +20,11 @@ class _ThreadGeometry {
   double bottomObstruction({
     required bool reservesComposer,
     required double safeBottom,
-  }) => reservesComposer
+  }) => !reservesComposer
+      ? safeBottom
+      : ComposerDockSizeReporter.timelineAddsSafeArea
       ? dock.value + math.max(0.0, safeBottom - keyboard)
-      : safeBottom;
+      : dock.value;
 
   void dispose() => dock.dispose();
 }
