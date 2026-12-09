@@ -10,10 +10,12 @@ import 'reply_summary_link.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart'
     show Drag, GestureBinding, PointerScrollEvent;
+import 'package:flutter/rendering.dart' show RenderViewport;
 import 'package:flutter/semantics.dart' show OrdinalSortKey;
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -34,7 +36,6 @@ import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/widgets/use_clock.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
-import 'android_ime_lift.dart';
 import 'channel.dart';
 import 'channel_management_provider.dart' show currentPubkeyProvider;
 import 'channel_identity_names_provider.dart';
@@ -136,11 +137,8 @@ class ThreadDetailPage extends HookConsumerWidget {
     final composerDockHeight = useState(0.0);
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
-    final settledImeBottomInset = useState(
-      usesFixedAndroidImeViewport
-          ? appView.viewInsets.bottom / appView.devicePixelRatio
-          : 0.0,
-    );
+    // Android: whether the keyboard settled open, for the linked reply.
+    final keyboardSettledOpen = useState(false);
     final shown = TickerMode.valuesOf(context).enabled;
     useEffect(() {
       if (!shown) return null;
@@ -287,32 +285,26 @@ class ThreadDetailPage extends HookConsumerWidget {
     final tailCorrectionInProgress = useRef(false);
     final tailCorrectionGeneration = useRef(0);
     final activeThreadScrollPosition = useRef<ScrollPosition?>(null);
+    final activeThreadViewport = useRef<RenderViewport?>(null);
     final threadMaxScrollExtents = useMemoized(Expando<double>.new);
+    final (tailPhysics, followsTailAtEnd, linkedReplyPlacement) =
+        _useThreadTailPhysics();
     final composerHasFocus = useListenable(composerFocusNode).hasFocus;
     final viewportHeight = useListenable(listViewport.height).value;
     final previousViewportHeight = useRef(viewportHeight);
     // Without a composer, rows and Latest still clear the bottom safe area.
+    // The dock reports its height above the safe area. The Scaffold body's
+    // share of that area shrinks as the keyboard rises, so add it here, in
+    // the frame it changes, rather than a frame late with the report.
+    final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final bottomObstruction = canReply && !accessDenied
-        ? composerDockHeight.value
-        : MediaQuery.viewPaddingOf(context).bottom;
-    final settledImeLift = usesFixedAndroidImeViewport
-        ? (settledImeBottomInset.value -
-                  MediaQuery.viewPaddingOf(context).bottom)
-              .clamp(0.0, double.infinity)
-              .toDouble()
-        : 0.0;
+        ? composerDockHeight.value + math.max(0.0, safeBottom - keyboardInset)
+        : safeBottom;
     final keepLinkedReplyVisible =
         focusComposer &&
         initialMessageId != null &&
-        usesFixedAndroidImeViewport;
-    final timelineBottomInset =
-        bottomObstruction +
-        (keepLinkedReplyVisible ||
-                followsThreadTail.value ||
-                !initialTailSettle.isComplete
-            ? settledImeLift
-            : 0);
-    final navigationBottomInset = bottomObstruction + settledImeLift;
+        defaultTargetPlatform == TargetPlatform.android;
     // Keep the route snapshot usable during loading. While the hydrated list
     // settles, the message-list view keeps the original message visible and
     // reveals the positioned list in one frame, for empty and populated threads.
@@ -347,12 +339,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       fullHeight: viewportHeight > 0
           ? viewportHeight
           : MediaQuery.sizeOf(context).height,
-      imeBottomInset: 0,
-      usesFixedImeViewport: true,
-      bottomInset:
-          Grid.xs +
-          bottomObstruction +
-          (followsThreadTail.value ? settledImeLift : 0),
+      bottomInset: Grid.xs + bottomObstruction,
     );
 
     bool threadTailIsVisible() {
@@ -364,7 +351,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       }
       if (!viewportHeight.isFinite || viewportHeight <= 0) return false;
       final trailingBoundary =
-          1 - ((Grid.xs + timelineBottomInset) / viewportHeight) + 0.001;
+          1 - ((Grid.xs + bottomObstruction) / viewportHeight) + 0.001;
       final lastMessageIndex = _threadTailIndex(replies.length);
       var tailItemIsLaidOut = false;
       var tailItemIsVisible = false;
@@ -385,7 +372,11 @@ class ThreadDetailPage extends HookConsumerWidget {
     }
 
     Widget trackActiveScrollPosition(Widget child) =>
-        _trackActiveThreadScrollPosition(child, activeThreadScrollPosition);
+        _trackActiveThreadScrollPosition(
+          child,
+          activeThreadScrollPosition,
+          activeThreadViewport,
+        );
 
     bool jumpActiveScrollPositionToTail() => _jumpActiveThreadScrollToTail(
       activeThreadScrollPosition,
@@ -617,14 +608,14 @@ class ThreadDetailPage extends HookConsumerWidget {
       enabled:
           keepLinkedReplyVisible &&
           composerHasFocus &&
-          settledImeLift > 0 &&
+          keyboardSettledOpen.value &&
           initialTargetReadyForHighlight.value,
       target:
           keepLinkedReplyVisible && initialHighlightTargetIndex.value != null
           ? linkedReplyIndex()
           : null,
       height: viewportHeight,
-      bottomInset: navigationBottomInset,
+      bottomInset: bottomObstruction,
       controller: itemScrollController,
       positions: itemPositionsListener,
       userScrolled: userDragDetachedTailFollow,
@@ -638,7 +629,7 @@ class ThreadDetailPage extends HookConsumerWidget {
     final topOverlayFraction = viewportHeight > 0
         ? _threadHeaderHeight(context) / viewportHeight
         : 0.0;
-    final settleGeometry = (bottomObstruction, settledImeLift, viewportHeight);
+    final settleGeometry = (bottomObstruction, viewportHeight);
     final previousPreview = useRef<List<TimelineMessage>?>(null);
     if (!relayRepliesAvailable) {
       previousPreview.value = showingSavedReplies ? replies : null;
@@ -674,8 +665,7 @@ class ThreadDetailPage extends HookConsumerWidget {
                 ? null
                 : indexForReply(replies.length - 1),
             hiddenTopFraction: topOverlayFraction,
-            hiddenBottomFraction:
-                (bottomObstruction + settledImeLift) / viewportHeight,
+            hiddenBottomFraction: bottomObstruction / viewportHeight,
             onSettled: () {
               if (context.mounted) initialViewportReady.value = true;
             },
@@ -794,7 +784,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       // the tail, so this uses the whole covered height.
       final topEdge = topOverlayFraction - 0.01;
       final bottomEdge =
-          1 - ((Grid.xs + navigationBottomInset) / viewportHeight) + 0.01;
+          1 - ((Grid.xs + bottomObstruction) / viewportHeight) + 0.01;
       final visible = <TimelineMessage>[];
       for (final position in itemPositionsListener.itemPositions.value) {
         // The head is read like a reply. A thread opened directly, from a
@@ -863,7 +853,7 @@ class ThreadDetailPage extends HookConsumerWidget {
         readingContentKey(
           allMsgs.where((message) => !savedOnlyIds.contains(message.id)),
         ),
-        navigationBottomInset,
+        bottomObstruction,
       ],
     );
 
@@ -981,24 +971,9 @@ class ThreadDetailPage extends HookConsumerWidget {
     useEffect(() {
       final observer = ImeMetricsSettleObserver(
         onMetricsSettled: () {
-          if (!usesFixedAndroidImeViewport) {
-            realignThreadTailAfterMetricsChange();
-            return;
-          }
-          // Apply after the composer's settled layout, alongside the dock
-          // height it publishes, so the page moves once.
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            // A newer packet restarted the settle; that one applies instead.
-            if (!context.mounted || ImeMetricsSettleObserver.isSettling) {
-              return;
-            }
-            final nextInset =
-                appView.viewInsets.bottom / appView.devicePixelRatio;
-            if ((settledImeBottomInset.value - nextInset).abs() >= 0.5) {
-              settledImeBottomInset.value = nextInset;
-            }
-          });
-          WidgetsBinding.instance.scheduleFrame();
+          realignThreadTailAfterMetricsChange();
+          if (!context.mounted) return;
+          keyboardSettledOpen.value = appView.viewInsets.bottom > 0;
         },
       );
       WidgetsBinding.instance.addObserver(observer);
@@ -1008,12 +983,38 @@ class ThreadDetailPage extends HookConsumerWidget {
       };
     }, [appView, itemScrollController]);
 
-    useEffect(() {
-      if (usesFixedAndroidImeViewport) {
-        realignThreadTailAfterMetricsChange();
-      }
-      return null;
-    }, [settledImeBottomInset.value]);
+    followsTailAtEnd.value = () =>
+        followsThreadTail.value &&
+        initialTailSettle.isComplete &&
+        !tailIntent.isDragging &&
+        !userOptedOutOfTailFollow.value &&
+        !isNavigatingToThreadTail.value &&
+        // A jump away from the tail can briefly leave the position at an
+        // estimated end; only content growing at the real tail is followed.
+        itemPositionsListener.itemPositions.value.any(
+          (item) => item.index == _threadTailIndex(replies.length),
+        );
+
+    linkedReplyPlacement.value = (oldPosition, newPosition) {
+      final target =
+          keepLinkedReplyVisible &&
+              composerHasFocus &&
+              initialTargetReadyForHighlight.value &&
+              !userDragDetachedTailFollow.value
+          ? linkedReplyIndex()
+          : null;
+      if (target == null) return null;
+      return _linkedReplyPlacement(
+        oldPosition: oldPosition,
+        newPosition: newPosition,
+        row: itemPositionsListener.itemPositions.value
+            .where((item) => item.index == target)
+            .firstOrNull,
+        anchor: activeThreadViewport.value?.anchor ?? 0,
+        top: _threadHeaderHeight(context),
+        bottomInset: bottomObstruction,
+      );
+    };
 
     final channel = ref.watch(channelByIdProvider(channelId));
     final channelNamesMap = ref.watch(channelIdsByNameProvider);
@@ -1036,7 +1037,6 @@ class ThreadDetailPage extends HookConsumerWidget {
               ],
             )
           : null,
-      resizeToAvoidBottomInset: !usesFixedAndroidImeViewport,
       appBar: _threadAppBar(context, ref, channel, currentPubkey),
       body: Stack(
         fit: StackFit.expand,
@@ -1051,25 +1051,13 @@ class ThreadDetailPage extends HookConsumerWidget {
                         notification,
                         activePosition: activeThreadScrollPosition.value,
                         previousMaxExtents: threadMaxScrollExtents,
-                        followsTail: () =>
-                            followsThreadTail.value &&
-                            initialTailSettle.isComplete &&
-                            !tailIntent.isDragging &&
-                            !userOptedOutOfTailFollow.value &&
-                            !isNavigatingToThreadTail.value &&
-                            // A jump away from the tail can briefly leave the
-                            // position at an estimated end; only content
-                            // growing at the real tail should be followed.
-                            itemPositionsListener.itemPositions.value.any(
-                              (item) =>
-                                  item.index ==
-                                  _threadTailIndex(replies.length),
-                            ),
+                        followsTail: followsTailAtEnd.value,
                       );
                     }
                     return false;
                   },
                   child: _ThreadMessageList(
+                    tailPhysics: tailPhysics,
                     dateScrollActivity: dateScrollActivity,
                     headHeight: headHeight.value ?? 0,
                     onHeadHeightChanged: (height) {
@@ -1113,7 +1101,7 @@ class ThreadDetailPage extends HookConsumerWidget {
                     visible: threadViewportVisible,
                     itemScrollController: itemScrollController,
                     itemPositionsListener: itemPositionsListener,
-                    bottomInset: timelineBottomInset,
+                    bottomInset: bottomObstruction,
                     replies: replies,
                     knownAgents: threadTyping.isEmpty
                         ? const {}
@@ -1158,40 +1146,38 @@ class ThreadDetailPage extends HookConsumerWidget {
             ],
           ),
           if (canReply && !accessDenied)
-            AndroidImeLift(
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: ComposerDockSizeReporter(
-                  key: const ValueKey('thread-composer-dock'),
-                  onHeightChanged: updateComposerDockHeight,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _ThreadComposer(
-                        focusOnOpen: focusComposer,
-                        channelId: channelId,
-                        channel: channel,
-                        head: threadHead,
-                        effectiveRootId: effectiveRootId,
-                        focusNode: composerFocusNode,
-                        onFocusRestorerChanged: (restoreFocus) =>
-                            restoreComposerFocus.value = restoreFocus,
-                        onFocusRequested: followThreadTailFromComposer,
-                        prefillScopeMessages: [
-                          if (!liveDeletionHidesHead && liveHead != null)
-                            liveHead,
-                          ...replies,
-                        ],
-                      ),
-                    ],
-                  ),
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: ComposerDockSizeReporter(
+                key: const ValueKey('thread-composer-dock'),
+                onHeightChanged: updateComposerDockHeight,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ThreadComposer(
+                      focusOnOpen: focusComposer,
+                      channelId: channelId,
+                      channel: channel,
+                      head: threadHead,
+                      effectiveRootId: effectiveRootId,
+                      focusNode: composerFocusNode,
+                      onFocusRestorerChanged: (restoreFocus) =>
+                          restoreComposerFocus.value = restoreFocus,
+                      onFocusRequested: followThreadTailFromComposer,
+                      prefillScopeMessages: [
+                        if (!liveDeletionHidesHead && liveHead != null)
+                          liveHead,
+                        ...replies,
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
           Positioned(
             left: 0,
             right: 0,
-            bottom: navigationBottomInset + Grid.xs,
+            bottom: bottomObstruction + Grid.xs,
             child: Center(
               child: JumpToLatestSwitcher(
                 id: 'thread',

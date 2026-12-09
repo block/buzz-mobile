@@ -84,7 +84,6 @@ import '../../shared/profile/user_profile.dart';
 import '../forum/forum_posts_view.dart';
 import '../forum/forum_thread_page.dart';
 import '../forum/forum_provider.dart';
-import 'android_ime_lift.dart';
 import 'channel.dart';
 import 'channel_actions_sheet.dart';
 import 'channel_identity_names_provider.dart';
@@ -816,8 +815,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       yieldHeaderToLandscapeKeyboard: showsComposer || resolvedChannel.isForum,
       extendHeaderUnderRail: true,
       foreground: stickyDateOverlay,
-      resizeToAvoidBottomInset:
-          !usesFixedAndroidImeViewport || resolvedChannel.isForum,
       appBar: appBar,
       body: Stack(
         fit: StackFit.expand,
@@ -879,7 +876,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                           _ => 'Loading',
                         },
                         skeletonPadding: EdgeInsets.only(
-                          bottom: showsComposer ? composerDockHeight.value : 0,
+                          bottom: showsComposer
+                              ? composerDockHeight.value +
+                                    MediaQuery.viewPaddingOf(context).bottom
+                              : 0,
                         ),
                         content: messagesState.when(
                           skipLoadingOnReload:
@@ -948,13 +948,13 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               isArchived: resolvedChannel.isArchived,
                               appBarTitleContentHeight:
                                   appBarTitleContentHeight,
-                              // A read-only DM has no notice below to clear
-                              // the bottom safe area, so its timeline does.
                               composerBottomInset: showsComposer
                                   ? composerDockHeight.value
-                                  : resolvedChannel.isDm
-                                  ? MediaQuery.viewPaddingOf(context).bottom
                                   : 0,
+                              // A read-only DM has no notice below to clear
+                              // the bottom safe area, so its timeline does.
+                              clearsBottomSafeArea:
+                                  showsComposer || resolvedChannel.isDm,
                               composerFocusNode: showsComposer
                                   ? composerFocusNode
                                   : null,

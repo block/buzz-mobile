@@ -1,7 +1,40 @@
 part of '../thread_detail_page.dart';
 
-// Android draws the keyboard over a fixed-height list. A linked row can be
-// inside the list's viewport but underneath the composer once the IME settles.
+/// Where to scroll, during layout, so a linked row stays in place as the
+/// keyboard shrinks the list, or moves the least to clear the composer.
+///
+/// [row] is from the last layout, at [oldPosition]'s pixels. The list holds
+/// the row it last jumped to at its [anchor]'s share of the viewport, so that
+/// share of the shrink already moves every row up. Null leaves the list alone.
+double? _linkedReplyPlacement({
+  required ScrollMetrics oldPosition,
+  required ScrollMetrics newPosition,
+  required ItemPosition? row,
+  required double anchor,
+  required double top,
+  required double bottomInset,
+}) {
+  final oldHeight = oldPosition.viewportDimension;
+  final newHeight = newPosition.viewportDimension;
+  if (row == null || newHeight >= oldHeight) return null;
+  final rowTop = row.itemLeadingEdge * oldHeight;
+  final rowHeight = (row.itemTrailingEdge - row.itemLeadingEdge) * oldHeight;
+  final composerTop = newHeight - bottomInset;
+  // Like the settle placement below, leave a row that cannot fit between the
+  // header and the composer.
+  if (rowHeight > composerTop - top) return null;
+  final placedTop = math.max(
+    top,
+    math.min(rowTop, composerTop - Grid.xs - rowHeight),
+  );
+  return oldPosition.pixels +
+      rowTop -
+      anchor * (oldHeight - newHeight) -
+      placedTop;
+}
+
+// A linked row the keyboard covered before its first layout can still be
+// underneath the composer once the IME settles.
 void _useKeepLinkedReplyVisible({
   required bool enabled,
   required int? target,
