@@ -171,11 +171,14 @@ extension ReadStateJournal on ReadStateManager {
   /// Give passive viewport reads a bounded window to share one save.
   void _scheduleReadingSave() {
     if (_saveScheduled) return;
-    _readingSaveTimer ??= Timer(const Duration(seconds: 1), _persistLocalState);
+    _readingSaveTimer ??= Timer(_readingSaveWindow, _persistLocalState);
   }
 
+  /// Saves pending viewport reads now, retrying any a failed write left.
   void _flushReadingSave() {
-    if (_readingSaveTimer != null) _persistLocalState();
+    if (_readingSaveTimer != null || _unsavedViewportReads.isNotEmpty) {
+      _persistLocalState();
+    }
   }
 
   Future<void> _persistLocalState() {

@@ -40,7 +40,10 @@ void main() {
     clock = 1800000000;
   });
 
-  Future<ReadStateManager> device(String name) async {
+  Future<ReadStateManager> device(
+    String name, {
+    Duration readingSaveWindow = const Duration(seconds: 1),
+  }) async {
     final manager = ReadStateManager(
       pubkey: keys.public,
       relayUrl: 'https://$name.example',
@@ -51,6 +54,7 @@ void main() {
       remoteEnabled: true,
       onChanged: () {},
       now: () => clock,
+      readingSaveWindow: readingSaveWindow,
     );
     addTearDown(() => manager.dispose(flushPending: false));
     await manager.initialize();
@@ -83,6 +87,30 @@ void main() {
         )!.contexts,
   ];
 
+  test('disposal retries a viewport read whose batched write failed', () async {
+    final store = _FailingStore();
+    SharedPreferencesStorePlatform.instance = store;
+    SharedPreferences.resetStatic();
+    prefs = await SharedPreferences.getInstance();
+    final phone = await device(
+      'phone',
+      readingSaveWindow: const Duration(days: 1),
+    );
+    String? lastJournal;
+    store.onJournal = (encoded) async => lastJournal = encoded;
+    const message = '${msgContextPrefix}m1';
+
+    phone.markContextRead(message, clock, fromReadingDwell: true);
+    store.fail = true;
+    await phone.flush();
+    store.fail = false;
+    lastJournal = null;
+
+    phone.dispose();
+    await pumpEventQueue();
+    expect(lastJournal, contains(message));
+  });
+
   test(
     'publishing flushes a pending viewport read before network I/O',
     () async {
@@ -90,7 +118,11 @@ void main() {
       SharedPreferencesStorePlatform.instance = store;
       SharedPreferences.resetStatic();
       prefs = await SharedPreferences.getInstance();
-      final phone = await device('phone');
+      // A window no test run can reach, so only the flush can write.
+      final phone = await device(
+        'phone',
+        readingSaveWindow: const Duration(days: 1),
+      );
       final fetches = relay.fetches;
 
       final release = Completer<void>();

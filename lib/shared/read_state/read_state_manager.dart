@@ -176,6 +176,8 @@ class ReadStateManager {
   Future<Map<String, int>> _savedFollows = Future.value(const {});
   bool _saveScheduled = false;
   Timer? _readingSaveTimer;
+  // How long passive viewport reads wait to share one journal write.
+  final Duration _readingSaveWindow;
   Object? syncError;
   // Channels whose synced clear failed. Their error outlives unrelated
   // successful syncs until the clear lands or the override ends.
@@ -292,8 +294,10 @@ class ReadStateManager {
     required VoidCallback onChanged,
     int Function()? now,
     bool Function()? isConnected,
+    Duration readingSaveWindow = const Duration(seconds: 1),
     required this.relayUrl,
-  }) : _journalKey =
+  }) : _readingSaveWindow = readingSaveWindow,
+       _journalKey =
            '$pubkey:${Uri.encodeComponent(normalizeCommunityRelayUrl(relayUrl))}',
        _now = now ?? currentUnixSeconds,
        _crypto = crypto,
