@@ -109,7 +109,6 @@ import os.log
   func discardEngine() {
     guard let engine = flutterEngine else { return }
     cancelAgeSignalRequest()
-    notificationReplyBridge.engineStopped()
     apnsRegistrationBuffer.detach()
     QuickSendBridge.shared.detach()
     HomeScreenShortcuts.shared.detach()

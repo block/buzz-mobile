@@ -290,16 +290,6 @@ final class BuzzNotificationReplyBridge {
     return true
   }
 
-  /// The Flutter engine stopped, so it can no longer report on the replies
-  /// it holds. Each ends now, as at its deadline, which completes its
-  /// notification response; the next engine gets them again to keep their
-  /// drafts.
-  func engineStopped() {
-    notifyFlutter = nil
-    buffer.expireAll { [journal] in journal.isPublishing(id: $0) }
-    journal.restart()
-  }
-
   /// Ends a reply at its deadline. It stays in the journal until the app
   /// reports on it, so its text still becomes a draft, unless the app may
   /// already have published it.

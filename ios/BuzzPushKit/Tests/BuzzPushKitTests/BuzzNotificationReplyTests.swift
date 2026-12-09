@@ -203,51 +203,6 @@ func `Forum posts and other kinds offer no reply`(kind: Int) {
   #expect(BuzzNotificationReplyJournal(defaults: defaults).take().isEmpty)
 }
 
-@Test func `A stopped engine's replies finish now and go to the next as recovered`() throws {
-  let suite = "reply-journal-\(UUID().uuidString)"
-  let defaults = try #require(UserDefaults(suiteName: suite))
-  defer { defaults.removePersistentDomain(forName: suite) }
-  let journal = BuzzNotificationReplyJournal(defaults: defaults)
-  let buffer = BuzzNotificationReplyBuffer()
-  let target = BuzzPushNavigationTarget(eventID: parent, communityID: "c", channelID: "ch")
-  let context = BuzzNotificationReplyContext(senderPubkey: "pk", messageCreatedAt: 1)
-  var outcomes: [String: [BuzzNotificationReplyOutcome]] = [:]
-  for id in ["1", "2", "3"] {
-    journal.record(["id": id])
-    buffer.add(
-      BuzzNotificationReplyRequest(
-        id: id, text: id, target: target, context: context, threadIdentifier: "t")
-    ) { outcomes[id, default: []].append($0) }
-  }
-  // The engine took 1 and 2 and may have published 2; 3 arrived after.
-  #expect(journal.take().map { $0["id"] } == ["1", "2", "3"])
-  journal.record(["id": "4"])
-  journal.markPublishing(id: "2")
-
-  // The engine stops: every held reply finishes at once, as at its deadline.
-  buffer.expireAll { journal.isPublishing(id: $0) }
-  #expect(
-    outcomes == [
-      "1": [.notSent(draftThreadRootID: parent)], "2": [.unknown],
-      "3": [.notSent(draftThreadRootID: parent)],
-    ])
-  #expect(!buffer.holds(id: "1"))
-  buffer.expireAll { _ in false }
-  #expect(outcomes.values.allSatisfy { $0.count == 1 })
-
-  // The next engine gets what the stopped one was given marked recovered, so
-  // it keeps their drafts and never sends them, and gets 4 fresh.
-  journal.restart()
-  #expect(
-    journal.take() == [
-      ["id": "1", "recovered": "true"],
-      ["id": "2", "publishing": "true", "recovered": "true"],
-      ["id": "3", "recovered": "true"],
-      ["id": "4"],
-    ])
-  #expect(journal.take().isEmpty)
-}
-
 @Test func `A journaled reply rebuilds the request it came from`() {
   let request = BuzzNotificationReplyRequest(
     id: "1", text: "hi",
