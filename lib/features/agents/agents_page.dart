@@ -23,6 +23,7 @@ import '../../shared/deeplink/deep_link.dart';
 import '../../shared/widgets/feedback_snackbar.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/default_agent.dart';
+import '../../shared/hosted/hosted_environment.dart';
 import '../../shared/hosted/hosted_flow.dart';
 import '../../shared/hosted/hosted_flow_provider.dart';
 import '../../shared/hosted/organization_sign_in.dart';
@@ -563,21 +564,61 @@ class AgentsPage extends HookConsumerWidget {
           drop('Remote agents aren’t available in this community.');
           return null;
         }
+        // A build without agent cards can never open a card link, so it
+        // drops one before any sign-in.
+        if (link != null && HostedEnvironment.avatarsCdnOrigin == null) {
+          drop('Agent cards aren’t available in this build.');
+          return null;
+        }
         if (controller.account.account == null) {
+          String signedOut(String? code) => code == null
+              ? 'Sign in to Builderlab to create this agent. Reopen the link.'
+              : 'Builderlab sign-in failed ($code). Reopen the link.';
           if (draftStep.value == _DraftStep.wait) {
             draftStep.value = _DraftStep.signInRequested;
-            unawaited(
-              signIn().catchError((Object error) {
-                debugPrint('agents: link sign-in failed: $error');
-                if (context.mounted) {
-                  drop('Couldn’t start Builderlab sign-in. Reopen the link.');
-                }
-              }),
+            void start() => unawaited(
+              signIn().then(
+                (_) {
+                  // The organization sign-in reports failure in its status
+                  // rather than by throwing, possibly before any frame sees
+                  // it running, so watch the status until it ends.
+                  final org = organization;
+                  if (org == null) return;
+                  void settled() {
+                    if (org.status == OrganizationSessionStatus.signingIn) {
+                      return;
+                    }
+                    org.removeListener(settled);
+                    if (!context.mounted ||
+                        draftStep.value == _DraftStep.done ||
+                        controller.account.account != null) {
+                      return;
+                    }
+                    drop(signedOut(org.failureCode));
+                  }
+
+                  org.addListener(settled);
+                  settled();
+                },
+                onError: (Object error) {
+                  debugPrint('agents: link sign-in failed: $error');
+                  if (context.mounted) {
+                    drop('Couldn’t start Builderlab sign-in. Reopen the link.');
+                  }
+                },
+              ),
             );
+            // The organization sign-in reports itself busy synchronously,
+            // which must not notify while this frame builds.
+            if (organization == null) {
+              start();
+            } else {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) start();
+              });
+            }
           } else if (draftStep.value == _DraftStep.signingIn) {
-            drop(
-              'Sign in to Builderlab to create this agent. Reopen the link.',
-            );
+            drop(signedOut(organization?.failureCode));
           }
           return null;
         }
