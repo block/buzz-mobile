@@ -624,8 +624,11 @@ class RemoteAgentController extends ChangeNotifier {
     }
   });
 
-  Future<void> _savePending(Map<String, dynamic> value) async {
-    final scope = _storageScope;
+  /// Saves [scope]'s unfinished setup. A setup belongs to the account that
+  /// started it: a reply that lands after another account signed in still
+  /// saves under the starting account, so its Resume keeps the identity, and
+  /// then stops the operation instead of continuing as the new account.
+  Future<void> _savePending(String scope, Map<String, dynamic> value) async {
     final prefs = await SharedPreferences.getInstance();
     final persisted = Map<String, dynamic>.from(value)
       ..remove('instructions')
@@ -641,6 +644,7 @@ class RemoteAgentController extends ChangeNotifier {
     if (!await prefs.setString('$scope:pending', jsonEncode(persisted))) {
       throw StateError('Could not save unfinished setup.');
     }
+    if (_currentScope != scope) throw AccountFailure.differentAccount;
     pending = value;
   }
 
@@ -698,7 +702,7 @@ class RemoteAgentController extends ChangeNotifier {
         throw StateError('Use at most 20,000 characters for instructions.');
       }
       await validateModel(selectedModel, selectedEffort);
-      await _savePending({
+      await _savePending(scope, {
         'name': trimmed,
         'instructions': instructions.trim(),
         'picture': ?pictureUrl,
@@ -722,24 +726,24 @@ class RemoteAgentController extends ChangeNotifier {
       throw StateError('Finish the pending setup in its original community.');
     }
     if (resuming) await validateModel(selectedModel, selectedEffort);
-    await _savePending(setup);
+    await _savePending(scope, setup);
     if (setup['instructionsMissing'] == true) {
       if (instructions.trim().length > 20000) {
         throw StateError('Use at most 20,000 characters for instructions.');
       }
       setup = {...setup, 'instructions': instructions.trim()}
         ..remove('instructionsMissing');
-      await _savePending(setup);
+      await _savePending(scope, setup);
     }
     if (setup['pubkey'] == null) {
       // Once sent, the server may allocate an identity even if the response is
       // lost. Only Resume, with the same idempotency key, can recover it.
       setup = {...setup, 'registering': true};
-      await _savePending(setup);
+      await _savePending(scope, setup);
       // An explicit rejection allocated nothing, so it can be discarded.
       Future<void> refused() async {
         setup = {...setup}..remove('registering');
-        await _savePending(setup);
+        await _savePending(scope, setup);
       }
 
       final Map<String, dynamic> result;
@@ -766,7 +770,7 @@ class RemoteAgentController extends ChangeNotifier {
         throw StateError('Invalid registration response. Retry this setup.');
       }
       setup = {...setup, 'pubkey': pubkey, 'id': result['agent_id']};
-      await _savePending(setup);
+      await _savePending(scope, setup);
     }
     if (elsewhere) {
       throw StateError(

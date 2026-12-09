@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -854,6 +855,37 @@ void main() {
     expect(controller.pending?['pubkey'], fakeAgent);
     expect(prefs.getString('$_scope:pending'), isNotNull);
   });
+
+  test(
+    'a registration reply after an account switch stays with its account',
+    () async {
+      final registry = FakeRegistry(bound: fakeOwner.public)
+        ..registrationGate = Completer<void>();
+      final controller = await _controller(registry);
+      final prefs = await SharedPreferences.getInstance();
+      const otherScope = 'other-pending';
+      final other =
+          'remote-agents:${HostedEnvironment.origin.host}:other-owner';
+      await prefs.setString('$other:pending', otherScope);
+      final creating = controller.create(
+        _community(),
+        'Scout',
+        modelId: 'test-model',
+        reasoningEffort: 'high',
+      );
+      await pumpEventQueue();
+      expect(registry.calls, contains('register-agent'));
+      registry.subject = 'other-owner';
+      registry.registrationGate!.complete();
+      expect(await creating, isFalse);
+      // The identity the server allocated stays with the account that asked.
+      final saved = jsonDecode(prefs.getString('$_scope:pending')!) as Map;
+      expect(saved['pubkey'], fakeAgent);
+      expect(prefs.getString('$other:pending'), otherScope);
+      expect(controller.pending, isNull);
+      expect(registry.calls, isNot(contains('attest-agent')));
+    },
+  );
 
   test('another account never sees the previous registry', () async {
     final registry = FakeRegistry(bound: fakeOwner.public);

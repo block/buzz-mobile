@@ -57,6 +57,9 @@ class FakeRegistry extends BuilderlabAccountClient {
   ];
   Map<String, dynamic>? recommendedSelection;
   Completer<void>? catalogGate;
+
+  /// Holds registration open so a test can switch accounts mid-request.
+  Completer<void>? registrationGate;
   bool failCatalog = false;
   bool failListing = false;
   bool rejectRegistration = false;
@@ -109,6 +112,7 @@ class FakeRegistry extends BuilderlabAccountClient {
         if (failListing) throw StateError('Registry unavailable.');
         return {'status': 1, 'agents': listed};
       case '/v3/beekeeper/register-agent':
+        await registrationGate?.future;
         if (refuseRegistration) throw AccountFailure.rejected;
         if (rejectRegistration) {
           return {'status': 'REGISTER_AGENT_STATUS_NAME_TAKEN'};
