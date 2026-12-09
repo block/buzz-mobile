@@ -16,7 +16,7 @@ void main() {
       height: 44,
       child: SwipeReadAction(
         isRead: false,
-        leadingInset: Grid.gutter,
+        contentPadding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
         actionKey: const ValueKey('action'),
         onMarkRead: onMarkRead ?? () {},
         onMarkUnread: () {},
@@ -61,16 +61,24 @@ void main() {
       await tester.pumpAndSettle();
 
       final action = tester.getRect(find.byKey(const ValueKey('action')));
+      final icon = tester.getRect(
+        find.descendant(
+          of: find.byKey(const ValueKey('action')),
+          matching: find.byType(Icon),
+        ),
+      );
       final rowRect = tester.getRect(find.byKey(const ValueKey('row')));
       expect(action.width, Grid.xl);
-      // The action lines up with the row's content inset.
-      const rest = Grid.gutter + Grid.xl + Grid.half;
+      expect(icon.width, Grid.inventoryIconSize);
+      // The icon lines up with the row's content inset.
+      const pillStart = Grid.gutter - (Grid.xl - Grid.inventoryIconSize) / 2;
+      const rest = pillStart + Grid.xl + Grid.half;
       if (direction == TextDirection.ltr) {
-        expect(action.left, Grid.gutter);
-        expect(rowRect.left, rest);
+        expect(icon.left, Grid.gutter);
+        expect(rowRect.left, closeTo(rest, .01));
       } else {
-        expect(action.right, 360 - Grid.gutter);
-        expect(rowRect.right, 360 - rest);
+        expect(icon.right, 360 - Grid.gutter);
+        expect(rowRect.right, closeTo(360 - rest, .01));
       }
       expect(find.text('Mark as read'), findsNothing);
       expect(find.bySemanticsLabel('Mark as read'), findsOneWidget);
@@ -156,7 +164,9 @@ void main() {
                   height: 44,
                   child: SwipeReadAction(
                     key: ValueKey(id),
-                    leadingInset: Grid.gutter,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: Grid.gutter,
+                    ),
                     actionKey: ValueKey('$id-action'),
                     isRead: false,
                     onMarkRead: () {},
@@ -210,7 +220,9 @@ void main() {
                   height: 44,
                   child: SwipeReadAction(
                     key: ValueKey(id),
-                    leadingInset: Grid.gutter,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: Grid.gutter,
+                    ),
                     actionKey: ValueKey('$id-action'),
                     isRead: false,
                     onMarkRead: () => marked.add(id),

@@ -158,7 +158,7 @@ class SoloChatTile extends ConsumerWidget {
   }) {
     if (!MessagesSectionOptions.active(context)) return child;
     return SwipeReadAction(
-      leadingInset: MessagesSectionOptions.leadingInset(context),
+      contentPadding: _MeChatRow.contentPadding(context),
       isRead: !isUnread,
       onMarkRead: () =>
           toggleChannelReadState(context, ref, channel.id, isUnread: true),
@@ -185,6 +185,13 @@ class _MeChatRow extends ConsumerWidget {
   final VoidCallback onTap;
   final VoidCallback onLongPress;
 
+  static EdgeInsets contentPadding(BuildContext context) => EdgeInsets.fromLTRB(
+    MessagesSectionOptions.leadingInset(context),
+    Grid.inventoryRowInset,
+    0,
+    Grid.inventoryRowInset,
+  );
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final color = channelNavigationForeground(context, unread: isUnread);
@@ -203,12 +210,7 @@ class _MeChatRow extends ConsumerWidget {
         onTap: onTap,
         onLongPress: usesIosConversationMenu ? null : onLongPress,
         child: Padding(
-          padding: EdgeInsets.fromLTRB(
-            MessagesSectionOptions.leadingInset(context),
-            Grid.inventoryRowInset,
-            0,
-            Grid.inventoryRowInset,
-          ),
+          padding: contentPadding(context),
           child: Row(
             children: [
               SizedBox(

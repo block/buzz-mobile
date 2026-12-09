@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
@@ -29,7 +30,7 @@ class SwipeReadAction extends HookWidget {
     required this.isRead,
     required this.onMarkRead,
     required this.onMarkUnread,
-    required this.leadingInset,
+    required this.contentPadding,
     required this.child,
     this.actionKey,
     this.backgroundKey,
@@ -41,9 +42,9 @@ class SwipeReadAction extends HookWidget {
   final VoidCallback onMarkRead;
   final VoidCallback onMarkUnread;
 
-  /// The row's content inset from its leading edge; the action lines up
-  /// with the row's icons there.
-  final double leadingInset;
+  /// The padding the row insets its content with; the action's icon lines
+  /// up with the row's icons at its start side.
+  final EdgeInsetsGeometry contentPadding;
   final Widget child;
   final Key? actionKey;
   final Key? backgroundKey;
@@ -53,8 +54,16 @@ class SwipeReadAction extends HookWidget {
     final revealAmount = useState(0.0);
     final isDragging = useState(false);
     final openHapticFired = useRef(false);
-    // A swipe rests open on an icon-only action as wide as its touch target.
-    final restingRevealWidth = leadingInset + Grid.xl + _actionInset;
+    // The action's icon lines up with the row's icons, and the action stays
+    // on screen. It rests open as wide as its touch target.
+    final direction = Directionality.of(context);
+    final padding = contentPadding.resolve(direction);
+    final actionStart = math.max(
+      0.0,
+      (direction == TextDirection.ltr ? padding.left : padding.right) -
+          (Grid.xl - Grid.inventoryIconSize) / 2,
+    );
+    final restingRevealWidth = actionStart + Grid.xl + _actionInset;
 
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final swipeDirection = Directionality.of(context) == TextDirection.ltr
@@ -105,7 +114,7 @@ class SwipeReadAction extends HookWidget {
                     child: Padding(
                       key: backgroundKey,
                       padding: EdgeInsetsDirectional.fromSTEB(
-                        leadingInset,
+                        actionStart,
                         _actionInset,
                         _actionInset,
                         _actionInset,

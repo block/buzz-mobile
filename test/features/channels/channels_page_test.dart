@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:buzz/features/home/catch_up_page.dart';
 import '../../helpers/widget_helpers.dart';
 
@@ -95,6 +97,7 @@ import 'package:buzz/shared/me/me_groups.dart';
 import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
+import 'package:buzz/shared/widgets/swipe_read_action.dart';
 import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
@@ -169,6 +172,7 @@ void main() {
     ConversationPaneController? pane,
     ConversationStepperSlot? conversationStepper,
     SharedPreferences? prefs,
+    TextDirection textDirection = TextDirection.ltr,
   }) {
     final channelsPage = ChannelsPage(
       unreadsPageBuilder: ChannelUnreadsPage.new,
@@ -213,7 +217,7 @@ void main() {
             padding: EdgeInsets.only(bottom: bottomPadding),
             viewInsets: EdgeInsets.only(bottom: keyboardInset),
           ),
-          child: child!,
+          child: Directionality(textDirection: textDirection, child: child!),
         ),
         home: realHome
             ? HomePage(
@@ -1030,6 +1034,118 @@ void main() {
     expect(find.text('Solo'), findsOneWidget);
     expect(find.text(quiet.name), findsNothing);
   });
+
+  for (final direction in TextDirection.values) {
+    testWidgets(
+      'Messages and Solo swipe icons line up with the row icon (${direction.name})',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(800, 900);
+        addTearDown(tester.view.reset);
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final team = Channel(
+          id: 'align-team',
+          name: 'align-team',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'aabb',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+        );
+        final solo = Channel(
+          id: 'align-solo',
+          name: 'Align planning',
+          channelType: 'stream',
+          labels: const ['buzz.solo'],
+          visibility: 'private',
+          description: '',
+          createdBy: 'aabb',
+          createdAt: DateTime(2025),
+          memberCount: 1,
+          isMember: true,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('messages-display.v1:align', '{"mode":"all"}');
+        await tester.pumpWidget(
+          buildTestable(
+            messages: true,
+            prefs: prefs,
+            textDirection: direction,
+            soloSliver: const MePage(sliver: true),
+            overrides: [
+              mobileSectionOrderKeyProvider.overrideWithValue('align'),
+              channelsProvider.overrideWith(() => _FakeNotifier([team, solo])),
+              meGroupsProvider.overrideWith(
+                (_) => Stream.value(const MeGroups()),
+              ),
+              readStateProvider.overrideWith(
+                () => _FakeReadStateNotifier(
+                  ReadStateState(
+                    isReady: true,
+                    pubkey: 'aabb',
+                    contexts: {team.id: now, solo.id: now},
+                    version: 1,
+                  ),
+                ),
+              ),
+              activityProvider.overrideWith(
+                () => _MessagesActivityTestFeed(
+                  HomeFeedResponse(
+                    mentions: const [],
+                    needsAction: const [],
+                    activity: const [],
+                    agentActivity: const [],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final toTrailing = direction == TextDirection.ltr ? 1.0 : -1.0;
+        for (final channel in [team, solo]) {
+          final row = find.byKey(ValueKey(channel.id)).first;
+          final rowIcon = tester.getRect(
+            find.descendant(of: row, matching: find.byType(Icon)).first,
+          );
+          await tester.drag(row, Offset(60 * toTrailing, 0));
+          await tester.pumpAndSettle();
+          // One row is open at a time, so its action's icon is the only one.
+          final icon = tester.getRect(
+            find.descendant(
+              of: find.byType(SwipeReadAction),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Icon &&
+                    (w.icon == BuzzIcons.mail || w.icon == BuzzIcons.mailOpen),
+              ),
+            ),
+          );
+          direction == TextDirection.ltr
+              ? expect(
+                  icon.left,
+                  closeTo(rowIcon.left, .01),
+                  reason: channel.name,
+                )
+              // Solo's row has no end padding, so its icon meets the edge;
+              // the action stops at the edge rather than pass it.
+              : expect(
+                  icon.right,
+                  closeTo(
+                    math.min(
+                      rowIcon.right,
+                      800 - (Grid.xl - Grid.inventoryIconSize) / 2,
+                    ),
+                    .01,
+                  ),
+                  reason: channel.name,
+                );
+        }
+      },
+    );
+  }
 
   for (final row in ['channel', 'Solo', 'DM']) {
     testWidgets('Android long press on a $row keeps main\'s actions', (

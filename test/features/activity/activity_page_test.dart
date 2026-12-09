@@ -150,6 +150,7 @@ void main() {
     Set<String> knownAgentPubkeys = const {},
     List<Override> overrides = const [],
     UserCacheNotifier Function()? userCache,
+    TextDirection textDirection = TextDirection.ltr,
   }) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -183,7 +184,7 @@ void main() {
           data: MediaQuery.of(
             context,
           ).copyWith(textScaler: textScaler, padding: mediaPadding),
-          child: child!,
+          child: Directionality(textDirection: textDirection, child: child!),
         ),
         home: withPane
             ? AdaptiveConversationDestination(
@@ -1702,7 +1703,7 @@ void main() {
 
       final row = find.byKey(const ValueKey('inbox-row-m1'));
       final gesture = await tester.startGesture(tester.getCenter(row));
-      for (var step = 1; step <= 9; step++) {
+      for (var step = 1; step <= 7; step++) {
         await gesture.moveBy(
           const Offset(10, 0),
           timeStamp: Duration(milliseconds: step * 50),
@@ -1719,7 +1720,7 @@ void main() {
       expect(find.text('Mark unread'), findsNothing);
       expect(hapticCalls, isEmpty);
 
-      for (var step = 10; step <= 11; step++) {
+      for (var step = 8; step <= 9; step++) {
         await gesture.moveBy(
           const Offset(10, 0),
           timeStamp: Duration(milliseconds: step * 50),
@@ -1751,7 +1752,11 @@ void main() {
 
       // Crossing the commit point ticks each time, out and back.
       final commitAt = tester.getSize(row).width * .58;
-      final reveal = tester.getSize(action).width + Grid.gutter + Grid.half;
+      final reveal =
+          Grid.gutter -
+          (Grid.xl - Grid.inventoryIconSize) / 2 +
+          tester.getSize(action).width +
+          Grid.half;
       final pastCommit = commitAt - reveal + 10;
       var at = 700;
       for (final (dx, ticks) in [
@@ -1773,6 +1778,41 @@ void main() {
       expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsNothing);
     },
   );
+
+  for (final direction in TextDirection.values) {
+    testWidgets(
+      'the swipe icon lines up with the row avatar (${direction.name})',
+      (tester) async {
+        await tester.pumpWidget(
+          await buildTestable(
+            textDirection: direction,
+            readContexts: {
+              'ch1': now,
+              'ch2': now,
+              'thread:$threadIdRoot1': now,
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        final row = find.byKey(const ValueKey('inbox-row-m1'));
+        final avatar = tester.getRect(
+          find.descendant(of: row, matching: find.byType(AvatarImage)).first,
+        );
+        final toTrailing = direction == TextDirection.ltr ? 1.0 : -1.0;
+        await tester.drag(row, Offset(60 * toTrailing, 0));
+        await tester.pumpAndSettle();
+        final icon = tester.getRect(
+          find.descendant(
+            of: find.byKey(const ValueKey('inbox-swipe-read-m1')),
+            matching: find.byType(Icon),
+          ),
+        );
+        direction == TextDirection.ltr
+            ? expect(icon.left, closeTo(avatar.left, .01))
+            : expect(icon.right, closeTo(avatar.right, .01));
+      },
+    );
+  }
 
   testWidgets('commits the inbox read-state action past the swipe threshold', (
     tester,

@@ -56,6 +56,16 @@ class _ChannelTile extends ConsumerWidget {
     // still opens the channel and its actions.
     final nativeHold =
         usesIosConversationMenu && (!channel.isDm || channel.isSolo);
+    final outerPadding = EdgeInsets.only(
+      left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
+      right: Grid.gutter - Grid.xxs,
+    );
+    final innerPadding = EdgeInsets.only(
+      left: Grid.xxs,
+      right: hasStatus ? 0 : Grid.xxs + Grid.half,
+      top: _kChannelRowVerticalPadding,
+      bottom: _kChannelRowVerticalPadding,
+    );
     final row = markMessagesRow(
       context,
       GestureDetector(
@@ -66,10 +76,7 @@ class _ChannelTile extends ConsumerWidget {
             ? null
             : () => _showChannelActions(context, ref),
         child: Padding(
-          padding: EdgeInsets.only(
-            left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
-            right: Grid.gutter - Grid.xxs,
-          ),
+          padding: outerPadding,
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: selected ? context.colors.primaryContainer : null,
@@ -92,12 +99,7 @@ class _ChannelTile extends ConsumerWidget {
                     ? null
                     : () => _showChannelActions(context, ref),
                 child: Padding(
-                  padding: EdgeInsets.only(
-                    left: Grid.xxs,
-                    right: hasStatus ? 0 : Grid.xxs + Grid.half,
-                    top: _kChannelRowVerticalPadding,
-                    bottom: _kChannelRowVerticalPadding,
-                  ),
+                  padding: innerPadding,
                   child: Row(
                     children: [
                       if (channel.isDm) ...[
@@ -251,7 +253,7 @@ class _ChannelTile extends ConsumerWidget {
     // fill keeps the action hidden until the row slides.
     final swipeRow = messages
         ? SwipeReadAction(
-            leadingInset: MessagesSectionOptions.leadingInset(context),
+            contentPadding: outerPadding + innerPadding,
             isRead: !needsYou,
             onMarkRead: () => toggleChannelReadState(
               context,

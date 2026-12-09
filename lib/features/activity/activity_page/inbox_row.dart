@@ -7,6 +7,11 @@ const _inboxReminderPreviewLength = 100;
 ///
 /// Swiping left reveals the row's read-state action. Opening remains a tap or
 /// long-press action, so the swipe has one clear, easily recoverable outcome.
+const _inboxRowPadding = EdgeInsets.symmetric(
+  horizontal: Grid.gutter,
+  vertical: Grid.twelve,
+);
+
 class _InboxRow extends HookConsumerWidget {
   final InboxItem item;
   final Channel? channel;
@@ -110,7 +115,7 @@ class _InboxRow extends HookConsumerWidget {
         : mutedColor;
 
     return SwipeReadAction(
-      leadingInset: Grid.gutter,
+      contentPadding: _inboxRowPadding,
       isRead: isDone,
       onMarkRead: onMarkRead,
       onMarkUnread: onMarkUnread,
@@ -123,10 +128,7 @@ class _InboxRow extends HookConsumerWidget {
           onTap: onTap,
           onLongPress: () => _showRowActions(context, ref),
           child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Grid.gutter,
-              vertical: Grid.twelve,
-            ),
+            padding: _inboxRowPadding,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
