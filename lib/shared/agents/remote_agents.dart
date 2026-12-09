@@ -269,11 +269,19 @@ class RemoteAgentController extends ChangeNotifier {
   String? _loadedRelay;
   bool _disposed = false;
 
-  /// The current account's own identity slot.
+  /// The current account's own identity slot. Identity slots are keyed by
+  /// subject alone, so another Builderlab's account (an internal build's
+  /// organization) gets its origin in the slot too: the same subject on the
+  /// public Builderlab, left by an earlier public build, may hold another key.
   AccountIdentityStore get keys {
     final subject = account.account?.subject;
     if (subject == null) throw AccountFailure.signedOut;
-    return _keys.forSubject(subject);
+    final origin = account.accountOrigin;
+    return _keys.forSubject(
+      origin == HostedEnvironment.origin
+          ? subject
+          : '${origin.origin}\n$subject',
+    );
   }
 
   /// Whether the signed-in account's saved state (its binding and any

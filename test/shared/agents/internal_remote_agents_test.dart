@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'package:buzz/shared/agents/remote_agents.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/hosted/account_identity_store.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/hosted/organization_environment.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/remote_agents_fixture.dart';
@@ -72,6 +74,11 @@ void main() {
           'status': 2,
         },
       ];
+      // An earlier public build left a different key for the same subject.
+      final publicKey = nostr.Keys('0' * 63 + '3');
+      await AccountIdentityStore()
+          .forSubject(fakeSubject)
+          .create(publicKey.nsec);
       // A public Builderlab session must never be asked.
       final public = FakeRegistry(signedIn: false);
       addTearDown(organization.dispose);
@@ -97,6 +104,11 @@ void main() {
       expect(controller.activeAgents, {fakeAgent});
       expect(organization.calls, contains('list-agents'));
       expect(public.calls, isEmpty);
+      // The public account's slot is left alone.
+      expect(
+        (await AccountIdentityStore().forSubject(fakeSubject).read())?.pubkey,
+        publicKey.public,
+      );
       // Saved state is the organization's own, apart from any public account.
       final prefs = await SharedPreferences.getInstance();
       expect(
