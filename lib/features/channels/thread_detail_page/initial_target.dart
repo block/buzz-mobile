@@ -2,10 +2,11 @@ part of '../thread_detail_page.dart';
 
 /// Where to scroll, during layout, so a linked row stays in place as the
 /// keyboard shrinks the list, or moves the least to clear the composer.
+/// As the list grows again, it keeps the row below a header that returns.
 ///
 /// [row] is from the last layout, at [oldPosition]'s pixels. The list holds
 /// the row it last jumped to at its [anchor]'s share of the viewport, so that
-/// share of the shrink already moves every row up. Null leaves the list alone.
+/// share of a resize already moves every row. Null leaves the list alone.
 double? _linkedReplyPlacement({
   required ScrollMetrics oldPosition,
   required ScrollMetrics newPosition,
@@ -13,16 +14,25 @@ double? _linkedReplyPlacement({
   required double anchor,
   required double top,
   required double bottomInset,
+  required bool followsKeyboard,
 }) {
   final oldHeight = oldPosition.viewportDimension;
   final newHeight = newPosition.viewportDimension;
   // A jump in the same layout already placed the list.
   if (row == null ||
-      newHeight >= oldHeight ||
+      newHeight == oldHeight ||
       newPosition.pixels != oldPosition.pixels) {
     return null;
   }
   final rowTop = row.itemLeadingEdge * oldHeight;
+  if (newHeight > oldHeight) {
+    // A row placed under a hidden header moves down only by its anchor's
+    // share of the growth, which can leave it under the returning header.
+    final grownTop = rowTop + anchor * (newHeight - oldHeight);
+    return grownTop < top ? oldPosition.pixels + grownTop - top : null;
+  }
+  // Only the composer's own keyboard lifts the row.
+  if (!followsKeyboard) return null;
   final rowHeight = (row.itemTrailingEdge - row.itemLeadingEdge) * oldHeight;
   final composerTop = newHeight - bottomInset;
   // Like the settle placement below, leave a row that cannot fit between the

@@ -1008,7 +1008,6 @@ class ThreadDetailPage extends HookConsumerWidget {
     linkedReplyPlacement.value = (oldPosition, newPosition) {
       final target =
           keepLinkedReplyVisible &&
-              composerHasFocus &&
               initialTargetReadyForHighlight.value &&
               !userDragDetachedTailFollow.value
           ? linkedReplyIndex()
@@ -1023,6 +1022,7 @@ class ThreadDetailPage extends HookConsumerWidget {
         anchor: activeThreadViewport.value?.anchor ?? 0,
         top: linkedReplyTop,
         bottomInset: bottomObstruction,
+        followsKeyboard: composerHasFocus,
       );
     };
 

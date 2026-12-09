@@ -22051,6 +22051,28 @@ void main() {
                 .dy,
           ),
         );
+
+        // Closing the keyboard brings the header back, and the reply stays
+        // below it.
+        for (final inset in [160.0, 100.0, 40.0, 0.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pumpAndSettle();
+        final header = find.byKey(const ValueKey('thread-app-bar-title'));
+        expect(header, findsOneWidget);
+        expect(
+          tester.getRect(find.textContaining('Reply 10')).top,
+          greaterThanOrEqualTo(
+            frostedAppBarHeight(
+              tester.element(header),
+              bottomHeight: conversationNavigationBottomPadding(
+                tester.element(header),
+              ),
+              alignWithStatusRegion: true,
+            ),
+          ),
+        );
       },
     );
 
