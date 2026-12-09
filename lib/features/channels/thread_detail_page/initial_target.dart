@@ -53,9 +53,9 @@ double? _linkedReplyPlacement({
 void _useKeepLinkedReplyVisible({
   required bool enabled,
   required int? target,
-  required double height,
-  required double top,
-  required double bottomInset,
+  required double Function() heightOf,
+  required double Function() topOf,
+  required double Function() bottomInsetOf,
   required ItemScrollController controller,
   required ItemPositionsListener positions,
   required ObjectRef<bool> userScrolled,
@@ -63,7 +63,7 @@ void _useKeepLinkedReplyVisible({
   final context = useContext();
   final placed = useRef(false);
   useEffect(() {
-    if (placed.value || !enabled || target == null || height <= 0) return null;
+    if (placed.value || !enabled || target == null) return null;
     var cancelled = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (cancelled || !context.mounted || !controller.isAttached) return;
@@ -72,6 +72,8 @@ void _useKeepLinkedReplyVisible({
         placed.value = true;
         return;
       }
+      final (height, top, bottomInset) = (heightOf(), topOf(), bottomInsetOf());
+      if (height <= 0) return;
       final position = positions.itemPositions.value
           .where((p) => p.index == target)
           .firstOrNull;
@@ -96,7 +98,7 @@ void _useKeepLinkedReplyVisible({
       );
     });
     return () => cancelled = true;
-  }, [enabled, target, height, top, bottomInset]);
+  }, [enabled, target]);
 }
 
 void _useInitialTargetReady(

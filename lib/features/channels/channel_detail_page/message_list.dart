@@ -91,7 +91,7 @@ class _MessageList extends HookConsumerWidget {
       },
       [displayEntries],
     );
-    final readAllMessages = _useAllMessagesReader(allMessages);
+    final readAllMessages = useLatestMessagesReader(allMessages);
     final itemScrollController = useMemoized(ItemScrollController.new);
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
     final stickyDayTimestamp = useValueNotifier<int?>(null);

@@ -9014,6 +9014,144 @@ void main() {
     }
 
     testWidgets(
+      'Android thread keyboard frames reuse its rows and leave a thread '
+      'below it alone',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+        addTearDown(tester.view.reset);
+        final rootEvent = _textMsg(
+          id: threadIdThreadDashRoot,
+          pubkey: 'alice',
+          content: 'Thread root',
+          createdAt: 1000,
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [rootEvent],
+            threadReplies: {
+              threadIdThreadDashRoot: [
+                for (var i = 0; i < 12; i++)
+                  _textMsg(
+                    id: indexedThreadId('kb-reply-$i'),
+                    pubkey: i.isEven ? 'alice' : 'bob',
+                    content: 'Reply $i',
+                    createdAt: 1100 + i,
+                    extraTags: const [
+                      ['e', threadIdThreadDashRoot, '', 'reply'],
+                    ],
+                  ),
+                _textMsg(
+                  id: 'nested-0',
+                  pubkey: 'alice',
+                  content: 'Nested 0',
+                  createdAt: 1200,
+                  extraTags: [
+                    ['e', threadIdThreadDashRoot, '', 'root'],
+                    ['e', indexedThreadId('kb-reply-11'), '', 'reply'],
+                  ],
+                ),
+              ],
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        final threadHead = formatTimeline([rootEvent]).single;
+        Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ThreadDetailPage(
+              threadHead: threadHead,
+              allMessages: [threadHead],
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Map<String, Widget> rows() => {
+          for (final element
+              in find
+                  .byWidgetPredicate(
+                    (widget) =>
+                        widget.key is ValueKey<String> &&
+                        (widget.key! as ValueKey<String>).value.startsWith(
+                          'thread-message-send-',
+                        ),
+                  )
+                  .evaluate())
+            (element.widget.key! as ValueKey<String>).value: element.widget,
+        };
+        // Counts the page builds while the keyboard moves through [insets].
+        Future<int> rideKeyboard(List<double> insets) async {
+          final pages = <Widget>{tester.widget(find.byType(FrostedScaffold))};
+          for (final inset in insets) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            pages.add(tester.widget(find.byType(FrostedScaffold)));
+          }
+          await tester.pumpAndSettle();
+          return pages.length - 1;
+        }
+
+        // Only the list's padding follows each keyboard frame. The page
+        // rebuilds at most twice, as the keyboard passes the navigation bar,
+        // and the rows not at all.
+        const opening = [20.0, 40.0, 60.0, 100.0, 140.0, 180.0, 220.0, 300.0];
+        final before = rows();
+        expect(before, isNotEmpty);
+        await tester.tap(find.text('Reply in thread…').hitTestable());
+        await tester.pump();
+        expect(await rideKeyboard(opening), lessThanOrEqualTo(2));
+        expect(
+          await rideKeyboard([...opening.reversed.skip(1), 0]),
+          lessThanOrEqualTo(2),
+        );
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        final after = rows();
+        final kept = [
+          for (final key in before.keys)
+            if (after.containsKey(key)) key,
+        ];
+        expect(kept, isNotEmpty);
+        for (final key in kept) {
+          expect(identical(before[key], after[key]), isTrue, reason: key);
+        }
+
+        // A nested thread's keyboard leaves the thread below it as it was.
+        await tester.tap(
+          find.byKey(
+            ValueKey('nested-thread-summary-${indexedThreadId('kb-reply-11')}'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final coveredList = find.byKey(
+          const ValueKey('thread-message-list'),
+          skipOffstage: false,
+        );
+        expect(coveredList, findsNWidgets(2));
+        await tester.tap(find.text('Reply in thread…').hitTestable());
+        await tester.pump();
+        final coveredBefore = tester.widgetList(coveredList).first;
+        for (final inset in const [60.0, 140.0, 220.0, 300.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(
+            identical(tester.widgetList(coveredList).first, coveredBefore),
+            isTrue,
+            reason: 'keyboard at $inset',
+          );
+        }
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+
+    testWidgets(
       'keeps the followed tail anchored through composer and keyboard resize',
       (tester) async {
         tester.view.physicalSize = const Size(400, 800);
