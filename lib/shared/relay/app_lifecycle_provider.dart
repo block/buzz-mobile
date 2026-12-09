@@ -22,7 +22,11 @@ class AppLifecycleNotifier extends Notifier<AppLifecycleState> {
     if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
         ref.exists(relaySessionProvider)) {
       final session = ref.read(relaySessionProvider.notifier);
-      if (session.backgrounded) Future.microtask(session.onAppResumed);
+      if (session.backgrounded) {
+        Future.microtask(() {
+          if (ref.mounted) session.onAppResumed();
+        });
+      }
     }
 
     // A network change can strand an open socket on the old network, and a
@@ -50,12 +54,25 @@ class AppLifecycleNotifier extends Notifier<AppLifecycleState> {
   }
 
   void _onStateChange(AppLifecycleState newState) {
+    if (newState == AppLifecycleState.resumed) {
+      // From `detached`, the binding turns iOS's `inactive` into `resumed`
+      // then `inactive` in one dispatch. Act on a resume only once the
+      // dispatch has settled on it. Publish it first: foreground listeners,
+      // such as the channel directory's refresh, rely on hearing the resume
+      // before the session does.
+      Future.microtask(() {
+        if (!ref.mounted || !isSettledResume()) return;
+        state = AppLifecycleState.resumed;
+        ref.read(relaySessionProvider.notifier).onAppResumed();
+      });
+      return;
+    }
     state = newState;
 
     final session = ref.read(relaySessionProvider.notifier);
     switch (newState) {
       case AppLifecycleState.resumed:
-        session.onAppResumed();
+        break; // Handled above, once settled.
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
         session.onAppPaused();
@@ -65,6 +82,12 @@ class AppLifecycleNotifier extends Notifier<AppLifecycleState> {
     }
   }
 }
+
+/// Whether the binding still reports `resumed`, after a `resumed` it
+/// dispatched. From `detached`, a `resumed` can be a step on the way to
+/// `inactive`, with the app not yet in front.
+bool isSettledResume() =>
+    WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
 final appLifecycleProvider =
     NotifierProvider<AppLifecycleNotifier, AppLifecycleState>(

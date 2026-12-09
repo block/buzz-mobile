@@ -37,8 +37,8 @@ void main() {
     });
   }
 
-  testWidgets('the first foreground after a launch in the background is a '
-      'resume', (tester) async {
+  testWidgets('the first foreground after a launch in the background is one '
+      'resume, published before the session hears it', (tester) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
     final session = _RecordingSession(backgrounded: true);
     final container = ProviderContainer(
@@ -46,19 +46,31 @@ void main() {
     );
     addTearDown(container.dispose);
     container.read(appForegroundProvider);
+    // Listeners such as read state's retry act on each published `resumed`.
+    final published = <AppLifecycleState>[];
+    container.listen(appLifecycleProvider, (_, next) => published.add(next));
 
-    // The scene comes to the front: the platform reports `resumed`, and the
-    // binding passes through the states between.
-    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-      SystemChannels.lifecycle.name,
-      SystemChannels.lifecycle.codec.encodeMessage(
-        AppLifecycleState.resumed.toString(),
-      ),
-      (_) {},
-    );
-    await tester.pump();
+    // The scene comes to the front: iOS reports `inactive`, then `resumed`.
+    // From `detached`, the binding turns that `inactive` into `resumed` then
+    // `inactive`.
+    Future<void> platformReports(AppLifecycleState state) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        SystemChannels.lifecycle.name,
+        SystemChannels.lifecycle.codec.encodeMessage(state.toString()),
+        (_) {},
+      );
+      await tester.pump();
+    }
+
+    await platformReports(AppLifecycleState.inactive);
+    expect(session.resumes, 0);
+    expect(container.read(appForegroundProvider), isFalse);
+
+    await platformReports(AppLifecycleState.resumed);
     expect(container.read(appForegroundProvider), isTrue);
     expect(session.resumes, 1);
+    expect(session.lifecycleAtResume, AppLifecycleState.resumed);
+    expect(published, [AppLifecycleState.inactive, AppLifecycleState.resumed]);
   });
 }
 
@@ -75,8 +87,11 @@ class _RecordingSession extends RelaySessionNotifier {
   @override
   bool get backgrounded => _backgrounded;
 
+  AppLifecycleState? lifecycleAtResume;
+
   @override
   void onAppResumed() {
+    lifecycleAtResume = ref.read(appLifecycleProvider);
     resumes++;
     _backgrounded = false;
   }
