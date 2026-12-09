@@ -24,6 +24,9 @@ import 'background_refresh.dart';
 final backgroundRefreshProvider = Provider<void>((ref) {
   if (defaultTargetPlatform != TargetPlatform.iOS) return;
 
+  // List reads started before this run's connect, so its refresh can tell
+  // the read this connection started from an earlier one.
+  var readsBefore = 0;
   final refresh = BackgroundRefresh(
     holdSession: (maxHold) =>
         ref.read(relaySessionProvider.notifier).holdForBackgroundWork(maxHold),
@@ -47,12 +50,19 @@ final backgroundRefreshProvider = Provider<void>((ref) {
       ref.read(channelSortProvider);
       return true;
     },
-    connect: (timeout) => ref
-        .read(relaySessionProvider.notifier)
-        .connectForBackgroundWork(timeout: timeout),
+    connect: (timeout) {
+      readsBefore = ref.read(channelsProvider.notifier).listReadsStarted;
+      return ref
+          .read(relaySessionProvider.notifier)
+          .connectForBackgroundWork(timeout: timeout);
+    },
     refresh: () async {
       await ref.read(channelsProvider.future);
-      await ref.read(channelsProvider.notifier).waitForUnreadCatchUp();
+      final channels = ref.read(channelsProvider.notifier);
+      // The cached list and the last connection's settled unread history are
+      // already there, so wait for this connection's read and its catch-up.
+      if (!await channels.readListForBackgroundWork(readsBefore)) return false;
+      await channels.waitForUnreadCatchUp();
       return !ref.read(unreadHistoryIncompleteProvider);
     },
   );

@@ -142,6 +142,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _needsSnapshotRevalidation = false;
   bool _backgroundRefreshInFlight = false;
   bool _backgroundRefreshQueued = false;
+  int _listReadsStarted = 0;
+  Future<bool> _listRead = Future.value(false);
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -224,6 +226,34 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
   /// Whether a Home swipe can advance a timestamp for this channel.
   bool hasCompleteUnreadWindow(String id) => _windowStillCovers(id);
+
+  /// How many background list reads have started. Background work notes it
+  /// before connecting, for [readListForBackgroundWork].
+  int get listReadsStarted => _listReadsStarted;
+
+  /// Waits for a list read that started after [readsBefore] reads, starting
+  /// one when none has, and returns whether it read the whole list. A
+  /// reconnect starts its own read, which this joins. A socket that stayed
+  /// open since [readsBefore] gets a read of its own, because the list and
+  /// unread history it settled may be out of date.
+  ///
+  /// Once this returns true, [waitForUnreadCatchUp] waits for the catch-up
+  /// that read started.
+  Future<bool> readListForBackgroundWork(int readsBefore) async {
+    while (ref.mounted &&
+        ref.read(relaySessionProvider).status == SessionStatus.connected) {
+      if (_listReadsStarted > readsBefore) return _listRead;
+      if (_backgroundRefreshInFlight) {
+        // An older read; this needs one that starts after it.
+        await _listRead;
+        continue;
+      }
+      final generation = _buildGeneration;
+      await _refreshInBackground();
+      if (generation != _buildGeneration) return false;
+    }
+    return false;
+  }
 
   Map<String, Map<String, ObservedUnreadEvent>>
   get observedUnreadEventsByChannel => ObservedUnreadSnapshot({

@@ -292,6 +292,9 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     }
     final generation = _buildGeneration;
     _backgroundRefreshInFlight = true;
+    _listReadsStarted++;
+    final read = Completer<bool>();
+    _listRead = read.future;
     try {
       if (_needsSnapshotRevalidation) {
         await refresh();
@@ -299,12 +302,16 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         await _readListInBackground();
       }
     } finally {
+      final complete =
+          generation == _buildGeneration &&
+          !_needsSnapshotRevalidation &&
+          _channelListChangesRead >= _channelListChanges;
+      read.complete(complete);
       if (generation == _buildGeneration) {
         _backgroundRefreshInFlight = false;
         final queued = _backgroundRefreshQueued;
         _backgroundRefreshQueued = false;
-        if (!_needsSnapshotRevalidation &&
-            _channelListChangesRead >= _channelListChanges) {
+        if (complete) {
           // This read covered everything, including any read queued behind
           // it, so the backoff starts over.
           _listReadRetry.cancel();

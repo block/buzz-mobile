@@ -111,6 +111,77 @@ void _unreadReadinessCases() {
     },
   );
   test(
+    'background work joins the reconnect read and its unread catch-up',
+    () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, 'me')],
+        metadata: [_meta(id: _channelA, name: 'Alpha')],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+
+      // Unread history settled on the previous connection says nothing about
+      // posts sent while the socket was down, even when the list is unchanged.
+      final readsBefore = notifier.listReadsStarted;
+      session.setStatus(SessionStatus.reconnecting);
+      session.pauseNextUnreadCatchUpQuery();
+      final catchingUp = session.nextUnreadCatchUpQueryStarted;
+      final memberships = session.membershipRequestCount;
+      session.setStatus(SessionStatus.connected);
+      expect(await notifier.readListForBackgroundWork(readsBefore), isTrue);
+      expect(session.membershipRequestCount, greaterThan(memberships));
+      expect(
+        notifier.listReadsStarted,
+        readsBefore + 1,
+        reason: 'Joined the reconnect read rather than starting another',
+      );
+      await catchingUp;
+      var ready = false;
+      final landing = notifier.waitForUnreadCatchUp().then((_) => ready = true);
+      await _settle();
+      expect(ready, isFalse, reason: 'Settled before the reconnect catch-up');
+      session.resumePausedUnreadCatchUpQuery();
+      await landing;
+    },
+  );
+  test('background work reads again over a socket that stayed open', () async {
+    final session = _FakeRelaySession(
+      memberships: [_membership(_channelA, 'me')],
+      metadata: [_meta(id: _channelA, name: 'Alpha')],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    await notifier.waitForUnreadCatchUp();
+
+    final memberships = session.membershipRequestCount;
+    session.pauseNextUnreadCatchUpQuery();
+    final catchingUp = session.nextUnreadCatchUpQueryStarted;
+    expect(
+      await notifier.readListForBackgroundWork(notifier.listReadsStarted),
+      isTrue,
+    );
+    expect(session.membershipRequestCount, greaterThan(memberships));
+    await catchingUp;
+    var ready = false;
+    final landing = notifier.waitForUnreadCatchUp().then((_) => ready = true);
+    await _settle();
+    expect(ready, isFalse, reason: 'Settled on the earlier read');
+    session.resumePausedUnreadCatchUpQuery();
+    await landing;
+
+    // A read that fails reports it, so the refresh is not called complete.
+    session.membershipFailures = 1;
+    expect(
+      await notifier.readListForBackgroundWork(notifier.listReadsStarted),
+      isFalse,
+    );
+  });
+  test(
     'retired unread completion cannot overwrite destination settlement',
     () async {
       final session = _FakeRelaySession(
