@@ -16,6 +16,7 @@ void main() {
       height: 44,
       child: SwipeReadAction(
         isRead: false,
+        leadingInset: Grid.gutter,
         actionKey: const ValueKey('action'),
         onMarkRead: onMarkRead ?? () {},
         onMarkUnread: () {},
@@ -49,7 +50,7 @@ void main() {
       final gesture = await tester.startGesture(
         tester.getCenter(find.byType(SwipeReadAction)),
       );
-      for (var step = 1; step <= 6; step++) {
+      for (var step = 1; step <= 8; step++) {
         await gesture.moveBy(
           Offset(10 * toTrailing, 0),
           timeStamp: Duration(milliseconds: step * 50),
@@ -62,12 +63,14 @@ void main() {
       final action = tester.getRect(find.byKey(const ValueKey('action')));
       final rowRect = tester.getRect(find.byKey(const ValueKey('row')));
       expect(action.width, Grid.xl);
+      // The action lines up with the row's content inset.
+      const rest = Grid.gutter + Grid.xl + Grid.half;
       if (direction == TextDirection.ltr) {
-        expect(action.left, Grid.half);
-        expect(rowRect.left, Grid.xl + Grid.half * 2);
+        expect(action.left, Grid.gutter);
+        expect(rowRect.left, rest);
       } else {
-        expect(action.right, 360 - Grid.half);
-        expect(rowRect.right, 360 - Grid.xl - Grid.half * 2);
+        expect(action.right, 360 - Grid.gutter);
+        expect(rowRect.right, 360 - rest);
       }
       expect(find.text('Mark as read'), findsNothing);
       expect(find.bySemanticsLabel('Mark as read'), findsOneWidget);
@@ -153,6 +156,7 @@ void main() {
                   height: 44,
                   child: SwipeReadAction(
                     key: ValueKey(id),
+                    leadingInset: Grid.gutter,
                     actionKey: ValueKey('$id-action'),
                     isRead: false,
                     onMarkRead: () {},
@@ -206,6 +210,7 @@ void main() {
                   height: 44,
                   child: SwipeReadAction(
                     key: ValueKey(id),
+                    leadingInset: Grid.gutter,
                     actionKey: ValueKey('$id-action'),
                     isRead: false,
                     onMarkRead: () => marked.add(id),

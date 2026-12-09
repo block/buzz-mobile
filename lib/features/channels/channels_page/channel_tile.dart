@@ -251,6 +251,7 @@ class _ChannelTile extends ConsumerWidget {
     // fill keeps the action hidden until the row slides.
     final swipeRow = messages
         ? SwipeReadAction(
+            leadingInset: MessagesSectionOptions.leadingInset(context),
             isRead: !needsYou,
             onMarkRead: () => toggleChannelReadState(
               context,

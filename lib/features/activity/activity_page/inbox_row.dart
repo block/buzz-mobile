@@ -110,6 +110,7 @@ class _InboxRow extends HookConsumerWidget {
         : mutedColor;
 
     return SwipeReadAction(
+      leadingInset: Grid.gutter,
       isRead: isDone,
       onMarkRead: onMarkRead,
       onMarkUnread: onMarkUnread,

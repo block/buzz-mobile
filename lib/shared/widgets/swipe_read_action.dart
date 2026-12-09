@@ -9,9 +9,6 @@ import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
 
 const _actionInset = Grid.half;
-
-/// A swipe rests open on an icon-only action as wide as its touch target.
-const _restingRevealWidth = Grid.xl + (_actionInset * 2);
 const _commitThreshold = 0.58;
 
 /// The row whose swipe is in progress or resting open. Starting a swipe
@@ -32,6 +29,7 @@ class SwipeReadAction extends HookWidget {
     required this.isRead,
     required this.onMarkRead,
     required this.onMarkUnread,
+    required this.leadingInset,
     required this.child,
     this.actionKey,
     this.backgroundKey,
@@ -42,6 +40,10 @@ class SwipeReadAction extends HookWidget {
   final bool isRead;
   final VoidCallback onMarkRead;
   final VoidCallback onMarkUnread;
+
+  /// The row's content inset from its leading edge; the action lines up
+  /// with the row's icons there.
+  final double leadingInset;
   final Widget child;
   final Key? actionKey;
   final Key? backgroundKey;
@@ -51,6 +53,8 @@ class SwipeReadAction extends HookWidget {
     final revealAmount = useState(0.0);
     final isDragging = useState(false);
     final openHapticFired = useRef(false);
+    // A swipe rests open on an icon-only action as wide as its touch target.
+    final restingRevealWidth = leadingInset + Grid.xl + _actionInset;
 
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final swipeDirection = Directionality.of(context) == TextDirection.ltr
@@ -100,7 +104,12 @@ class SwipeReadAction extends HookWidget {
                     width: revealedWidth,
                     child: Padding(
                       key: backgroundKey,
-                      padding: const EdgeInsets.all(_actionInset),
+                      padding: EdgeInsetsDirectional.fromSTEB(
+                        leadingInset,
+                        _actionInset,
+                        _actionInset,
+                        _actionInset,
+                      ),
                       child: _SwipeActionButton(
                         key: actionKey,
                         color: actionColor,
@@ -137,8 +146,8 @@ class SwipeReadAction extends HookWidget {
                               .clamp(0, actionExtent)
                               .toDouble();
                       if (!openHapticFired.value &&
-                          previous < _restingRevealWidth &&
-                          next >= _restingRevealWidth) {
+                          previous < restingRevealWidth &&
+                          next >= restingRevealWidth) {
                         openHapticFired.value = true;
                         unawaited(HapticFeedback.selectionClick());
                       }
@@ -161,8 +170,8 @@ class SwipeReadAction extends HookWidget {
                       } else {
                         revealAmount.value =
                             (velocity * swipeDirection) > 200 ||
-                                revealAmount.value >= _restingRevealWidth / 2
-                            ? _restingRevealWidth
+                                revealAmount.value >= restingRevealWidth / 2
+                            ? restingRevealWidth
                             : 0;
                       }
                     },

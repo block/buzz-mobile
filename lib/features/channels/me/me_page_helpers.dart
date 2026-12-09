@@ -158,6 +158,7 @@ class SoloChatTile extends ConsumerWidget {
   }) {
     if (!MessagesSectionOptions.active(context)) return child;
     return SwipeReadAction(
+      leadingInset: MessagesSectionOptions.leadingInset(context),
       isRead: !isUnread,
       onMarkRead: () =>
           toggleChannelReadState(context, ref, channel.id, isUnread: true),

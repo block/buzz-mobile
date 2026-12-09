@@ -1702,7 +1702,7 @@ void main() {
 
       final row = find.byKey(const ValueKey('inbox-row-m1'));
       final gesture = await tester.startGesture(tester.getCenter(row));
-      for (var step = 1; step <= 7; step++) {
+      for (var step = 1; step <= 9; step++) {
         await gesture.moveBy(
           const Offset(10, 0),
           timeStamp: Duration(milliseconds: step * 50),
@@ -1719,7 +1719,7 @@ void main() {
       expect(find.text('Mark unread'), findsNothing);
       expect(hapticCalls, isEmpty);
 
-      for (var step = 8; step <= 9; step++) {
+      for (var step = 10; step <= 11; step++) {
         await gesture.moveBy(
           const Offset(10, 0),
           timeStamp: Duration(milliseconds: step * 50),
@@ -1739,7 +1739,7 @@ void main() {
 
       await gesture.moveBy(
         const Offset(-20, 0),
-        timeStamp: const Duration(milliseconds: 550),
+        timeStamp: const Duration(milliseconds: 650),
       );
       await tester.pump();
       await gesture.moveBy(
@@ -1751,8 +1751,9 @@ void main() {
 
       // Crossing the commit point ticks each time, out and back.
       final commitAt = tester.getSize(row).width * .58;
-      final pastCommit = commitAt - tester.getSize(action).width - 8 + 10;
-      var at = 600;
+      final reveal = tester.getSize(action).width + Grid.gutter + Grid.half;
+      final pastCommit = commitAt - reveal + 10;
+      var at = 700;
       for (final (dx, ticks) in [
         (pastCommit, 2),
         (-20.0, 3),
