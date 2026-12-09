@@ -6,6 +6,9 @@ const _version = 3;
 const _maxDatabasePages = 11520; // 45 MiB at 4 KiB per page.
 const _maxWindowBytes = 2 * 1024 * 1024;
 
+/// What [_verifiedWires] returns when [_maxWindowBytes] omits the whole page.
+const _omittedWindow = (<String, String>{}, 0);
+
 enum _DiskAction { read, inspect, touch, save, removeChannel, relayAuthor }
 
 final class _DiskRequest {
@@ -257,17 +260,43 @@ void _forgetChannelPages(Database db, [String? channel]) {
 /// Records the messages an edit or deletion removed from a tracked channel
 /// page, which a catch-up must not add back: its window carries neither the
 /// edits nor, once the app relaunches, the store's in-memory record of them.
+/// The record never makes room by evicting a page: a channel it cannot be
+/// written for, or with more than [_maxPrunedChannelEvents], stops being
+/// extended until history saves its page again.
 void _recordPrunedChannelEvents(Database db, String channel, String targets) {
   if (!_hasChannelPageRecords(db)) return;
-  db.execute(
+  final tracked = db.select(
     '''
-    INSERT OR REPLACE INTO pruned_channel_events
-    SELECT ?, key FROM json_each(?)
-    WHERE EXISTS (SELECT 1 FROM tracked_channel_pages WHERE channel_id = ?)
+    SELECT 1 FROM tracked_channel_pages
+    WHERE channel_id = ? AND EXISTS (
+      SELECT 1 FROM pages WHERE channel_id = ? AND root_id = ''
+    )
   ''',
-    [channel, targets, channel],
+    [channel, channel],
   );
-  // Past the limit the page stops being extended until history saves it.
+  if (tracked.isEmpty) {
+    _forgetChannelPages(db, channel);
+    return;
+  }
+  db.execute('SAVEPOINT pruned_channel_events');
+  try {
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO pruned_channel_events
+      SELECT ?, key FROM json_each(?)
+    ''',
+      [channel, targets],
+    );
+    db.execute('RELEASE pruned_channel_events');
+  } on SqliteException catch (error) {
+    if (error.resultCode != SqlError.SQLITE_FULL) rethrow;
+    // SQLite can roll back the whole transaction on a full disk.
+    if (db.autocommit) throw const _PruneRecordFull();
+    db.execute('ROLLBACK TO pruned_channel_events');
+    db.execute('RELEASE pruned_channel_events');
+    _forgetChannelPages(db, channel);
+    return;
+  }
   final count =
       db.select(
             'SELECT COUNT(*) AS n FROM pruned_channel_events '
@@ -275,9 +304,14 @@ void _recordPrunedChannelEvents(Database db, String channel, String targets) {
             [channel],
           ).single['n']
           as int;
-  if (count > SavedMessageStore.maxPageEvents) {
-    _forgetChannelPages(db, channel);
-  }
+  if (count > _maxPrunedChannelEvents) _forgetChannelPages(db, channel);
+}
+
+const _maxPrunedChannelEvents = 4 * SavedMessageStore.mergedPageRows;
+
+/// A full disk rolled back the removal while it recorded the removed ids.
+final class _PruneRecordFull implements Exception {
+  const _PruneRecordFull();
 }
 
 /// The channels among [channelIds] whose page a catch-up may extend.
@@ -467,7 +501,7 @@ String? _savedEditTarget(NostrEvent event) => event.tags.reversed
     }
     // A truncated response can expose originals whose edits or deletions
     // occur later in the response. Drop the whole page if it cannot fit.
-    if (byteSize + length > _maxWindowBytes) return (const {}, 0);
+    if (byteSize + length > _maxWindowBytes) return _omittedWindow;
     selected[event.id] = wire;
     if (EventKind.channelTimelineContentKinds.contains(event.kind)) {
       rootIds.add(event.id);
@@ -559,11 +593,18 @@ _DiskResult _savePage(
       db.execute('INSERT INTO relay_author VALUES (?)', [request.relayAuthor]);
     }
     _deletePage(db, page.channelId, page.rootId);
+    final writes =
+        (selected.isNotEmpty || pruned.isNotEmpty) &&
+        byteSize <= request.payloadBudget;
     if (page.rootId.isEmpty && openedAt == null) {
-      _trackChannelPage(db, page.channelId);
+      // History replaced the page, or left none to extend.
+      if (writes) {
+        _trackChannelPage(db, page.channelId);
+      } else {
+        _forgetChannelPages(db, page.channelId);
+      }
     }
-    if ((selected.isNotEmpty || pruned.isNotEmpty) &&
-        byteSize <= request.payloadBudget) {
+    if (writes) {
       _evictPages(
         db,
         request.payloadBudget - byteSize,
@@ -685,6 +726,7 @@ _DiskResult _removeChannel(
   Database db,
   _DiskRequest request, {
   bool evict = false,
+  bool recordPrunes = true,
 }) {
   final channel = request.page.channelId;
   final targets = request.targets;
@@ -702,7 +744,11 @@ _DiskResult _removeChannel(
         );
       }
       final mutations = jsonEncode(targets);
-      _recordPrunedChannelEvents(db, channel, mutations);
+      if (recordPrunes) {
+        _recordPrunedChannelEvents(db, channel, mutations);
+      } else {
+        _forgetChannelPages(db, channel);
+      }
       final hasPrunedEvents = _recordPrunedEvents(db, channel, mutations);
       if (_deleteEventReferences(
         db,
@@ -731,9 +777,17 @@ _DiskResult _removeChannel(
           'DELETE FROM pages WHERE channel_id = ? AND byte_size = 0 $keepPrunedPages',
           [channel],
         );
+        final channelPage = db.select(
+          "SELECT 1 FROM pages WHERE channel_id = ? AND root_id = ''",
+          [channel],
+        );
+        if (channelPage.isEmpty) _forgetChannelPages(db, channel);
       }
     }
     db.execute('COMMIT');
+  } on _PruneRecordFull {
+    // Untrack the channel rather than evict pages for its bookkeeping.
+    return _removeChannel(db, request, evict: evict, recordPrunes: false);
   } catch (error) {
     if (!db.autocommit) db.execute('ROLLBACK');
     if (!evict &&

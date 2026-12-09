@@ -40,6 +40,23 @@ NostrEvent _message(
       as Map<String, dynamic>,
 );
 
+({int tracked, int pruned}) _channelRecords(Directory temp) {
+  final file = Directory(
+    '${temp.path}/saved_messages',
+  ).listSync().whereType<File>().single;
+  final db = sqlite3.open(file.path, mode: OpenMode.readOnly);
+  try {
+    int count(String table) =>
+        db.select('SELECT COUNT(*) AS n FROM $table').single['n'] as int;
+    return (
+      tracked: count('tracked_channel_pages'),
+      pruned: count('pruned_channel_events'),
+    );
+  } finally {
+    db.close();
+  }
+}
+
 class _Diagnostics extends NoopDiagnosticReporter {
   final operations = <DiagnosticOperation>[];
   void Function()? onReport;
@@ -854,6 +871,33 @@ void main() {
       expect(await store.read(ticket), valid);
     });
 
+    test('looks past a batch where no row verifies', () async {
+      final saved = _message(_channel, 'saved', createdAt: 1700000000);
+      final ticket = store.capture(_identity, _channel);
+      await store.save(ticket, [saved], relayAuthor: null);
+      final oldValid = _message(_channel, 'old valid', createdAt: 1700000001);
+      final forged = [
+        for (var i = 0; i < 120; i++)
+          NostrEvent.fromJson({
+            ..._message(
+              _channel,
+              'forged $i',
+              createdAt: 1700000002 + i,
+            ).toJson(),
+            'content': 'tampered $i',
+          }),
+      ];
+      final newValid = _message(_channel, 'new valid', createdAt: 1700000200);
+
+      await store.mergeCatchUp(_identity, {
+        _channel.channelId: (
+          coveredFrom: 1700000001,
+          events: [oldValid, ...forged, newValid],
+        ),
+      });
+      expect(await store.read(ticket), [saved, oldValid, newValid]);
+    });
+
     test('keeps out an edited newest message after a relaunch', () async {
       final read = _message(_channel, 'read', createdAt: 1700000000);
       final edited = _message(_channel, 'tpyo', createdAt: 1700000001);
@@ -904,6 +948,125 @@ void main() {
       expect(await capped.read(secondPage), [second]);
       expect(await capped.read(firstPage), [first]);
       expect(diagnostics.operations, isEmpty);
+    });
+
+    test('keeps a page whose newest rows are too large to verify', () async {
+      final saved = _message(_channel, 'saved', createdAt: 1700000000);
+      final ticket = store.capture(_identity, _channel);
+      await store.save(ticket, [saved], relayAuthor: null);
+      final older = [
+        for (var index = 0; index < 26; index++)
+          _message(_channel, 'small $index', createdAt: 1700000001 + index),
+      ];
+      final huge = [
+        for (var index = 0; index < 25; index++)
+          _message(
+            _channel,
+            '$index ${'x' * (100 * 1024)}',
+            createdAt: 1700000027 + index,
+          ),
+      ];
+
+      expect(
+        await store.mergeCatchUp(_identity, {
+          _channel.channelId: (
+            coveredFrom: 1700000001,
+            events: [...older, ...huge],
+          ),
+        }),
+        isEmpty,
+      );
+      expect(await store.read(ticket), [saved]);
+    });
+
+    test('stops tracking a page once its last row is removed', () async {
+      final only = _message(_channel, 'only', createdAt: 1700000000);
+      await store.save(store.capture(_identity, _channel), [
+        only,
+      ], relayAuthor: null);
+      store.removeChannelEvents(_identity, _channel.channelId, {only.id});
+      store.removeChannelEvents(_identity, _channel.channelId, {'later-id'});
+      expect(await store.read(store.capture(_identity, _channel)), isNull);
+      expect(_channelRecords(temp), (tracked: 0, pruned: 0));
+    });
+
+    test('forgets the records when a history save writes nothing', () async {
+      final kept = _message(_channel, 'kept', createdAt: 1700000000);
+      final deleted = _message(_channel, 'deleted', createdAt: 1700000001);
+      final ticket = store.capture(_identity, _channel);
+      await store.save(ticket, [kept, deleted], relayAuthor: null);
+      store.removeChannelEvents(_identity, _channel.channelId, {deleted.id});
+      expect(await store.read(store.capture(_identity, _channel)), [kept]);
+      expect(_channelRecords(temp), (tracked: 1, pruned: 1));
+
+      await store.save(
+        store.capture(_identity, _channel),
+        const [],
+        relayAuthor: null,
+      );
+      expect(_channelRecords(temp), (tracked: 0, pruned: 0));
+    });
+
+    test('never evicts a page to record removed messages', () async {
+      const pageLimit = 24;
+      final cache = SavedMessageStore(
+        root: () async => temp,
+        diagnostics: diagnostics,
+        databasePageLimit: pageLimit,
+      );
+      final saved = _message(_channel, 'saved', createdAt: 1700000000);
+      final first = cache.capture(_identity, _channel);
+      await cache.save(first, [saved], relayAuthor: null);
+      final other = [
+        for (var row = 0; row < 6; row++)
+          _message(_otherChannel, '$row ${'x' * 1500}'),
+      ];
+      final second = cache.capture(_identity, _otherChannel);
+      await cache.save(second, other, relayAuthor: null);
+
+      cache.removeChannelEvents(_identity, _channel.channelId, {
+        for (var index = 0; index < 200; index++)
+          '${'0' * 60}${index.toString().padLeft(4, '0')}',
+      });
+      expect(await cache.read(cache.capture(_identity, _otherChannel)), other);
+      expect(await cache.read(cache.capture(_identity, _channel)), [saved]);
+      expect(_channelRecords(temp), (tracked: 1, pruned: 0));
+      expect(diagnostics.operations, isEmpty);
+    });
+
+    test('keeps extending a full page cut within its oldest second', () async {
+      for (final text in ['cut a', 'cut b', 'cut c', 'cut d']) {
+        final rows = [
+          for (var index = 0; index < SavedMessageStore.mergedPageRows; index++)
+            _message(_channel, 'row $index', createdAt: 1700000000 + index),
+        ];
+        // History kept 50 rows, leaving out one that shares the oldest's
+        // second. Its id decides which side of that row it sorts on.
+        final cut = _message(_channel, text, createdAt: 1700000000);
+        final tied = SavedMessageStore(
+          root: () async => temp,
+          diagnostics: diagnostics,
+        );
+        final ticket = tied.capture(_identity, _channel);
+        await tied.save(ticket, rows, relayAuthor: null);
+        for (var pass = 0; pass < 3; pass++) {
+          expect(
+            await tied.mergeCatchUp(_identity, {
+              _channel.channelId: (
+                coveredFrom: 1700000000,
+                events: [cut, ...rows],
+              ),
+            }),
+            {_channel.channelId},
+            reason: '$text, pass $pass',
+          );
+        }
+        // A cut row that sorts after the oldest takes its place once.
+        final ids = (await tied.read(ticket))!.map((e) => e.id).toSet();
+        expect(ids, hasLength(rows.length));
+        expect(ids.containsAll(rows.skip(1).map((e) => e.id)), isTrue);
+        await tied.removeChannel(_identity, _channel.channelId);
+      }
     });
 
     test('leaves a page it cannot fit untouched', () async {

@@ -231,9 +231,20 @@ _CatchUpResult _runCatchUp(_CatchUpRequest request) {
         request.coveredFrom > newest + 1) {
       return const _CatchUpResult();
     }
+    // A full page trims any row that sorts before its oldest, such as one the
+    // history save cut within the oldest second, so leave those out.
+    final pageRows = page.events.where(_isTimelineRow).toList()
+      ..sort(compareChannelTimelineEventsChronologically);
+    final full = pageRows.length >= SavedMessageStore.mergedPageRows;
     final added = [
       for (final row in rows)
         if (row.createdAt >= oldest &&
+            !(full &&
+                compareChannelTimelineEventsChronologically(
+                      row,
+                      pageRows.first,
+                    ) <
+                    0) &&
             !page.wires.containsKey(row.id) &&
             !pruned.contains(row.id))
           row,
@@ -381,7 +392,9 @@ _SavedPage? _loadPage(Database db, String channelId) {
       const {},
       const {},
     );
-    if (checked == null) return null;
+    // The size rule omitting the batch leaves its newest rows unknown, so
+    // keep the page rather than fill it from older ones.
+    if (checked == null || identical(checked, _omittedWindow)) return null;
     newWires.addAll(checked.$1);
     end = start;
   }
