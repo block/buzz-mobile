@@ -7,6 +7,7 @@ import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/shared/widgets/modal_presentation.dart';
 
 import 'dart:async';
 import 'dart:ui' as ui;
@@ -425,6 +426,34 @@ void main() {
     await tester.sendKeyUpEvent(mod);
   }
 
+  /// Mod+[key]: Command on iOS, Control elsewhere.
+  Future<void> pressModShortcut(
+    WidgetTester tester,
+    LogicalKeyboardKey key,
+  ) async {
+    final mod = defaultTargetPlatform == TargetPlatform.iOS
+        ? LogicalKeyboardKey.metaLeft
+        : LogicalKeyboardKey.controlLeft;
+    await tester.sendKeyDownEvent(mod);
+    await tester.sendKeyEvent(key);
+    await tester.sendKeyUpEvent(mod);
+  }
+
+  /// Runs the action labeled [label] in the New menu beside the tabs.
+  void runNewAction(WidgetTester tester, String label) {
+    final button = tester.widget(
+      find.byWidgetPredicate(
+        (w) =>
+            (w is IosMessageCreateButton && w.accessibilityLabel == 'New') ||
+            (w is AndroidExpandingMenuButton && w.label == 'New message'),
+      ),
+    );
+    final actions = button is IosMessageCreateButton
+        ? button.actions
+        : (button as AndroidExpandingMenuButton).actions;
+    actions.firstWhere((action) => action.label == label).onPressed!();
+  }
+
   const voiceNoteNotice = 'Finish or discard your voice note first';
   const attachmentsNotice = 'Send or remove your attachments first';
 
@@ -488,11 +517,15 @@ void main() {
       // Activity and Agents take the whole workspace, which would hide the
       // chat and end its voice note, so every way of choosing them is
       // refused while it records, with a word on why.
+      // Covering the workspace would end it too, so New and Search wait.
       chat.record(true);
       for (final choose in <Future<void> Function()>[
         () async => bar().selectTab(MobileTab.activity),
         () => pressActivityShortcut(tester),
         () async => bar().selectTab(MobileTab.agents),
+        () async => runNewAction(tester, 'New DM'),
+        () => pressModShortcut(tester, LogicalKeyboardKey.keyK),
+        // Last, so the bridge check below sees its answer.
         if (scenario.ios) () => selectNativeTab('activity'),
       ]) {
         homeTabsParams = null;
@@ -509,6 +542,34 @@ void main() {
       }
       // UIKit highlighted the refused tab, so the bridge moves it back.
       if (scenario.ios) expect(homeTabsParams?['selected'], 'messages');
+      expect(find.byType(SearchPage), findsNothing, reason: '$scenario');
+      // Beside the tablet's chat, Home's community menu can't switch away
+      // from a voice note or staged attachments, which the switch drops.
+      if (!scenario.ios) {
+        bar().selectTab(MobileTab.home);
+        await tester.pumpAndSettle();
+        expect(find.text('Conversation'), findsOneWidget);
+        for (final (recording, notice) in [
+          (true, voiceNoteNotice),
+          (false, attachmentsNotice),
+        ]) {
+          chat.record(recording);
+          tester
+              .widget<CatchUpPage>(find.byType(CatchUpPage))
+              .communityActions
+              .firstWhere((action) => action.label == 'Switch community')
+              .onPressed();
+          await tester.pumpAndSettle();
+          expect(find.text(notice), findsOneWidget, reason: '$scenario');
+          expect(find.text('Conversation'), findsOneWidget);
+          ScaffoldMessenger.of(
+            tester.element(find.byType(HomePage)),
+          ).removeCurrentSnackBar();
+          await tester.pumpAndSettle();
+        }
+        bar().selectTab(MobileTab.messages);
+        await tester.pumpAndSettle();
+      }
       // Staged attachments survive being hidden, so Activity opens and
       // Messages brings the chat back with them.
       chat.record(false);
@@ -600,11 +661,14 @@ void main() {
       isMember: true,
     );
     // Option+Arrow steps on a wide Android layout; the open Duo's rail
-    // reveals Messages for any chat opened into it.
+    // reveals Messages for any chat opened into it, as an iPhone's Messages
+    // tab does.
     for (final scenario in [
       (size: const Size(1024, 768), rail: 0.0, ios: false),
       (size: const Size(951, 669), rail: 76.0, ios: true),
+      (size: const Size(402, 874), rail: 0.0, ios: true),
     ]) {
+      final phone = scenario.size.width < 600;
       debugDefaultTargetPlatformOverride = scenario.ios
           ? TargetPlatform.iOS
           : null;
@@ -649,7 +713,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       final attempts = <(String, Future<void> Function())>[
-        ('step', stepDown),
+        if (!phone) ('step', stepDown),
         if (scenario.ios) ('open', messageBestie),
       ];
       for (final (name, attempt) in attempts) {
@@ -665,10 +729,17 @@ void main() {
         ).removeCurrentSnackBar();
         await tester.pumpAndSettle();
       }
-      // Without work, the step leaves Activity for Messages and its next
-      // chat, and Activity starts fresh on return.
+      // Without work, the step or the Bestie leaves Activity for Messages
+      // and its chat, and Activity starts fresh on return.
       staged = false;
-      await stepDown();
+      if (phone) {
+        await messageBestie();
+        await tester.pumpAndSettle();
+        expect(messagesPane(tester).selectedId, 'bestie-dm');
+        expect(find.byType(ChannelDetailPage), findsOneWidget);
+      } else {
+        await stepDown();
+      }
       expect(bar().selectedTab, MobileTab.messages, reason: '$scenario');
       expect(messagesPane(tester).selectedId, isNotNull, reason: '$scenario');
       bar().selectTab(MobileTab.activity);
@@ -741,6 +812,214 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Conversation'), findsOneWidget);
     expect(find.text(attachmentsNotice), findsOneWidget);
+    ScaffoldMessenger.of(
+      tester.element(find.byType(HomePage)),
+    ).removeCurrentSnackBar();
+    // From Home, opening another chat would replace the hidden one and drop
+    // its attachments, so it's refused.
+    bar().selectTab(MobileTab.home);
+    await tester.pumpAndSettle();
+    expect(find.text('Conversation'), findsNothing);
+    unawaited(
+      openConversationPane(
+        tester.element(find.byType(CatchUpPage)),
+        'Other',
+        (_) => const Scaffold(body: Text('Other chat')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(attachmentsNotice), findsOneWidget);
+    expect(find.text('Other chat'), findsNothing);
+    expect(messagesPane(tester).selectedId, 'Conversation');
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    expect(find.text('Conversation'), findsOneWidget);
+    expect(chat.mounts(), 1);
+    expect(staged, isTrue);
+  });
+
+  testWidgets('a chat opened from Activity or Agents shows in Messages', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome(agentsTab: true));
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    // New's channel and DM, the Bestie shortcut and delivered Bestie notes
+    // all open into Messages' pane.
+    for (final tab in [MobileTab.activity, MobileTab.agents]) {
+      bar().selectTab(tab);
+      await tester.pumpAndSettle();
+      unawaited(
+        openConversationPane(
+          tester.element(find.byType(ChannelsPage, skipOffstage: false)),
+          'Opened from ${tab.name}',
+          (_) => Scaffold(body: Text('Chat from ${tab.name}')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(bar().selectedTab, MobileTab.messages, reason: tab.name);
+      expect(find.text('Chat from ${tab.name}'), findsOneWidget);
+      bar().selectTab(MobileTab.messages);
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('hidden Messages pauses under Activity and Agents', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome(agentsTab: true));
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    bool messagesTicks() => TickerMode.valuesOf(
+      tester.element(find.byType(ChannelsPage, skipOffstage: false)),
+    ).enabled;
+    expect(messagesTicks(), isTrue);
+    for (final tab in [MobileTab.activity, MobileTab.agents]) {
+      bar().selectTab(tab);
+      await tester.pumpAndSettle();
+      expect(messagesTicks(), isFalse, reason: tab.name);
+    }
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    expect(messagesTicks(), isTrue);
+  });
+
+  testWidgets('a tablet keeps its tab bar to the list on every tab', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 768);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome(agentsTab: true));
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    final listRight = tester.getRect(find.byType(ChannelsPage)).right;
+    for (final tab in MobileTab.values) {
+      bar().selectTab(tab);
+      await tester.pumpAndSettle();
+      for (final control in [
+        find.byType(MessagesNavigationBar),
+        find.byKey(const ValueKey('home-bottom-new')),
+        find.byType(MobileTabFooterBackdrop),
+      ]) {
+        expect(
+          tester.getRect(control).right,
+          lessThanOrEqualTo(listRight),
+          reason: '${tab.name} $control',
+        );
+      }
+    }
+  });
+
+  testWidgets(
+    'an Activity chat owns Back and the Duo rail like a Messages one',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      for (final scenario in [
+        (size: const Size(1024, 768), rail: 0.0, ios: false),
+        (size: const Size(951, 669), rail: 76.0, ios: true),
+        (size: const Size(466, 678), rail: 76.0, ios: true),
+      ]) {
+        debugDefaultTargetPlatformOverride = scenario.ios
+            ? TargetPlatform.iOS
+            : null;
+        tester.view.physicalSize = scenario.size;
+        tester.view.viewPadding = FakeViewPadding(right: scenario.rail);
+        tester.view.padding = tester.view.viewPadding;
+        await pumpMessages(tester, await buildHome());
+        tester
+            .widget<MessagesNavigationBar>(
+              find.byType(MessagesNavigationBar).first,
+            )
+            .selectTab(MobileTab.activity);
+        await tester.pumpAndSettle();
+        final chat = openWorkingChat(
+          tester,
+          activityPane(tester),
+          staged: () => false,
+          label: 'Activity chat',
+        );
+        await tester.pumpAndSettle();
+        final why = '$scenario';
+        if (scenario.rail > 0 && scenario.size.width < 600) {
+          // Folded, the chat takes the rail from the workspace's controls.
+          expect(find.byKey(const ValueKey('home-rail-new')), findsNothing);
+        } else if (scenario.rail > 0) {
+          // Open, its rail controls start below the workspace's two.
+          expect(
+            DuoToolbarScope.maybeOf(chat.context())?.leadingSlots,
+            2,
+            reason: why,
+          );
+        } else {
+          // Mod+[ goes back from the chat, as it did over Home.
+          await pressModShortcut(tester, LogicalKeyboardKey.bracketLeft);
+          await tester.pumpAndSettle();
+          expect(activityPane(tester).selectedId, isNull, reason: why);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  testWidgets('an edit open over a tablet Activity chat keeps the tab', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 768);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    bar().selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    final chat = openWorkingChat(
+      tester,
+      activityPane(tester),
+      staged: () => false,
+      label: 'Activity chat',
+    );
+    await tester.pumpAndSettle();
+    // Android opens the message edit sheet on the chat's own navigator, so
+    // the tab bar beside it stays tappable.
+    final edit = TextEditingController(text: 'Edited text');
+    addTearDown(edit.dispose);
+    unawaited(
+      showBuzzModalBottomSheet<void>(
+        context: chat.context(),
+        isScrollControlled: true,
+        builder: (_) => Material(child: TextField(controller: edit)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final tab in [MobileTab.home, MobileTab.messages]) {
+      // A real tap on the bar's tab, which the sheet's barrier doesn't
+      // reach.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(MessagesNavigationBar),
+          matching: find.bySemanticsLabel(
+            tab == MobileTab.home ? 'Home' : 'Messages',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(bar().selectedTab, MobileTab.activity, reason: tab.name);
+      expect(find.text('Edited text'), findsOneWidget, reason: tab.name);
+      expect(find.text('Finish or close what’s open first'), findsOneWidget);
+      ScaffoldMessenger.of(
+        tester.element(find.byType(HomePage)),
+      ).removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('Activity keeps its own conversation beside its list', (

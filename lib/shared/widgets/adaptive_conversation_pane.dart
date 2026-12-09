@@ -72,6 +72,19 @@ double _splitListWidth(
       (width / 3).clamp(280.0, 360.0);
 }
 
+/// The usable width of the list pane in a side-by-side workspace [width]
+/// wide without a fold strip, short of any hinge, as
+/// [AdaptiveConversationPane] lays it out.
+double splitListContentWidth(
+  BuildContext context,
+  double width, {
+  double? preferred,
+}) {
+  final book = bookDivisionOf(context);
+  return _splitListWidth(width, book, 0, preferred, null) -
+      (book?.width ?? 0) / 2;
+}
+
 const duoMessagesListWidth = 375.0;
 
 /// The panes mounted on each route. A route may hold several, such as
@@ -180,10 +193,10 @@ class _DetailCoverObserver extends NavigatorObserver {
 class ConversationPaneController extends ChangeNotifier {
   final _nativeHeaderKey = GlobalKey();
 
-  /// Reveals the pane for explicit navigation, including an already selected
-  /// chat. Returns false to cancel the open, such as when revealing the pane
-  /// would lose work elsewhere.
-  bool Function()? onOpen;
+  /// Reveals the pane for explicit navigation to the given id, including an
+  /// already selected chat. Returns false to cancel the open, such as when
+  /// revealing the pane or replacing its chat would lose work.
+  bool Function(String id)? onOpen;
   String? selectedId;
 
   /// Whether a sheet, viewer or other page covers the conversation.
@@ -208,10 +221,22 @@ class ConversationPaneController extends ChangeNotifier {
       _detailActive ? _navigator?.currentState : null;
 
   /// Whether closing this pane's conversation would lose work: staged
-  /// attachments, an upload or a voice note being recorded.
+  /// attachments, an upload, a voice note being recorded, or a sheet or
+  /// dialog open over it, such as a message being edited.
   bool get holdsWork {
     final navigator = _navigator?.currentState;
-    return navigator != null && _holdsWork(navigator);
+    return navigator != null && (_holdsWork(navigator) || hasOpenPopup);
+  }
+
+  /// Whether a sheet or dialog is open over this pane's conversation.
+  bool get hasOpenPopup {
+    Route<dynamic>? top;
+    // A predicate that accepts the first route it sees pops nothing.
+    _navigator?.currentState?.popUntil((route) {
+      top = route;
+      return true;
+    });
+    return top is PopupRoute;
   }
 
   /// Whether hiding or covering this pane's conversation would lose work,
@@ -226,13 +251,17 @@ class ConversationPaneController extends ChangeNotifier {
   /// bypassing page vetoes or composer work. False when nothing closed.
   bool popCompactConversation() => _compactSelection && _popToFirst(_detail);
 
+  /// Goes back in this pane's conversation as the system Back does: a page
+  /// over it first, then the conversation itself, honoring page vetoes.
+  void maybePopConversation() => unawaited(_detail?.maybePop());
+
   void open(
     String id,
     WidgetBuilder builder, {
     bool animate = true,
     bool reopen = false,
   }) {
-    if (onOpen?.call() == false) return;
+    if (onOpen?.call(id) == false) return;
     if (id == selectedId && !reopen) return;
     if (reopen) _request++;
     selectedId = id;

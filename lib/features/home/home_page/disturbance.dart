@@ -1,0 +1,86 @@
+part of '../home_page.dart';
+
+/// An action Home checks before it disturbs a pane that may hold unsent work.
+sealed class _Intent {
+  const _Intent();
+}
+
+/// Choosing another tab.
+final class _LeaveFor extends _Intent {
+  const _LeaveFor(this.tab);
+
+  final MobileTab tab;
+}
+
+/// Covering the workspace with a page or sheet, such as Search, Settings,
+/// New or a page from the community menu.
+final class _Cover extends _Intent {
+  const _Cover();
+}
+
+/// Showing conversation [id] in [pane], or closing its conversation when
+/// [id] is null.
+final class _Show extends _Intent {
+  const _Show(this.pane, this.id);
+
+  final ConversationPaneController pane;
+  final String? id;
+}
+
+/// Switching community, which replaces both panes.
+final class _SwitchCommunity extends _Intent {
+  const _SwitchCommunity();
+}
+
+/// What an intent does to one pane's conversation.
+enum _Loss { none, hidden, closed }
+
+/// The one gate for anything that would disturb a pane holding unsent work,
+/// shown or hidden: leaving a tab, covering the workspace, showing another
+/// conversation in a pane and switching community. Hiding or covering a chat
+/// ends a voice note being recorded; closing it, as leaving Activity or
+/// replacing its conversation does, also drops staged attachments and any
+/// sheet or dialog open over it, such as a message edit. Returns
+/// whether [intent] may go ahead, and otherwise says why.
+bool _mayDisturb(
+  BuildContext context,
+  _Intent intent, {
+  required ConversationPaneController messages,
+  required ConversationPaneController activity,
+  required MobileTab currentTab,
+  required bool Function(MobileTab tab) hidesMessagesChat,
+}) {
+  _Loss lossIn(ConversationPaneController pane) => switch (intent) {
+    _Cover() => _Loss.hidden,
+    _SwitchCommunity() => _Loss.closed,
+    _Show(pane: final target, :final id) =>
+      target == pane && id != pane.selectedId ? _Loss.closed : _Loss.none,
+    _LeaveFor(:final tab) when tab == currentTab => _Loss.none,
+    _LeaveFor(:final tab) when pane == messages =>
+      hidesMessagesChat(tab) ? _Loss.hidden : _Loss.none,
+    // Leaving Activity closes it with its chat.
+    _LeaveFor() => currentTab == MobileTab.activity ? _Loss.closed : _Loss.none,
+  };
+  for (final pane in [messages, activity]) {
+    final lost = switch (lossIn(pane)) {
+      _Loss.none => false,
+      _Loss.hidden => pane.losesWorkWhenHidden,
+      _Loss.closed => pane.holdsWork,
+    };
+    if (!lost) continue;
+    ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+      SnackBar(
+        content: Text(
+          pane.losesWorkWhenHidden
+              ? 'Finish or discard your voice note first'
+              : pane.hasOpenPopup
+              ? 'Finish or close what’s open first'
+              : 'Send or remove your attachments first',
+        ),
+      ),
+      kind: ToastKind.error,
+    );
+    return false;
+  }
+  return true;
+}
