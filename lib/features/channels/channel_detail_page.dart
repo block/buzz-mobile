@@ -198,6 +198,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final String? initialThreadRootId;
   final ChannelMessageTarget? messageTarget;
   final ChannelMessageTarget? pendingTarget;
+
+  /// Cleared when a thread takes over this page in place.
+  final ValueNotifier<bool> timelineHosted;
   final bool focusComposer;
   final bool targetsAwaitWindow;
 
@@ -216,6 +219,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     this.initialThreadRootId,
     this.messageTarget,
     this.pendingTarget,
+    required this.timelineHosted,
     this.targetsAwaitWindow = false,
     this.initialThreadRouteBehavior = InitialThreadRouteBehavior.push,
   });
@@ -616,7 +620,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final openReadActive =
         isAppInUse(useAppLifecycleState()) &&
         (ModalRoute.of(context)?.isCurrent ?? true) &&
-        ConversationPaneScope.isActiveOf(context);
+        ConversationPaneScope.isActiveOf(context) &&
+        inPlaceThread.value == null;
     useEffect(() {
       if (!readStateReady || !openReadActive || openReadTimestamp == null) {
         return null;
@@ -924,8 +929,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               initialThreadRouteBehavior: messageTarget == null
                                   ? initialThreadRouteBehavior
                                   : InitialThreadRouteBehavior.push,
-                              showThreadInPlace: (thread) =>
-                                  inPlaceThread.value = thread,
+                              showThreadInPlace: (thread) {
+                                timelineHosted.value = false;
+                                inPlaceThread.value = thread;
+                              },
                               initialOrdinaryUnreadMessageIds:
                                   initialOrdinaryUnreadMessageIds,
                               initialOldestOrdinaryUnreadMessageId:

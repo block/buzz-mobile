@@ -402,11 +402,16 @@ class _SliverChannelsList extends HookConsumerWidget {
       for (final channel in [...visibleChannels, ...soloChannels]) {
         final id = channel.id;
         if (!sectionKeyOf.containsKey(id)) continue;
-        // One rule for unread: what needs you, as Activity counts it. A
-        // reply in your Solo chat needs you too; Solo's own unread state
-        // also covers older Solo chats Activity can't identify.
+        // One rule for unread, shared with the row and its swipe: what needs
+        // you as Activity counts it, an unread DM (or any chat you marked
+        // unread) Activity has no item for, and unread Solo chats. A muted
+        // chat only counts when something addressed you.
+        final unreadSession = isSoloRow(channel)
+            ? soloUnreadIds.contains(id)
+            : unreadChannelIds.contains(id) &&
+                  (channel.isDm || locallyForcedChannelIds.contains(id));
         if (targets.containsKey(id) ||
-            (isSoloRow(channel) && soloUnreadIds.contains(id))) {
+            (unreadSession && !mutedChannelIds.contains(id))) {
           promotedIds.add(id);
         }
       }

@@ -5503,13 +5503,20 @@ class _FakeChannelMutesNotifier extends ChannelMutesNotifier {
   @override
   ChannelMutesState build() => const ChannelMutesState(isReady: true);
 
-  void setMute({required bool muted, required bool relayMuted}) {
+  void setMute({
+    required bool muted,
+    required bool relayMuted,
+    Set<String> ids = const {'1'},
+  }) {
     state = ChannelMutesState(
       isReady: true,
       store: ChannelMuteStore(
-        channels: {'1': ChannelMuteEntry(muted: muted, updatedAt: 40)},
+        channels: {
+          for (final id in ids)
+            id: ChannelMuteEntry(muted: muted, updatedAt: 40),
+        },
       ),
-      confirmedMutedChannelIds: relayMuted ? {'1'} : {},
+      confirmedMutedChannelIds: relayMuted ? ids : {},
     );
   }
 }

@@ -5,6 +5,8 @@ import '../../../shared/read_state/read_state_format.dart';
 import '../../../shared/read_state/read_state_provider.dart';
 import '../../../shared/relay/nostr_models.dart';
 import '../../activity/activity_provider.dart';
+import '../channel.dart';
+import '../channels_provider.dart';
 import '../../../shared/activity/feed_item.dart';
 import '../../activity/inbox_item.dart';
 import '../../activity/inbox_local_state_provider.dart';
@@ -67,6 +69,14 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
       if (!read.isReady) return const <String, List<List<FeedItem>>>{};
       final local = ref.watch(inboxLocalStateProvider);
       final items = ref.watch(messagesActivityItemsProvider);
+      final soloIds = ref.watch(
+        channelsProvider.select(
+          (channels) => {
+            for (final channel in channels.asData?.value ?? const <Channel>[])
+              if (channel.isSolo) channel.id,
+          },
+        ),
+      );
       final groups = <String, Map<String, Map<String, FeedItem>>>{};
       for (final row in items) {
         // Activity's unread rule decides what needs you; this only picks the
@@ -91,6 +101,15 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
           if (channelId == null ||
               (event.kind != EventKind.streamMessage &&
                   event.kind != EventKind.streamMessageV2)) {
+            continue;
+          }
+          // A muted DM stays quiet for ordinary messages: only a mention, a
+          // reply, or anything in your Solo chat needs you.
+          if (event.category != 'mention' &&
+              !(event.category == 'activity' &&
+                  (isThreadReply(event.tags) ||
+                      isChannelSentReply(event.tags) ||
+                      soloIds.contains(channelId)))) {
             continue;
           }
           final baseline = local.unreadBaselines[event.id];

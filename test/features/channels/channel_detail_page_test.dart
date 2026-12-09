@@ -21340,8 +21340,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(relaySession.visibleChannels, [_testChannel.id]);
 
-      // Opening the same thread again from a page above it goes back to it,
-      // rather than stacking a second copy.
+      // Opening the same thread again from a page above it stacks a new page
+      // rather than popping the page it sits on, which could hold unsaved work.
       unawaited(
         navigator.push(
           MaterialPageRoute<void>(
@@ -21371,10 +21371,81 @@ void main() {
 
       await tester.pageBack();
       await tester.pumpAndSettle();
+      expect(find.text('Open it again'), findsOneWidget);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
 
       expect(find.text('Open activity thread'), findsOneWidget);
       expect(find.byType(ChannelDetailPage), findsNothing);
       expect(relaySession.visibleChannels, isEmpty);
+    });
+
+    testWidgets('an unread thread reply reopens in the selected pane', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1100, 800);
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+      );
+      final target = _textMsg(
+        id: 'target',
+        pubkey: 'bob',
+        content: 'Target reply',
+        createdAt: 1100,
+        extraTags: const [
+          ['e', threadIdRoot, '', 'reply'],
+        ],
+      );
+      Widget opener(String label, ConversationTarget target) => Builder(
+        builder: (context) => TextButton(
+          onPressed: () =>
+              openConversation(context, target, selectionId: _testChannel.id),
+          child: Text(label),
+        ),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root, target],
+          threadReplies: {
+            threadIdRoot: [target],
+          },
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+          home: AdaptiveConversationDestination(
+            child: Column(
+              children: [
+                opener('Open chat', ConversationTarget(channel: _testChannel)),
+                opener(
+                  'Open unread reply',
+                  ConversationTarget(
+                    channel: _testChannel,
+                    messageId: 'target',
+                    threadRootId: threadIdRoot,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open chat'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsNothing);
+
+      await tester.tap(find.text('Open unread reply'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
     });
 
     testWidgets('a covered page does not count as showing its chat', (

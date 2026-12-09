@@ -28,6 +28,7 @@ class OpenChannelRoute {
     this.messageTarget,
     this.initialTarget,
     this.opened,
+    this.timelineHosted,
   );
 
   final Route<Object?> route;
@@ -38,6 +39,12 @@ class OpenChannelRoute {
 
   /// The target the route was opened with, if any.
   final ChannelMessageTarget? initialTarget;
+
+  /// Whether the page shows the channel's timeline and composer. A thread
+  /// that takes over the page in place clears it: the route still counts as
+  /// opened for its exact target, but nothing is mounted to place a message,
+  /// take a share or read the channel.
+  final ValueNotifier<bool> timelineHosted;
 
   /// The newest target this page was asked to place.
   ChannelMessageTarget? get pendingTarget =>
@@ -52,12 +59,14 @@ class OpenChannelRoute {
 class OpenChannelRoutes {
   final _routes = <String, List<OpenChannelRoute>>{};
 
-  /// The newest route showing [channelId] that is still on a navigator.
+  /// The newest route showing [channelId]'s timeline that is still on a
+  /// navigator.
   OpenChannelRoute? latest(String channelId, {NavigatorState? shownOn}) {
     final routes = _routes[channelId];
     if (routes == null) return null;
     for (final open in routes.reversed) {
       if (open.route.isActive &&
+          open.timelineHosted.value &&
           (shownOn == null || isOpenChannelShown(open.route, shownOn))) {
         return open;
       }
@@ -108,7 +117,11 @@ final openChannelRoutesProvider = Provider<OpenChannelRoutes>(
 /// Returns the target delivered to the mounted page, and the target still to
 /// be placed: that one, or else the route's own initial target. A page that
 /// [registers] nothing gets neither.
-({ChannelMessageTarget? messageTarget, ChannelMessageTarget? pendingTarget})
+({
+  ChannelMessageTarget? messageTarget,
+  ChannelMessageTarget? pendingTarget,
+  ValueNotifier<bool> timelineHosted,
+})
 useOpenChannelRoute(
   WidgetRef ref,
   String channelId, {
@@ -121,6 +134,7 @@ useOpenChannelRoute(
     channelId,
     route,
   ]);
+  final timelineHosted = useValueNotifier(true, [channelId, route]);
   final initialTarget = useMemoized(
     () => !registers || initialMessageId == null && initialThreadRootId == null
         ? null
@@ -140,10 +154,14 @@ useOpenChannelRoute(
             channelId: channelId,
             threadRootId: initialThreadRootId,
             messageId: initialMessageId,
-          )),
+          ), timelineHosted),
         );
   }, [channelId, route, registers, initialTarget]);
   final listened = useValueListenable(messageTarget);
   final delivered = registers ? listened : null;
-  return (messageTarget: delivered, pendingTarget: delivered ?? initialTarget);
+  return (
+    messageTarget: delivered,
+    pendingTarget: delivered ?? initialTarget,
+    timelineHosted: timelineHosted,
+  );
 }

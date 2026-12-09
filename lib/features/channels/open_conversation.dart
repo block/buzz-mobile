@@ -58,7 +58,8 @@ class ConversationTarget {
 ///
 /// A workspace with a detail pane shows it there, replacing what the pane
 /// showed. Otherwise it is pushed, unless a page opened for the same target is
-/// already on the stack, which Back-navigates to instead of stacking another.
+/// already what the person sees, which is kept. A page buried under others is
+/// not popped back to: that could discard unsaved work above it.
 ///
 /// [selectionId] names the pane selection; it defaults to the message, else the
 /// channel. Pass [usePane] false, or [routeBuilder], for a route that belongs
@@ -82,8 +83,16 @@ Future<void> openConversation(
       : null;
   if (pane != null) {
     // The page for this target is already open, including one a quick second
-    // tap reaches while the first is still landing: return to it.
-    if (pane.selectedId == id && !replacing) {
+    // tap reaches while the first is still landing: return to it. An anchored
+    // target the selected page was not opened for reopens it there.
+    final opened =
+        !target.isAnchored ||
+        ProviderScope.containerOf(
+              context,
+              listen: false,
+            ).read(openChannelRoutesProvider).latestFor(target._opened) !=
+            null;
+    if (pane.selectedId == id && !replacing && opened) {
       returnToConversationPane(context);
     } else {
       pane.open(
@@ -99,7 +108,7 @@ Future<void> openConversation(
     context,
     listen: false,
   ).read(openChannelRoutesProvider).latestFor(target._opened);
-  if (open != null && popBackToRoute(open, stack)) return;
+  if (open != null && isOpenChannelShown(open, stack)) return;
   Widget builder(BuildContext _) => target.buildPage();
   final route =
       routeBuilder?.call(builder) ??

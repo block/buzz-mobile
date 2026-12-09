@@ -459,50 +459,80 @@ void _messagesActivityJourney(
     expectDestination(solo, null, null);
   });
 
-  testWidgets('Unreads still lists a muted chat that mentions you', (
-    tester,
-  ) async {
+  testWidgets('Unreads follows what needs you, muted or not', (tester) async {
     final general = testChannels.first;
+    final dm = testChannels.last;
+    Channel chat(String id, String name, {List<String> labels = const []}) =>
+        Channel(
+          id: id,
+          name: name,
+          channelType: labels.isEmpty ? 'dm' : 'stream',
+          labels: labels,
+          visibility: 'private',
+          description: '',
+          createdBy: 'alice',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          participants: const ['Alice', 'Test'],
+          participantPubkeys: const ['alice', 'aabb'],
+          isMember: true,
+        );
+    final quietDm = chat('quiet-dm', 'Quiet DM');
+    final solo = chat('solo', 'Personal planning', labels: ['buzz.solo']);
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final mutes = _FakeChannelMutesNotifier();
+    FeedItem item(
+      String id,
+      Channel channel,
+      int secondsAgo,
+      String category,
+    ) => FeedItem(
+      id: id,
+      kind: 9,
+      pubkey: 'alice',
+      content: 'Update $id',
+      createdAt: now - secondsAgo,
+      channelId: channel.id,
+      channelName: channel.name,
+      tags: const [],
+      category: category,
+    );
     await prefs().setString('messages-display.v1:test', '{"mode":"all"}');
     await tester.pumpWidget(
       buildTestable(
         messages: true,
         onSearch: () {},
+        soloSliver: const MePage(sliver: true),
         overrides: [
           mobileSectionOrderKeyProvider.overrideWithValue('test'),
           channelMutesProvider.overrideWith(() => mutes),
-          channelsProvider.overrideWith(() => _FakeNotifier([general])),
+          channelsProvider.overrideWith(
+            () => _FakeNotifier([general, dm, quietDm, solo]),
+          ),
           meGroupsProvider.overrideWith((_) => Stream.value(const MeGroups())),
           readStateProvider.overrideWith(
             () => _FakeReadStateNotifier(
               ReadStateState(
                 isReady: true,
                 pubkey: 'aabb',
-                contexts: {general.id: now - 60},
+                contexts: {
+                  general.id: now - 60,
+                  dm.id: now - 60,
+                  quietDm.id: now - 60,
+                  solo.id: now - 60,
+                },
                 version: 1,
+                forcedUnreadContexts: {dm.id: dm.id},
               ),
             ),
           ),
           activityProvider.overrideWith(
             () => _MessagesActivityTestFeed(
               HomeFeedResponse(
-                mentions: [
-                  FeedItem(
-                    id: threadIdR1,
-                    kind: 9,
-                    pubkey: 'alice',
-                    content: 'Update mention',
-                    createdAt: now - 30,
-                    channelId: general.id,
-                    channelName: general.name,
-                    tags: const [],
-                    category: 'mention',
-                  ),
-                ],
+                mentions: [item(threadIdR1, general, 30, 'mention')],
                 needsAction: const [],
-                activity: const [],
+                // An ordinary message in a DM that is about to be muted.
+                activity: [item('quiet-message', quietDm, 10, 'activity')],
                 agentActivity: const [],
               ),
             ),
@@ -511,11 +541,29 @@ void _messagesActivityJourney(
       ),
     );
     await tester.pumpAndSettle();
-    mutes.setMute(muted: true, relayMuted: true);
+    mutes.setMute(muted: true, relayMuted: true, ids: {general.id, quietDm.id});
     await tester.pumpAndSettle();
     await tester.tap(find.text('Unreads'));
     await tester.pumpAndSettle();
+
+    // A mention reaches you even in a muted chat, and a DM marked unread
+    // has no Activity item yet is still unread. A plain message in a muted
+    // DM stays quiet.
     expect(find.text(general.name), findsOneWidget);
+    expect(find.byKey(ValueKey(dm.id)), findsOneWidget);
+    expect(find.byKey(ValueKey(quietDm.id)), findsNothing);
+    expect(find.byKey(ValueKey(solo.id)), findsNothing);
+
+    // An agent post in your Solo chat arrives live.
+    final feed =
+        ProviderScope.containerOf(
+              tester.element(find.byType(ChannelsPage)),
+            ).read(activityProvider.notifier)
+            as _MessagesActivityTestFeed;
+    feed.deliverActivity(item('solo-post', solo, 0, 'activity'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey(solo.id)), findsOneWidget);
+    expect(find.byKey(ValueKey(quietDm.id)), findsNothing);
   });
 }
 
@@ -529,6 +577,17 @@ class _MessagesActivityTestFeed extends ActivityNotifier {
       HomeFeedResponse(
         mentions: [message, ...feed.mentions],
         activity: feed.activity,
+        agentActivity: feed.agentActivity,
+        needsAction: feed.needsAction,
+      ),
+    );
+  }
+
+  void deliverActivity(FeedItem message) {
+    state = AsyncData(
+      HomeFeedResponse(
+        mentions: feed.mentions,
+        activity: [message, ...feed.activity],
         agentActivity: feed.agentActivity,
         needsAction: feed.needsAction,
       ),

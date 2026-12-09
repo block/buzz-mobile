@@ -83,10 +83,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       },
     );
     final sessionState = ref.read(relaySessionProvider);
-    // React to the DM channel set (loading → data, membership changes) so a
-    // cold start where channels resolve after the first fetch still surfaces
-    // DMs without a manual refresh.
-    ref.watch(channelsProvider.select(_dmChannelKey));
+    // React to the DM and Solo channel sets (loading → data, membership
+    // changes, a new Solo chat) so a cold start where channels resolve after
+    // the first fetch, or a chat created later, still surfaces without a
+    // manual refresh.
+    ref.watch(channelsProvider.select(_conversationChannelKey));
 
     final generation = ++_subscriptionGeneration;
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
@@ -157,6 +158,19 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       );
       if (visibleUnsubscribers == null) return;
       _unsubscribeDms.addAll(visibleUnsubscribers);
+
+      // Solo chats deliver live the same way: an agent post that doesn't tag
+      // you is exactly what this source is for.
+      final soloUnsubscribers = await _subscribeChannelBatches(
+        session,
+        generation,
+        channelIds: _soloChannelIds(channels),
+        kinds: const [9],
+        since: since,
+        onEvent: (_) => _scheduleLiveRefresh(generation),
+      );
+      if (soloUnsubscribers == null) return;
+      _unsubscribeDms.addAll(soloUnsubscribers);
 
       // Resurface trigger: hidden DMs are dropped from the visible-DM sub above,
       // so subscribe to them separately. Channel messages carry a channel_id and
@@ -440,18 +454,24 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _unsubscribeHiddenDms.clear();
   }
 
-  /// Stable identity for the joined DM channel set: null while channels are
-  /// loading, otherwise the sorted member-DM ids. Keeps unrelated channel
-  /// updates from refetching the feed.
-  static String? _dmChannelKey(AsyncValue<List<Channel>> channels) {
+  /// Stable identity for the joined DM and Solo channel sets: null while
+  /// channels are loading, otherwise the sorted member ids. Keeps unrelated
+  /// channel updates from refetching the feed.
+  static String? _conversationChannelKey(AsyncValue<List<Channel>> channels) {
     final value = channels.asData?.value;
     if (value == null) return null;
-    final ids = [
+    final dms = [
       for (final channel in value)
         if (channel.isDm && channel.isMember) channel.id,
     ]..sort();
-    return ids.join(',');
+    final solos = _soloChannelIds(value)..sort();
+    return '${dms.join(',')}|${solos.join(',')}';
   }
+
+  static List<String> _soloChannelIds(List<Channel> channels) => [
+    for (final channel in channels)
+      if (channel.isSolo && channel.isMember && !channel.isArchived) channel.id,
+  ];
 
   Future<HomeFeedResponse> _fetch() async {
     final myPk = ref.read(myPubkeyProvider);
@@ -476,21 +496,21 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ];
     // Replies in your Solo chats need you, as on desktop. The newest chats
     // only: the relay caps a filter's explicit channels.
-    final soloChannelIds = [
-      for (final channel
-          in [
-            ...?ref
-                .read(channelsProvider)
-                .asData
-                ?.value
-                .where((c) => c.isSolo && c.isMember && !c.isArchived),
-          ]..sort(
-            (a, b) => (b.lastMessageAt ?? DateTime(0)).compareTo(
-              a.lastMessageAt ?? DateTime(0),
-            ),
-          ))
-        channel.id,
-    ].take(kMaxExplicitChannelValues).toList();
+    final soloChannelIds =
+        ([
+              ...?ref
+                  .read(channelsProvider)
+                  .asData
+                  ?.value
+                  .where((c) => c.isSolo && c.isMember && !c.isArchived),
+            ]..sort(
+              (a, b) => (b.lastMessageAt ?? DateTime(0)).compareTo(
+                a.lastMessageAt ?? DateTime(0),
+              ),
+            ))
+            .map((channel) => channel.id)
+            .take(kMaxExplicitChannelValues)
+            .toList();
 
     final filters = <NostrFilter>[
       // Mentions of me on user-visible channel content.
@@ -520,10 +540,27 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // Recent DM traffic (filtered to other senders below).
       if (dmChannelIds.isNotEmpty)
         NostrFilter(kinds: const [9], tags: {'#h': dmChannelIds}, limit: 30),
-      // Recent Solo traffic (other senders, top level, below).
-      if (soloChannelIds.isNotEmpty)
-        NostrFilter(kinds: const [9], tags: {'#h': soloChannelIds}, limit: 30),
     ];
+    // Recent Solo traffic (other senders, top level, below). Read beside the
+    // feed over HTTP only: if that fails, Solo waits for the live
+    // subscription or the next refresh instead of adding a websocket round
+    // before the feed and its live subscription.
+    Future<List<NostrEvent>?> readSolo() async {
+      if (soloChannelIds.isEmpty) return const <NostrEvent>[];
+      try {
+        return await session.queryRelay([
+          NostrFilter(
+            kinds: const [9],
+            tags: {'#h': soloChannelIds},
+            limit: 30,
+          ),
+        ]);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final soloRead = readSolo();
 
     // The HTTP bridge keeps each NIP-01 filter's independent limit while
     // executing the batch with bounded server-side concurrency. One request
@@ -533,8 +570,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // agents and never become Activity items, even when they tag the reader.
     final fetched = await _queryWithWebSocketFallback(session, filters);
     final refill = await _refillPastQuiet(session, filters, fetched.events);
+    final solo = await soloRead;
     final events = [
-      for (final event in fetched.events)
+      for (final event in [...fetched.events, ...?solo])
         if (!isQuietAgentMessage(event.tags)) event,
       ...refill.events,
     ];
@@ -626,7 +664,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         for (final i in items)
           if (i.category == 'agent_activity') i,
       ],
-      complete: fetched.complete && refill.complete,
+      complete: fetched.complete && refill.complete && solo != null,
     );
   }
 

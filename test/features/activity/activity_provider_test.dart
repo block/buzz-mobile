@@ -290,6 +290,63 @@ void main() {
     expect(session.queryFilterCounts, [3, 4]);
   });
 
+  test('a Solo chat that appears later delivers its posts live', () async {
+    final session = _RecordingSessionNotifier();
+    final channels = _LateChannelsNotifier();
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(() => channels),
+      ],
+    );
+    addTearDown(container.dispose);
+    final sub = container.listen(activityProvider, (_, _) {});
+    addTearDown(sub.close);
+
+    await container.read(activityProvider.future);
+    channels.resolve([
+      Channel(
+        id: 'solo1',
+        name: 'Planning',
+        channelType: 'stream',
+        labels: const ['buzz.solo'],
+        visibility: 'private',
+        description: '',
+        createdBy: 'me_pk',
+        createdAt: DateTime(2025),
+        memberCount: 1,
+        isMember: true,
+      ),
+    ]);
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    // An agent post that does not tag you.
+    session.emit(
+      NostrEvent(
+        id: 'solo-post',
+        pubkey: 'agent_pk',
+        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        kind: 9,
+        tags: const [
+          ['h', 'solo1'],
+        ],
+        content: 'Done',
+        sig: '',
+      ),
+    );
+    await _waitFor(
+      () => container
+          .read(activityProvider)
+          .value!
+          .activity
+          .any((item) => item.id == 'solo-post'),
+    );
+  });
+
   test('does not query DMs when the resolved channel list has none', () async {
     final session = _RecordingSessionNotifier();
     final channels = _LateChannelsNotifier();
