@@ -16,6 +16,15 @@ class AppLifecycleNotifier extends Notifier<AppLifecycleState> {
   AppLifecycleState build() {
     _listener = AppLifecycleListener(onStateChange: _onStateChange);
 
+    // A session that started in the background (a launch with no scene)
+    // hears of its first foreground here when nothing built this provider
+    // until the app was already in front, as after a reply that never sent.
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+        ref.exists(relaySessionProvider)) {
+      final session = ref.read(relaySessionProvider.notifier);
+      if (session.backgrounded) Future.microtask(session.onAppResumed);
+    }
+
     // A network change can strand an open socket on the old network, and a
     // restored network should not wait out the reconnect backoff. Toggling
     // Wi-Fi in Control Center leaves the app `inactive` but in the foreground.
@@ -33,7 +42,11 @@ class AppLifecycleNotifier extends Notifier<AppLifecycleState> {
       _connectivitySub?.cancel();
     });
 
-    return AppLifecycleState.resumed;
+    // A launch in the background (iOS wakes the app for a background refresh)
+    // starts in a background state, and no later event reports it. The
+    // platform tells the binding its initial state; it is null only before
+    // the platform has reported one, as in tests.
+    return WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed;
   }
 
   void _onStateChange(AppLifecycleState newState) {
