@@ -61,4 +61,54 @@ void main() {
       await tester.pumpAndSettle();
     });
   }
+
+  testWidgets('swiping a row closes the one already open', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Column(
+            children: [
+              for (final id in ['first', 'second'])
+                SizedBox(
+                  width: 360,
+                  height: 44,
+                  child: SwipeReadAction(
+                    key: ValueKey(id),
+                    actionKey: ValueKey('$id-action'),
+                    isRead: false,
+                    onMarkRead: () {},
+                    onMarkUnread: () {},
+                    child: const SizedBox.expand(
+                      child: ColoredBox(color: Colors.white),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    // A short, slow swipe rests open on the action.
+    Future<void> openRow(String id) async {
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(ValueKey(id))),
+      );
+      for (var step = 1; step <= 10; step++) {
+        await gesture.moveBy(
+          const Offset(-10, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+      await gesture.up(timeStamp: const Duration(milliseconds: 1000));
+      await tester.pumpAndSettle();
+    }
+
+    await openRow('first');
+    expect(find.byKey(const ValueKey('first-action')), findsOneWidget);
+    await openRow('second');
+    expect(find.byKey(const ValueKey('second-action')), findsOneWidget);
+    expect(find.byKey(const ValueKey('first-action')), findsNothing);
+  });
 }

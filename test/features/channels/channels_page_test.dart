@@ -769,6 +769,77 @@ void main() {
     });
   }
 
+  testWidgets(
+    'switching to an empty chip keeps search and the chips in place',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(402, 874);
+      addTearDown(tester.view.reset);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final team = Channel(
+        id: 'still-team',
+        name: 'still-team',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'alice',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('messages-display.v1:still', '{"mode":"all"}');
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          prefs: prefs,
+          overrides: [
+            mobileSectionOrderKeyProvider.overrideWithValue('still'),
+            channelsProvider.overrideWith(() => _FakeNotifier([team])),
+            readStateProvider.overrideWith(
+              () => _FakeReadStateNotifier(
+                ReadStateState(
+                  isReady: true,
+                  pubkey: 'aabb',
+                  contexts: {team.id: now},
+                  version: 1,
+                ),
+              ),
+            ),
+            activityProvider.overrideWith(
+              () => _MessagesActivityTestFeed(
+                HomeFeedResponse(
+                  mentions: const [],
+                  needsAction: const [],
+                  activity: const [],
+                  agentActivity: const [],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bar = find.byWidgetPredicate((w) => w is FilterChipBar);
+      final onAll = tester.getRect(bar);
+      expect(find.text('still-team'), findsOneWidget);
+      // The native glass chip is a platform view; press it as UIKit would.
+      tester
+          .widget<IosGlassNavigationButton>(
+            find.byWidgetPredicate(
+              (w) => w is IosGlassNavigationButton && w.label == 'Unreads',
+            ),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.text('still-team'), findsNothing);
+      expect(find.text("You're all caught up"), findsOneWidget);
+      expect(tester.getRect(bar), onAll);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
   for (final row in ['channel', 'Solo', 'DM']) {
     testWidgets('Android long press on a $row keeps main\'s actions', (
       tester,

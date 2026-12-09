@@ -15,6 +15,10 @@ const _labelRevealWidth = _labelMinWidth + (_actionInset * 2);
 const _restingRevealWidth = 132.0;
 const _commitThreshold = 0.58;
 
+/// The row whose swipe is in progress or resting open. Starting a swipe
+/// closes any other, so one row stays open at a time.
+final _openRow = ValueNotifier<Object?>(null);
+
 /// Swipe a conversation row toward the leading edge to toggle its read
 /// state. A short swipe rests open on the action; a long or fast swipe
 /// commits it. Tap and long-press stay with [child], so the swipe has one
@@ -52,6 +56,18 @@ class SwipeReadAction extends HookWidget {
         ? 1.0
         : -1.0;
     void closeActions() => revealAmount.value = 0;
+    final row = useMemoized(Object.new);
+    useEffect(() {
+      void closeIfOther() {
+        if (_openRow.value != row) closeActions();
+      }
+
+      _openRow.addListener(closeIfOther);
+      return () {
+        _openRow.removeListener(closeIfOther);
+        if (_openRow.value == row) _openRow.value = null;
+      };
+    }, const []);
     void toggleReadState() {
       closeActions();
       isRead ? onMarkUnread() : onMarkRead();
@@ -106,6 +122,7 @@ class SwipeReadAction extends HookWidget {
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onHorizontalDragStart: (_) {
+                      _openRow.value = row;
                       isDragging.value = true;
                       labelHapticFired.value = false;
                     },
