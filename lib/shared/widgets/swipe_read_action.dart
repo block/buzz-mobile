@@ -98,23 +98,24 @@ class SwipeReadAction extends HookWidget {
         if (_openRow.value == row) _openRow.value = null;
       };
     }, const []);
-    // Scrolling the list closes the open row, wherever the scroll began.
-    final scrolling = Scrollable.maybeOf(
-      context,
-      axis: Axis.vertical,
-    )?.position.isScrollingNotifier;
+    // Any movement of the list closes the open row, wherever the scroll
+    // began: a drag, an animation or a jump all change its pixels. A layout
+    // change that leaves them alone does not.
+    final position = Scrollable.maybeOf(context, axis: Axis.vertical)?.position;
+    final openedAt = useRef<double?>(null);
     useEffect(() {
-      if (scrolling == null) return null;
+      if (position == null) return null;
       void closeOnScroll() {
-        if (scrolling.value && _openRow.value == row) {
+        final at = openedAt.value;
+        if (_openRow.value == row && at != null && position.pixels != at) {
           closeActions();
           _openRow.value = null;
         }
       }
 
-      scrolling.addListener(closeOnScroll);
-      return () => scrolling.removeListener(closeOnScroll);
-    }, [scrolling]);
+      position.addListener(closeOnScroll);
+      return () => position.removeListener(closeOnScroll);
+    }, [position]);
     void toggleReadState() {
       closeActions();
       isRead ? onMarkUnread() : onMarkRead();
@@ -190,6 +191,7 @@ class SwipeReadAction extends HookWidget {
                 behavior: HitTestBehavior.opaque,
                 onHorizontalDragStart: (_) {
                   _openRow.value = row;
+                  openedAt.value = position?.pixels;
                   dragReveal.value = reveal;
                   openHapticFired.value = false;
                 },

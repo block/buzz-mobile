@@ -684,4 +684,62 @@ void main() {
       expect(marked, isEmpty);
     });
   });
+
+  testWidgets('an instant jump of the list closes the open row', (
+    tester,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: ListView(
+            controller: controller,
+            children: [
+              SizedBox(
+                height: 120,
+                child: SwipeReadAction(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: Grid.gutter,
+                  ),
+                  actionKey: const ValueKey('action'),
+                  isRead: false,
+                  onMarkRead: () {},
+                  onMarkUnread: () {},
+                  child: const SizedBox.expand(
+                    child: ColoredBox(color: Colors.white),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 1200),
+            ],
+          ),
+        ),
+      ),
+    );
+    final open = await tester.startGesture(
+      tester.getCenter(find.byType(SwipeReadAction)),
+    );
+    for (var step = 1; step <= 10; step++) {
+      await open.moveBy(
+        const Offset(10, 0),
+        timeStamp: Duration(milliseconds: step * 50),
+      );
+      await tester.pump();
+    }
+    await open.up(timeStamp: const Duration(milliseconds: 1000));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('action')), findsOneWidget);
+
+    // A layout change that leaves the list where it is keeps the row open.
+    await tester.binding.setSurfaceSize(const Size(700, 600));
+    await tester.pumpAndSettle();
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    expect(find.byKey(const ValueKey('action')), findsOneWidget);
+
+    controller.jumpTo(0.5);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('action')), findsNothing);
+  });
 }
