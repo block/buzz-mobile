@@ -23,7 +23,7 @@ class _MessageList extends HookConsumerWidget {
   final String? welcomeAgent;
   final ChannelMessagesNotifier notifier;
   final bool relayHistoryReady;
-  final bool savedPageGapless;
+  final SavedPageCoverage savedPage;
   final bool isDm;
   final bool flat;
   final String? currentPubkey;
@@ -55,7 +55,7 @@ class _MessageList extends HookConsumerWidget {
     this.welcomeAgent,
     required this.notifier,
     required this.relayHistoryReady,
-    this.savedPageGapless = true,
+    this.savedPage = (gapless: true, revision: null),
     required this.isDm,
     required this.flat,
     required this.currentPubkey,
@@ -679,7 +679,7 @@ class _MessageList extends HookConsumerWidget {
             (position) =>
                 position.index == 0 && position.itemLeadingEdge >= bottomEdge,
           ) &&
-          (relayHistoryReady || _showsAllUnread(readState, visible));
+          (relayHistoryReady || _showsAllUnread(ref, readState, visible));
       // Displaying a row ends its device-local unread before it is read.
       final endCatchUp = clearCovered(visible);
       final marks = readingMarks(
@@ -712,7 +712,7 @@ class _MessageList extends HookConsumerWidget {
         readingContentKey(allMessages),
         navigationBottomInset,
         relayHistoryReady,
-        savedPageGapless,
+        savedPage,
       ],
     );
 

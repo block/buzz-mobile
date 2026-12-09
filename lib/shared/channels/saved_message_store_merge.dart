@@ -55,7 +55,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
       final span = newest[channelId];
       if (span == null || window.coveredFrom > span.newest + 1) continue;
       final ticket = tickets[channelId]!;
-      final rows = _rowsToAdd(ticket, window.events, span);
+      final (:rows, :skipped) = _rowsToAdd(ticket, window.events, span);
       if (rows.isEmpty) {
         if (isCurrent(ticket)) incorporated.add(channelId);
         continue;
@@ -68,6 +68,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
             channelIds: [channelId],
             coveredFrom: window.coveredFrom,
             rows: rows,
+            skipped: skipped,
             payloadBudget: payloadBudget,
             databasePageLimit: databasePageLimit,
           ),
@@ -82,10 +83,10 @@ extension SavedMessageCatchUp on SavedMessageStore {
 
   /// The messages of [events] that a page spanning [span] lacks and would
   /// gain: ones its channel timeline shows, from the page's oldest message
-  /// on, other than the targets of edits and deletions this store has seen.
-  /// One older than the page's newest message reached the relay late, as a
-  /// retried send or a skewed clock does.
-  List<NostrEvent> _rowsToAdd(
+  /// on, other than the targets of edits and deletions this store has seen,
+  /// which come back as [skipped]. One older than the page's newest message
+  /// reached the relay late, as a retried send or a skewed clock does.
+  ({List<NostrEvent> rows, List<String> skipped}) _rowsToAdd(
     SavedMessageTicket ticket,
     List<NostrEvent> events,
     _PageSpan span,
@@ -100,12 +101,18 @@ extension SavedMessageCatchUp on SavedMessageStore {
     final mutated = threadMutations(ticket, [
       for (final event in candidates) event.id,
     ]);
-    return [
-      for (final event in candidates)
-        if (!mutated.edited.contains(event.id) &&
-            !mutated.deleted.contains(event.id))
-          event,
-    ];
+    bool removed(NostrEvent event) =>
+        mutated.edited.contains(event.id) || mutated.deleted.contains(event.id);
+    return (
+      rows: [
+        for (final event in candidates)
+          if (!removed(event)) event,
+      ],
+      skipped: [
+        for (final event in candidates)
+          if (removed(event)) event.id,
+      ],
+    );
   }
 
   /// Runs [operation] on the serial queue unless a purge is pending, which
@@ -129,6 +136,7 @@ final class _CatchUpRequest {
     required this.channelIds,
     this.coveredFrom = 0,
     this.rows,
+    this.skipped = const [],
     this.payloadBudget = 0,
     this.databasePageLimit = 0,
   });
@@ -137,6 +145,9 @@ final class _CatchUpRequest {
   final List<String> channelIds;
   final int coveredFrom;
   final List<NostrEvent>? rows;
+
+  /// Messages left out of [rows] because an edit or deletion removed them.
+  final List<String> skipped;
   final int payloadBudget;
   final int databasePageLimit;
 }
@@ -263,8 +274,11 @@ _CatchUpResult _runCatchUp(_CatchUpRequest request) {
         wires,
         byteSize,
         openedAt: page.openedAt,
+        skipped: request.skipped,
       );
     } on _EvictionRefused {
+      return const _CatchUpResult();
+    } on _PruneRecordFull {
       return const _CatchUpResult();
     } on SqliteException catch (error) {
       // Still full after evicting the pages it may: keep the page as it was.

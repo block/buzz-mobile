@@ -44,6 +44,7 @@ final class _DiskResult {
     this.recencyFailure,
     this.relayAuthor,
     this.gapless = false,
+    this.extended = false,
   });
 
   final List<NostrEvent>? events;
@@ -51,6 +52,9 @@ final class _DiskResult {
 
   /// Whether a channel page still holds every row since history saved it.
   final bool gapless;
+
+  /// Whether a catch-up extended a channel page since history saved it.
+  final bool extended;
   final bool reset;
   final StackTrace? recencyFailure;
   final String? relayAuthor;
@@ -242,6 +246,41 @@ void _ensureChannelPageRecords(Database db) => db.execute('''
   );
 ''');
 
+// A catch-up marks the page it extends until history saves it again or the
+// page goes. Only such a page can hold merged rows past a removed one, so
+// only its records decide whether it reads gapless; untracking a channel
+// leaves the mark, which then keeps the page from reading gapless.
+
+bool _hasExtendedChannelPages(Database db) => db.select('''
+    SELECT 1 FROM sqlite_schema
+    WHERE type = 'table' AND name = 'extended_channel_pages'
+  ''').isNotEmpty;
+
+/// Marks [channel]'s page as extended by a catch-up and records [skipped],
+/// the messages the catch-up left out because an edit or deletion removed
+/// them, so the page does not read gapless past them.
+void _markExtendedChannelPage(
+  Database db,
+  String channel,
+  List<String> skipped,
+) {
+  db.execute('''
+    CREATE TABLE IF NOT EXISTS extended_channel_pages (
+      channel_id TEXT PRIMARY KEY
+    )
+  ''');
+  db.execute('INSERT OR IGNORE INTO extended_channel_pages VALUES (?)', [
+    channel,
+  ]);
+  if (skipped.isNotEmpty) {
+    _recordPrunedChannelEvents(
+      db,
+      channel,
+      jsonEncode({for (final id in skipped) id: true}),
+    );
+  }
+}
+
 /// Starts the records of [channel]'s page, which history just saved.
 void _trackChannelPage(Database db, String channel) {
   _ensureChannelPageRecords(db);
@@ -319,10 +358,11 @@ final class _PruneRecordFull implements Exception {
   const _PruneRecordFull();
 }
 
-/// Whether [page] is tracked and no edit or deletion has removed a row from
-/// it since history saved it. A removal can leave newer merged rows below a
-/// missing one, which a reader must not take for a contiguous page.
+/// Whether [page] holds no merged rows past a missing one: no catch-up
+/// extended it since history saved it, or it is tracked and no edit or
+/// deletion has removed a row from it since.
 bool _channelPageGapless(Database db, SavedMessagePage page) {
+  if (!_channelPageExtended(db, page)) return true;
   if (!_hasChannelPageRecords(db)) return false;
   return db
       .select(
@@ -336,6 +376,12 @@ bool _channelPageGapless(Database db, SavedMessagePage page) {
       )
       .isNotEmpty;
 }
+
+bool _channelPageExtended(Database db, SavedMessagePage page) =>
+    _hasExtendedChannelPages(db) &&
+    db.select('SELECT 1 FROM extended_channel_pages WHERE channel_id = ?', [
+      page.channelId,
+    ]).isNotEmpty;
 
 /// The channels among [channelIds] whose page a catch-up may extend.
 Set<String> _trackedChannelPages(Database db, List<String> channelIds) {
@@ -413,6 +459,7 @@ _DiskResult _readPage(
         : _DiskResult(events: const [], pruned: pruned);
   }
   final gapless = page.rootId.isEmpty && _channelPageGapless(db, page);
+  final extended = page.rootId.isEmpty && _channelPageExtended(db, page);
   final events = <NostrEvent>[];
   try {
     for (final row in rows) {
@@ -433,10 +480,16 @@ _DiskResult _readPage(
       events: events,
       pruned: pruned,
       gapless: gapless,
+      extended: extended,
       recencyFailure: stackTrace,
     );
   }
-  return _DiskResult(events: events, pruned: pruned, gapless: gapless);
+  return _DiskResult(
+    events: events,
+    pruned: pruned,
+    gapless: gapless,
+    extended: extended,
+  );
 }
 
 _DiskResult _touchPage(Database db, SavedMessagePage page) {
@@ -563,9 +616,17 @@ _DiskResult _saveWithEviction(
   Map<String, String> wires,
   int byteSize, {
   int? openedAt,
+  List<String> skipped = const [],
 }) {
   try {
-    return _savePage(db, request, wires, byteSize, openedAt: openedAt);
+    return _savePage(
+      db,
+      request,
+      wires,
+      byteSize,
+      openedAt: openedAt,
+      skipped: skipped,
+    );
   } on SqliteException catch (error) {
     if (error.resultCode != SqlError.SQLITE_FULL) rethrow;
     // Indexes and references can fill the file before the wire budget.
@@ -577,6 +638,7 @@ _DiskResult _saveWithEviction(
       byteSize,
       openedAt: openedAt,
       databasePageBudget: request.databasePageLimit * 3 ~/ 4,
+      skipped: skipped,
     );
   }
 }
@@ -594,6 +656,7 @@ _DiskResult _savePage(
   int byteSize, {
   int? openedAt,
   int? databasePageBudget,
+  List<String> skipped = const [],
 }) {
   final page = request.page;
   final oldAuthor = db
@@ -613,6 +676,9 @@ _DiskResult _savePage(
         'DELETE FROM pages; DELETE FROM events; DELETE FROM relay_author;',
       );
       _forgetChannelPages(db);
+      if (_hasExtendedChannelPages(db)) {
+        db.execute('DELETE FROM extended_channel_pages');
+      }
     }
     if (request.relayAuthor != null && (oldAuthor == null || rotated)) {
       db.execute('INSERT INTO relay_author VALUES (?)', [request.relayAuthor]);
@@ -675,6 +741,9 @@ _DiskResult _savePage(
       // After eviction: the records can allocate, and a full cache must
       // make room for them like it does for the page.
       if (replacesChannelPage) _trackChannelPage(db, page.channelId);
+      if (page.rootId.isEmpty && openedAt != null) {
+        _markExtendedChannelPage(db, page.channelId, skipped);
+      }
     }
     db.execute('COMMIT');
   } catch (_) {
@@ -875,6 +944,11 @@ void _deletePage(Database db, String channel, String? root) {
       : 'channel_id = ? AND root_id = ?';
   _deleteEventReferences(db, match, key);
   db.execute('DELETE FROM pages WHERE $match', key);
+  if ((root ?? '').isEmpty && _hasExtendedChannelPages(db)) {
+    db.execute('DELETE FROM extended_channel_pages WHERE channel_id = ?', [
+      channel,
+    ]);
+  }
 }
 
 bool _deleteEventReferences(Database db, String match, List<Object?> key) {

@@ -908,7 +908,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               pendingTarget: pendingTarget,
                               notifier: ref.watch(messagesProvider.notifier),
                               relayHistoryReady: timeline.relayHistoryReady,
-                              savedPageGapless: timeline.previewGapless,
+                              savedPage: timeline.savedPage,
                               inlineTyping:
                                   resolvedChannel.isMember &&
                                       !resolvedChannel.isArchived

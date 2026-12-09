@@ -430,9 +430,20 @@ Widget _buildTestable({
               : fakeMessagesNotifier,
         ),
       if (savedPreview != null)
-        savedChannelPreviewProvider(
-          _channelId,
-        ).overrideWith((ref) => savedPreview),
+        savedChannelPreviewProvider(_channelId).overrideWith((ref) async {
+          // Read at load, as the real provider does, so prunes count.
+          final revision = ref.read(
+            savedMessagePreviewRevisionProvider(_channelId),
+          );
+          final preview = await savedPreview;
+          if (preview == null) return null;
+          return (
+            events: preview.events,
+            summaries: preview.summaries,
+            gapless: preview.gapless,
+            revision: preview.revision == null ? null : revision,
+          );
+        }),
       if (savedThreadPreview != null)
         savedThreadPreviewProvider.overrideWith((ref, _) => savedThreadPreview),
       channelMessagesProvider(_huddleChannelId).overrideWith(
@@ -748,6 +759,9 @@ Future<void> _scrollDetailsTo(WidgetTester tester, Finder target) async {
   await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
   await tester.pumpAndSettle();
 }
+
+/// A placeholder [SavedChannelPreview.revision]; the override replaces it.
+final _anyRevision = Object();
 
 void main() {
   _ephemeralCountdownTests();
@@ -7904,6 +7918,7 @@ void main() {
             events: saved,
             summaries: <String, ChannelWindowThreadSummary>{},
             gapless: true,
+            revision: _anyRevision,
           )),
         ),
       );
@@ -7949,6 +7964,7 @@ void main() {
               events: saved,
               summaries: <String, ChannelWindowThreadSummary>{},
               gapless: true,
+              revision: _anyRevision,
             )),
           ),
         );
@@ -8000,6 +8016,7 @@ void main() {
                 events: saved,
                 summaries: <String, ChannelWindowThreadSummary>{},
                 gapless: gapless,
+                revision: _anyRevision,
               )),
             ),
           );
@@ -8020,6 +8037,64 @@ void main() {
         },
       );
     }
+
+    testWidgets('a prune after a saved page loads waits for history', (
+      tester,
+    ) async {
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {_channelId: 1000},
+          version: 0,
+        ),
+      );
+      final saved = [
+        for (var i = 0; i <= 3; i++)
+          _textMsg(
+            id: 'saved-$i',
+            pubkey: 'alice',
+            content: 'Saved message $i',
+            createdAt: 1000 + i,
+          ),
+      ];
+      final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          messagesNotifier: messages,
+          disableAnimations: true,
+          readStateNotifier: readState,
+          savedPreview: Future.value((
+            events: saved,
+            summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
+            revision: _anyRevision,
+          )),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(findRichText('Saved message 3'), findsOneWidget);
+      expect(readState.markedContexts, isNot(contains(_channelId)));
+
+      // A live edit removes a row from the page before the dwell ends.
+      ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+      ).invalidate(savedMessagePreviewRevisionProvider(_channelId));
+      // The projection and then the list rebuild, a frame each.
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(findRichText('Saved message 3'), findsOneWidget);
+      expect(readState.markedContexts, isNot(contains(_channelId)));
+
+      messages.setMessages(saved);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(readState.markedContexts, contains(_channelId));
+    });
 
     testWidgets('status bar jumps within saved rows before history is ready', (
       tester,
@@ -8047,6 +8122,7 @@ void main() {
             events: saved,
             summaries: <String, ChannelWindowThreadSummary>{},
             gapless: true,
+            revision: _anyRevision,
           )),
         ),
       );
@@ -8138,6 +8214,7 @@ void main() {
                       events: newestPage,
                       summaries: <String, ChannelWindowThreadSummary>{},
                       gapless: true,
+                      revision: _anyRevision,
                     )),
               users: const {
                 'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
@@ -16877,6 +16954,7 @@ void main() {
             events: hiddenPage,
             summaries: <String, ChannelWindowThreadSummary>{},
             gapless: true,
+            revision: _anyRevision,
           )),
           users: const {
             'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),

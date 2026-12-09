@@ -158,15 +158,20 @@ final class SavedMessageStore {
   Future<List<NostrEvent>?> read(SavedMessageTicket ticket) async =>
       (await readPage(ticket))?.events;
 
-  /// Reads like [read], with whether a channel page is gapless: tracked
-  /// since history saved it, with no row removed from it since.
-  Future<({List<NostrEvent> events, bool gapless})?> readPage(
+  /// Reads like [read], with whether a catch-up extended a channel page since
+  /// history saved it and whether the page is gapless: not extended, or
+  /// tracked with no row removed from it since.
+  Future<({List<NostrEvent> events, bool gapless, bool extended})?> readPage(
     SavedMessageTicket ticket,
   ) async {
     final result = await _forPage(ticket, _DiskAction.read);
     final events = result?.events;
     if (events == null || !isCurrent(ticket)) return null;
-    return (events: events, gapless: result!.gapless);
+    return (
+      events: events,
+      gapless: result!.gapless,
+      extended: result.extended,
+    );
   }
 
   /// Reads trusted events and the targets removed from this thread page.

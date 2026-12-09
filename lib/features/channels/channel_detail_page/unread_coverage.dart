@@ -6,14 +6,23 @@ extension on _MessageList {
   /// bottom reads the rows above it only when they were all seen, and only
   /// when the page reaches back to the read position: a page that starts
   /// after it can have left out an unread message. A page with a removed row
-  /// has no entry for it to check, so it never qualifies. The reading
-  /// effect re-runs when history loads, which can let the bottom read.
+  /// has no entry for it to check, so it never qualifies, nor does a page a
+  /// catch-up extended once a prune lands, even before this list rebuilds.
+  /// The reading effect re-runs when history loads, which can let the bottom
+  /// read.
   bool _showsAllUnread(
+    WidgetRef ref,
     ReadStateState readState,
     Iterable<TimelineMessage> visible,
   ) {
     final readAt = readState.effectiveTimestamp(channelId);
-    if (!savedPageGapless ||
+    final revision = savedPage.revision;
+    if (!savedPage.gapless ||
+        revision != null &&
+            !identical(
+              revision,
+              ref.read(savedMessagePreviewRevisionProvider(channelId)),
+            ) ||
         readAt == null ||
         !entries.any((entry) => entry.message.createdAt <= readAt)) {
       return false;
