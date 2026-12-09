@@ -103,12 +103,12 @@ final class BuzzBackgroundRefresh {
     // Ask for the next run now: iOS may suspend the app as soon as this task
     // completes, before a request made after it is submitted.
     schedule()
-    let accepted = coordinator.begin { [scheduling] success in
+    let run = coordinator.begin { [scheduling] success in
       // Behind the submit above, so the next request is in before iOS can
       // suspend the app for this one.
       scheduling.async { task.setTaskCompleted(success: success) }
     }
-    guard accepted else {
+    guard let run else {
       reportFailure("A background refresh began while another was still running")
       return
     }
@@ -116,7 +116,7 @@ final class BuzzBackgroundRefresh {
       // The handler may run on any queue; the coordinator is main-queue only.
       DispatchQueue.main.async {
         guard let self else { return }
-        if self.coordinator.expire() == .neverDelivered {
+        if self.coordinator.expire(run: run) == .neverDelivered {
           // Expected when iOS launched a terminated app for this task: Dart
           // only starts once the app creates its screen, which a background
           // launch never does.

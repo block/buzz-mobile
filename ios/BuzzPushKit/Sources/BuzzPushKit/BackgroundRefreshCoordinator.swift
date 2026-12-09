@@ -54,20 +54,20 @@ public final class BackgroundRefreshCoordinator {
     /// Whether the run is waiting for Dart to attach.
     public var isWaitingForDart: Bool { run.map { !$0.delivered } ?? false }
 
-    /// Starts a run. `complete` is called exactly once with whether the
-    /// refresh succeeded. iOS runs one refresh task at a time, so a run that
-    /// starts while another is in progress is completed as failed at once, and
-    /// this returns false.
+    /// Starts a run and returns its id, for `expire(run:)`. `complete` is
+    /// called exactly once with whether the refresh succeeded. iOS runs one
+    /// refresh task at a time, so a run that starts while another is in
+    /// progress is completed as failed at once, and this returns nil.
     @discardableResult
-    public func begin(complete: @escaping (Bool) -> Void) -> Bool {
+    public func begin(complete: @escaping (Bool) -> Void) -> Int? {
         guard run == nil else {
             complete(false)
-            return false
+            return nil
         }
         runs += 1
         run = Run(id: runs, startedAt: now(), complete: complete)
         flush()
-        return true
+        return runs
     }
 
     /// Dart is ready to receive deliveries. Replaces an earlier attachment (a
@@ -89,11 +89,14 @@ public final class BackgroundRefreshCoordinator {
         return true
     }
 
-    /// iOS is ending the task. Dart is told to stop if it was running it, and
-    /// the run is completed as failed without waiting for Dart's answer.
+    /// iOS is ending the task that began the run with this id. Dart is told
+    /// to stop if it was running it, and the run is completed as failed
+    /// without waiting for Dart's answer. Like `finish(run:success:)`, this
+    /// leaves any other run going: an ended task's handler must not end the
+    /// next one.
     @discardableResult
-    public func expire() -> BackgroundRefreshExpiry {
-        guard let run else { return .idle }
+    public func expire(run id: Int) -> BackgroundRefreshExpiry {
+        guard let run, run.id == id else { return .idle }
         self.run = nil
         let wasDelivered = run.delivered
         if wasDelivered { deliver?(.expire) }
