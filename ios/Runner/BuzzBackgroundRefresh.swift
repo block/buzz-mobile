@@ -21,6 +21,10 @@ final class BuzzBackgroundRefresh {
   private static let earliestBeginInterval: TimeInterval = 15 * 60
 
   private let coordinator = BackgroundRefreshCoordinator()
+  /// `submit` blocks while it talks to the scheduler, so it runs here rather
+  /// than on the main thread, which is also Dart's UI thread.
+  private let scheduling = DispatchQueue(
+    label: "buzz.background-refresh.schedule", qos: .utility)
   private let identifier: String
   private var channel: FlutterMethodChannel?
   private var enterBackgroundObserver: NSObjectProtocol?
@@ -96,9 +100,13 @@ final class BuzzBackgroundRefresh {
   }
 
   private func handle(_ task: BGAppRefreshTask) {
-    let accepted = coordinator.begin { [weak self] success in
-      task.setTaskCompleted(success: success)
-      self?.schedule()
+    // Ask for the next run now: iOS may suspend the app as soon as this task
+    // completes, before a request made after it is submitted.
+    schedule()
+    let accepted = coordinator.begin { [scheduling] success in
+      // Behind the submit above, so the next request is in before iOS can
+      // suspend the app for this one.
+      scheduling.async { task.setTaskCompleted(success: success) }
     }
     guard accepted else {
       reportFailure("A background refresh began while another was still running")
@@ -147,18 +155,21 @@ final class BuzzBackgroundRefresh {
     coordinator.finish(run: id, success: success)
   }
 
-  /// Asks iOS for the next run. It fails where iOS offers no background
+  /// Asks iOS for the next run, replacing any request already pending. It
+  /// fails where iOS offers no background
   /// refresh (the Simulator, or Background App Refresh turned off), which is
   /// expected there, so it is only logged.
   private func schedule() {
     let request = BGAppRefreshTaskRequest(identifier: identifier)
     request.earliestBeginDate = Date(timeIntervalSinceNow: Self.earliestBeginInterval)
-    do {
-      try BGTaskScheduler.shared.submit(request)
-    } catch {
-      os_log(
-        "Buzz could not schedule a background refresh: %{public}@", type: .info,
-        error.localizedDescription)
+    scheduling.async {
+      do {
+        try BGTaskScheduler.shared.submit(request)
+      } catch {
+        os_log(
+          "Buzz could not schedule a background refresh: %{public}@", type: .info,
+          error.localizedDescription)
+      }
     }
   }
 
