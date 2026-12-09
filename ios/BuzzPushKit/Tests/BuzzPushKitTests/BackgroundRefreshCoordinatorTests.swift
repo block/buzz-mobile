@@ -117,4 +117,13 @@ final class BackgroundRefreshCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.finish(run: 2, success: true))
         XCTAssertEqual(completions, [false, true])
     }
+
+    func testAClockSetBackWhileWaitingCountsAsNoTimeSpent() {
+        let coordinator = makeCoordinator()
+        coordinator.begin { _ in }
+        clock.addTimeInterval(-60)
+        var delivered: [BackgroundRefreshDelivery] = []
+        coordinator.attach { delivered.append($0) }
+        XCTAssertEqual(delivered, [.run(id: 1, elapsed: 0)])
+    }
 }

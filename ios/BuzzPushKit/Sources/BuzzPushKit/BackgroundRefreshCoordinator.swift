@@ -105,6 +105,9 @@ public final class BackgroundRefreshCoordinator {
         guard var pending = run, !pending.delivered, let deliver else { return }
         pending.delivered = true
         run = pending
-        deliver(.run(id: pending.id, elapsed: now().timeIntervalSince(pending.startedAt)))
+        // The wall clock can be set back while the run waits, by the user or a
+        // network time update. That must not give Dart more time than iOS does.
+        let elapsed = max(0, now().timeIntervalSince(pending.startedAt))
+        deliver(.run(id: pending.id, elapsed: elapsed))
     }
 }

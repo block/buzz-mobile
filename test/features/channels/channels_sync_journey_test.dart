@@ -1,7 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_unread.dart';
+import 'package:buzz/shared/background_refresh/background_refresh.dart';
+import 'package:buzz/shared/background_refresh/background_refresh_provider.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
@@ -853,4 +858,164 @@ void main() {
       });
     },
   );
+
+  test(
+    'a background refresh reads the list once on its own connection, and '
+    'opening the app during one repeats neither handshake nor read',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      fakeAsync((async) {
+        var now = DateTime(2026, 10, 20, 12);
+        final relay = FakeRelay(now: () => now);
+        void addChannel(String id, String name) => relay.seed([
+          relay.sign(
+            kind: 39002,
+            tags: [
+              ['d', id],
+              ['p', relay.pubkey],
+            ],
+          ),
+          relay.sign(
+            kind: 39000,
+            tags: [
+              ['d', id],
+              ['name', name],
+              ['t', 'stream'],
+              ['public'],
+            ],
+          ),
+        ]);
+        addChannel(_channel, 'general');
+        final container = ProviderContainer(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+            ageSignalProvider.overrideWith(_AgeSignal.new),
+            // The stored community list lives in the keychain.
+            activeCommunityProvider.overrideWith((ref) async => null),
+          ],
+        );
+        addTearDown(container.dispose);
+        final channels = container.listen(channelsProvider, (_, _) {});
+        final background = container.read(backgroundRefreshRunProvider);
+        int membershipReads() => relay.queries
+            .expand((filters) => filters)
+            .where(
+              (f) =>
+                  f.containsKey('#p') &&
+                  f['kinds'].contains(39002) &&
+                  f['until'] == null,
+            )
+            .length;
+        List<String> names() => [
+          for (final channel in channels.read().requireValue) channel.name,
+        ];
+        SessionStatus status() => container.read(relaySessionProvider).status;
+        void lifecycle(AppLifecycleState state) =>
+            binding.handleAppLifecycleStateChanged(state);
+        void leave() {
+          lifecycle(AppLifecycleState.inactive);
+          lifecycle(AppLifecycleState.hidden);
+          lifecycle(AppLifecycleState.paused);
+        }
+
+        void open() {
+          lifecycle(AppLifecycleState.hidden);
+          lifecycle(AppLifecycleState.inactive);
+          lifecycle(AppLifecycleState.resumed);
+        }
+
+        void settle() => async.elapse(const Duration(milliseconds: 50));
+        BackgroundRefreshOutcome? outcome;
+        // The connect waits in 100 ms steps for the session to be ready.
+        void runRefresh() {
+          outcome = null;
+          unawaited(background.run().then((value) => outcome = value));
+          settle();
+        }
+
+        void connectWait() => async.elapse(const Duration(milliseconds: 200));
+
+        settle();
+        expect(names(), ['general']);
+        expect(membershipReads(), 1);
+
+        // Away long enough for the session to disconnect. The refresh's own
+        // connect reads the list once, and reports success only after that.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        expect(status(), isNot(SessionStatus.connected));
+        addChannel(_added, 'added');
+        runRefresh();
+        connectWait();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(membershipReads(), 2);
+        expect(names(), unorderedEquals(['general', 'added']));
+        // The hold ends with the run, and the usual grace disconnect follows.
+        async.elapse(const Duration(seconds: 6));
+        expect(status(), isNot(SessionStatus.connected));
+        open();
+        settle();
+        expect(membershipReads(), 3);
+
+        // Back within the grace period, the socket is still open. The refresh
+        // reads anyway: what that connection settled may be out of date.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        addChannel(_third, 'third');
+        runRefresh();
+        expect(status(), SessionStatus.connected);
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(membershipReads(), 4);
+        expect(names(), unorderedEquals(['general', 'added', 'third']));
+        async.elapse(const Duration(seconds: 6));
+        open();
+        settle();
+        final readsAfterOpen = membershipReads();
+
+        // Opening Buzz while the refresh is handshaking keeps its socket, and
+        // the list is read once after AUTH.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        addChannel(_fourth, 'fourth');
+        final auth = relay.holdAuth();
+        runRefresh();
+        final sockets = relay.sockets.length;
+        open();
+        settle();
+        expect(relay.sockets, hasLength(sockets));
+        expect(membershipReads(), readsAfterOpen);
+        auth.complete();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(membershipReads(), readsAfterOpen + 1);
+        expect(
+          names(),
+          unorderedEquals(['general', 'added', 'third', 'fourth']),
+        );
+
+        // An age-restricted device never connects, so there is nothing to
+        // refresh, and the run ends at once rather than at its deadline.
+        (container.read(ageSignalProvider.notifier) as _AgeSignal).restrict();
+        leave();
+        settle();
+        runRefresh();
+        expect(outcome, BackgroundRefreshOutcome.signedOut);
+      });
+    },
+  );
+}
+
+class _AgeSignal extends AgeSignalNotifier {
+  @override
+  AgeSignalState build() => AgeSignalState.allowed;
+
+  void restrict() => state = AgeSignalState.restricted;
+
+  @override
+  Future<void> request() async {}
 }
