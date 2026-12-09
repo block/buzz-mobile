@@ -844,6 +844,39 @@ void main() {
       expect(find.text('Copy link'), findsOneWidget);
       semantics.dispose();
     });
+    testWidgets(
+      'a screen reader reaches the destination, Copy and Share of a link '
+      'another app opens',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+        final launcher = _FakeUrlLauncher();
+        await tester.pumpWidget(
+          _testable(
+            Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(accessibleNavigation: true),
+                child: const MessageContent(
+                  content: 'Write to [support](mailto:support@example.com)',
+                ),
+              ),
+            ),
+          ),
+        );
+        tester.semantics.tap(find.semantics.byLabel('support'));
+        await tester.pumpAndSettle();
+        expect(launcher.launched, isEmpty);
+        expect(find.text('mailto:support@example.com'), findsOneWidget);
+        expect(find.text('Copy link'), findsOneWidget);
+        expect(find.text('Share link'), findsOneWidget);
+
+        await tester.tap(find.text('Open link'));
+        await tester.pumpAndSettle();
+        expect(launcher.launched, ['mailto:support@example.com']);
+        semantics.dispose();
+      },
+    );
 
     for (final url in [
       'mailto:support@example.com',

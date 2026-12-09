@@ -867,7 +867,17 @@ class MessageContent extends HookConsumerWidget {
     }
 
     // Every link with a scheme can be opened; the OS decides which app.
-    final canOpen = Uri.tryParse(url)?.hasScheme ?? false;
+    final scheme = Uri.tryParse(url)?.scheme ?? '';
+    final canOpen = scheme.isNotEmpty;
+    // A screen reader can only activate a text link, never hold it, so a
+    // link only another app can open (mailto:, tel:) shows its actions on
+    // activation: Open is there, and so are its destination, Copy and Share.
+    final opensOnTap =
+        canOpen &&
+        (scheme == 'buzz' ||
+            scheme == 'http' ||
+            scheme == 'https' ||
+            !MediaQuery.accessibleNavigationOf(context));
     void showActions() => _showLinkActions(
       context,
       url: url,
@@ -907,7 +917,7 @@ class MessageContent extends HookConsumerWidget {
     final recognizer = recognizers.forLink(url, text)
       ..onTap = (() {
         if (!context.mounted) return;
-        canOpen ? unawaited(openLink()) : showActions();
+        opensOnTap ? unawaited(openLink()) : showActions();
       })
       ..onHold = () {
         if (context.mounted) showActions();
