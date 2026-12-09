@@ -1382,6 +1382,51 @@ void main() {
       }
     });
 
+    testWidgets('collapses the Android composer as the IME starts hiding', (
+      tester,
+    ) async {
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.reset);
+      try {
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _testUploadService(nostr.Keys.generate().nsec),
+            onSend:
+                (
+                  content,
+                  mentionPubkeys, {
+                  mediaTags = const <List<String>>[],
+                }) async {},
+          ),
+        );
+        final widthFinder = find.byKey(
+          const ValueKey('composer-width-transition'),
+        );
+        final compactWidth = tester.getSize(widthFinder).width;
+        await tester.tap(find.text('Message'));
+        await tester.pumpAndSettle();
+        final expandedWidth = tester.getSize(widthFinder).width;
+        expect(expandedWidth, greaterThan(compactWidth));
+
+        // Partway down, the composer is already collapsing.
+        tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 100);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.getSize(widthFinder).width, lessThan(expandedWidth));
+
+        // A keyboard that settles above zero was a resize: re-expand.
+        await tester.pumpAndSettle();
+        expect(tester.getSize(widthFinder).width, closeTo(expandedWidth, 0.1));
+      } finally {
+        debugDefaultTargetPlatformOverride = previousPlatform;
+      }
+    });
+
     testWidgets('expands Android composer when the IME is already visible', (
       tester,
     ) async {

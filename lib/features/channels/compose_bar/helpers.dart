@@ -218,8 +218,38 @@ void _useComposerKeyboardMetrics({
   }, [attachmentSurface, focusNode]);
   final appView = View.of(context);
   useEffect(() {
+    // Android reports the IME inset frame by frame, and reaches 0 only when
+    // the keyboard is gone. Start the collapse once the inset drops well
+    // below its peak, so it runs with the keyboard instead of after it. An
+    // inset that settles above 0, or rises again, re-expands it.
+    var peakInset = 0.0;
+    Timer? settle;
+    void followAndroidInset(double inset) {
+      settle?.cancel();
+      if (inset <= 0) {
+        peakInset = 0;
+        return;
+      }
+      if (inset > peakInset) peakInset = inset;
+      final lowering =
+          inset < peakInset * 0.85 && !(keepKeyboardSpace?.call() ?? false);
+      if (lowering) {
+        androidImeFallbackTimer.value?.cancel();
+        androidImeTransitionStarted.value = false;
+        settle = Timer(androidImeMetricsSettleDelay, () {
+          peakInset = inset;
+          androidImeTransitionStarted.value = true;
+        });
+      } else {
+        androidImeTransitionStarted.value = true;
+      }
+    }
+
     final observer = _ComposerKeyboardMetricsObserver(
       view: appView,
+      onKeyboardInsetChanged: defaultTargetPlatform == TargetPlatform.android
+          ? followAndroidInset
+          : null,
       onKeyboardShown: () {
         androidImeFallbackTimer.value?.cancel();
         androidImeTransitionStarted.value = true;
@@ -242,6 +272,7 @@ void _useComposerKeyboardMetrics({
     return () {
       WidgetsBinding.instance.removeObserver(observer);
       observer.dispose();
+      settle?.cancel();
     };
   }, [appView, focusNode, voiceNote.isPreparing]);
 }
