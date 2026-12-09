@@ -32,8 +32,9 @@ RoundedRectangleBorder appPopoverShape(BuildContext context) =>
 /// selected row's fill sits evenly inside the menu.
 const double appMenuInset = Grid.half;
 
-/// One menu row: an optional leading mark, a label, and a fill when
-/// [selected], never a checkmark. Its corners follow the menu's, inset by
+/// One menu row: an optional leading mark, a label, an optional trailing
+/// mark such as a checkmark, and a fill when [selected]. Its corners follow
+/// the menu's, inset by
 /// [appMenuInset]. Show rows with [showAnchoredPopoverContent] and a
 /// `menuPadding` of that inset.
 class AppMenuRow extends StatelessWidget {
@@ -41,12 +42,14 @@ class AppMenuRow extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.leading,
+    this.trailing,
     this.selected = false,
     super.key,
   });
 
   final String label;
   final Widget? leading;
+  final Widget? trailing;
   final bool selected;
 
   final VoidCallback onTap;
@@ -71,28 +74,32 @@ class AppMenuRow extends StatelessWidget {
             horizontal: Grid.twelve,
             vertical: Grid.half,
           ),
-          child: Row(
-            children: [
-              if (leading != null) ...[
-                IconTheme.merge(
-                  data: IconThemeData(
-                    size: Grid.inventoryIconSize,
-                    color: context.colors.onSurface,
+          child: IconTheme.merge(
+            data: IconThemeData(
+              size: Grid.inventoryIconSize,
+              color: context.colors.onSurface,
+            ),
+            child: Row(
+              children: [
+                if (leading != null) ...[
+                  leading!,
+                  const SizedBox(width: Grid.twelve),
+                ],
+                // The label wraps rather than hiding text at large sizes.
+                Expanded(
+                  child: Text(
+                    label,
+                    style: context.textTheme.labelLarge?.copyWith(
+                      color: context.colors.onSurface,
+                    ),
                   ),
-                  child: leading!,
                 ),
-                const SizedBox(width: Grid.twelve),
+                if (trailing != null) ...[
+                  const SizedBox(width: Grid.twelve),
+                  trailing!,
+                ],
               ],
-              // The label wraps rather than hiding text at large sizes.
-              Expanded(
-                child: Text(
-                  label,
-                  style: context.textTheme.labelLarge?.copyWith(
-                    color: context.colors.onSurface,
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),

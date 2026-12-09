@@ -10,6 +10,7 @@ import '../../shared/animated_avatar.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import '../../shared/custom_emoji/custom_emoji_render.dart';
+import '../../shared/theme/buzz_icons.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/anchored_popover_menu.dart';
@@ -230,6 +231,11 @@ class _PresencePill extends StatelessWidget {
                           onTap: () => Navigator.of(rowContext).pop(option),
                           label: _presenceLabel(option),
                           selected: option == effectivePresence,
+                          // A checkmark marks the current status, as
+                          // iPhone's native menu does.
+                          trailing: option == effectivePresence
+                              ? const Icon(BuzzIcons.check)
+                              : null,
                           leading: Container(
                             width: 10,
                             height: 10,

@@ -11,6 +11,7 @@ import 'package:buzz/shared/custom_emoji/custom_emoji.dart';
 import 'package:buzz/shared/custom_emoji/custom_emoji_render.dart';
 import 'package:buzz/shared/relay/media_auth.dart';
 import 'package:buzz/shared/relay/media_image.dart';
+import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
@@ -376,6 +377,15 @@ void main() {
         find.byKey(const ValueKey('settings-presence-offline')),
         findsOneWidget,
       );
+
+      // Only the current status carries the checkmark.
+      Finder checkIn(String option) => find.descendant(
+        of: find.byKey(ValueKey('settings-presence-$option')),
+        matching: find.byIcon(BuzzIcons.check),
+      );
+      expect(checkIn('away'), findsOneWidget);
+      expect(checkIn('online'), findsNothing);
+      expect(checkIn('offline'), findsNothing);
 
       await tester.tap(find.byKey(const ValueKey('settings-presence-offline')));
       await tester.pumpAndSettle();
