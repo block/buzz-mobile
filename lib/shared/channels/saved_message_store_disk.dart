@@ -361,8 +361,12 @@ final class _PruneRecordFull implements Exception {
 /// Whether [page] holds no merged rows past a missing one: no catch-up
 /// extended it since history saved it, or it is tracked and no edit or
 /// deletion has removed a row from it since.
-bool _channelPageGapless(Database db, SavedMessagePage page) {
-  if (!_channelPageExtended(db, page)) return true;
+bool _channelPageGapless(
+  Database db,
+  SavedMessagePage page, {
+  required bool extended,
+}) {
+  if (!extended) return true;
   if (!_hasChannelPageRecords(db)) return false;
   return db
       .select(
@@ -458,8 +462,9 @@ _DiskResult _readPage(
         ? const _DiskResult()
         : _DiskResult(events: const [], pruned: pruned);
   }
-  final gapless = page.rootId.isEmpty && _channelPageGapless(db, page);
   final extended = page.rootId.isEmpty && _channelPageExtended(db, page);
+  final gapless =
+      page.rootId.isEmpty && _channelPageGapless(db, page, extended: extended);
   final events = <NostrEvent>[];
   try {
     for (final row in rows) {
