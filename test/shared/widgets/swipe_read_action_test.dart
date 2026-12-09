@@ -18,6 +18,7 @@ void main() {
         isRead: false,
         contentPadding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
         actionKey: const ValueKey('action'),
+        backgroundKey: const ValueKey('background'),
         onMarkRead: onMarkRead ?? () {},
         onMarkUnread: () {},
         child: const SizedBox.expand(
@@ -86,6 +87,63 @@ void main() {
       semantics.dispose();
     });
   }
+
+  testWidgets('the pill is exactly the revealed strip while it settles', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Align(alignment: Alignment.topLeft, child: row()),
+        ),
+      ),
+    );
+    Future<void> checkSettle(Offset drag) async {
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(SwipeReadAction)),
+      );
+      for (var step = 1; step <= 6; step++) {
+        await gesture.moveBy(
+          drag,
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+      await gesture.up(timeStamp: const Duration(milliseconds: 1000));
+      var midSettle = false;
+      for (var frame = 0; frame < 12; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final revealed = tester
+            .getTopLeft(find.byKey(const ValueKey('row')))
+            .dx;
+        final pill = find.byKey(const ValueKey('background'));
+        if (revealed == 0) {
+          expect(pill, findsNothing);
+          continue;
+        }
+        expect(tester.getSize(pill).width, moreOrLessEquals(revealed));
+        midSettle = true;
+      }
+      expect(midSettle, isTrue);
+      await tester.pumpAndSettle();
+    }
+
+    // Settling open from a long drag, then closed from a short one back.
+    await checkSettle(const Offset(20, 0));
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('row'))).dx,
+      closeTo(
+        Grid.gutter -
+            (Grid.xl - Grid.inventoryIconSize) / 2 +
+            Grid.xl +
+            Grid.half,
+        .01,
+      ),
+    );
+    await checkSettle(const Offset(-8, 0));
+    expect(tester.getTopLeft(find.byKey(const ValueKey('row'))).dx, 0);
+  });
 
   testWidgets('a full swipe toward the trailing edge commits', (tester) async {
     var marked = 0;
@@ -224,11 +282,13 @@ void main() {
                       horizontal: Grid.gutter,
                     ),
                     actionKey: ValueKey('$id-action'),
+                    backgroundKey: ValueKey('$id-background'),
                     isRead: false,
                     onMarkRead: () => marked.add(id),
                     onMarkUnread: () {},
-                    child: const SizedBox.expand(
-                      child: ColoredBox(color: Colors.white),
+                    child: SizedBox.expand(
+                      key: ValueKey('$id-row'),
+                      child: const ColoredBox(color: Colors.white),
                     ),
                   ),
                 ),
@@ -250,7 +310,25 @@ void main() {
     }
 
     final first = await startSwipe('first', 1);
+    double firstOffset() =>
+        tester.getTopLeft(find.byKey(const ValueKey('first-row'))).dx;
+    final opened = firstOffset();
     final second = await startSwipe('second', 2);
+    // The taken-over row eases shut, its pill shrinking with it.
+    var easing = false;
+    for (var frame = 0; frame < 12; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final revealed = firstOffset();
+      final pill = find.byKey(const ValueKey('first-background'));
+      if (revealed == 0) {
+        expect(pill, findsNothing);
+        continue;
+      }
+      expect(tester.getSize(pill).width, moreOrLessEquals(revealed));
+      if (revealed < opened) easing = true;
+    }
+    expect(easing, isTrue);
+    expect(firstOffset(), 0);
     // The first finger carries on far past the commit point and lets go.
     for (var step = 1; step <= 30; step++) {
       await first.moveBy(const Offset(10, 0));
