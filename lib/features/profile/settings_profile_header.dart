@@ -222,17 +222,21 @@ class _PresencePill extends StatelessWidget {
                   menuPadding: const EdgeInsets.all(appMenuInset),
                   items: [
                     for (final option in const ['online', 'away', 'offline'])
-                      AppMenuRow(
-                        key: ValueKey('settings-presence-$option'),
-                        onTap: () => Navigator.pop(buttonContext, option),
-                        label: _presenceLabel(option),
-                        selected: option == effectivePresence,
-                        leading: Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            color: _presenceColor(context, option),
-                            shape: BoxShape.circle,
+                      // Rows close the menu through its own route, which
+                      // outlives the trigger if the list drops it.
+                      Builder(
+                        builder: (rowContext) => AppMenuRow(
+                          key: ValueKey('settings-presence-$option'),
+                          onTap: () => Navigator.of(rowContext).pop(option),
+                          label: _presenceLabel(option),
+                          selected: option == effectivePresence,
+                          leading: Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: _presenceColor(context, option),
+                              shape: BoxShape.circle,
+                            ),
                           ),
                         ),
                       ),
