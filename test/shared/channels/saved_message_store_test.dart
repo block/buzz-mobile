@@ -668,6 +668,35 @@ void main() {
       expect(page?.gapless, isFalse);
     });
 
+    test('does not cover a window whose only new message was edited', () async {
+      final anchor = _message(_channel, 'anchor', createdAt: 1700000000);
+      final edited = _message(_channel, 'before edit', createdAt: 1700000001);
+      await store.save(store.capture(_identity, _channel), [
+        anchor,
+      ], relayAuthor: null);
+      store.removeChannelEvents(_identity, _channel.channelId, {
+        edited.id,
+      }, edited: true);
+      // History fetched before the edit lands after it, clearing the record.
+      await store.save(store.capture(_identity, _channel), [
+        anchor,
+      ], relayAuthor: null);
+
+      // Covering it would let the next window add rows past the edit.
+      expect(
+        await store.mergeCatchUp(_identity, {
+          _channel.channelId: (
+            coveredFrom: 1700000000,
+            events: [anchor, edited],
+          ),
+        }),
+        isEmpty,
+      );
+      final page = await store.readPage(store.capture(_identity, _channel));
+      expect(page?.events, [anchor]);
+      expect(page?.gapless, isTrue);
+    });
+
     test('leaves a channel without a page, or a gap, alone', () async {
       final saved = _message(_channel, 'saved', createdAt: 1700000000);
       final ticket = store.capture(_identity, _channel);

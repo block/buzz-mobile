@@ -56,8 +56,9 @@ extension SavedMessageCatchUp on SavedMessageStore {
       if (span == null || window.coveredFrom > span.newest + 1) continue;
       final ticket = tickets[channelId]!;
       final (:rows, :skipped) = _rowsToAdd(ticket, window.events, span);
+      // A skipped message is not on the page, so the window is not either.
       if (rows.isEmpty) {
-        if (isCurrent(ticket)) incorporated.add(channelId);
+        if (skipped.isEmpty && isCurrent(ticket)) incorporated.add(channelId);
         continue;
       }
       final written = await _enqueueWithoutPurge((directory) async {
@@ -260,7 +261,7 @@ _CatchUpResult _runCatchUp(_CatchUpRequest request) {
             !pruned.contains(row.id))
           row,
     ];
-    if (added.isEmpty) return const _CatchUpResult(written: true);
+    if (added.isEmpty) return _CatchUpResult(written: request.skipped.isEmpty);
 
     // Signature verification runs with no SQLite connection open.
     final merge = _mergePage(request, channelId, page, added, author);
