@@ -1,3 +1,4 @@
+import '../../../shared/widgets/leading_section.dart';
 import '../../../shared/widgets/section_state_chevron.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -52,7 +53,7 @@ class MeSection extends HookWidget {
         child: Padding(
           padding: EdgeInsets.fromLTRB(
             Grid.xxs,
-            compactHeaderGap ? Grid.inventorySectionTopInset : inset,
+            compactHeaderGap ? LeadingSection.topInset(context) : inset,
             Grid.xxs,
             inset,
           ),

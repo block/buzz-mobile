@@ -65,7 +65,7 @@ class FilterChipItem<T> {
 }
 
 /// Room a menu chip's chevron and its gap take beside the label.
-const double _menuChevronWidth = 16 + Grid.half;
+const double _menuChevronWidth = Grid.menuChevronSize + Grid.half;
 
 /// Space a native glass chip adds around its label.
 const double _nativeChipPadding = 28;
@@ -179,7 +179,7 @@ class FilterChipBar<T> extends StatelessWidget {
                             key: items[index].key,
                             label: items[index].label,
                             icon: 'chevronDown',
-                            iconSize: 16,
+                            iconSize: Grid.menuChevronSize,
                             showIconWithLabel: true,
                             eagerGestures: false,
                             accessibilityLabel:
@@ -299,7 +299,11 @@ class FilterChipBar<T> extends StatelessWidget {
             children: [
               Text(text, style: labelStyle),
               const SizedBox(width: Grid.half),
-              Icon(BuzzIcons.chevronDown, size: 16, color: fg),
+              Icon(
+                BuzzIcons.chevronDown,
+                size: Grid.menuChevronSize,
+                color: fg,
+              ),
             ],
           )
         : item.icon != null

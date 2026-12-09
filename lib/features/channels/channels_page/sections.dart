@@ -291,7 +291,7 @@ class _CustomSectionHeader extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           MessagesSectionOptions.leadingInset(context),
-          messages ? Grid.inventorySectionTopInset : inset,
+          messages ? LeadingSection.topInset(context) : inset,
           Grid.twelve,
           inset,
         ),
@@ -564,7 +564,7 @@ class _SectionHeader extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           MessagesSectionOptions.leadingInset(context),
-          messages ? Grid.inventorySectionTopInset : inset,
+          messages ? LeadingSection.topInset(context) : inset,
           Grid.twelve,
           inset,
         ),

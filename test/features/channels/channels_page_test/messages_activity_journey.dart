@@ -261,8 +261,9 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('Open pinned general'), findsOneWidget);
     expect(find.text(solo.name), findsNWidgets(2));
-    // The pins sit below the quick filter chips, which sit below search.
-    // Measure from the painted chip, not its taller touch target.
+    // The pins sit below the quick filter chips as far as the chips sit
+    // below search. Measure from the painted chip, not its taller touch
+    // target.
     final chips = find
         .descendant(of: chipBar, matching: find.byType(FilterChip))
         .first;
@@ -275,16 +276,13 @@ void _messagesActivityJourney(
           ),
         )
         .first;
-    final above =
-        tester.getTopLeft(artwork).dy - tester.getBottomLeft(chips).dy;
-    final below =
-        tester.getTopLeft(find.text('Unread')).dy -
-        tester
-            .getBottomLeft(
-              find.descendant(of: pin, matching: find.text('general')),
-            )
-            .dy;
-    expect(below, closeTo(above, 1));
+    final search = find
+        .ancestor(of: find.text('Search...'), matching: find.byType(Material))
+        .first;
+    expect(
+      tester.getTopLeft(artwork).dy - tester.getBottomLeft(chips).dy,
+      closeTo(tester.getTopLeft(chips).dy - tester.getBottomLeft(search).dy, 1),
+    );
     await tester.tap(find.byTooltip('general'));
     await tester.pumpAndSettle();
     expectDestination(general, null, null);

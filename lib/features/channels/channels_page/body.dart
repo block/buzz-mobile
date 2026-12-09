@@ -988,7 +988,7 @@ class _SliverChannelsList extends HookConsumerWidget {
           for (final (index, section) in sections.indexed) ...[
             if (index > 0 && sections[index - 1] is! _HomePinsSection)
               const SliverToBoxAdapter(child: SizedBox(height: Grid.xxs)),
-            bucket(section),
+            LeadingSection(leading: index == 0, child: bucket(section)),
           ],
       ],
     );

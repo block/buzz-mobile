@@ -4,6 +4,7 @@ import '../../helpers/widget_helpers.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
+import 'package:buzz/shared/widgets/section_state_chevron.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -874,6 +875,83 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     },
   );
+
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    testWidgets(
+      'the chips sit as far above the first heading as below search on ${platform.name}',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = platform;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(402, 874);
+        addTearDown(tester.view.reset);
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final team = Channel(
+          id: 'gap-team',
+          name: 'gap-team',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'alice',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('messages-display.v1:gap', '{"mode":"all"}');
+        await tester.pumpWidget(
+          buildTestable(
+            messages: true,
+            prefs: prefs,
+            onSearch: () {},
+            overrides: [
+              mobileSectionOrderKeyProvider.overrideWithValue('gap'),
+              channelsProvider.overrideWith(() => _FakeNotifier([team])),
+              readStateProvider.overrideWith(
+                () => _FakeReadStateNotifier(
+                  ReadStateState(
+                    isReady: true,
+                    pubkey: 'aabb',
+                    contexts: {team.id: now},
+                    version: 1,
+                  ),
+                ),
+              ),
+              activityProvider.overrideWith(
+                () => _MessagesActivityTestFeed(
+                  HomeFeedResponse(
+                    mentions: const [],
+                    needsAction: const [],
+                    activity: const [],
+                    agentActivity: const [],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final search = tester.getRect(
+          find
+              .ancestor(
+                of: find.text('Search...'),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        final bar = tester.getRect(
+          find.byWidgetPredicate((w) => w is FilterChipBar),
+        );
+        final heading = tester.getRect(
+          find.descendant(
+            of: find.widgetWithText(SectionHeadingLabel, 'Team'),
+            matching: find.text('Team'),
+          ),
+        );
+        expect(heading.top - bar.bottom, bar.top - search.bottom);
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+  }
 
   for (final row in ['channel', 'Solo', 'DM']) {
     testWidgets('Android long press on a $row keeps main\'s actions', (
