@@ -15,6 +15,8 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -57,6 +59,7 @@ part 'channels_provider_follow_cases.dart';
 part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
 part 'channels_provider_unread_revision_cases.dart';
+part 'channels_provider_saved_page_cases.dart';
 
 /// Tests for [ChannelsNotifier] in the pure-Nostr world.
 ///
@@ -80,6 +83,7 @@ void main() {
   _confirmedJoinCases();
   _threadFollowCases();
   _savedDirectoryCases();
+  _savedPageCatchUpCases();
   _threadInterestCases();
   const myPk = 'me';
 

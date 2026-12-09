@@ -3,6 +3,10 @@ part of '../channel_detail_page.dart';
 extension on _MessageList {
   void _useInitialThreadRoute(BuildContext context, WidgetRef ref) {
     final opened = useRef(false);
+    useEffect(() {
+      opened.value = false;
+      return null;
+    }, [messageTarget]);
     final rootId = initialThreadRootId;
     final channelHead = rootId == null
         ? null
@@ -47,6 +51,7 @@ extension on _MessageList {
     final shown =
         (ModalRoute.isCurrentOf(context) ?? true) &&
         ConversationPaneScope.isActiveOf(context);
+    final target = (messageTarget, initialThreadRouteBehavior);
     useEffect(() {
       if (opened.value || head == null || !shown) return null;
       var cancelled = false;
@@ -88,16 +93,17 @@ extension on _MessageList {
             : null;
         final route = column != null
             ? CenteredConversationRoute(builder: (_) => thread)
-            : MaterialPageRoute<void>(builder: (_) => thread);
+            : ConversationPageRoute<void>(builder: (_) => thread);
         final navigator = column?.navigator ?? Navigator.of(context);
         switch (initialThreadRouteBehavior) {
           case InitialThreadRouteBehavior.push:
             navigator.push(route);
+            pendingTarget?.placed = true;
           case InitialThreadRouteBehavior.replaceCurrentRoute:
             navigator.pushReplacement(route);
         }
       });
       return () => cancelled = true;
-    }, [head, channelHead, allMessages, initialThreadRouteBehavior, shown]);
+    }, [head, channelHead, allMessages, target, shown]);
   }
 }

@@ -45,10 +45,11 @@ extension _ReadStateSync on ReadStateManager {
           _markCompletePass();
         },
       );
-      if (_disposed || !_servesThisCommunity) return false;
       final events = fetched.events;
+      final decrypt = await _crypto.prefetch(events);
+      if (_disposed || !_servesThisCommunity) return false;
       final newest = _settleSnapshot(read, succeeded: true);
-      _mergeEvents(events);
+      _mergeEvents(events, decrypt: decrypt);
       if (newest) {
         if (fetched.delta) {
           _foldIntoCapacitySnapshot(events);

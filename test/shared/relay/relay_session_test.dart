@@ -1015,7 +1015,7 @@ void main() {
       classifyRelayAuthFailure(
         'error: internal error checking restriction state',
       ),
-      isNot(isA<RelayAuthRejectedException>()),
+      isA<RelayAuthErrorException>(),
     );
     expect(
       classifyRelayAuthFailure('restricted: access revoked'),

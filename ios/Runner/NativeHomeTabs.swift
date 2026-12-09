@@ -24,8 +24,8 @@ private final class NativeHomeTabs: NSObject, FlutterPlatformView, UITabBarContr
     channel = FlutterMethodChannel(name: "buzz/home_tabs/\(id)", binaryMessenger: messenger)
     super.init()
     let controller = host.tabs
-    if #available(iOS 18.0, *) { controller.mode = .tabBar }
-    if #available(iOS 17.0, *) { controller.traitOverrides.horizontalSizeClass = .compact }
+    controller.mode = .tabBar
+    controller.traitOverrides.horizontalSizeClass = .compact
     controller.viewControllers = zip(names, ["house", "message.circle"]).map { name, symbol in
       let page = UIViewController()
       page.view.backgroundColor = .clear
@@ -134,7 +134,7 @@ private final class RailTabBarHost: UIView {
     bar.tintColor = .label
     bar.unselectedItemTintColor = .secondaryLabel
     // The open display is regular width, where items would center at a fixed width.
-    if #available(iOS 17.0, *) { bar.traitOverrides.horizontalSizeClass = .compact }
+    bar.traitOverrides.horizontalSizeClass = .compact
     addSubview(bar)
   }
 

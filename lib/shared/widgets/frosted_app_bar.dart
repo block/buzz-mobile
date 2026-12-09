@@ -221,6 +221,7 @@ class FrostedAppBar extends StatelessWidget {
   /// Shows a refresh bar in the native iOS title capsule.
   final bool nativeTitleRefreshing;
   final VoidCallback? onNativeTitlePressed;
+  final String? nativeTitleAccessibilityLabel;
 
   /// Whether UIKit should expand the title at the top of the page.
   final bool nativeLargeTitle;
@@ -271,6 +272,7 @@ class FrostedAppBar extends StatelessWidget {
     this.nativeTitlePresenceColor,
     this.nativeTitleRefreshing = false,
     this.onNativeTitlePressed,
+    this.nativeTitleAccessibilityLabel,
     this.nativeLargeTitle = false,
     this.nativeLargeTitleWithActions = false,
     this.alignLargeTitleWithActions = false,
@@ -396,6 +398,10 @@ class FrostedAppBar extends StatelessWidget {
             strip: strip,
             windowSize: view.physicalSize / view.devicePixelRatio,
           );
+      final insetNativeBar =
+          nativeLargeTitleWithActions &&
+          portraitTitleRow == null &&
+          !(strip != null && isCompactDuoWindow(context));
       final centerExpandedTitle =
           splitMessages ||
           (centerLargeTitleBelowActions && strip == null) ||
@@ -480,6 +486,7 @@ class FrostedAppBar extends StatelessWidget {
         titlePresenceColor: nativeTitlePresenceColor,
         titleRefreshing: nativeTitleRefreshing,
         onTitlePressed: onNativeTitlePressed,
+        titleAccessibilityLabel: nativeTitleAccessibilityLabel,
         largeTitle: nativeLargeTitle,
         alwaysFrosted: alwaysFrosted || strip != null,
         foregroundColor: iconColor,
@@ -539,12 +546,8 @@ class FrostedAppBar extends StatelessWidget {
                                 : Grid.xxs) *
                             (extra / largeTitleHeight)
                       : 0,
-                  left: nativeLargeTitleWithActions && portraitTitleRow == null
-                      ? railInsets.left
-                      : 0,
-                  right: nativeLargeTitleWithActions && portraitTitleRow == null
-                      ? railInsets.right
-                      : 0,
+                  left: insetNativeBar ? railInsets.left : 0,
+                  right: insetNativeBar ? railInsets.right : 0,
                   height: barHeight,
                   child: nativeBar,
                 ),

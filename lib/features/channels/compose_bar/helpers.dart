@@ -218,8 +218,45 @@ void _useComposerKeyboardMetrics({
   }, [attachmentSurface, focusNode]);
   final appView = View.of(context);
   useEffect(() {
+    // Android reports the IME inset frame by frame, and reaches 0 only when
+    // the keyboard is gone. Start the collapse once the inset drops well
+    // below its peak, so it runs with the keyboard instead of after it. An
+    // inset that settles above 0, or rises again, re-expands it.
+    var peakInset = appView.viewInsets.bottom;
+    var lastInset = peakInset;
+    var rising = false;
+    Timer? settle;
+    void followAndroidInset(double inset) {
+      settle?.cancel();
+      // A callback for another metric repeats the inset: keep its direction.
+      if (inset != lastInset) rising = inset > lastInset;
+      lastInset = inset;
+      if (inset <= 0) {
+        peakInset = 0;
+        return;
+      }
+      if (inset > peakInset) peakInset = inset;
+      final lowering =
+          !rising &&
+          inset < peakInset * 0.5 &&
+          !(keepKeyboardSpace?.call() ?? false);
+      if (lowering) {
+        androidImeFallbackTimer.value?.cancel();
+        androidImeTransitionStarted.value = false;
+        settle = Timer(androidImeMetricsSettleDelay, () {
+          peakInset = inset;
+          androidImeTransitionStarted.value = true;
+        });
+      } else {
+        androidImeTransitionStarted.value = true;
+      }
+    }
+
     final observer = _ComposerKeyboardMetricsObserver(
       view: appView,
+      onKeyboardInsetChanged: defaultTargetPlatform == TargetPlatform.android
+          ? followAndroidInset
+          : null,
       onKeyboardShown: () {
         androidImeFallbackTimer.value?.cancel();
         androidImeTransitionStarted.value = true;
@@ -242,6 +279,7 @@ void _useComposerKeyboardMetrics({
     return () {
       WidgetsBinding.instance.removeObserver(observer);
       observer.dispose();
+      settle?.cancel();
     };
   }, [appView, focusNode, voiceNote.isPreparing]);
 }
@@ -603,32 +641,6 @@ List<MentionCandidate> _typedMemberCandidates({
   userCache: userCache,
   ownerByAgentPubkey: agentOwners ?? const {},
 );
-
-/// Insert [trigger] (e.g. `@` or `#`) at the cursor position, prefixed with
-/// a space if needed for word separation. Used by `triggerMention` and
-/// `triggerChannel`.
-void _insertTriggerAtCursor(
-  TextEditingController controller,
-  FocusNode focusNode,
-  String trigger,
-) {
-  final text = controller.text;
-  final cursor = controller.selection.isValid
-      ? controller.selection.baseOffset
-      : text.length;
-  final needsSpace =
-      cursor > 0 && text[cursor - 1] != ' ' && text[cursor - 1] != '\n';
-  final insert = needsSpace ? ' $trigger' : trigger;
-  // Inserted at the caret, never over a selection: a selected chip stays.
-  _replaceComposerRange(
-    controller,
-    start: cursor,
-    end: cursor,
-    replacement: insert,
-    caret: cursor + insert.length,
-  );
-  focusNode.requestFocus();
-}
 
 /// Outcome of the non-member mention prompt. `null` (dialog dismissed)
 /// cancels the send and keeps the draft.
