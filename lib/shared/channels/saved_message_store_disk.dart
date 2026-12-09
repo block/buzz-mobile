@@ -6,8 +6,9 @@ const _version = 3;
 const _maxDatabasePages = 11520; // 45 MiB at 4 KiB per page.
 const _maxWindowBytes = 2 * 1024 * 1024;
 
-/// What [_verifiedWires] returns when [_maxWindowBytes] omits the whole page.
-const _omittedWindow = (<String, String>{}, 0);
+/// The wires [_verifiedWires] returns when [_maxWindowBytes] omits the whole
+/// page. A map has an identity to compare against; a record does not.
+final _omittedWires = Map<String, String>.unmodifiable({});
 
 enum _DiskAction { read, inspect, touch, save, removeChannel, relayAuthor }
 
@@ -501,7 +502,7 @@ String? _savedEditTarget(NostrEvent event) => event.tags.reversed
     }
     // A truncated response can expose originals whose edits or deletions
     // occur later in the response. Drop the whole page if it cannot fit.
-    if (byteSize + length > _maxWindowBytes) return _omittedWindow;
+    if (byteSize + length > _maxWindowBytes) return (_omittedWires, 0);
     selected[event.id] = wire;
     if (EventKind.channelTimelineContentKinds.contains(event.kind)) {
       rootIds.add(event.id);

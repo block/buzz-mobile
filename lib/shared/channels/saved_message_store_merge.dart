@@ -394,7 +394,7 @@ _SavedPage? _loadPage(Database db, String channelId) {
     );
     // The size rule omitting the batch leaves its newest rows unknown, so
     // keep the page rather than fill it from older ones.
-    if (checked == null || identical(checked, _omittedWindow)) return null;
+    if (checked == null || identical(checked.$1, _omittedWires)) return null;
     newWires.addAll(checked.$1);
     end = start;
   }
