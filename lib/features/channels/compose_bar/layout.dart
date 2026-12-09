@@ -107,9 +107,7 @@ class _ComposeBarLayout extends HookWidget {
       return null;
     }, [voiceNoteRecorder != null, compactRecording, motionDuration]);
     return _DragDownToDismissKeyboard(
-      child: defaultTargetPlatform == TargetPlatform.android
-          ? _buildAndroidBar(context, recordingTransition)
-          : _buildBar(context, recordingTransition, stripKey),
+      child: _buildBar(context, recordingTransition, stripKey),
     );
   }
 
@@ -214,7 +212,7 @@ class _ComposeBarLayout extends HookWidget {
         ],
         // Keep the inactive state outside the focus system.
         if (isExpanded && keyboardToolbar)
-          _IosEditingContent(
+          _ComposerEditingContent(
             textStyle: textStyle,
             attachmentStrip: attachmentStrip,
             errorLabel: errorLabel,
@@ -401,7 +399,7 @@ class _ComposeBarLayout extends HookWidget {
             (voiceNoteRecorder == null || inlineDictation);
         final composerRadius = fixedTextCorners
             ? 22.0
-            : defaultTargetPlatform == TargetPlatform.iOS && usesCapsule
+            : _usesMobileComposer && usesCapsule
             ? Radii.full
             : Radii.dialog + Grid.quarter * (1 - progress);
         final radius = BorderRadius.lerp(
@@ -409,8 +407,7 @@ class _ComposeBarLayout extends HookWidget {
           BorderRadius.circular(Radii.full),
           Curves.easeInOutCubic.transform(recordingTransition.value),
         )!;
-        final usesIosConcentricSurface =
-            defaultTargetPlatform == TargetPlatform.iOS;
+        final usesIosConcentricSurface = _usesMobileComposer;
         final voiceNoteInsetProgress = hasVoiceNoteAttachment
             ? 1.0
             : recordingTransition.value;
@@ -434,7 +431,8 @@ class _ComposeBarLayout extends HookWidget {
           child: Container(
             key: const ValueKey('composer-surface'),
             decoration: BoxDecoration(
-              color: usesIosConcentricSurface
+              // iOS paints this through its glass; Android paints it here.
+              color: defaultTargetPlatform == TargetPlatform.iOS
                   ? Colors.transparent
                   : context.colors.surfaceContainerHighest,
               borderRadius: radius,
@@ -458,7 +456,7 @@ class _ComposeBarLayout extends HookWidget {
                   (landscapeVoiceNote ? 0 : Grid.half * voiceNoteInsetProgress),
             ),
             child: showIosControls
-                ? _IosComposerControls(
+                ? _ComposerControls(
                     isExpanded: isExpanded,
                     expansion: progress,
                     showSend:
@@ -629,9 +627,7 @@ class _ComposeBarLayout extends HookWidget {
 
   Widget _buildEditableField(BuildContext context) {
     return TextField(
-      textAlignVertical: defaultTargetPlatform == TargetPlatform.iOS
-          ? TextAlignVertical.center
-          : null,
+      textAlignVertical: _usesMobileComposer ? TextAlignVertical.center : null,
       onTap: onTextTap,
       controller: controller,
       focusNode: focusNode,
@@ -653,7 +649,7 @@ class _ComposeBarLayout extends HookWidget {
         onContentInserted: onContentInserted,
       ),
       minLines: 1,
-      maxLines: defaultTargetPlatform == TargetPlatform.iOS ? 10 : 5,
+      maxLines: _usesMobileComposer ? 10 : 5,
       style: textStyle,
       decoration: InputDecoration(
         hintText: resolvedHint,
@@ -674,8 +670,8 @@ class _ComposeBarLayout extends HookWidget {
 
 /// Size to the draft, allowing scrolling earlier when a landscape keyboard
 /// leaves too little room for the editor and its controls.
-class _IosEditingContent extends HookWidget {
-  const _IosEditingContent({
+class _ComposerEditingContent extends HookWidget {
+  const _ComposerEditingContent({
     required this.textStyle,
     required this.attachmentStrip,
     required this.errorLabel,
@@ -716,7 +712,7 @@ class _IosEditingContent extends HookWidget {
         ? math.max(safeTop, FrostedScaffold.visibleHeaderHeightOf(context))
         : safeTop;
     final available = size.height - keyboardInset.value - top - gutter;
-    const stackedInsets = 44 + _iosComposerRowGap;
+    const stackedInsets = 44 + _composerRowGap;
     final scaler = MediaQuery.textScalerOf(context);
     final direction = Directionality.of(context);
     final minEditor = useMemoized(() {

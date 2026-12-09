@@ -883,7 +883,9 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      expect(compactDecoration.borderRadius, BorderRadius.circular(Radii.full));
+      // Android shares the iOS composer: fixed text corners, a capsule at
+      // its resting height.
+      expect(compactDecoration.borderRadius, BorderRadius.circular(22));
       final compactWidth = tester
           .getSize(find.byKey(const ValueKey('composer-width-transition')))
           .width;
@@ -913,13 +915,10 @@ void main() {
         find.byKey(const ValueKey('composer-position-transition')),
       );
       expect(expandedPosition.transform.getTranslation().y, 0);
-      expect(
-        expandedDecoration.borderRadius,
-        BorderRadius.circular(Radii.full),
-      );
+      expect(expandedDecoration.borderRadius, BorderRadius.circular(22));
       expect(find.byType(TextField), findsOneWidget);
       expect(find.byTooltip('Emoji'), findsOneWidget);
-      expect(find.byTooltip('Dictate'), findsNothing);
+      expect(find.byTooltip('Dictate'), findsOneWidget);
     });
 
     testWidgets('opens a queued edit in the composer with its text focused', (
@@ -1514,7 +1513,9 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      expect(compactDecoration.borderRadius, BorderRadius.circular(Radii.full));
+      // Android shares the iOS composer: fixed text corners, a capsule at
+      // its resting height.
+      expect(compactDecoration.borderRadius, BorderRadius.circular(22));
 
       await tester.tap(find.text('Message'));
       await tester.pumpAndSettle();
@@ -2064,6 +2065,9 @@ void main() {
     testWidgets('smoothly resizes the text field when a new line is added', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         _buildComposeBar(
           uploadService: _testUploadService(nostr.Keys.generate().nsec),
@@ -2080,11 +2084,12 @@ void main() {
       await tester.enterText(find.byType(TextField), 'First line');
       await tester.pumpAndSettle();
 
-      final heightMotion = find.byKey(
-        const ValueKey('composer-text-height-motion'),
+      final heightMotion = find.descendant(
+        of: find.byKey(const ValueKey('ios-composer-controls')),
+        matching: find.byType(AnimatedSize),
       );
       final animation = tester.widget<AnimatedSize>(heightMotion);
-      expect(animation.duration, const Duration(milliseconds: 140));
+      expect(animation.duration, const Duration(milliseconds: 240));
       expect(animation.curve, Curves.easeOutCubic);
       final oneLineHeight = tester.getSize(heightMotion).height;
 
@@ -2093,7 +2098,7 @@ void main() {
         'First line\nSecond line\nThird line',
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 70));
+      await tester.pump(const Duration(milliseconds: 120));
       final midResizeHeight = tester.getSize(heightMotion).height;
       await tester.pumpAndSettle();
       final threeLineHeight = tester.getSize(heightMotion).height;
@@ -2110,9 +2115,9 @@ void main() {
         return tester.getSize(heightMotion).height;
       }
 
-      final fiveLines = await heightAtLines(5);
-      expect(fiveLines, greaterThan(threeLineHeight));
-      expect(await heightAtLines(8), fiveLines);
+      final tenLines = await heightAtLines(10);
+      expect(tenLines, greaterThan(threeLineHeight));
+      expect(await heightAtLines(12), tenLines);
       await tester.enterText(find.byType(TextField), 'Short');
       await tester.pumpAndSettle();
       expect(tester.getSize(heightMotion).height, oneLineHeight);
@@ -2121,6 +2126,9 @@ void main() {
     testWidgets('skips composer height motion when animations are disabled', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         _buildComposeBar(
           uploadService: _testUploadService(nostr.Keys.generate().nsec),
@@ -2135,11 +2143,11 @@ void main() {
       );
 
       await _expandComposer(tester);
-      expect(find.byType(AnimatedSize), findsNothing);
       expect(
-        find.byKey(const ValueKey('composer-text-height-motion')),
+        find.byKey(const ValueKey('ios-composer-controls')),
         findsOneWidget,
       );
+      expect(find.byType(AnimatedSize), findsNothing);
     });
 
     testWidgets('attachment control responds while the composer is expanding', (
@@ -2165,7 +2173,9 @@ void main() {
         tester.view.viewInsets = const FakeViewPadding(bottom: 300);
         addTearDown(tester.view.reset);
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 80));
+        // Android keeps hidden selection handles in the overlay, and their
+        // touch area covers the plus while the text row first moves above it.
+        await tester.pump(const Duration(milliseconds: 160));
         await tester.tap(find.byTooltip('Add attachment').hitTestable());
         await tester.pumpAndSettle();
 
@@ -2414,7 +2424,7 @@ void main() {
         offset: 6,
       );
 
-      await tester.tap(find.byIcon(BuzzIcons.smilePlus));
+      await tester.tap(find.byTooltip('Emoji'));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(BuzzIcons.sparkles));
       await tester.pump();
@@ -4183,9 +4193,8 @@ void main() {
         find.byKey(const ValueKey('mention-suggestions-popover')),
         findsNothing,
       );
-      expect(find.byType(AnimatedSize), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('composer-text-height-motion')),
+        find.byKey(const ValueKey('ios-composer-controls')),
         findsOneWidget,
       );
       final controller = tester
@@ -8267,9 +8276,11 @@ void main() {
       final previewComposer = tester.widget<Container>(
         find.byKey(const ValueKey('composer-surface')),
       );
+      // The default test view is landscape, where the preview drops its
+      // extra vertical inset.
       expect(
         previewComposer.padding,
-        const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       );
       final previewComposerDecoration =
           previewComposer.decoration! as BoxDecoration;

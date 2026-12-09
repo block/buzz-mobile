@@ -5672,7 +5672,11 @@ void main() {
         final field = find.byType(TextField);
         await tester.enterText(field, List.filled(6, 'line').join('\n'));
         await tester.pumpAndSettle();
-        await tester.drag(messageList, const Offset(0, -400));
+        // The tall composer covers the list's center, so drag above it.
+        await tester.dragFrom(
+          tester.getTopLeft(messageList) + const Offset(200, 120),
+          const Offset(0, -400),
+        );
         await tester.pumpAndSettle();
         readState.markedContexts.clear();
         await tester.pump(const Duration(milliseconds: 300));
@@ -5720,8 +5724,9 @@ void main() {
           final row = find.byKey(ValueKey('thread-message-group-reply$i'));
           if (row.evaluate().isEmpty) continue;
           final rect = tester.getRect(row);
-          // The list keeps a small gap above the composer.
-          if (rect.bottom > tallTop && rect.bottom <= shortTop - Grid.xs) {
+          // The list keeps a small gap above the composer. A row within the
+          // reading edge of the tall composer was already read.
+          if (rect.bottom > tallTop + 10 && rect.bottom <= shortTop - Grid.xs) {
             uncovered++;
             expect(
               readState.markedContexts.keys,
@@ -9582,9 +9587,7 @@ void main() {
 
         expect(
           tester.getSize(composerDock).height,
-          defaultTargetPlatform == TargetPlatform.iOS
-              ? greaterThan(compactDockHeight)
-              : equals(compactDockHeight),
+          greaterThan(compactDockHeight),
         );
         expect(
           tester.getBottomLeft(latestMessage).dy,
