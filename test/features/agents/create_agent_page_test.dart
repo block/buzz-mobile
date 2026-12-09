@@ -20,6 +20,33 @@ import 'agents_harness.dart';
 void main() {
   final existing = existingDesktopKeys.public;
 
+  testWidgets('the Agents tab opens creation over the whole app', (
+    tester,
+  ) async {
+    final h = await AgentsHarness.create();
+    await h.open(
+      tester,
+      directory: [existing],
+      home: const AgentsTab(leading: SizedBox.square(dimension: 44)),
+    );
+    final list = tester.element(find.byType(AgentsPage));
+    if (!supportsRemoteAgents(h.community)) {
+      expect(find.byTooltip('Add agent'), findsNothing);
+      return;
+    }
+    await tester.tap(find.byTooltip('Add agent'));
+    await tester.pumpAndSettle();
+    // The form covers the tab bar on the root navigator, so switching tabs
+    // can't strand it inside the Agents tab.
+    final createContext = tester.element(find.byType(CreateAgentPage));
+    expect(Navigator.of(list), isNot(same(Navigator.of(createContext))));
+    expect(
+      Navigator.of(createContext),
+      same(Navigator.of(list, rootNavigator: true)),
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'creation overlays the retained list, then failure and resume both land',
     (tester) async {

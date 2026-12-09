@@ -268,6 +268,8 @@ class CenteredConversationColumn extends StatelessWidget {
 
 final _compactPaneNavigators = Expando<GlobalKey<NavigatorState>>();
 final _paneNavigators = Expando<GlobalKey<NavigatorState>>();
+// Unlike [_paneNavigators], kept while an expanded list hides the pane.
+final _selectionNavigators = Expando<GlobalKey<NavigatorState>>();
 
 /// The sheet, dialog or page pushed onto the detail pane's own navigator over
 /// the selected conversation, in any layout, or null when none is. Shortcuts
@@ -312,15 +314,21 @@ bool compactConversationHoldsWork(Route<dynamic> route) {
 /// Whether a page pushed over [route] would lose work in the conversation
 /// pane, in any layout, such as a voice note being recorded. Staged
 /// attachments and uploads survive being covered, so they don't count.
-bool coveringConversationPaneLosesWork(Route<dynamic> route) {
-  final navigator = _paneNavigators[route]?.currentState;
-  return navigator != null &&
-      _coverGuards.entries.any(
-        (entry) =>
-            entry.key.navigator == navigator &&
-            entry.value.any((guard) => guard()),
-      );
-}
+bool coveringConversationPaneLosesWork(Route<dynamic> route) =>
+    _losesWorkWhenCovered(_paneNavigators[route]?.currentState);
+
+/// Whether replacing the pane's conversation would lose work like a voice
+/// note being recorded, even while an expanded list hides the pane.
+bool replacingConversationPaneLosesWork(Route<dynamic> route) =>
+    _losesWorkWhenCovered(_selectionNavigators[route]?.currentState);
+
+bool _losesWorkWhenCovered(NavigatorState? navigator) =>
+    navigator != null &&
+    _coverGuards.entries.any(
+      (entry) =>
+          entry.key.navigator == navigator &&
+          entry.value.any((guard) => guard()),
+    );
 
 bool _holdsWork(NavigatorState navigator) => _pinPopGuards.entries.any(
   (entry) =>
@@ -581,6 +589,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
         if (ownerRoute != null && _paneNavigators[ownerRoute] == navigator) {
           _paneNavigators[ownerRoute] = null;
         }
+        if (ownerRoute != null &&
+            _selectionNavigators[ownerRoute] == navigator) {
+          _selectionNavigators[ownerRoute] = null;
+        }
       };
     }, [ownerRoute, navigator]);
     // The compact detail route that fully covers the list. While a detail
@@ -618,6 +630,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
               _compactPaneNavigators[ownerRoute] =
                   detailActive && !wide && selected != null ? navigator : null;
               _paneNavigators[ownerRoute] = detailActive ? navigator : null;
+              _selectionNavigators[ownerRoute] = active ? navigator : null;
             }
             // Pane surfaces meet at the fold so their header backdrops remain
             // continuous. Content insets below keep controls out of its bounds.

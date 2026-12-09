@@ -1,3 +1,4 @@
+import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/buzz_toast_host.dart';
@@ -4463,12 +4464,12 @@ void main() {
     );
 
     testWidgets(
-      'returning from full-screen Activity clears a mark on a displayed message',
+      'returning from the Activity tab clears a mark on a displayed message',
       (tester) async {
-        // Wide Android Home: Activity is a full-screen route that is not
-        // opaque, so the conversation under it stays mounted and ticking.
+        // Phone Home: the Activity tab hides the open conversation, which
+        // stays mounted behind it.
         tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = const Size(1000, 760);
+        tester.view.physicalSize = const Size(402, 874);
         addTearDown(tester.view.resetDevicePixelRatio);
         addTearDown(tester.view.resetPhysicalSize);
         final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -4557,7 +4558,9 @@ void main() {
         );
         expect(row.hitTestable(), findsOneWidget);
 
-        await tester.tap(find.byTooltip('Activity'));
+        tester
+            .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+            .selectTab(MobileTab.activity);
         await tester.pumpAndSettle();
         await tester.longPress(find.byKey(const ValueKey('inbox-row-shown')));
         await tester.pumpAndSettle();
@@ -4570,7 +4573,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(inbox.state.unreadBaselines, contains('shown'));
 
-        Navigator.of(tester.element(find.byType(ActivityPage))).pop();
+        tester
+            .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+            .selectTab(MobileTab.messages);
         await tester.pumpAndSettle();
         await tester.pump(const Duration(milliseconds: 300));
         expect(row.hitTestable(), findsOneWidget);

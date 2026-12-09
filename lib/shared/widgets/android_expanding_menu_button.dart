@@ -56,6 +56,7 @@ class AndroidExpandingMenuButton extends HookWidget {
     this.trigger,
     this.backgroundColor,
     this.blurBackground = false,
+    this.floating = false,
     this.width = 112,
     this.height = 56,
     this.dividerBefore = const {},
@@ -70,6 +71,8 @@ class AndroidExpandingMenuButton extends HookWidget {
   final Color? backgroundColor;
   final bool blurBackground;
 
+  /// Lifts the trigger off the content it floats over.
+  final bool floating;
   final double width, height;
   final Set<int> dividerBefore;
   final Map<int, String> sectionTitles;
@@ -85,6 +88,7 @@ class AndroidExpandingMenuButton extends HookWidget {
         opacity: open.value ? 0 : 1,
         child: NavigationButtonSurface(
           backgroundColor: backgroundColor,
+          floating: floating,
           child: Builder(
             builder: (buttonContext) => Tooltip(
               message: label,

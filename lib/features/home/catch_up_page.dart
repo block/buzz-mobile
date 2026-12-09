@@ -27,6 +27,7 @@ import '../channels/reaction_row.dart';
 import '../channels/message_footer_layout.dart';
 import '../channels/timeline_message.dart';
 import '../../shared/channels/thread_events.dart';
+
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -122,6 +123,7 @@ class CatchUpPage extends HookConsumerWidget {
     this.communityAvatarKey,
     this.communityActions = const [],
     this.creationActions = const [],
+    this.headerActions = const [],
   });
   final bool visible;
   final bool fullWidth;
@@ -134,6 +136,9 @@ class CatchUpPage extends HookConsumerWidget {
   communityActions;
   final List<({String label, String symbol, VoidCallback? onPressed})>
   creationActions;
+
+  /// Global header controls drawn before New, such as Search.
+  final List<Widget> headerActions;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -410,6 +415,32 @@ class CatchUpPage extends HookConsumerWidget {
     final pushed = route?.isFirst == false;
     final messageMenuOpen = isMessageActionsSheetOpen(route);
     final sharedHeader = defaultTargetPlatform == TargetPlatform.iOS && !pushed;
+    final Widget communityMenu = sharedHeader
+        ? IosMessageCreateButton(
+            key: communityAvatarKey,
+            keepVisibleBehindSheet: messageMenuOpen,
+            actions: communityActions,
+            avatarUrl: communityIcon,
+            avatarInitial: communityName.isEmpty
+                ? '?'
+                : communityName.characters.first.toUpperCase(),
+            accessibilityLabel: 'Community menu',
+            width: 44,
+            height: 44,
+            plain: false,
+          )
+        : AndroidExpandingMenuButton(
+            key: communityAvatarKey,
+            label: 'Community menu',
+            width: androidNavigationActionSize,
+            height: androidNavigationActionSize,
+            actions: communityActions,
+            trigger: CommunityAvatar(
+              name: communityName,
+              relayUrl: communityRelay,
+              size: buzzNavigationAvatarSize,
+            ),
+          );
     Widget summaryScaffold(Widget body) => FrostedScaffold(
       useUtilitySurfaceTheme: !dark,
       backgroundColor: colors.background,
@@ -438,36 +469,13 @@ class CatchUpPage extends HookConsumerWidget {
                     children: creationActions.map(menuItem).toList(),
                   ),
               ],
+        leading: pushed || communityActions.isEmpty ? null : communityMenu,
         actions: [
-          if (sharedHeader && communityActions.isNotEmpty)
-            IosMessageCreateButton(
-              key: communityAvatarKey,
-              keepVisibleBehindSheet: messageMenuOpen,
-              actions: communityActions,
-              avatarUrl: communityIcon,
-              avatarInitial: communityName.isEmpty
-                  ? '?'
-                  : communityName.characters.first.toUpperCase(),
-              accessibilityLabel: 'Community menu',
-              width: 44,
-              height: 44,
-              plain: false,
-            )
-          else if (communityActions.isNotEmpty)
-            AndroidExpandingMenuButton(
-              key: communityAvatarKey,
-              label: 'Community menu',
-              width: androidNavigationActionSize,
-              height: androidNavigationActionSize,
-              actions: communityActions,
-              trigger: CommunityAvatar(
-                name: communityName,
-                relayUrl: communityRelay,
-                size: buzzNavigationAvatarSize,
-              ),
-            ),
+          if (pushed && communityActions.isNotEmpty) communityMenu,
+          ...headerActions,
           if (creationActions.isNotEmpty) ...[
-            if (communityActions.isNotEmpty) const SizedBox(width: Grid.xs),
+            if (pushed && communityActions.isNotEmpty)
+              const SizedBox(width: Grid.xs),
             if (sharedHeader)
               IosMessageCreateButton(
                 keepVisibleBehindSheet: messageMenuOpen,
