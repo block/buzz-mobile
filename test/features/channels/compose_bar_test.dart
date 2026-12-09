@@ -1382,6 +1382,42 @@ void main() {
       }
     });
 
+    testWidgets('a restored draft opens the composer at its draft width', (
+      tester,
+    ) async {
+      Widget composer({String? threadHeadId}) => _buildComposeBar(
+        threadHeadId: threadHeadId,
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        onSend:
+            (
+              content,
+              mentionPubkeys, {
+              mediaTags = const <List<String>>[],
+            }) async {},
+      );
+      await tester.pumpWidget(composer(threadHeadId: 'thread-1'));
+      ProviderScope.containerOf(
+            tester.element(
+              find.byKey(const ValueKey('composer-width-transition')),
+            ),
+          )
+          .read(composeDraftsProvider.notifier)
+          .save(key: 'channel-1', channelId: 'channel-1', text: 'Saved');
+
+      // Opening the channel hydrates its draft while the composer builds.
+      await tester.pumpWidget(composer());
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<Padding>(
+              find.byKey(const ValueKey('composer-recording-outer-gutter')),
+            )
+            .padding,
+        EdgeInsets.zero,
+      );
+    });
+
     testWidgets('collapses the Android composer as the IME starts hiding', (
       tester,
     ) async {

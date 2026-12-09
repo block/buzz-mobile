@@ -77,7 +77,6 @@ class ComposeBar extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final sendSurfaceKey = useMemoized(GlobalKey.new);
     final controller = useMemoized(_MarkdownEditingController.new);
-    final draftText = useListenableSelector(controller, () => controller.text);
     useEffect(() => controller.dispose, [controller]);
     final draftKey = _composeEditorKey(channelId, threadHeadId, queuedEditText);
     final draftRevision = useRef(0);
@@ -1072,6 +1071,9 @@ class ComposeBar extends HookConsumerWidget {
       ),
     );
     final turns = _useDictationTurns(voiceNote, reducedMotion);
+    // After the draft hooks: hydrating a saved draft notifies during this
+    // build, which cannot schedule another, so select the text once it is in.
+    final draftText = useListenableSelector(controller, () => controller.text);
     return _ComposerDockFrame(
       expansionAnimation: composerExpansionController,
       hasDraft: draftText.isNotEmpty && !voiceNote.usesInactiveWidth,
