@@ -40,6 +40,8 @@ extension HostedFlowIdentityRecovery on HostedFlow {
     if (!canChooseDifferentIdentity || rejected == null) return Future.value();
     final shown = problem;
     final repair = canRepairIdentity ? _repair : null;
+    final retryAfter = repairRetryAfterSeconds;
+    final waitCode = repairWaitCode;
     final generation = _nextGeneration();
     _set(HostedFlowStage.working);
     return _enqueue(() async {
@@ -69,6 +71,8 @@ extension HostedFlowIdentityRecovery on HostedFlow {
       if (released) return _continue(generation);
       // The rejection still stands, so the choice can be made again.
       _repair = repair?.withoutAction();
+      repairRetryAfterSeconds = retryAfter;
+      repairWaitCode = waitCode;
       _rejectedBinding = (
         subject: rejected.subject,
         pubkey: rejected.pubkey,

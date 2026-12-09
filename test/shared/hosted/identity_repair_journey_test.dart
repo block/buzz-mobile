@@ -45,6 +45,7 @@ class _Fixture {
   String actionState = 'verified';
   int statusHttp = 200;
   int currentHttp = 200;
+  int listHttp = 200;
   int plainVerifyHttp = 403;
   String plainVerifyCode = 'unauthorized';
   String eligibilityState = 'eligible';
@@ -195,7 +196,7 @@ class _Fixture {
             });
           }
           if (path.endsWith('/known-communities/list')) {
-            return response({'communities': []});
+            return response({'communities': []}, listHttp);
           }
           fail('Unexpected route $path');
         } catch (error) {
@@ -607,7 +608,13 @@ void main() {
   testWidgets(
     'a non-paired key conflict keeps an explicit alternative to repair',
     (tester) async {
-      for (final eligibility in [200, 429]) {
+      for (final row in [
+        (eligibility: 200, outcome: 'switch'),
+        (eligibility: 429, outcome: 'switch'),
+        (eligibility: 200, outcome: 'repair then list rejection'),
+        (eligibility: 200, outcome: 'release unavailable'),
+      ]) {
+        final eligibility = row.eligibility;
         final f = _Fixture();
         await f.initialize();
         try {
@@ -658,16 +665,50 @@ void main() {
           expect(await f.store.refusedKeys(), isEmpty);
           expect((await f.store.read())!.pubkey, f.keys.public);
           expect(f.logins, isEmpty);
-          await tester.tap(find.text('Choose a different identity'));
-          await tester.pumpAndSettle();
-          expect(f.flow.stage, HostedFlowStage.chooseIdentity);
-          expect(
-            f.flow.identityChoices.map((choice) => choice.pubkey),
-            contains(alternate.public),
-          );
-          expect(await f.store.refusedKeys(), contains(f.keys.public));
-          expect(await f.store.read(), isNull);
-          expect(f.logins, isEmpty);
+          if (row.outcome == 'repair then list rejection') {
+            f.listHttp = 400;
+            await tester.tap(find.text('Re-pair identity'));
+            await tester.pumpAndSettle();
+            await f.returnFromLogin(tester);
+            expect(f.bound, f.keys.public);
+            expect(f.flow.problem, HostedFlowProblem.requestRejected);
+            expect(f.flow.canChooseDifferentIdentity, isFalse);
+            expect(find.text('Choose a different identity'), findsNothing);
+            expect(await f.store.refusedKeys(), isEmpty);
+            expect((await f.store.read())!.pubkey, f.keys.public);
+          } else {
+            if (row.outcome == 'release unavailable') {
+              f.startHttp = 429;
+              f.retryCode = 'too_many_attempts';
+              f.retrySeconds = 3600;
+              await tester.tap(find.text('Re-pair identity'));
+              await tester.pumpAndSettle();
+              // The old key's backup vanished before switching. The existing
+              // preservation guard must keep the account slot and repair UI.
+              f.replacementBackupKey = '0' * 64;
+            }
+            await tester.tap(find.text('Choose a different identity'));
+            await tester.pumpAndSettle();
+            if (row.outcome == 'release unavailable') {
+              expect(f.flow.canRepairIdentity, isTrue);
+              expect(f.flow.problem, HostedFlowProblem.repairWaiting);
+              expect(find.text('Try again in 1 hour.'), findsOneWidget);
+              expect(
+                find.textContaining('Too many identity repair attempts.'),
+                findsOneWidget,
+              );
+              expect((await f.store.read())!.pubkey, f.keys.public);
+            } else {
+              expect(f.flow.stage, HostedFlowStage.chooseIdentity);
+              expect(
+                f.flow.identityChoices.map((choice) => choice.pubkey),
+                contains(alternate.public),
+              );
+              expect(await f.store.read(), isNull);
+            }
+            expect(await f.store.refusedKeys(), contains(f.keys.public));
+            expect(f.logins, isEmpty);
+          }
           expect(f.boundaryFailures, isEmpty);
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());

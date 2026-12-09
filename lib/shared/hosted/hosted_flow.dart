@@ -716,6 +716,7 @@ class HostedFlow extends ChangeNotifier {
         }
         if (_disposed || generation != _generation) return;
         _repair = null;
+        _rejectedBinding = null;
         resolved = await identity.resolve(isCurrent: _isCurrent(generation));
       }
     }
