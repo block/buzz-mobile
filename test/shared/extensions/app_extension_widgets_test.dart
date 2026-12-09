@@ -22,6 +22,9 @@ const _member =
 const _agent =
     'bb'
     'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const _unnamed =
+    'cc'
+    'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
 
 void main() {
   testWidgets('lent widgets name people as the app does and render plain '
@@ -50,8 +53,11 @@ void main() {
             const AppExtensionWidgets().displayName(_member),
             const AppExtensionWidgets().displayName(_agent.toUpperCase()),
             const AppExtensionWidgets().avatar(_agent),
+            const AppExtensionWidgets().avatar(_member),
+            const AppExtensionWidgets().avatar(_unnamed),
             const AppExtensionWidgets().markdown(
               '**Hello** [@CEO](nostr:npub1example) and [a site](https://example.com) '
+              '[no host](https:///nowhere) '
               '![a picture](https://example.com/picture.png)',
             ),
           ],
@@ -64,9 +70,19 @@ void main() {
     expect(find.text('CEO'), findsNothing);
     expect(find.text('Scout'), findsOneWidget);
     expect(
-      tester.widget<AvatarImage>(find.byType(AvatarImage)).imageUrl,
+      tester.widget<AvatarImage>(find.byType(AvatarImage).first).imageUrl,
       'https://example.com/scout.png',
     );
+    // Without a picture, a named identity shows its name's initial and an
+    // unnamed one its key's, not the "N" of its compact npub, at any text
+    // scale.
+    for (final initial in ['R', 'C']) {
+      expect(
+        tester.widget<Text>(find.text(initial)).textScaler,
+        TextScaler.noScaling,
+      );
+    }
+    expect(find.text('N'), findsNothing);
 
     // An identity link is only its label, in the body text's own style, so
     // it can't pass for a resolved identity; a web link is still a link.
@@ -90,6 +106,7 @@ void main() {
 
     final context = tester.element(find.text('Scout'));
     expect(styleOf('@CEO')?.color, Theme.of(context).colorScheme.onSurface);
+    expect(styleOf('no host')?.color, Theme.of(context).colorScheme.onSurface);
     expect(
       styleOf('a site')?.color,
       isNot(Theme.of(context).colorScheme.onSurface),

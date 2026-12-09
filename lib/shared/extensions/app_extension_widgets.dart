@@ -28,10 +28,25 @@ final class AppExtensionWidgets extends ExtensionWidgets {
       _ExtensionDisplayName(pubkey: pubkey.toLowerCase(), style: style);
 }
 
-/// Whether a link may open: only web pages, in the browser.
+/// Whether a link may open: only web pages with a host, in the browser.
 bool _opensInBrowser(String url) {
-  final scheme = Uri.tryParse(url)?.scheme.toLowerCase();
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.host.isEmpty) return false;
+  final scheme = uri.scheme.toLowerCase();
   return scheme == 'https' || scheme == 'http';
+}
+
+Future<void> _openInBrowser(String url) async {
+  try {
+    if (!await launchUrl(
+      Uri.parse(url),
+      mode: LaunchMode.externalApplication,
+    )) {
+      debugPrint('Extension link did not open');
+    }
+  } on Object catch (error) {
+    debugPrint('Extension link did not open: $error');
+  }
 }
 
 /// Plain Markdown, without the chat's message semantics. Extensions often
@@ -60,12 +75,7 @@ class _ExtensionMarkdown extends StatelessWidget {
               linkStyle: link.linkStyle,
               style: link.style,
               hoverStyle: link.hoverStyle,
-              onTap: () => unawaited(
-                launchUrl(
-                  Uri.parse(link.url),
-                  mode: LaunchMode.externalApplication,
-                ),
-              ),
+              onTap: () => unawaited(_openInBrowser(link.url)),
             )
           : TextSpan(text: link.label, style: style),
       imageBuilder: (context, url, _, _) => Text(
@@ -103,7 +113,12 @@ class _ExtensionAvatar extends ConsumerWidget {
             ),
           )
         : null;
-    final name = watchIdentityNames(ref, [pubkey]).labelFor(pubkey);
+    final names = watchIdentityNames(ref, [pubkey]);
+    // The compact key labelFor falls back to starts with "npub", so an
+    // unnamed identity shows its key's first character instead.
+    final initial = names.hasName(pubkey)
+        ? names.labelFor(pubkey).characters.firstOrNull?.toUpperCase()
+        : null;
     final radius = size / 2;
     return AvatarImage(
       imageUrl: picture,
@@ -112,7 +127,9 @@ class _ExtensionAvatar extends ConsumerWidget {
       backgroundColor: context.controlSurface,
       isAgent: isAgent,
       fallback: Text(
-        name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+        initial ?? (pubkey.isEmpty ? '?' : pubkey[0].toUpperCase()),
+        // Sized to the circle, so it doesn't grow with the text scale.
+        textScaler: TextScaler.noScaling,
         style: TextStyle(
           fontSize: radius * 0.75,
           fontWeight: FontWeight.w600,

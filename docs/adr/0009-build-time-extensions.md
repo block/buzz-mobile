@@ -2,7 +2,7 @@
 
 A distributor's build can add its own top-level destinations to the mobile app through [build-time extensions](../../CONTEXT.md#build-time-extension), without forking the app. An extension is an ordinary Dart package that extends `BuzzExtension` from `packages/buzz_extension_api`. The app's extension registry, `lib/extensions.dart`, returns the list of extensions compiled into the build; in this repository it is empty. To include extensions, a distributor's release tooling replaces that one file before building and adds the extension packages to the app's dependencies, as [Building with extensions](#building-with-extensions) describes. Nothing is downloaded or loaded at runtime.
 
-Each extension lists destinations, and each destination becomes a navigation entry after Home and Messages that opens the extension's page under the app's header. The app gives the extension an `ExtensionHost`: the active identity's public key and relay, relay subscriptions and publishing, and plain Markdown, avatar and display-name widgets that resolve names as the rest of the app does. The host signs what an extension publishes, so the API never hands an extension a key, and the API reads and writes only through the active community's relay session. A build with no extensions looks and behaves exactly as it does without this mechanism.
+Each extension lists destinations, and each destination becomes a navigation entry after Home and Messages, or a row under Home on a folded Android Duo, that opens the extension's page under the app's header. The app gives the extension an `ExtensionHost`: the active identity's public key and relay, relay subscriptions and publishing, and plain Markdown, avatar and display-name widgets that resolve names as the rest of the app does. The host signs what an extension publishes, so the API never hands an extension a key, and the API reads and writes only through the active community's relay session. A build with no extensions looks and behaves exactly as it does without this mechanism.
 
 We chose this so that functionality one distributor needs can ship in that distributor's build without this repository knowing about it, the same reasoning that keeps organization values out of the code in [ADR 0001](0001-internal-and-public-mobile-builds.md). Flutter compiles release builds ahead of time and can't load Dart code later, so a native extension point has to be resolved when the app is built.
 
@@ -15,7 +15,7 @@ We chose this so that functionality one distributor needs can ship in that distr
 
 ## Consequences
 
-The API in `packages/buzz_extension_api` is a contract with code outside this repository. Its types can't be implemented outside the package: extensions extend `BuzzExtension`, the app supplies `ExtensionHost` and `ExtensionWidgets`, and the rest are final. So members can be added without breaking extensions, and those added to `BuzzExtension` come with defaults. The package also ships a fake host for extensions' own tests. The package version is the contract's version, a `0.x` preview for now, and its changelog records each change in meaning. Pub doesn't enforce it in the build recipe below, so the compiler is what catches a mismatch, and the version tells people what changed.
+The API in `packages/buzz_extension_api` is a contract with code outside this repository. Its types can't be implemented outside the package: extensions extend `BuzzExtension`, the app supplies `ExtensionHost` and `ExtensionWidgets`, and the rest are final. So members can be added without breaking extensions, and those added to `BuzzExtension` come with defaults. `ExtensionHost` and `ExtensionWidgets` can still be extended, because the app does so, but a subclass outside the app breaks when a member is added. Extensions' own tests should use `FakeExtensionHost` and `FakeExtensionWidgets` from `package:buzz_extension_api/testing.dart` rather than subclass them. The package version is the contract's version, a `0.x` preview for now, and its changelog records each change in meaning. In the app's build the override below replaces the extension's constraint, so the compiler is what catches a mismatch, and the version tells people what changed.
 
 Extensions aren't sandboxed. They run in the app's process, so beyond publishing as the active identity they can read anything the app can, including saved keys, and act as its user. The API keeps a well-behaved extension away from keys and app state; it can't stop one that reaches past the API. Trust an extension's author as fully as the app's, and review the extension as part of the build, as for any other dependency. The host delivers events as the relay sent them, without verifying ids or signatures, and the API says so; an extension that trusts an author verifies the event itself.
 
@@ -29,7 +29,21 @@ Sending several filters in one REQ needed one change to the shared relay session
 
 ## Building with extensions
 
-An extension package depends on the API by version only, for example `buzz_extension_api: ^0.1.0`. It doesn't name a path or a git source, because pub fails when the app and an extension reach the same package from different sources. The API isn't published to a package host, so the distributor's tooling resolves that constraint to the copy in the app's checkout. It adds a `pubspec_overrides.yaml` next to the app's `pubspec.yaml`, which this repository doesn't track. The override is required, not optional. Without it, `pub get` looks the name up on pub.dev, where anyone could publish a package by that name and have it pulled into the build. So the distributor's build and each extension's own CI must fail when the override is missing rather than fall back to a package host:
+The API isn't published to a package host, so an extension package depends on it from this repository by git, pinned to a tag or commit, with the version it was written against:
+
+```yaml
+dependencies:
+  buzz_extension_api:
+    git:
+      url: https://github.com/block/buzz-mobile.git
+      path: packages/buzz_extension_api
+      ref: <tag or commit>
+    version: ^0.1.0
+```
+
+On its own, for its own tests and CI, the extension resolves the API from that commit, so nothing is ever looked up on a package host such as pub.dev, where anyone could publish a package by that name. A version constraint alone would be looked up there.
+
+Inside the app, the extension's git source and the app's own path dependency on `packages/buzz_extension_api` disagree, and pub refuses to resolve until the distributor's tooling chooses one. It does so by adding a `pubspec_overrides.yaml`, which this repository doesn't track, next to the app's `pubspec.yaml`:
 
 ```yaml
 dependency_overrides:
@@ -37,6 +51,6 @@ dependency_overrides:
     path: packages/buzz_extension_api
 ```
 
-The tooling then adds each extension to the app's `dependencies` in `pubspec.yaml`, by path or git, and replaces `lib/extensions.dart` with a registry that imports them and returns their extensions.
+So every extension builds against the copy in the app's checkout, whatever commit it pinned, and a missing override fails the build rather than reaching for another source. The tooling then adds each extension to the app's `dependencies` in `pubspec.yaml`, by path or git, and replaces `lib/extensions.dart` with a registry that imports them and returns their extensions.
 
 Replacing a file is deliberate. Every Dart entrypoint is compiled with `lib/extensions.dart`, including the one Android starts in a background engine for push notifications. A separate `main` passed to `flutter build -t` would replace the library those entrypoints are found in.
