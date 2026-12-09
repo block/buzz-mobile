@@ -388,6 +388,20 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         if (_connections == versionBeforeResume &&
             ref.read(relaySessionProvider).status == SessionStatus.connected) {
           final generation = _buildGeneration;
+          // As for a reconnect, a failed read is retried.
+          void readOnOpen() {
+            final changes = ++_channelListChanges;
+            unawaited(
+              refresh().then((_) {
+                if (ref.mounted &&
+                    generation == _buildGeneration &&
+                    _channelListChangesRead < changes) {
+                  _listReadRetry.schedule(_readListIfChanged);
+                }
+              }),
+            );
+          }
+
           if (_listReadSince == (_connections, _backgroundSpells) &&
               !(_listReadRun?.call() ?? true)) {
             // The latest read started in the background on this connection
@@ -398,26 +412,21 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
             // which retires it if it is still out.
             unawaited(
               _listRead.then((complete) {
-                if (!complete &&
-                    ref.mounted &&
-                    generation == _buildGeneration) {
-                  _listReadRetry.schedule(_readListIfChanged);
+                if (!ref.mounted || generation != _buildGeneration) return;
+                if (complete) {
+                  // A change noted after the read, which the background left
+                  // for this open, is read now.
+                  _readListIfChanged();
+                } else if (_connections == versionBeforeResume) {
+                  // The read failed: read now, as an open does, rather than
+                  // wait out its retry.
+                  readOnOpen();
                 }
               }),
             );
             return;
           }
-          // As for a reconnect, a failed read is retried.
-          final changes = ++_channelListChanges;
-          unawaited(
-            refresh().then((_) {
-              if (ref.mounted &&
-                  generation == _buildGeneration &&
-                  _channelListChangesRead < changes) {
-                _listReadRetry.schedule(_readListIfChanged);
-              }
-            }),
-          );
+          readOnOpen();
         }
       });
     });

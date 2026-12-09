@@ -23,6 +23,8 @@ const _added = '22222222-2222-4222-8222-222222222222';
 const _third = '33333333-3333-4333-8333-333333333333';
 const _fourth = '55555555-5555-4555-8555-555555555555';
 const _dm = '44444444-4444-4444-8444-444444444444';
+const _failedRead = '66666666-6666-4666-8666-666666666666';
+const _addedLater = '77777777-7777-4777-8777-777777777777';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -1030,6 +1032,64 @@ void main() {
         expect(outcome, BackgroundRefreshOutcome.completed);
         expect(membershipReads(), readsBeforeAuth + 1);
 
+        // Opening Buzz while the refresh is still going, after the read its
+        // AUTH started failed, reads the list at once rather than wait out
+        // the read's retry.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        addChannel(_failedRead, 'failed read');
+        relay.failQuery(
+          (f) => f.containsKey('#p') && f['kinds'].contains(39002),
+        );
+        final failingAuth = relay.holdAuth();
+        runRefresh();
+        async.elapse(const Duration(milliseconds: 100));
+        final readsBeforeFailure = membershipReads();
+        failingAuth.complete();
+        async.elapse(const Duration(milliseconds: 10));
+        expect(membershipReads(), readsBeforeFailure + 1);
+        expect(names(), isNot(contains('failed read')));
+        open();
+        settle();
+        expect(membershipReads(), readsBeforeFailure + 2);
+        expect(names(), contains('failed read'));
+        connectWait();
+
+        // A channel this person was added to while the refresh waited on its
+        // unread catch-up was left for the open, which reads it even though
+        // the refresh's own read finished.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final slowCatchUp = relay.holdQuery(
+          match: (f) =>
+              f['since'] != null &&
+              (f['kinds'] as List).contains(EventKind.streamMessage),
+        );
+        runRefresh();
+        connectWait();
+        expect(outcome, isNull, reason: 'Still waiting on the catch-up');
+        final readsBeforeNotice = membershipReads();
+        addChannel(_addedLater, 'added later');
+        relay.deliver(
+          relay.sign(
+            kind: EventKind.memberAddedNotification,
+            tags: [
+              ['p', relay.pubkey],
+              ['h', _addedLater],
+            ],
+          ),
+        );
+        async.elapse(const Duration(seconds: 3));
+        expect(membershipReads(), readsBeforeNotice);
+        open();
+        settle();
+        expect(membershipReads(), readsBeforeNotice + 1);
+        expect(names(), contains('added later'));
+        slowCatchUp.complete();
+        settle();
+
         // A refresh that iOS ends while it waits for an older read starts no
         // read of its own once that one finishes. Its socket stays open for
         // the grace period, but the grant that wanted the read is gone.
@@ -1102,7 +1162,14 @@ void main() {
         );
         expect(
           names(),
-          unorderedEquals(['general', 'added', 'third', 'fourth']),
+          unorderedEquals([
+            'general',
+            'added',
+            'third',
+            'fourth',
+            'failed read',
+            'added later',
+          ]),
         );
 
         // Opening Buzz inside the grace period keeps the socket. A read the
