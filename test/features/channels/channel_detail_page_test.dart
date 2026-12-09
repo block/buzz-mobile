@@ -3763,6 +3763,9 @@ void main() {
     testWidgets('shows the first-load connection skeleton immediately', (
       tester,
     ) async {
+      tester.view.viewPadding = const FakeViewPadding(bottom: 34);
+      tester.view.padding = const FakeViewPadding(bottom: 34);
+      addTearDown(tester.view.reset);
       final relaySession = _ReconnectingRelaySession();
       await tester.pumpWidget(
         _buildTestable(
@@ -3797,6 +3800,20 @@ void main() {
             .label,
         'Reconnecting',
       );
+
+      // The skeleton sits on the composer with the keyboard down and up.
+      final row = find
+          .byWidgetPredicate((w) => '${w.runtimeType}' == '_MessageSkeletonRow')
+          .first;
+      final composer = find.byKey(const ValueKey('composer-surface'));
+      double gap() =>
+          tester.getTopLeft(composer).dy - tester.getRect(row).bottom;
+      final closedGap = gap();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      tester.view.padding = FakeViewPadding.zero;
+      await tester.pump();
+      await tester.pump();
+      expect(gap(), closeTo(closedGap, 1));
     });
 
     testWidgets(
