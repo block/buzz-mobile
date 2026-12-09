@@ -286,8 +286,8 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         SessionStatus.connected) {
       return;
     }
-    // A read an older connection started never makes this one's wait: the
-    // new read retires it.
+    // A read an older connection started never makes this connection's read
+    // wait: this one retires it.
     final connection = _connections;
     if (_backgroundRefreshConnection == connection) {
       if (queueIfBusy) _backgroundRefreshQueued = true;

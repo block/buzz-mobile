@@ -62,10 +62,7 @@ class BackgroundRefresh {
   final Future<bool> Function() prepare;
 
   /// Connects the relay session, and returns whether it did within the time.
-  /// `stopped` names the run, and returns true once it has ended: a read the
-  /// connection starts belongs to this run.
-  final Future<bool> Function(Duration timeout, bool Function() stopped)
-  connect;
+  final Future<bool> Function(Duration timeout) connect;
 
   /// Completes when the channel list and unread history have settled, and
   /// returns whether reading the history succeeded throughout. Once
@@ -130,7 +127,7 @@ class BackgroundRefresh {
     if (!signedIn) return BackgroundRefreshOutcome.signedOut;
     // A run that returned has ended too, though nothing completed its stop.
     bool stopped() => stop.isCompleted || !identical(_stop, stop);
-    final connected = await connect(budget - startedAt.elapsed, stopped);
+    final connected = await connect(budget - startedAt.elapsed);
     if (stop.isCompleted) return stop.future;
     if (!connected) return BackgroundRefreshOutcome.unreachable;
     return await refresh(stopped)
