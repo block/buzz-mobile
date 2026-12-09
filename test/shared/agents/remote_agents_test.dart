@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -878,6 +879,45 @@ void main() {
     expect(controller.agents, isEmpty);
     expect(controller.owner, isNull);
   });
+
+  test(
+    'a registration answered after an account switch stays with its account',
+    () async {
+      final registry = FakeRegistry(bound: fakeOwner.public)
+        ..registerGate = Completer<void>();
+      final controller = await _controller(registry);
+      final other =
+          'remote-agents:${HostedEnvironment.origin.host}:other-owner';
+      final otherSetup = jsonEncode({'name': 'Mine', 'request': 'other'});
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('$other:pending', otherSetup);
+
+      final creating = controller.create(
+        _community(),
+        'Scout',
+        modelId: 'test-model',
+        reasoningEffort: 'high',
+      );
+      while (!registry.calls.contains('register-agent')) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      // The first account signs out and another signs in before the reply.
+      registry.signedIn = false;
+      registry.subject = 'other-owner';
+      registry.signedIn = true;
+      registry.registerGate!.complete();
+
+      expect(await creating, isFalse);
+      expect(registry.calls, isNot(contains('attest-agent')));
+      expect(prefs.getString('$other:pending'), otherSetup);
+      // The account that registered it can still resume the same identity.
+      expect(
+        jsonDecode(prefs.getString('$_scope:pending')!)['pubkey'],
+        fakeAgent,
+      );
+      expect(controller.pending?['pubkey'], isNull);
+    },
+  );
 
   test('a failed registry load retries on the next load', () async {
     final registry = FakeRegistry(bound: 'f' * 64);
