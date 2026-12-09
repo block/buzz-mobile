@@ -44,6 +44,7 @@ typedef _ChannelTimeline = ({
   Map<String, ChannelWindowThreadSummary> summaries,
   bool relayHistoryReady,
   bool isShowingPreview,
+  bool previewGapless,
   bool previewRefreshFailed,
 });
 
@@ -93,6 +94,7 @@ final channelTimelineProjectionProvider = Provider.autoDispose
             : {...preview.summaries, ...liveSummaries},
         relayHistoryReady: relayHistoryReady,
         isShowingPreview: preview != null,
+        previewGapless: preview?.gapless ?? true,
         previewRefreshFailed: preview != null && notifier.historyRefreshFailed,
       );
     });

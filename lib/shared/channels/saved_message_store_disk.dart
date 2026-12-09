@@ -43,10 +43,14 @@ final class _DiskResult {
     this.reset = false,
     this.recencyFailure,
     this.relayAuthor,
+    this.gapless = false,
   });
 
   final List<NostrEvent>? events;
   final Map<String, bool> pruned;
+
+  /// Whether a channel page still holds every row since history saved it.
+  final bool gapless;
   final bool reset;
   final StackTrace? recencyFailure;
   final String? relayAuthor;
@@ -315,6 +319,24 @@ final class _PruneRecordFull implements Exception {
   const _PruneRecordFull();
 }
 
+/// Whether [page] is tracked and no edit or deletion has removed a row from
+/// it since history saved it. A removal can leave newer merged rows below a
+/// missing one, which a reader must not take for a contiguous page.
+bool _channelPageGapless(Database db, SavedMessagePage page) {
+  if (!_hasChannelPageRecords(db)) return false;
+  return db
+      .select(
+        '''
+    SELECT 1 FROM tracked_channel_pages
+    WHERE channel_id = ? AND NOT EXISTS (
+      SELECT 1 FROM pruned_channel_events WHERE channel_id = ?
+    )
+  ''',
+        [page.channelId, page.channelId],
+      )
+      .isNotEmpty;
+}
+
 /// The channels among [channelIds] whose page a catch-up may extend.
 Set<String> _trackedChannelPages(Database db, List<String> channelIds) {
   if (!_hasChannelPageRecords(db)) return const {};
@@ -390,6 +412,7 @@ _DiskResult _readPage(
         ? const _DiskResult()
         : _DiskResult(events: const [], pruned: pruned);
   }
+  final gapless = page.rootId.isEmpty && _channelPageGapless(db, page);
   final events = <NostrEvent>[];
   try {
     for (final row in rows) {
@@ -409,10 +432,11 @@ _DiskResult _readPage(
     return _DiskResult(
       events: events,
       pruned: pruned,
+      gapless: gapless,
       recencyFailure: stackTrace,
     );
   }
-  return _DiskResult(events: events, pruned: pruned);
+  return _DiskResult(events: events, pruned: pruned, gapless: gapless);
 }
 
 _DiskResult _touchPage(Database db, SavedMessagePage page) {
@@ -597,13 +621,10 @@ _DiskResult _savePage(
     final writes =
         (selected.isNotEmpty || pruned.isNotEmpty) &&
         byteSize <= request.payloadBudget;
-    if (page.rootId.isEmpty && openedAt == null) {
-      // History replaced the page, or left none to extend.
-      if (writes) {
-        _trackChannelPage(db, page.channelId);
-      } else {
-        _forgetChannelPages(db, page.channelId);
-      }
+    // History replaced the page, or left none to extend.
+    final replacesChannelPage = page.rootId.isEmpty && openedAt == null;
+    if (replacesChannelPage && !writes) {
+      _forgetChannelPages(db, page.channelId);
     }
     if (writes) {
       _evictPages(
@@ -651,6 +672,9 @@ _DiskResult _savePage(
         insertReference.close();
         insertEvent.close();
       }
+      // After eviction: the records can allocate, and a full cache must
+      // make room for them like it does for the page.
+      if (replacesChannelPage) _trackChannelPage(db, page.channelId);
     }
     db.execute('COMMIT');
   } catch (_) {

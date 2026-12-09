@@ -1007,6 +1007,85 @@ void main() {
       expect(_channelRecords(temp), (tracked: 0, pruned: 0));
     });
 
+    test('reports a page gapless until a row is removed from it', () async {
+      final kept = _message(_channel, 'kept', createdAt: 1700000000);
+      final edited = _message(_channel, 'edited', createdAt: 1700000001);
+      await store.save(store.capture(_identity, _channel), [
+        kept,
+        edited,
+      ], relayAuthor: null);
+      final fresh = await store.readPage(store.capture(_identity, _channel));
+      expect(fresh?.gapless, isTrue);
+
+      store.removeChannelEvents(_identity, _channel.channelId, {
+        edited.id,
+      }, edited: true);
+      final cut = await store.readPage(store.capture(_identity, _channel));
+      expect(cut?.events, [kept]);
+      expect(cut?.gapless, isFalse);
+
+      await store.save(store.capture(_identity, _channel), [
+        kept,
+        edited,
+      ], relayAuthor: null);
+      final saved = await store.readPage(store.capture(_identity, _channel));
+      expect(saved?.gapless, isTrue);
+    });
+
+    test(
+      'tracks a page that a full cache from an older version saves',
+      () async {
+        const pageLimit = 24;
+        final cache = SavedMessageStore(
+          root: () async => temp,
+          diagnostics: diagnostics,
+          databasePageLimit: pageLimit,
+        );
+        final old = cache.capture(_identity, _otherChannel);
+        await cache.save(old, [
+          _message(_otherChannel, 'old', createdAt: 1700000000),
+        ], relayAuthor: null);
+        final file = Directory(
+          '${temp.path}/saved_messages',
+        ).listSync().whereType<File>().single;
+        final db = sqlite3.open(file.path);
+        try {
+          // An older version kept no page records, and filled the file.
+          db.execute('''
+          DROP TABLE tracked_channel_pages;
+          DROP TABLE pruned_channel_events;
+          UPDATE pages SET opened_at = 0;
+          PRAGMA max_page_count = $pageLimit;
+        ''');
+          for (var row = 0; ; row++) {
+            try {
+              db.execute('INSERT INTO events VALUES (?, ?)', [
+                'filler-$row',
+                'x' * 1500,
+              ]);
+              db.execute("INSERT INTO page_events VALUES (?, '', ?, ?)", [
+                _otherChannel.channelId,
+                row + 1,
+                'filler-$row',
+              ]);
+            } on SqliteException {
+              break;
+            }
+          }
+        } finally {
+          db.close();
+        }
+
+        final ticket = cache.capture(_identity, _channel);
+        final saved = [_message(_channel, 'saved', createdAt: 1700000000)];
+        await cache.save(ticket, saved, relayAuthor: null);
+        final page = await cache.readPage(cache.capture(_identity, _channel));
+        expect(page?.events, saved);
+        expect(page?.gapless, isTrue);
+        expect(diagnostics.operations, isEmpty);
+      },
+    );
+
     test('never evicts a page to record removed messages', () async {
       const pageLimit = 24;
       final cache = SavedMessageStore(

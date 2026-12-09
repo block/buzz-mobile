@@ -7903,6 +7903,7 @@ void main() {
           savedPreview: Future.value((
             events: saved,
             summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
           )),
         ),
       );
@@ -7947,6 +7948,7 @@ void main() {
             savedPreview: Future.value((
               events: saved,
               summaries: <String, ChannelWindowThreadSummary>{},
+              gapless: true,
             )),
           ),
         );
@@ -7962,6 +7964,62 @@ void main() {
         expect(readState.markedContexts, contains(_channelId));
       },
     );
+
+    for (final gapless in [true, false]) {
+      testWidgets(
+        gapless
+            ? 'the bottom of a saved page that shows every unread row reads it'
+            : 'a saved page with a removed row waits for history',
+        (tester) async {
+          final readState = _SynchronousReadStateNotifier(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'self',
+              contexts: {_channelId: 1000},
+              version: 0,
+            ),
+          );
+          // The page reaches back to the read position and fits the screen.
+          final saved = [
+            for (var i = 0; i <= 3; i++)
+              _textMsg(
+                id: 'saved-$i',
+                pubkey: 'alice',
+                content: 'Saved message $i',
+                createdAt: 1000 + i,
+              ),
+          ];
+          final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              messagesNotifier: messages,
+              disableAnimations: true,
+              readStateNotifier: readState,
+              savedPreview: Future.value((
+                events: saved,
+                summaries: <String, ChannelWindowThreadSummary>{},
+                gapless: gapless,
+              )),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(findRichText('Saved message 1'), findsOneWidget);
+          expect(findRichText('Saved message 3'), findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 300));
+          if (gapless) {
+            expect(readState.markedContexts, contains(_channelId));
+            return;
+          }
+          // An edit removed a row the page can no longer show.
+          expect(readState.markedContexts, isNot(contains(_channelId)));
+          messages.setMessages(saved);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(readState.markedContexts, contains(_channelId));
+        },
+      );
+    }
 
     testWidgets('status bar jumps within saved rows before history is ready', (
       tester,
@@ -7988,6 +8046,7 @@ void main() {
           savedPreview: Future.value((
             events: saved,
             summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
           )),
         ),
       );
@@ -8078,6 +8137,7 @@ void main() {
                   : Future.value((
                       events: newestPage,
                       summaries: <String, ChannelWindowThreadSummary>{},
+                      gapless: true,
                     )),
               users: const {
                 'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
@@ -16816,6 +16876,7 @@ void main() {
           savedPreview: Future.value((
             events: hiddenPage,
             summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
           )),
           users: const {
             'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),

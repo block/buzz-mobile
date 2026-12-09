@@ -23,6 +23,7 @@ class _MessageList extends HookConsumerWidget {
   final String? welcomeAgent;
   final ChannelMessagesNotifier notifier;
   final bool relayHistoryReady;
+  final bool savedPageGapless;
   final bool isDm;
   final bool flat;
   final String? currentPubkey;
@@ -54,6 +55,7 @@ class _MessageList extends HookConsumerWidget {
     this.welcomeAgent,
     required this.notifier,
     required this.relayHistoryReady,
+    this.savedPageGapless = true,
     required this.isDm,
     required this.flat,
     required this.currentPubkey,
@@ -64,31 +66,6 @@ class _MessageList extends HookConsumerWidget {
     this.composerFocusNode,
     this.restoreComposerFocus,
   });
-
-  /// Whether [visible] holds every row newer than the channel's read
-  /// position. Before relay history loads the list shows a saved page, whose
-  /// bottom reads the rows above it only when they were all seen, and only
-  /// when the page reaches back to the read position: a page that starts
-  /// after it can have left out an unread message.
-  bool _showsAllUnread(
-    ReadStateState readState,
-    Iterable<TimelineMessage> visible,
-  ) {
-    final readAt = readState.effectiveTimestamp(channelId);
-    if (readAt == null ||
-        !entries.any((entry) => entry.message.createdAt <= readAt)) {
-      return false;
-    }
-    final shown = {for (final message in visible) message.id};
-    final self = currentPubkey?.toLowerCase();
-    return entries.every((entry) {
-      final message = entry.message;
-      return message.isSystem ||
-          message.pubkey.toLowerCase() == self ||
-          message.createdAt <= readAt ||
-          shown.contains(message.id);
-    });
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -734,9 +711,8 @@ class _MessageList extends HookConsumerWidget {
         channelId,
         readingContentKey(allMessages),
         navigationBottomInset,
-        // History that loads the rows the saved page showed can let the
-        // bottom read the channel.
         relayHistoryReady,
+        savedPageGapless,
       ],
     );
 

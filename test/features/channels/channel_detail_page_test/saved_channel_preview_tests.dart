@@ -21,6 +21,7 @@ void _savedChannelPreviewTests() {
   final preview = (
     events: [cached],
     summaries: <String, ChannelWindowThreadSummary>{},
+    gapless: true,
   );
 
   testWidgets(
