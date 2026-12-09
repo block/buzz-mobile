@@ -728,6 +728,159 @@ void main() {
       expect(diagnostics.operations, isEmpty);
     });
 
+    test('leaves a page an earlier build saved as it is', () async {
+      final read = _message(_channel, 'read', createdAt: 1700000000);
+      final edited = _message(_channel, 'tpyo', createdAt: 1700000001);
+      final ticket = store.capture(_identity, _channel);
+      await store.save(ticket, [read, edited], relayAuthor: null);
+      // A build without the records saved the page and removed the edited
+      // message without a trace.
+      final file = Directory(
+        '${temp.path}/saved_messages',
+      ).listSync().whereType<File>().single;
+      final db = sqlite3.open(file.path);
+      try {
+        db.execute('DROP TABLE tracked_channel_pages');
+        db.execute('DROP TABLE pruned_channel_events');
+      } finally {
+        db.close();
+      }
+      store.removeChannelEvents(_identity, _channel.channelId, {
+        edited.id,
+      }, edited: true);
+      expect(await store.read(store.capture(_identity, _channel)), [read]);
+
+      final relaunched = SavedMessageStore(
+        root: () async => temp,
+        diagnostics: diagnostics,
+      );
+      final later = _message(_channel, 'later', createdAt: 1700000002);
+      final window = (coveredFrom: 1700000001, events: [edited, later]);
+      expect(
+        await relaunched.mergeCatchUp(_identity, {_channel.channelId: window}),
+        isEmpty,
+      );
+      expect(await relaunched.read(relaunched.capture(_identity, _channel)), [
+        read,
+      ]);
+
+      // Saving it from history again lets catch-ups extend it.
+      await relaunched.save(relaunched.capture(_identity, _channel), [
+        read,
+      ], relayAuthor: null);
+      expect(
+        await relaunched.mergeCatchUp(_identity, {
+          _channel.channelId: (coveredFrom: 1700000001, events: [later]),
+        }),
+        {_channel.channelId},
+      );
+      expect(await relaunched.read(relaunched.capture(_identity, _channel)), [
+        read,
+        later,
+      ]);
+    });
+
+    test('adds a message in the second of the newest saved one', () async {
+      final saved = _message(_channel, 'saved', createdAt: 1700000000);
+      final same = _message(_channel, 'same second', createdAt: 1700000000);
+      final later = _message(_channel, 'later', createdAt: 1700000001);
+      final ticket = store.capture(_identity, _channel);
+      await store.save(ticket, [saved], relayAuthor: null);
+
+      expect(
+        await store.mergeCatchUp(_identity, {
+          _channel.channelId: (
+            coveredFrom: 1700000000,
+            events: [saved, same, later],
+          ),
+        }),
+        {_channel.channelId},
+      );
+      expect((await store.read(ticket))!.map((e) => e.id).toSet(), {
+        saved.id,
+        same.id,
+        later.id,
+      });
+    });
+
+    test('adds a message that reached the relay after newer ones', () async {
+      final old = [
+        for (var i = 0; i < 3; i++)
+          _message(_channel, 'old $i', createdAt: 1700000000 + i),
+      ];
+      final first = _message(_channel, 'first', createdAt: 1700000060);
+      final late = _message(_channel, 'late', createdAt: 1700000030);
+      final next = _message(_channel, 'next', createdAt: 1700000100);
+      final ticket = store.capture(_identity, _channel);
+      await store.save(ticket, old, relayAuthor: null);
+      await store.mergeCatchUp(_identity, {
+        _channel.channelId: (coveredFrom: 1700000001, events: [first]),
+      });
+
+      expect(
+        await store.mergeCatchUp(_identity, {
+          _channel.channelId: (
+            coveredFrom: 1700000001,
+            events: [first, late, next],
+          ),
+        }),
+        {_channel.channelId},
+      );
+      // The timeline orders the rows, so only the set matters.
+      expect((await store.read(ticket))!.map((e) => e.id).toSet(), {
+        for (final e in [...old, first, late, next]) e.id,
+      });
+    });
+
+    test('keeps the newest valid rows when one fails verification', () async {
+      final saved = _message(_channel, 'saved', createdAt: 1700000000);
+      final ticket = store.capture(_identity, _channel);
+      await store.save(ticket, [saved], relayAuthor: null);
+      final valid = [
+        for (var i = 1; i <= SavedMessageStore.mergedPageRows; i++)
+          _message(_channel, 'new $i', createdAt: 1700000000 + i),
+      ];
+      final forged = NostrEvent.fromJson({
+        ..._message(_channel, 'forged', createdAt: 1700000100).toJson(),
+        'content': 'tampered',
+      });
+
+      await store.mergeCatchUp(_identity, {
+        _channel.channelId: (
+          coveredFrom: 1700000001,
+          events: [...valid, forged],
+        ),
+      });
+      expect(await store.read(ticket), valid);
+    });
+
+    test('keeps out an edited newest message after a relaunch', () async {
+      final read = _message(_channel, 'read', createdAt: 1700000000);
+      final edited = _message(_channel, 'tpyo', createdAt: 1700000001);
+      final ticket = store.capture(_identity, _channel);
+      await store.save(ticket, [read, edited], relayAuthor: null);
+      store.removeChannelEvents(_identity, _channel.channelId, {
+        edited.id,
+      }, edited: true);
+      expect(await store.read(store.capture(_identity, _channel)), [read]);
+
+      // The page's newest message is older than the edited one again, so
+      // only the durable record keeps the original out.
+      final relaunched = SavedMessageStore(
+        root: () async => temp,
+        diagnostics: diagnostics,
+      );
+      final later = _message(_channel, 'later', createdAt: 1700000002);
+      await relaunched.mergeCatchUp(_identity, {
+        _channel.channelId: (coveredFrom: 1700000001, events: [edited, later]),
+      });
+      expect(await relaunched.read(relaunched.capture(_identity, _channel)), [
+        read,
+        later,
+      ]);
+      expect(diagnostics.operations, isEmpty);
+    });
+
     test('skips a merge that would evict a page opened since', () async {
       final capped = SavedMessageStore(
         root: () async => temp,

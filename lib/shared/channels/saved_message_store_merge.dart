@@ -13,12 +13,14 @@ extension SavedMessageCatchUp on SavedMessageStore {
   /// Merges each channel's [windows] entry into its saved page, and returns
   /// the channels whose page now holds its window.
   ///
-  /// Only a page that already exists is written, and only when the window
+  /// Only a page that already exists is written, only one saved from
+  /// history since removals from it are recorded, and only when the window
   /// connects to it: the window starts no later than the second after the
   /// page's newest message. A merge adds the window's top-level messages
-  /// newer than that message, except the targets of edits and deletions this
-  /// store has seen, and keeps the newest rows: as many as the page held, and
-  /// at least [SavedMessageStore.mergedPageRows]. A page keeps its recency,
+  /// from the page's oldest message on that the page lacks, except the
+  /// messages edits and deletions removed from it, and keeps the newest rows:
+  /// as many as the page held, and at least
+  /// [SavedMessageStore.mergedPageRows]. A page keeps its recency,
   /// so a merge that would evict a page opened since is skipped. Each page is
   /// written by its own operation, so a read queued meanwhile waits for one
   /// page at most. Nothing is written while a purge is pending, and a channel
@@ -50,10 +52,10 @@ extension SavedMessageCatchUp on SavedMessageStore {
 
     final incorporated = <String>{};
     for (final MapEntry(key: channelId, value: window) in windows.entries) {
-      final at = newest[channelId];
-      if (at == null || window.coveredFrom > at + 1) continue;
+      final span = newest[channelId];
+      if (span == null || window.coveredFrom > span.newest + 1) continue;
       final ticket = tickets[channelId]!;
-      final rows = _rowsToAdd(ticket, window.events, after: at);
+      final rows = _rowsToAdd(ticket, window.events, span);
       if (rows.isEmpty) {
         if (isCurrent(ticket)) incorporated.add(channelId);
         continue;
@@ -78,17 +80,22 @@ extension SavedMessageCatchUp on SavedMessageStore {
     return incorporated;
   }
 
-  /// The messages of [events] that a page whose newest message is at
-  /// [after] would gain: newer ones its channel timeline shows, other than
-  /// the targets of edits and deletions this store has seen.
+  /// The messages of [events] that a page spanning [span] lacks and would
+  /// gain: ones its channel timeline shows, from the page's oldest message
+  /// on, other than the targets of edits and deletions this store has seen.
+  /// One older than the page's newest message reached the relay late, as a
+  /// retried send or a skewed clock does.
   List<NostrEvent> _rowsToAdd(
     SavedMessageTicket ticket,
-    List<NostrEvent> events, {
-    required int after,
-  }) {
+    List<NostrEvent> events,
+    _PageSpan span,
+  ) {
     final candidates = [
       for (final event in events)
-        if (event.createdAt > after && _surfacesAtTopLevel(event)) event,
+        if (event.createdAt >= span.oldest &&
+            !span.ids.contains(event.id) &&
+            _surfacesAtTopLevel(event))
+          event,
     ];
     final mutated = threadMutations(ticket, [
       for (final event in candidates) event.id,
@@ -134,6 +141,10 @@ final class _CatchUpRequest {
   final int databasePageLimit;
 }
 
+/// The `created_at` of a saved page's oldest and newest message, and the
+/// ids of its messages.
+typedef _PageSpan = ({int oldest, int newest, Set<String> ids});
+
 final class _CatchUpResult {
   const _CatchUpResult({
     this.newest = const {},
@@ -141,8 +152,8 @@ final class _CatchUpResult {
     this.reset = false,
   });
 
-  /// The `created_at` of the newest top-level message of each saved page.
-  final Map<String, int> newest;
+  /// The time span and messages of each saved page.
+  final Map<String, _PageSpan> newest;
 
   /// Whether the page holds the merged rows.
   final bool written;
@@ -168,6 +179,15 @@ final class _SavedPage {
     }
     return newest;
   }
+
+  /// The `created_at` of the oldest message, as [_newestRows] reads it.
+  int? get oldest {
+    int? oldest;
+    for (final event in events.where(_isTimelineRow)) {
+      if (oldest == null || event.createdAt < oldest) oldest = event.createdAt;
+    }
+    return oldest;
+  }
 }
 
 // Not a closure in the store, which would carry the store to the worker.
@@ -183,23 +203,40 @@ _CatchUpResult _runCatchUp(_CatchUpRequest request) {
     _checkSchema(db);
     final rows = request.rows;
     if (rows == null) {
-      return _CatchUpResult(newest: _newestRows(db, request.channelIds));
+      return _CatchUpResult(
+        newest: _newestRows(
+          db,
+          _trackedChannelPages(db, request.channelIds).toList(),
+        ),
+      );
     }
     final channelId = request.channelIds.single;
     final author =
         db.select('SELECT pubkey FROM relay_author').firstOrNull?['pubkey']
             as String?;
-    final page = _loadPage(db, channelId);
+    final page = _trackedChannelPages(db, [channelId]).isEmpty
+        ? null
+        : _loadPage(db, channelId);
+    final pruned = _prunedChannelEvents(db, channelId, [
+      for (final row in rows) row.id,
+    ]);
     db.close();
     db = null;
     // The page can have changed since its newest message was read.
     final newest = page?.newest;
-    if (page == null || newest == null || request.coveredFrom > newest + 1) {
+    final oldest = page?.oldest;
+    if (page == null ||
+        newest == null ||
+        oldest == null ||
+        request.coveredFrom > newest + 1) {
       return const _CatchUpResult();
     }
     final added = [
       for (final row in rows)
-        if (row.createdAt > newest && !page.wires.containsKey(row.id)) row,
+        if (row.createdAt >= oldest &&
+            !page.wires.containsKey(row.id) &&
+            !pruned.contains(row.id))
+          row,
     ];
     if (added.isEmpty) return const _CatchUpResult(written: true);
 
@@ -240,21 +277,32 @@ _CatchUpResult _runCatchUp(_CatchUpRequest request) {
   }
 }
 
-Map<String, int> _newestRows(Database db, List<String> channelIds) => {
+Map<String, _PageSpan> _newestRows(Database db, List<String> channelIds) {
+  final spans = <String, ({int oldest, int newest, Set<String> ids})>{};
   for (final row in db.select(
     r'''
-    SELECT page_events.channel_id AS channel_id,
-           MAX(json_extract(events.wire, '$.created_at')) AS newest
+    SELECT page_events.channel_id AS channel_id, events.id AS id,
+           json_extract(events.wire, '$.created_at') AS created_at
     FROM page_events JOIN events ON events.id = page_events.event_id
     WHERE page_events.root_id = ''
       AND page_events.channel_id IN (SELECT value FROM json_each(?))
       AND json_extract(events.wire, '$.kind') IN (SELECT value FROM json_each(?))
-    GROUP BY page_events.channel_id
   ''',
     [jsonEncode(channelIds), jsonEncode(EventKind.channelTimelineContentKinds)],
-  ))
-    row['channel_id'] as String: row['newest'] as int,
-};
+  )) {
+    final channelId = row['channel_id'] as String;
+    final at = row['created_at'] as int;
+    final span = spans[channelId];
+    spans[channelId] = span == null
+        ? (oldest: at, newest: at, ids: {row['id'] as String})
+        : (
+            oldest: min(span.oldest, at),
+            newest: max(span.newest, at),
+            ids: span.ids..add(row['id'] as String),
+          );
+  }
+  return spans;
+}
 
 _SavedPage? _loadPage(Database db, String channelId) {
   final meta = db.select(
@@ -315,26 +363,32 @@ _SavedPage? _loadPage(Database db, String channelId) {
     relayAuthor: relayAuthor,
     payloadBudget: request.payloadBudget,
   );
-  // Only the newest rows can be kept, so only those are verified, before the
-  // limit applies so that one that fails cannot take a kept row's place.
+  // Only the newest rows can be kept, so only those are verified, newest
+  // first until the limit is met, so that one that fails cannot take a kept
+  // row's place.
   final candidates = [
     for (final event in _cacheCandidates(added, address))
       if (_surfacesAtTopLevel(event)) event,
   ]..sort(compareChannelTimelineEventsChronologically);
-  final newest = candidates.length > rowLimit
-      ? candidates.sublist(candidates.length - rowLimit)
-      : candidates;
-  final checked = _verifiedWires(
-    diskRequestFor(newest),
-    newest,
-    const {},
-    const {},
-  );
-  if (checked == null || checked.$1.isEmpty) return null;
-  final newWires = checked.$1;
+  final newWires = <String, String>{};
+  var end = candidates.length;
+  while (end > 0 && newWires.length < rowLimit) {
+    final start = max(0, end - (rowLimit - newWires.length));
+    final batch = candidates.sublist(start, end);
+    final checked = _verifiedWires(
+      diskRequestFor(batch),
+      batch,
+      const {},
+      const {},
+    );
+    if (checked == null) return null;
+    newWires.addAll(checked.$1);
+    end = start;
+  }
+  if (newWires.isEmpty) return null;
   final merged = _newestPageEvents([
     ...page.events,
-    for (final event in newest)
+    for (final event in candidates)
       if (newWires.containsKey(event.id)) event,
   ], rowLimit: rowLimit);
   final diskRequest = diskRequestFor(merged);

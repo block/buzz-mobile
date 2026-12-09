@@ -7884,8 +7884,9 @@ void main() {
           version: 0,
         ),
       );
+      // The page reaches back to the read position at 1000.
       final saved = [
-        for (var i = 1; i <= 40; i++)
+        for (var i = 0; i <= 40; i++)
           _textMsg(
             id: 'saved-$i',
             pubkey: 'alice',
@@ -7914,6 +7915,53 @@ void main() {
       expect(readState.markedContexts, isNot(contains(_channelId)));
       expect(readState.markedContexts, contains('msg:saved-40'));
     });
+
+    testWidgets(
+      'a saved page that starts after the read position waits for history',
+      (tester) async {
+        final readState = _SynchronousReadStateNotifier(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {_channelId: 1000},
+            version: 0,
+          ),
+        );
+        // A capped merge can have left out an unread message before these.
+        final saved = [
+          for (var i = 1; i <= 3; i++)
+            _textMsg(
+              id: 'saved-$i',
+              pubkey: 'alice',
+              content: 'Saved message $i',
+              createdAt: 1000 + i,
+            ),
+        ];
+        final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: messages,
+            disableAnimations: true,
+            readStateNotifier: readState,
+            savedPreview: Future.value((
+              events: saved,
+              summaries: <String, ChannelWindowThreadSummary>{},
+            )),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(findRichText('Saved message 1'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(readState.markedContexts, isNot(contains(_channelId)));
+
+        // History with the same rows reads the channel at the bottom.
+        messages.setMessages(saved);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(readState.markedContexts, contains(_channelId));
+      },
+    );
 
     testWidgets('status bar jumps within saved rows before history is ready', (
       tester,

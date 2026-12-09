@@ -67,19 +67,25 @@ class _MessageList extends HookConsumerWidget {
 
   /// Whether [visible] holds every row newer than the channel's read
   /// position. Before relay history loads the list shows a saved page, whose
-  /// bottom reads the rows above it only when they were all seen.
+  /// bottom reads the rows above it only when they were all seen, and only
+  /// when the page reaches back to the read position: a page that starts
+  /// after it can have left out an unread message.
   bool _showsAllUnread(
     ReadStateState readState,
     Iterable<TimelineMessage> visible,
   ) {
     final readAt = readState.effectiveTimestamp(channelId);
+    if (readAt == null ||
+        !entries.any((entry) => entry.message.createdAt <= readAt)) {
+      return false;
+    }
     final shown = {for (final message in visible) message.id};
     final self = currentPubkey?.toLowerCase();
     return entries.every((entry) {
       final message = entry.message;
       return message.isSystem ||
           message.pubkey.toLowerCase() == self ||
-          (readAt != null && message.createdAt <= readAt) ||
+          message.createdAt <= readAt ||
           shown.contains(message.id);
     });
   }
@@ -724,7 +730,14 @@ class _MessageList extends HookConsumerWidget {
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleRows,
-      keys: [channelId, readingContentKey(allMessages), navigationBottomInset],
+      keys: [
+        channelId,
+        readingContentKey(allMessages),
+        navigationBottomInset,
+        // History that loads the rows the saved page showed can let the
+        // bottom read the channel.
+        relayHistoryReady,
+      ],
     );
 
     useEffect(() {

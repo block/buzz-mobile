@@ -213,6 +213,111 @@ void _ensurePrunedEvents(Database db) => db.execute('''
   )
 ''');
 
+// A catch-up extends only a channel page that this format's records cover:
+// one saved from history since they were kept, whose removed messages are
+// recorded. A page from an earlier build may have lost a message to an edit
+// with no record, which a catch-up would bring back.
+
+bool _hasChannelPageRecords(Database db) => db.select('''
+    SELECT 1 FROM sqlite_schema
+    WHERE type = 'table' AND name = 'tracked_channel_pages'
+  ''').isNotEmpty;
+
+void _ensureChannelPageRecords(Database db) => db.execute('''
+  CREATE TABLE IF NOT EXISTS tracked_channel_pages (
+    channel_id TEXT PRIMARY KEY
+  );
+  CREATE TABLE IF NOT EXISTS pruned_channel_events (
+    channel_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    PRIMARY KEY (channel_id, event_id)
+  );
+''');
+
+/// Starts the records of [channel]'s page, which history just saved.
+void _trackChannelPage(Database db, String channel) {
+  _ensureChannelPageRecords(db);
+  db.execute('INSERT OR IGNORE INTO tracked_channel_pages VALUES (?)', [
+    channel,
+  ]);
+  db.execute('DELETE FROM pruned_channel_events WHERE channel_id = ?', [
+    channel,
+  ]);
+}
+
+/// Ends the records of [channel]'s page, or of every page.
+void _forgetChannelPages(Database db, [String? channel]) {
+  if (!_hasChannelPageRecords(db)) return;
+  final match = channel == null ? '' : ' WHERE channel_id = ?';
+  final key = [?channel];
+  db.execute('DELETE FROM tracked_channel_pages$match', key);
+  db.execute('DELETE FROM pruned_channel_events$match', key);
+}
+
+/// Records the messages an edit or deletion removed from a tracked channel
+/// page, which a catch-up must not add back: its window carries neither the
+/// edits nor, once the app relaunches, the store's in-memory record of them.
+void _recordPrunedChannelEvents(Database db, String channel, String targets) {
+  if (!_hasChannelPageRecords(db)) return;
+  db.execute(
+    '''
+    INSERT OR REPLACE INTO pruned_channel_events
+    SELECT ?, key FROM json_each(?)
+    WHERE EXISTS (SELECT 1 FROM tracked_channel_pages WHERE channel_id = ?)
+  ''',
+    [channel, targets, channel],
+  );
+  // Past the limit the page stops being extended until history saves it.
+  final count =
+      db.select(
+            'SELECT COUNT(*) AS n FROM pruned_channel_events '
+            'WHERE channel_id = ?',
+            [channel],
+          ).single['n']
+          as int;
+  if (count > SavedMessageStore.maxPageEvents) {
+    _forgetChannelPages(db, channel);
+  }
+}
+
+/// The channels among [channelIds] whose page a catch-up may extend.
+Set<String> _trackedChannelPages(Database db, List<String> channelIds) {
+  if (!_hasChannelPageRecords(db)) return const {};
+  return {
+    for (final row in db.select(
+      '''
+      SELECT channel_id FROM tracked_channel_pages
+      WHERE channel_id IN (SELECT value FROM json_each(?))
+    ''',
+      [jsonEncode(channelIds)],
+    ))
+      row['channel_id'] as String,
+  };
+}
+
+/// The ids among [ids] that [_recordPrunedChannelEvents] recorded for
+/// [channel].
+Set<String> _prunedChannelEvents(
+  Database db,
+  String channel,
+  Iterable<String> ids,
+) {
+  if (!_hasChannelPageRecords(db)) return const {};
+  return {
+    for (final row in db.select(
+      '''
+      SELECT event_id FROM pruned_channel_events
+      WHERE channel_id = ? AND event_id IN (SELECT value FROM json_each(?))
+    ''',
+      [
+        channel,
+        jsonEncode([...ids]),
+      ],
+    ))
+      row['event_id'] as String,
+  };
+}
+
 bool _hasPrunedEventsTable(Database db) => db.select('''
     SELECT 1 FROM sqlite_schema
     WHERE type = 'table' AND name = 'pruned_thread_events'
@@ -448,11 +553,15 @@ _DiskResult _savePage(
       db.execute(
         'DELETE FROM pages; DELETE FROM events; DELETE FROM relay_author;',
       );
+      _forgetChannelPages(db);
     }
     if (request.relayAuthor != null && (oldAuthor == null || rotated)) {
       db.execute('INSERT INTO relay_author VALUES (?)', [request.relayAuthor]);
     }
     _deletePage(db, page.channelId, page.rootId);
+    if (page.rootId.isEmpty && openedAt == null) {
+      _trackChannelPage(db, page.channelId);
+    }
     if ((selected.isNotEmpty || pruned.isNotEmpty) &&
         byteSize <= request.payloadBudget) {
       _evictPages(
@@ -529,6 +638,9 @@ void _evictPages(
       throw const _EvictionRefused();
     }
     _deletePage(db, page['channel_id'] as String, page['root_id'] as String);
+    if (page['root_id'] == '') {
+      _forgetChannelPages(db, page['channel_id'] as String);
+    }
     total -= page['byte_size'] as int;
   }
 }
@@ -580,6 +692,7 @@ _DiskResult _removeChannel(
   try {
     if (targets == null) {
       _deletePage(db, channel, null);
+      _forgetChannelPages(db, channel);
     } else {
       if (evict) {
         _evictPages(
@@ -589,6 +702,7 @@ _DiskResult _removeChannel(
         );
       }
       final mutations = jsonEncode(targets);
+      _recordPrunedChannelEvents(db, channel, mutations);
       final hasPrunedEvents = _recordPrunedEvents(db, channel, mutations);
       if (_deleteEventReferences(
         db,
