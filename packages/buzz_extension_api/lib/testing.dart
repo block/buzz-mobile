@@ -23,8 +23,12 @@ import 'buzz_extension_api.dart';
 ///
 /// Subscriptions record their filters and emit what the test adds, and
 /// publishing records the event and completes with it signed by a stand-in
-/// signature. Changing [identity] ends every open subscription, as the app
-/// does.
+/// signature. Changing [identity] ends every open subscription and drops
+/// what a paused listener had not taken, as the app does.
+///
+/// It doesn't model the relay: [FakeExtensionSubscription.add] doesn't drop
+/// repeated ids, identical publishes aren't joined, and published events
+/// get counter ids and a stand-in signature rather than NIP-01 hashes.
 final class FakeExtensionHost extends ExtensionHost {
   FakeExtensionHost({ExtensionIdentity? identity, ExtensionWidgets? widgets})
     : _identity = identity,
@@ -53,7 +57,7 @@ final class FakeExtensionHost extends ExtensionHost {
     if (value == _identity) return;
     _identity = value;
     for (final subscription in subscriptions.toList()) {
-      subscription.close();
+      subscription._endForIdentity();
     }
     _identityChanges.add(value);
   }
@@ -122,15 +126,20 @@ final class FakeExtensionSubscription {
   ) : _onDone = onDone {
     _controller = StreamController<Object>(onCancel: close);
     // The marker travels in the stream, so the callback runs after the
-    // listener has every event added before it, as in the app.
+    // listener has every event added before it, as in the app. Once the
+    // identity changes, what a paused listener still holds is dropped.
     _stream = _controller.stream.transform(
       StreamTransformer.fromHandlers(
         handleData: (item, sink) {
+          if (_endedByIdentity) return;
           if (item is ExtensionEvent) {
             sink.add(item);
           } else {
             onStoredEventsDelivered?.call();
           }
+        },
+        handleError: (error, stackTrace, sink) {
+          if (!_endedByIdentity) sink.addError(error, stackTrace);
         },
       ),
     );
@@ -143,6 +152,7 @@ final class FakeExtensionSubscription {
   late final StreamController<Object> _controller;
   late final Stream<ExtensionEvent> _stream;
   var _storedDelivered = false;
+  var _endedByIdentity = false;
 
   /// Whether the subscription has ended: cancelled by the extension, failed,
   /// closed by the test, or ended by an identity change.
@@ -166,6 +176,11 @@ final class FakeExtensionSubscription {
   void fail(Object error) {
     if (isClosed) return;
     _controller.addError(error);
+    close();
+  }
+
+  void _endForIdentity() {
+    _endedByIdentity = true;
     close();
   }
 

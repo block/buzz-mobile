@@ -15,5 +15,7 @@ First preview.
   and resumed across reconnects, ending when the identity changes), publishing
   signed by the active identity, and lent `ExtensionWidgets`.
 - `ExtensionWidgets.markdown` renders plain Markdown, without chat semantics.
-- `package:buzz_extension_api/testing.dart` provides `FakeExtensionHost` for
-  extensions' own tests.
+- `package:buzz_extension_api/testing.dart` provides `FakeExtensionHost` and
+  `FakeExtensionWidgets` for extensions' own tests. Like the app, the fake
+  host ends every subscription when the identity changes and drops what a
+  paused listener hadn't taken.

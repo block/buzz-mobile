@@ -83,16 +83,23 @@ final class AppExtensionHost extends ExtensionHost {
         'At most $maxExtensionFilters filters per subscription',
       );
     }
-    final subscription = _ExtensionSubscription(
+    ExtensionIdentity? current() => _ref.mounted ? identity : null;
+    // Reading the identity first delivers a change the host hasn't heard of
+    // yet, so the stream belongs to the new identity rather than being ended
+    // with the old one's.
+    final startedUnder = current();
+    return _ExtensionSubscription(
       filters,
       onStoredEventsDelivered: onStoredEventsDelivered,
       session: () => _ref.read(relaySessionProvider.notifier),
-      identity: () => _ref.mounted ? identity : null,
+      startedUnder: startedUnder,
+      epoch: _identityEpoch,
+      identity: current,
       identityEpoch: () => _identityEpoch,
+      // Held only once listened to, so a stream never listened to isn't kept.
+      onListen: _subscriptions.add,
       onDone: _subscriptions.remove,
-    );
-    _subscriptions.add(subscription);
-    return subscription.stream;
+    ).stream;
   }
 
   @override
@@ -190,14 +197,25 @@ class _ExtensionSubscription {
     this._filters, {
     required void Function()? onStoredEventsDelivered,
     required RelaySessionNotifier Function() session,
+    required ExtensionIdentity? startedUnder,
+    required int epoch,
     required ExtensionIdentity? Function() identity,
     required int Function() identityEpoch,
+    required void Function(_ExtensionSubscription) onListen,
     required void Function(_ExtensionSubscription) onDone,
   }) : _session = session,
+       _identity = startedUnder,
+       _epoch = epoch,
        _currentIdentity = identity,
        _identityEpoch = identityEpoch,
        _onDone = onDone {
-    _controller = StreamController<Object>(onListen: _open, onCancel: close);
+    _controller = StreamController<Object>(
+      onListen: () {
+        onListen(this);
+        unawaited(_open());
+      },
+      onCancel: close,
+    );
     // The end-of-stored-events marker travels in the stream, so the callback
     // runs only after the listener has every stored event, and never after
     // the listener has gone.
@@ -240,11 +258,11 @@ class _ExtensionSubscription {
   final _seenOrder = Queue<String>();
   var _closed = false;
 
-  /// The host's identity epoch when the stream opened.
-  int? _epoch;
+  /// The host's identity epoch when the stream was made.
+  final int _epoch;
 
-  /// The identity the stream opened under.
-  ExtensionIdentity? _identity;
+  /// The identity the stream was made under.
+  final ExtensionIdentity? _identity;
 
   /// Whether the identity is still the one the stream opened under. The
   /// epoch moves when the host hears of a change; the identity itself is
@@ -266,18 +284,12 @@ class _ExtensionSubscription {
   Object? _owner;
 
   Future<void> _open() async {
-    if (_epoch == null) {
-      // Reading the identity can be what notices it changed, which closes
-      // this stream before the read returns; the epoch is taken first, so
-      // the read can't move it unseen.
-      _epoch = _identityEpoch();
-      _identity = _currentIdentity();
-      if (_identity == null) {
-        _fail(StateError('No active identity to subscribe as'));
-        return;
-      }
-    } else if (!_identityCurrent()) {
-      // Reopening after the identity changed, before the host heard of it.
+    if (_identity == null) {
+      _fail(StateError('No active identity to subscribe as'));
+      return;
+    }
+    if (!_identityCurrent()) {
+      // Listened to or reopened after the identity changed.
       close();
       return;
     }
