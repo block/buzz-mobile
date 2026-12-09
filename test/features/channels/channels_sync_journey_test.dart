@@ -1027,6 +1027,45 @@ void main() {
         open();
         settle();
 
+        // iOS can end a refresh with its read still out and suspend the app
+        // before the grace disconnect. Opening Buzz later replaces that
+        // socket, and the list is read at once rather than after the old
+        // read's requests time out.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        final slowMetadata = relay.holdReq();
+        runRefresh();
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        // Suspended: the clock moves on, but no timer fires.
+        now = now.add(const Duration(minutes: 3));
+        final readsBeforeReplacedOpen = membershipReads();
+        open();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeReplacedOpen + 1);
+        slowMetadata.complete();
+        settle();
+
+        // Opening Buzz inside the grace period keeps the socket. A read the
+        // ended refresh left out no longer has anyone waiting on it, so the
+        // open reads the list at once rather than wait for that one.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        final stuckList = relay.holdQuery();
+        runRefresh();
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        final readsBeforeKeptOpen = membershipReads();
+        open();
+        settle();
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeKeptOpen + 1);
+        stuckList.complete();
+        settle();
+
         // An age-restricted device never connects, so there is nothing to
         // refresh, and the run ends at once rather than at its deadline.
         (container.read(ageSignalProvider.notifier) as _AgeSignal).restrict();

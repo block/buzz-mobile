@@ -126,7 +126,8 @@ class BackgroundRefresh {
     final connected = await connect(budget - startedAt.elapsed);
     if (stop.isCompleted) return stop.future;
     if (!connected) return BackgroundRefreshOutcome.unreachable;
-    return await refresh(() => stop.isCompleted)
+    // A run that returned has ended too, though nothing completed its stop.
+    return await refresh(() => stop.isCompleted || !identical(_stop, stop))
         ? BackgroundRefreshOutcome.completed
         : BackgroundRefreshOutcome.incomplete;
   }

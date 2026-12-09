@@ -614,6 +614,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     );
 
     _socket?.dispose();
+    // Replies to requests sent on the old socket are dropped below, so fail
+    // them now rather than leave their callers waiting out the timeout.
+    // Requests held for AUTH were never sent and go out on this socket.
+    _failSentHistory(Exception('Connection replaced'));
     late final RelaySocket socket;
     socket = _socketFactory(
       wsUrl: config.wsUrl,
@@ -1156,6 +1160,15 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       }
     }
     _historySubscriptions.clear();
+  }
+
+  void _failSentHistory(Object error) {
+    _historySubscriptions.removeWhere((_, entry) {
+      if (entry.heldFilter != null) return false;
+      entry.timeout.cancel();
+      if (!entry.completer.isCompleted) entry.fail(error);
+      return true;
+    });
   }
 
   void _rejectAllPending(Object? error) {

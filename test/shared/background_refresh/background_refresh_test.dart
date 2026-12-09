@@ -257,4 +257,24 @@ void main() {
       async.flushMicrotasks();
     });
   });
+
+  test('a refresh that finished reads as stopped too', () {
+    fakeAsync((async) {
+      late bool Function() stopped;
+      final refresh = BackgroundRefresh(
+        holdSession: (_) => () {},
+        prepare: () async => true,
+        connect: (_) async => true,
+        refresh: (value) async {
+          stopped = value;
+          return true;
+        },
+      );
+      BackgroundRefreshOutcome? outcome;
+      unawaited(refresh.run().then((value) => outcome = value));
+      async.flushMicrotasks();
+      expect(outcome, BackgroundRefreshOutcome.completed);
+      expect(stopped(), isTrue);
+    });
+  });
 }

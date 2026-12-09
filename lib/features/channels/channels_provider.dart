@@ -150,6 +150,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   int _connections = 0;
   int _backgroundSpells = 0;
   (int, int)? _listReadSince;
+  // Whether the background work that last waited for a list read has ended.
+  bool Function()? _backgroundWorkStopped;
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -247,15 +249,17 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// that read started.
   ///
   /// Returns false without starting a read once [stopped] is true: the work
-  /// may end while it waits for an older read.
+  /// may end while it waits for an older read. Opening the app joins the read
+  /// only while the work is still running.
   Future<bool> readListForBackgroundWork(
     int readsBefore, {
-    bool Function()? stopped,
+    required bool Function() stopped,
   }) async {
+    _backgroundWorkStopped = stopped;
     while (ref.mounted &&
         ref.read(relaySessionProvider).status == SessionStatus.connected) {
       if (_listReadsStarted > readsBefore) return _listRead;
-      if (stopped?.call() ?? false) return false;
+      if (stopped()) return false;
       if (_backgroundRefreshInFlight) {
         // An older read; this needs one that starts after it.
         await _listRead;
@@ -367,10 +371,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
             ref.read(relaySessionProvider).status == SessionStatus.connected) {
           final generation = _buildGeneration;
           if (_backgroundRefreshInFlight &&
-              _listReadSince == (_connections, _backgroundSpells)) {
+              _listReadSince == (_connections, _backgroundSpells) &&
+              !(_backgroundWorkStopped?.call() ?? true)) {
             // A read started in the background on this connection, as a
-            // background refresh's does, is still out. It started after the
-            // app left, so join it rather than read the list twice.
+            // background refresh's does, is still out for work that is still
+            // running. It started after the app left, so join it rather than
+            // read the list twice. Once that work has ended, nothing bounds
+            // the read, so refresh below, which retires it.
             unawaited(
               _listRead.then((complete) {
                 if (!complete &&

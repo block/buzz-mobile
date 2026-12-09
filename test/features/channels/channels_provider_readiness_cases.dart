@@ -131,7 +131,13 @@ void _unreadReadinessCases() {
       final catchingUp = session.nextUnreadCatchUpQueryStarted;
       final memberships = session.membershipRequestCount;
       session.setStatus(SessionStatus.connected);
-      expect(await notifier.readListForBackgroundWork(readsBefore), isTrue);
+      expect(
+        await notifier.readListForBackgroundWork(
+          readsBefore,
+          stopped: () => false,
+        ),
+        isTrue,
+      );
       expect(session.membershipRequestCount, greaterThan(memberships));
       expect(
         notifier.listReadsStarted,
@@ -162,7 +168,10 @@ void _unreadReadinessCases() {
     session.pauseNextUnreadCatchUpQuery();
     final catchingUp = session.nextUnreadCatchUpQueryStarted;
     expect(
-      await notifier.readListForBackgroundWork(notifier.listReadsStarted),
+      await notifier.readListForBackgroundWork(
+        notifier.listReadsStarted,
+        stopped: () => false,
+      ),
       isTrue,
     );
     expect(session.membershipRequestCount, greaterThan(memberships));
@@ -177,7 +186,10 @@ void _unreadReadinessCases() {
     // A read that fails reports it, so the refresh is not called complete.
     session.membershipFailures = 1;
     expect(
-      await notifier.readListForBackgroundWork(notifier.listReadsStarted),
+      await notifier.readListForBackgroundWork(
+        notifier.listReadsStarted,
+        stopped: () => false,
+      ),
       isFalse,
     );
   });
@@ -194,7 +206,13 @@ void _unreadReadinessCases() {
     await container.read(channelsProvider.future);
     final notifier = container.read(channelsProvider.notifier);
     final memberships = session.membershipRequestCount;
-    expect(await notifier.readListForBackgroundWork(readsBefore), isTrue);
+    expect(
+      await notifier.readListForBackgroundWork(
+        readsBefore,
+        stopped: () => false,
+      ),
+      isTrue,
+    );
     expect(
       session.membershipRequestCount,
       memberships,
@@ -219,6 +237,7 @@ void _unreadReadinessCases() {
     final reading = session.nextHiddenDmQueryStarted;
     final listed = notifier.readListForBackgroundWork(
       notifier.listReadsStarted,
+      stopped: () => false,
     );
     await reading;
     final refreshing = notifier.refresh();
@@ -226,44 +245,48 @@ void _unreadReadinessCases() {
     expect(await listed, isFalse);
     await refreshing;
   });
-  test('opening the app joins a list read background work started', () async {
-    final session = _FakeRelaySession(
-      memberships: [_membership(_channelA, 'me')],
-      metadata: [_meta(id: _channelA, name: 'Alpha')],
-    );
-    final container = _buildContainer(session: session);
-    addTearDown(container.dispose);
-    await container.read(channelsProvider.future);
-    final notifier = container.read(channelsProvider.notifier);
-    await notifier.waitForUnreadCatchUp();
-    final lifecycle =
-        container.read(appLifecycleProvider.notifier)
-            as _FakeAppLifecycleNotifier;
-    container.read(appForegroundProvider);
+  test(
+    'opening the app joins a list read running background work started',
+    () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, 'me')],
+        metadata: [_meta(id: _channelA, name: 'Alpha')],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      final lifecycle =
+          container.read(appLifecycleProvider.notifier)
+              as _FakeAppLifecycleNotifier;
+      container.read(appForegroundProvider);
 
-    lifecycle.pause();
-    session.pauseNextHiddenDmQuery();
-    final reading = session.nextHiddenDmQueryStarted;
-    final memberships = session.membershipRequestCount;
-    final listed = notifier.readListForBackgroundWork(
-      notifier.listReadsStarted,
-    );
-    await reading;
-    final duringRead = session.membershipRequestCount;
-    expect(duringRead, greaterThan(memberships));
+      lifecycle.pause();
+      session.pauseNextHiddenDmQuery();
+      final reading = session.nextHiddenDmQueryStarted;
+      final memberships = session.membershipRequestCount;
+      final listed = notifier.readListForBackgroundWork(
+        notifier.listReadsStarted,
+        stopped: () => false,
+      );
+      await reading;
+      final duringRead = session.membershipRequestCount;
+      expect(duringRead, greaterThan(memberships));
 
-    lifecycle.resume();
-    await _settle();
-    expect(
-      session.membershipRequestCount,
-      duringRead,
-      reason: 'Resume read the list again beside the background read',
-    );
-    session.resumePausedHiddenDmQuery();
-    expect(await listed, isTrue);
-    await _settle();
-    expect(session.membershipRequestCount, duringRead);
-  });
+      lifecycle.resume();
+      await _settle();
+      expect(
+        session.membershipRequestCount,
+        duringRead,
+        reason: 'Resume read the list again beside the background read',
+      );
+      session.resumePausedHiddenDmQuery();
+      expect(await listed, isTrue);
+      await _settle();
+      expect(session.membershipRequestCount, duringRead);
+    },
+  );
   test(
     'retired unread completion cannot overwrite destination settlement',
     () async {
