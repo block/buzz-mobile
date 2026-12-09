@@ -32,6 +32,12 @@ class FrostedScaffold extends HookWidget {
     );
   }
 
+  /// Whether the page around [context] has hidden its header for a
+  /// landscape keyboard, leaving only the status bar above its body.
+  static bool headerYieldedOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_HeaderVisibility>()?.hidden ??
+      false;
+
   /// Whether a page with [yieldHeaderToLandscapeKeyboard] hides its header
   /// at this route [size] with this [keyboard] inset.
   static bool yieldsHeaderToKeyboard(Size size, double keyboard) =>

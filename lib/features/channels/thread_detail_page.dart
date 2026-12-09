@@ -791,7 +791,7 @@ class ThreadDetailPage extends HookConsumerWidget {
       // Rows hidden under the app bar, the composer or the keyboard are not
       // read. The keyboard covers rows even when the list does not follow
       // the tail, so this uses the whole covered height.
-      final topEdge = topOverlayFraction - 0.01;
+      final topEdge = linkedReplyTop / viewportHeight - 0.01;
       final bottomEdge =
           1 - ((Grid.xs + bottomObstruction) / viewportHeight) + 0.01;
       final visible = <TimelineMessage>[];
@@ -863,6 +863,7 @@ class ThreadDetailPage extends HookConsumerWidget {
           allMsgs.where((message) => !savedOnlyIds.contains(message.id)),
         ),
         bottomObstruction,
+        linkedReplyTop,
       ],
     );
 

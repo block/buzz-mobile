@@ -146,6 +146,8 @@ class _MessageList extends HookConsumerWidget {
     final timelineBottomInset =
         composerBottomInset +
         (clearsBottomSafeArea ? MediaQuery.viewPaddingOf(context).bottom : 0);
+    // A landscape keyboard can hide the header, leaving only the status bar.
+    final headerYielded = FrostedScaffold.headerYieldedOf(context);
     var currentDayTimestamp =
         displayEntries.firstOrNull?.first.message.createdAt;
     var currentDayStartIndex = displayEntries.isEmpty
@@ -646,14 +648,13 @@ class _MessageList extends HookConsumerWidget {
       // list's own bottom inset.
       final bottomEdge =
           (timelineBottomInset / viewportHeight).clamp(0.0, 1.0) - 0.01;
-      final topEdge =
-          1 -
-          _conversationHeaderHeight(
-                context,
-                titleContentHeight: appBarTitleContentHeight,
-              ) /
-              viewportHeight +
-          0.01;
+      final top = headerYielded
+          ? MediaQuery.viewPaddingOf(context).top
+          : _conversationHeaderHeight(
+              context,
+              titleContentHeight: appBarTitleContentHeight,
+            );
+      final topEdge = 1 - top / viewportHeight + 0.01;
       final visible = <TimelineMessage>[];
       for (final position in itemPositionsListener.itemPositions.value) {
         if (position.index >= displayEntries.length) continue;
@@ -701,7 +702,12 @@ class _MessageList extends HookConsumerWidget {
       positions: itemPositionsListener.itemPositions,
       active: readingActive,
       onDwell: readVisibleRows,
-      keys: [channelId, readingContentKey(allMessages), timelineBottomInset],
+      keys: [
+        channelId,
+        readingContentKey(allMessages),
+        timelineBottomInset,
+        headerYielded,
+      ],
     );
 
     useEffect(() {

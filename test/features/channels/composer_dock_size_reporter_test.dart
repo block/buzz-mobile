@@ -1,4 +1,5 @@
 import 'package:buzz/features/channels/composer_dock_size_reporter.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -44,15 +45,24 @@ void main() {
       }
       expect(heights, [44]);
 
-      // Growth is published as it happens, so the timeline follows it.
       await tester.pumpWidget(dock(content: 144, safeBottom: 0));
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 16));
       }
-      expect(heights.length, greaterThan(2));
-      expect(heights.last, inExclusiveRange(44, 144));
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        // An animating iOS dock publishes once it settles, so its page
+        // doesn't rebuild on every frame.
+        expect(heights, [44]);
+      } else {
+        // Growth is published as it happens, so the timeline follows it.
+        expect(heights.length, greaterThan(2));
+        expect(heights.last, inExclusiveRange(44, 144));
+      }
       await tester.pumpAndSettle();
       expect(heights.last, 144);
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        expect(heights, [44, 144]);
+      }
     },
     variant: const TargetPlatformVariant({
       TargetPlatform.iOS,

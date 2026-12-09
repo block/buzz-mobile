@@ -154,17 +154,21 @@ useClearsCoveredUnread(WidgetRef ref, {required bool active}) {
 /// Whether a row at [position] counts as read: it lies inside the reading
 /// area from [start] to [end], or it is taller than that area and covers all
 /// of it. A [linked] row, the message a link opened, counts once any part of
-/// it is inside: the jump can leave a long one cut off.
+/// it is inside: the jump can leave a long one cut off. An empty area, where
+/// the header and the composer leave no room between them, reads nothing.
 bool isReadableRow(
   ItemPosition position, {
   required double start,
   required double end,
   bool linked = false,
-}) => linked
-    ? position.itemLeadingEdge < end && position.itemTrailingEdge > start
-    : (position.itemLeadingEdge >= start && position.itemTrailingEdge <= end) ||
-          (position.itemLeadingEdge <= start &&
-              position.itemTrailingEdge >= end);
+}) =>
+    start < end &&
+    (linked
+        ? position.itemLeadingEdge < end && position.itemTrailingEdge > start
+        : (position.itemLeadingEdge >= start &&
+                  position.itemTrailingEdge <= end) ||
+              (position.itemLeadingEdge <= start &&
+                  position.itemTrailingEdge >= end));
 
 /// Whether [bottom] is the live bottom. A loaded message newer than the
 /// bottom row means the list does not show it, for example after a jump
