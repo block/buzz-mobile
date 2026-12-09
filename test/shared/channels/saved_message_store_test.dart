@@ -1042,10 +1042,23 @@ void main() {
       await store.save(store.capture(_identity, _channel), [
         only,
       ], relayAuthor: null);
+      final later = _message(_channel, 'later', createdAt: 1700000001);
+      await store.mergeCatchUp(_identity, {
+        _channel.channelId: (coveredFrom: 1700000000, events: [later]),
+      });
       store.removeChannelEvents(_identity, _channel.channelId, {only.id});
-      store.removeChannelEvents(_identity, _channel.channelId, {'later-id'});
+      store.removeChannelEvents(_identity, _channel.channelId, {later.id});
       expect(await store.read(store.capture(_identity, _channel)), isNull);
       expect(_channelRecords(temp), (tracked: 0, pruned: 0));
+      final file = Directory(
+        '${temp.path}/saved_messages',
+      ).listSync().whereType<File>().single;
+      final db = sqlite3.open(file.path, mode: OpenMode.readOnly);
+      try {
+        expect(db.select('SELECT 1 FROM extended_channel_pages'), isEmpty);
+      } finally {
+        db.close();
+      }
     });
 
     test('forgets the records when a history save writes nothing', () async {

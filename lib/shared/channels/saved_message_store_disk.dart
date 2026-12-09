@@ -875,7 +875,10 @@ _DiskResult _removeChannel(
           "SELECT 1 FROM pages WHERE channel_id = ? AND root_id = ''",
           [channel],
         );
-        if (channelPage.isEmpty) _forgetChannelPages(db, channel);
+        if (channelPage.isEmpty) {
+          _forgetChannelPages(db, channel);
+          _clearExtendedChannelPage(db, channel);
+        }
       }
     }
     db.execute('COMMIT');
@@ -944,11 +947,14 @@ void _deletePage(Database db, String channel, String? root) {
       : 'channel_id = ? AND root_id = ?';
   _deleteEventReferences(db, match, key);
   db.execute('DELETE FROM pages WHERE $match', key);
-  if ((root ?? '').isEmpty && _hasExtendedChannelPages(db)) {
-    db.execute('DELETE FROM extended_channel_pages WHERE channel_id = ?', [
-      channel,
-    ]);
-  }
+  if ((root ?? '').isEmpty) _clearExtendedChannelPage(db, channel);
+}
+
+void _clearExtendedChannelPage(Database db, String channel) {
+  if (!_hasExtendedChannelPages(db)) return;
+  db.execute('DELETE FROM extended_channel_pages WHERE channel_id = ?', [
+    channel,
+  ]);
 }
 
 bool _deleteEventReferences(Database db, String match, List<Object?> key) {

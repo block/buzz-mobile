@@ -299,6 +299,57 @@ void _savedPageCatchUpCases() {
     expect(await _pageIds(container, _channelA), [aSaved.id]);
   });
 
+  test('a window that only skipped an edited post ends the run', () async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final directory = await Directory.systemTemp.createTemp('buzz-page-edit');
+    addTearDown(() => directory.delete(recursive: true));
+    final aSaved = _othersPost(_channelA, now - 3600, 'a saved');
+    final bSaved = _othersPost(_channelB, now - 3600, 'b saved');
+    final edited = _othersPost(_channelA, now - 3000, 'before the edit');
+    final session = _FakeRelaySession(
+      memberships: [
+        _membership(_channelA, _activityPk),
+        _membership(_channelB, _activityPk),
+      ],
+      metadata: [
+        _meta(id: _channelA, name: 'alpha'),
+        _meta(id: _channelB, name: 'bravo'),
+      ],
+    );
+    final container = _containerWithSavedPages(session, directory);
+    await _savePage(container, _channelA, [aSaved]);
+    await _savePage(container, _channelB, [bSaved]);
+    container.read(savedMessageStoreProvider).removeChannelEvents(
+      _savedPageScope,
+      _channelA,
+      {edited.id},
+      edited: true,
+    );
+    // History fetched before the edit lands after it, clearing its record.
+    await _savePage(container, _channelA, [aSaved]);
+    (container.read(readStateProvider.notifier) as _ActivityReadState)
+      ..markReadThrough(_channelA, aSaved.createdAt)
+      ..markReadThrough(_channelB, bSaved.createdAt);
+
+    // The first read brings only the edited post, which the page leaves out.
+    session.recentMessages = [edited];
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    await notifier.waitForUnreadCatchUp();
+    await _pageIds(container, _channelA);
+    expect(await _pageIds(container, _channelA), [aSaved.id]);
+
+    // Joining the next read to the page would put a1 above the hole. B is
+    // whole and shows the merge ran.
+    final a1 = _othersPost(_channelA, now - 30, 'a1');
+    final b1 = _othersPost(_channelB, now - 30, 'b1');
+    session.recentMessages = [a1, b1];
+    await notifier.refresh();
+    await notifier.waitForUnreadCatchUp();
+    await _waitForPageLength(container, _channelB, 2);
+    expect(await _pageIds(container, _channelA), [aSaved.id]);
+  });
+
   for (final retired in [false, true]) {
     test(
       'a catch-up ${retired ? 'retired mid-flight leaves' : 'that lands extends'} '
