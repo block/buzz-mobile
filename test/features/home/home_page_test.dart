@@ -528,6 +528,8 @@ void main() {
       expect(tester.getTopLeft(bar).dy, 0);
       // Activity is a rail tab, so Messages shows no second bell.
       expect(find.byTooltip('Activity'), findsNothing);
+      // The rail has no Search, so open Messages keeps its own.
+      expect(find.byTooltip('Search'), findsOneWidget);
       final nativeTitle = find.byWidgetPredicate(
         (w) => w is IosNavigationBar && w.title == 'Messages',
       );
