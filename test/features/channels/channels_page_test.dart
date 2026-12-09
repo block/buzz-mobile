@@ -770,7 +770,7 @@ void main() {
   }
 
   testWidgets(
-    'switching to an empty chip keeps search and the chips in place',
+    'search and the chips hold their place for an empty chip and an empty account',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       tester.view.devicePixelRatio = 1;
@@ -790,39 +790,56 @@ void main() {
       );
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('messages-display.v1:still', '{"mode":"all"}');
-      await tester.pumpWidget(
-        buildTestable(
-          messages: true,
-          prefs: prefs,
-          overrides: [
-            mobileSectionOrderKeyProvider.overrideWithValue('still'),
-            channelsProvider.overrideWith(() => _FakeNotifier([team])),
-            readStateProvider.overrideWith(
-              () => _FakeReadStateNotifier(
-                ReadStateState(
-                  isReady: true,
-                  pubkey: 'aabb',
-                  contexts: {team.id: now},
-                  version: 1,
+      Future<void> pumpAccount(List<Channel> channels) async {
+        await tester.pumpWidget(
+          KeyedSubtree(
+            key: ValueKey(channels.length),
+            child: buildTestable(
+              messages: true,
+              prefs: prefs,
+              onSearch: () {},
+              overrides: [
+                mobileSectionOrderKeyProvider.overrideWithValue('still'),
+                channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+                readStateProvider.overrideWith(
+                  () => _FakeReadStateNotifier(
+                    ReadStateState(
+                      isReady: true,
+                      pubkey: 'aabb',
+                      contexts: {for (final c in channels) c.id: now},
+                      version: 1,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            activityProvider.overrideWith(
-              () => _MessagesActivityTestFeed(
-                HomeFeedResponse(
-                  mentions: const [],
-                  needsAction: const [],
-                  activity: const [],
-                  agentActivity: const [],
+                activityProvider.overrideWith(
+                  () => _MessagesActivityTestFeed(
+                    HomeFeedResponse(
+                      mentions: const [],
+                      needsAction: const [],
+                      activity: const [],
+                      agentActivity: const [],
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
-        ),
-      );
-      await tester.pumpAndSettle();
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // The large title is native; its header holds it.
+      final title = find.byType(FrostedAppBar);
+      final search = find.text('Search...');
       final bar = find.byWidgetPredicate((w) => w is FilterChipBar);
-      final onAll = tester.getRect(bar);
+      List<Rect> header() => [
+        tester.getRect(title),
+        tester.getRect(search),
+        tester.getRect(bar),
+      ];
+
+      await pumpAccount([team]);
+      final onAll = header();
       expect(find.text('still-team'), findsOneWidget);
       // The native glass chip is a platform view; press it as UIKit would.
       tester
@@ -835,7 +852,25 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('still-team'), findsNothing);
       expect(find.text("You're all caught up"), findsOneWidget);
-      expect(tester.getRect(bar), onAll);
+      expect(header(), onAll);
+
+      // An account with no chats lays out the same. A scroll there
+      // collapses the title and carries search up under it, and both
+      // settle back where they started.
+      await pumpAccount(const []);
+      expect(find.text('still-team'), findsNothing);
+      expect(header(), onAll);
+      final drag = await tester.startGesture(tester.getCenter(search));
+      await drag.moveBy(const Offset(0, -40));
+      await drag.moveBy(const Offset(0, -40));
+      await tester.pump();
+      final [movedTitle, movedSearch, movedBar] = header();
+      expect(movedTitle.height, lessThan(onAll[0].height));
+      expect(movedSearch.top, lessThan(onAll[1].top));
+      expect(movedBar.top - movedSearch.top, onAll[2].top - onAll[1].top);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(header(), onAll);
       debugDefaultTargetPlatformOverride = null;
     },
   );

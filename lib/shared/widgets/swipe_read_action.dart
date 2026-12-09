@@ -126,7 +126,9 @@ class SwipeReadAction extends HookWidget {
                       isDragging.value = true;
                       labelHapticFired.value = false;
                     },
+                    // A swipe another row has since taken over does nothing.
                     onHorizontalDragUpdate: (details) {
+                      if (_openRow.value != row) return;
                       isDragging.value = true;
                       final previous = revealAmount.value;
                       final next =
@@ -143,6 +145,7 @@ class SwipeReadAction extends HookWidget {
                     },
                     onHorizontalDragEnd: (details) {
                       isDragging.value = false;
+                      if (_openRow.value != row) return;
                       final velocity = details.primaryVelocity ?? 0;
                       final shouldCommit =
                           (velocity * swipeDirection) < -900 ||
@@ -156,6 +159,10 @@ class SwipeReadAction extends HookWidget {
                             ? _restingRevealWidth
                             : 0;
                       }
+                    },
+                    onHorizontalDragCancel: () {
+                      isDragging.value = false;
+                      if (_openRow.value == row) _openRow.value = null;
                     },
                     child: child,
                   ),

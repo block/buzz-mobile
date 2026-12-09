@@ -945,18 +945,10 @@ class _SliverChannelsList extends HookConsumerWidget {
       [stepper],
     );
     final empty = sectionKeyOf.isEmpty && layout.sections.isEmpty;
-    // Align the start of the flat list with the bottom of the expanded
-    // native title. The first section spacer then sits below the title.
-    // Search and the chips lead whenever they show, so they hold their place
-    // whatever the list below them holds.
-    final nativeMessages =
-        optionsKey != null && defaultTargetPlatform == TargetPlatform.iOS;
-    final noticeVisible = readState.syncFailed || readState.syncUnsupported;
-    final leadsWithControls = onSearch != null || display.messages;
+    // On iOS, Messages leads with search and the chips; they sit at the
+    // bottom of the expanded native title whatever the list below holds.
     final headingInset =
-        nativeMessages &&
-            (leadsWithControls ||
-                (inbox == null && !noticeVisible && sections.isNotEmpty))
+        optionsKey != null && defaultTargetPlatform == TargetPlatform.iOS
         ? 25.0 - Grid.xxs
         : 0.0;
     final paneInsets = duoPins ? duoContentInsetsOf(context) : EdgeInsets.zero;

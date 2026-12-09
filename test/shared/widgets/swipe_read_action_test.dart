@@ -111,4 +111,63 @@ void main() {
     expect(find.byKey(const ValueKey('second-action')), findsOneWidget);
     expect(find.byKey(const ValueKey('first-action')), findsNothing);
   });
+
+  testWidgets('a swipe another row took over neither reopens nor commits', (
+    tester,
+  ) async {
+    final marked = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Column(
+            children: [
+              for (final id in ['first', 'second'])
+                SizedBox(
+                  width: 360,
+                  height: 44,
+                  child: SwipeReadAction(
+                    key: ValueKey(id),
+                    actionKey: ValueKey('$id-action'),
+                    isRead: false,
+                    onMarkRead: () => marked.add(id),
+                    onMarkUnread: () {},
+                    child: const SizedBox.expand(
+                      child: ColoredBox(color: Colors.white),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    Future<TestGesture> startSwipe(String id, int pointer) async {
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(ValueKey(id))),
+        pointer: pointer,
+      );
+      for (var step = 1; step <= 8; step++) {
+        await gesture.moveBy(const Offset(-10, 0));
+        await tester.pump();
+      }
+      return gesture;
+    }
+
+    final first = await startSwipe('first', 1);
+    final second = await startSwipe('second', 2);
+    // The first finger carries on far past the commit point and lets go.
+    for (var step = 1; step <= 30; step++) {
+      await first.moveBy(const Offset(-10, 0));
+      await tester.pump();
+    }
+    await first.up();
+    await tester.pumpAndSettle();
+    expect(marked, isEmpty);
+    expect(find.byKey(const ValueKey('first-action')), findsNothing);
+    await second.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('second-action')), findsOneWidget);
+    expect(marked, isEmpty);
+  });
 }
