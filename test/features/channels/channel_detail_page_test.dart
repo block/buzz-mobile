@@ -22876,12 +22876,13 @@ void main() {
       },
     );
 
-    testWidgets('short initial thread hydration remains top-anchored', (
-      tester,
-    ) async {
-      final previousPlatform = debugDefaultTargetPlatformOverride;
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      try {
+    testWidgets(
+      'short initial thread hydration remains top-anchored',
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+      (tester) async {
         final rootEvent = _textMsg(
           id: threadIdThreadDashRoot,
           pubkey: 'alice',
@@ -22953,7 +22954,12 @@ void main() {
             reason:
                 'Ordinary thread entry must not expose Latest on frame $frame.',
           );
-          await tester.pump();
+          expect(
+            tester.getTopLeft(headFinder).dy,
+            closeTo(initialHeadY, 0.5),
+            reason: 'The thread root must hold still on frame $frame.',
+          );
+          await tester.pump(const Duration(milliseconds: 16));
         }
         await tester.pumpAndSettle();
 
@@ -22964,10 +22970,8 @@ void main() {
         );
         expect(tester.getTopLeft(headFinder).dy, closeTo(initialHeadY, 0.5));
         expect(find.byKey(latestButton), findsNothing);
-      } finally {
-        debugDefaultTargetPlatformOverride = previousPlatform;
-      }
-    });
+      },
+    );
 
     testWidgets(
       'slow initial hydration requests the frame that settles the latest reply',
