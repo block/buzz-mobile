@@ -425,7 +425,26 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       throw const StaleChannelRefresh();
     }
 
-    final channels = await _fetch(subscribeLive: true);
+    // The cold read is this connection's list read, so background work that
+    // connected for it joins it instead of reading the list again.
+    _listReadsStarted++;
+    _listReadSince = ref.read(appForegroundProvider)
+        ? null
+        : (_connections, _backgroundSpells);
+    final read = Completer<bool>();
+    _listRead = read.future;
+    final List<Channel> channels;
+    try {
+      channels = await _fetch(subscribeLive: true);
+    } catch (_) {
+      read.complete(false);
+      rethrow;
+    }
+    read.complete(
+      ref.mounted &&
+          buildGeneration == _buildGeneration &&
+          _channelListChangesRead >= _channelListChanges,
+    );
     if (ref.mounted) _listenThreadFollows();
     // As on resume, a failed part of the cold read (such as hidden DMs) is
     // retried.

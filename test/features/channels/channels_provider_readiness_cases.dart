@@ -181,6 +181,27 @@ void _unreadReadinessCases() {
       isFalse,
     );
   });
+  test('background work joins the cold list read', () async {
+    final session = _FakeRelaySession(
+      memberships: [_membership(_channelA, 'me')],
+      metadata: [_meta(id: _channelA, name: 'Alpha')],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    // Background work notes the reads before it connects, then waits for the
+    // list that connection loads.
+    const readsBefore = 0;
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    final memberships = session.membershipRequestCount;
+    expect(await notifier.readListForBackgroundWork(readsBefore), isTrue);
+    expect(
+      session.membershipRequestCount,
+      memberships,
+      reason: 'Joined the cold read rather than reading the list again',
+    );
+    expect(notifier.listReadsStarted, 1);
+  });
   test('background work reports a read a newer refresh retired', () async {
     final session = _FakeRelaySession(
       memberships: [_membership(_channelA, 'me')],
