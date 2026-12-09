@@ -233,6 +233,42 @@ void main() {
     });
   }
 
+  testWidgets('a launch with no scene asks for the age check once the app '
+      'is first in front', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final age = _CountingAgeSignalNotifier();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authProvider.overrideWith(_UnauthenticatedAuthNotifier.new),
+          ageSignalProvider.overrideWith(() => age),
+          savedPrefsProvider.overrideWithValue(prefs),
+          relaySessionProvider.overrideWith(_IdleSession.new),
+        ],
+        child: const App(),
+      ),
+    );
+    // runApp draws a first frame even with frames off, as at a launch with
+    // no scene.
+    tester.binding.scheduleWarmUpFrame();
+    await tester.pump();
+    expect(find.byType(App), findsOneWidget);
+    expect(age.requests, 0);
+
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.lifecycle.name,
+      SystemChannels.lifecycle.codec.encodeMessage(
+        AppLifecycleState.resumed.toString(),
+      ),
+      (_) {},
+    );
+    await tester.pump();
+    expect(age.requests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('community loading holds the last platform badge value', (
     tester,
   ) async {
@@ -656,4 +692,26 @@ class _PausedCommunityStorage extends CommunityStorage {
     await release.future;
     await super.save(community);
   }
+}
+
+class _CountingAgeSignalNotifier extends AgeSignalNotifier {
+  int requests = 0;
+
+  @override
+  AgeSignalState build() => AgeSignalState.allowed;
+
+  @override
+  Future<void> request() async => requests++;
+}
+
+class _IdleSession extends RelaySessionNotifier {
+  @override
+  SessionState build() =>
+      const SessionState(status: SessionStatus.disconnected);
+
+  @override
+  void onAppResumed() {}
+
+  @override
+  void onAppPaused() {}
 }
