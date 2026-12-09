@@ -188,9 +188,11 @@ class SelfHostedEntry {
       await socket.connect().timeout(const Duration(seconds: 20));
       if (socket.state != SocketState.connected) {
         throw RelayEntryRefused(
-          failure: lost is RelayAuthRejectedException
-              ? NetworkFailure.authRefused
-              : classifyTransportError(lost),
+          failure: switch (lost) {
+            RelayAuthRejectedException() => NetworkFailure.authRefused,
+            RelayAuthErrorException() => NetworkFailure.relayError,
+            _ => classifyTransportError(lost),
+          },
           closeCode: socket.closeCode,
         );
       }

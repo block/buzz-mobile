@@ -46,14 +46,23 @@ class OrganizationAppEntry extends HookConsumerWidget {
       // Reports name the request that failed during this attempt, not before.
       account.lastUnavailableCause = null;
       account.lastRejectedRequest = null;
+      account.lastAssertedPubkey = null;
+      // Read now: the identity sheet can report after this landing unmounts.
+      final reporter = ref.read(diagnosticReporterProvider);
       void report(String cause, [StackTrace? stackTrace]) {
-        ref
-            .read(diagnosticReporterProvider)
-            .reportError(
-              OrganizationJoinFailure(step: step, cause: cause, pubkey: bound),
-              stackTrace ?? StackTrace.current,
-              operation: DiagnosticOperation.organizationJoin,
-            );
+        reporter.reportError(
+          OrganizationJoinFailure(
+            step: step,
+            cause: cause,
+            // A first join binds its key at the assertion.
+            pubkey: bound ?? account.lastAssertedPubkey,
+          ),
+          stackTrace ?? StackTrace.current,
+          operation: DiagnosticOperation.organizationJoin,
+        );
+        // The identity sheet can retry: its next failure names its own request.
+        account.lastUnavailableCause = null;
+        account.lastRejectedRequest = null;
       }
 
       try {
