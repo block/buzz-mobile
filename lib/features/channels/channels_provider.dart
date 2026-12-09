@@ -150,8 +150,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   int _connections = 0;
   int _backgroundSpells = 0;
   (int, int)? _listReadSince;
-  // Whether the background work that last waited for a list read has ended.
-  bool Function()? _backgroundWorkStopped;
+  // The latest background work, named by whether it has ended, and the work
+  // the latest list read started for, if any was running then.
+  bool Function()? _backgroundWork;
+  bool Function()? _listReadRun;
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -235,6 +237,17 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// Whether a Home swipe can advance a timestamp for this channel.
   bool hasCompleteUnreadWindow(String id) => _windowStillCovers(id);
 
+  /// Notes background work that is starting, named by whether it has ended.
+  /// List reads that start while it runs belong to it, so opening the app
+  /// joins them only until it ends. Call it before the work connects.
+  void noteBackgroundWork(bool Function() stopped) => _backgroundWork = stopped;
+
+  /// The running background work, for a list read that starts now.
+  bool Function()? get _runningBackgroundWork {
+    final work = _backgroundWork;
+    return work == null || work() ? null : work;
+  }
+
   /// How many background list reads have started. Background work notes it
   /// before connecting, for [readListForBackgroundWork].
   int get listReadsStarted => _listReadsStarted;
@@ -255,7 +268,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     int readsBefore, {
     required bool Function() stopped,
   }) async {
-    _backgroundWorkStopped = stopped;
+    noteBackgroundWork(stopped);
     while (ref.mounted &&
         ref.read(relaySessionProvider).status == SessionStatus.connected) {
       if (_listReadsStarted > readsBefore) return _listRead;
@@ -370,14 +383,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         if (_connections == versionBeforeResume &&
             ref.read(relaySessionProvider).status == SessionStatus.connected) {
           final generation = _buildGeneration;
-          if (_backgroundRefreshInFlight &&
-              _listReadSince == (_connections, _backgroundSpells) &&
-              !(_backgroundWorkStopped?.call() ?? true)) {
-            // A read started in the background on this connection, as a
-            // background refresh's does, is still out for work that is still
-            // running. It started after the app left, so join it rather than
-            // read the list twice. Once that work has ended, nothing bounds
-            // the read, so refresh below, which retires it.
+          if (_listReadSince == (_connections, _backgroundSpells) &&
+              !(_listReadRun?.call() ?? true)) {
+            // The latest read started in the background on this connection
+            // for work that is still running, as a background refresh's
+            // does. It started after the app left, so join it, out or just
+            // finished, rather than read the list twice. Once that work has
+            // ended, nothing bounds how old the read is, so refresh below,
+            // which retires it if it is still out.
             unawaited(
               _listRead.then((complete) {
                 if (!complete &&
@@ -445,6 +458,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _listReadSince = ref.read(appForegroundProvider)
         ? null
         : (_connections, _backgroundSpells);
+    _listReadRun = _runningBackgroundWork;
     final read = Completer<bool>();
     _listRead = read.future;
     final List<Channel> channels;

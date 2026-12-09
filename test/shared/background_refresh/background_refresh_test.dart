@@ -25,7 +25,7 @@ class _App {
       return () => releases++;
     },
     prepare: () async => signedIn,
-    connect: (timeout) async {
+    connect: (timeout, _) async {
       connectTimeouts.add(timeout);
       return connects;
     },
@@ -174,7 +174,7 @@ void main() {
         holdSession: (_) =>
             () => releases++,
         prepare: () async => throw StateError('no auth'),
-        connect: (_) async => true,
+        connect: (_, _) async => true,
         refresh: (_) async => true,
       );
       unawaited(_attach(refresh, []));
@@ -200,7 +200,7 @@ void main() {
             stages.add('prepare');
             return prepared.future;
           },
-          connect: (_) {
+          connect: (_, _) {
             stages.add('connect');
             return connected.future;
           },
@@ -239,7 +239,7 @@ void main() {
       final refresh = BackgroundRefresh(
         holdSession: (_) => () {},
         prepare: () async => true,
-        connect: (_) async => true,
+        connect: (_, _) async => true,
         refresh: (value) {
           stopped = value;
           return refreshing.future;
@@ -264,7 +264,7 @@ void main() {
       final refresh = BackgroundRefresh(
         holdSession: (_) => () {},
         prepare: () async => true,
-        connect: (_) async => true,
+        connect: (_, _) async => true,
         refresh: (value) async {
           stopped = value;
           return true;

@@ -62,8 +62,11 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       ref.read(channelSortProvider);
       return true;
     },
-    connect: (timeout) {
-      readsBefore = ref.read(channelsProvider.notifier).listReadsStarted;
+    connect: (timeout, stopped) {
+      final channels = ref.read(channelsProvider.notifier);
+      // Before connecting: the read this connection starts belongs to the run.
+      channels.noteBackgroundWork(stopped);
+      readsBefore = channels.listReadsStarted;
       return ref
           .read(relaySessionProvider.notifier)
           .connectForBackgroundWork(timeout: timeout);

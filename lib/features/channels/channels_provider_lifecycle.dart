@@ -296,6 +296,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     _listReadSince = _lifecycleRef.read(appForegroundProvider)
         ? null
         : (_connections, _backgroundSpells);
+    _listReadRun = _runningBackgroundWork;
     final read = Completer<bool>();
     _listRead = read.future;
     var installed = false;

@@ -1003,6 +1003,23 @@ void main() {
           unorderedEquals(['general', 'added', 'third', 'fourth']),
         );
 
+        // Opening Buzz just after the refresh's AUTH, before its connect has
+        // noticed, joins the read that AUTH started rather than read again.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final lateAuth = relay.holdAuth();
+        runRefresh();
+        async.elapse(const Duration(milliseconds: 100));
+        final readsBeforeAuth = membershipReads();
+        lateAuth.complete();
+        async.elapse(const Duration(milliseconds: 10));
+        expect(status(), SessionStatus.connected);
+        open();
+        connectWait();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(membershipReads(), readsBeforeAuth + 1);
+
         // A refresh that iOS ends while it waits for an older read starts no
         // read of its own once that one finishes. Its socket stays open for
         // the grace period, but the grant that wanted the read is gone.
