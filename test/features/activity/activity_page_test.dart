@@ -34,6 +34,7 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -45,8 +46,10 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/thread_ids.dart';
+import '../../helpers/top_level_header_expectations.dart';
 
 part 'activity_page_test/tabs_journey.dart';
+part 'activity_page_test/top_level_header_journey.dart';
 
 void main() {
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -151,6 +154,7 @@ void main() {
     List<Override> overrides = const [],
     UserCacheNotifier Function()? userCache,
     TextDirection textDirection = TextDirection.ltr,
+    bool tab = false,
   }) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -190,7 +194,25 @@ void main() {
             ? AdaptiveConversationDestination(
                 child: ActivityPage(tabReselection: tabReselection),
               )
-            : ActivityPage(tabReselection: tabReselection),
+            : ActivityPage(
+                tabReselection: tabReselection,
+                // As a top-level tab, Activity gets the shared header.
+                showClose: !tab,
+                leading: tab
+                    ? const SizedBox.square(
+                        key: ValueKey('tab-leading'),
+                        dimension: 44,
+                      )
+                    : null,
+                actions: tab
+                    ? const [
+                        SizedBox.square(
+                          key: ValueKey('tab-action'),
+                          dimension: 44,
+                        ),
+                      ]
+                    : const [],
+              ),
       ),
     );
   }
@@ -350,6 +372,11 @@ void main() {
           knownAgentPubkeys: knownAgentPubkeys,
           textScaler: textScaler,
         ),
+  );
+
+  _activityTopLevelHeaderJourneys(
+    ({feed, mediaPadding = EdgeInsets.zero}) =>
+        buildTestable(tab: true, feed: feed, mediaPadding: mediaPadding),
   );
 
   testWidgets('shows loading skeleton while feed loads', (tester) async {
