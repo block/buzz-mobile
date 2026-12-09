@@ -18,9 +18,11 @@ class LeadingSection extends InheritedWidget {
       context.dependOnInheritedWidgetOfExactType<LeadingSection>()?.leading ==
       true;
 
-  /// Space above a section's label.
+  /// Space above a section's label. A leading label's line box already
+  /// carries about [Grid.half] above its capitals, so its letters sit the
+  /// controls' gap below them.
   static double topInset(BuildContext context) =>
-      leads(context) ? Grid.xxs : Grid.inventorySectionTopInset;
+      leads(context) ? Grid.half : Grid.inventorySectionTopInset;
 
   @override
   bool updateShouldNotify(LeadingSection oldWidget) =>

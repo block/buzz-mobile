@@ -284,14 +284,11 @@ class PinShortcutGrid<T> extends HookWidget {
                   ),
                 );
                 // The artwork starts 10% into its slot and the caption is
-                // raised by 5%. Leading, the artwork starts where a leading
-                // label would; otherwise the visible gaps around the strip
+                // raised by 5%. Leading, the artwork starts the controls' gap
+                // below them; otherwise the visible gaps around the strip
                 // balance.
                 final topGap = LeadingSection.leads(context)
-                    ? math.max(
-                        0.0,
-                        LeadingSection.topInset(context) - slotSize * .1,
-                      )
+                    ? math.max(0.0, Grid.xxs - slotSize * .1)
                     : Grid.inventorySectionTopInset - Grid.xxs - slotSize * .05;
                 return Padding(
                   padding: EdgeInsets.only(top: topGap),

@@ -947,7 +947,9 @@ void main() {
             matching: find.text('Team'),
           ),
         );
-        expect(heading.top - bar.bottom, bar.top - search.bottom);
+        // The label's line box carries Grid.half above its capitals, so
+        // its letters sit as far below the chips as the chips below search.
+        expect(heading.top + Grid.half - bar.bottom, bar.top - search.bottom);
         debugDefaultTargetPlatformOverride = null;
       },
     );

@@ -283,6 +283,16 @@ void _messagesActivityJourney(
       tester.getTopLeft(artwork).dy - tester.getBottomLeft(chips).dy,
       closeTo(tester.getTopLeft(chips).dy - tester.getBottomLeft(search).dy, 1),
     );
+    // The gap from the pins' captions to the next heading holds.
+    expect(
+      tester.getTopLeft(find.text('Unread')).dy -
+          tester
+              .getBottomLeft(
+                find.descendant(of: pin, matching: find.text('general')),
+              )
+              .dy,
+      closeTo(21.4, .5),
+    );
     await tester.tap(find.byTooltip('general'));
     await tester.pumpAndSettle();
     expectDestination(general, null, null);
