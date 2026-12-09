@@ -58,14 +58,9 @@ class NavigationBackdrop extends StatelessWidget {
     }
     if (fade) {
       if (!active) return child;
-      // Gradient themes make the Scaffold transparent; fall back to the
-      // opaque surface so the fade still hides rows under the status bar.
-      final scaffoldColor =
-          Scaffold.maybeOf(context)?.widget.backgroundColor ??
-          Theme.of(context).scaffoldBackgroundColor;
-      final page = scaffoldColor.a == 1
-          ? scaffoldColor
-          : context.colors.surface;
+      // Top-level pages sit on the surface color. A nearer Scaffold can be
+      // another page's, in another theme, so don't read it.
+      final page = context.colors.surface;
       final statusInset = MediaQuery.paddingOf(context).top;
       return Stack(
         children: [
