@@ -57,6 +57,10 @@ class SwipeReadAction extends HookWidget {
     final isOpen = useState(false);
     final dragReveal = useState<double?>(null);
     final openHapticFired = useRef(false);
+    // Once the action starts closing it is an inert leftover: it keeps the
+    // look it had when closing began and takes no taps.
+    final readNow = useRef(isRead)..value = isRead;
+    final closingIsRead = useRef(isRead);
     // The action's icon lines up with the row's icons, and the action stays
     // on screen. It rests open as wide as its touch target.
     final direction = Directionality.of(context);
@@ -75,6 +79,7 @@ class SwipeReadAction extends HookWidget {
         ? 1.0
         : -1.0;
     void closeActions() {
+      closingIsRead.value = readNow.value;
       dragReveal.value = null;
       isOpen.value = false;
     }
@@ -99,10 +104,12 @@ class SwipeReadAction extends HookWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final actionExtent = constraints.maxWidth;
-        final actionColor = isRead
+        final actionLabel = isRead ? 'Mark unread' : 'Mark as read';
+        final closing = reveal == 0;
+        final pillIsRead = closing ? closingIsRead.value : isRead;
+        final actionColor = pillIsRead
             ? context.colors.primary
             : context.appColors.success;
-        final actionLabel = isRead ? 'Mark unread' : 'Mark as read';
         // Assistive tech reaches the swipe as an action on the row.
         return Semantics(
           customSemanticsActions: {
@@ -133,13 +140,23 @@ class SwipeReadAction extends HookWidget {
                           _actionInset,
                           _actionInset,
                         ),
-                        child: _SwipeActionButton(
-                          key: actionKey,
-                          color: actionColor,
-                          foregroundColor: contrastForeground(actionColor),
-                          icon: isRead ? BuzzIcons.mail : BuzzIcons.mailOpen,
-                          semanticLabel: actionLabel,
-                          onTap: toggleReadState,
+                        child: IgnorePointer(
+                          ignoring: closing,
+                          child: ExcludeSemantics(
+                            excluding: closing,
+                            child: _SwipeActionButton(
+                              key: actionKey,
+                              color: actionColor,
+                              foregroundColor: contrastForeground(actionColor),
+                              icon: pillIsRead
+                                  ? BuzzIcons.mail
+                                  : BuzzIcons.mailOpen,
+                              semanticLabel: pillIsRead
+                                  ? 'Mark unread'
+                                  : 'Mark as read',
+                              onTap: toggleReadState,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -186,10 +203,11 @@ class SwipeReadAction extends HookWidget {
                       released >= actionExtent * _commitThreshold;
                   if (shouldCommit) {
                     toggleReadState();
+                  } else if ((velocity * swipeDirection) > 200 ||
+                      released >= restingRevealWidth / 2) {
+                    isOpen.value = true;
                   } else {
-                    isOpen.value =
-                        (velocity * swipeDirection) > 200 ||
-                        released >= restingRevealWidth / 2;
+                    closeActions();
                   }
                 },
                 onHorizontalDragCancel: () {

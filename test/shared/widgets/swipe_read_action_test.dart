@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/swipe_read_action.dart';
 import 'package:flutter/material.dart';
@@ -143,6 +144,134 @@ void main() {
     );
     await checkSettle(const Offset(-8, 0));
     expect(tester.getTopLeft(find.byKey(const ValueKey('row'))).dx, 0);
+  });
+
+  group('a closing action is an inert leftover', () {
+    // Rows whose read state follows their toggles, with a switch to flip it
+    // from outside, as a read elsewhere would.
+    late List<int> toggles;
+    late List<bool> read;
+    late StateSetter refresh;
+    Future<void> pumpRows(WidgetTester tester, int count) async {
+      toggles = List.filled(count, 0);
+      read = List.filled(count, false);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                refresh = setState;
+                return Column(
+                  children: [
+                    for (var i = 0; i < count; i++)
+                      SizedBox(
+                        width: 360,
+                        height: 44,
+                        child: SwipeReadAction(
+                          key: ValueKey('row-$i'),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: Grid.gutter,
+                          ),
+                          backgroundKey: ValueKey('background-$i'),
+                          isRead: read[i],
+                          onMarkRead: () => setState(() {
+                            toggles[i]++;
+                            read[i] = true;
+                          }),
+                          onMarkUnread: () => setState(() {
+                            toggles[i]++;
+                            read[i] = false;
+                          }),
+                          child: const SizedBox.expand(
+                            child: ColoredBox(color: Colors.white),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    }
+
+    Finder pill(int i) => find.byKey(ValueKey('background-$i'));
+    IconData? pillIcon(WidgetTester tester, int i) => tester
+        .widget<Icon>(find.descendant(of: pill(i), matching: find.byType(Icon)))
+        .icon;
+
+    /// Pumps the close frame by frame, tapping the pill and checking its icon
+    /// stays [icon] while any of it shows.
+    Future<void> expectInertClose(
+      WidgetTester tester,
+      int i,
+      IconData icon,
+    ) async {
+      var frames = 0;
+      while (pill(i).evaluate().isNotEmpty) {
+        // The icon shows until the action narrows past it.
+        final icons = find.descendant(of: pill(i), matching: find.byType(Icon));
+        if (icons.evaluate().isNotEmpty) expect(pillIcon(tester, i), icon);
+        await tester.tapAt(tester.getCenter(pill(i)));
+        await tester.pump(const Duration(milliseconds: 16));
+        frames++;
+      }
+      expect(frames, greaterThan(1));
+    }
+
+    testWidgets('after a full-swipe commit', (tester) async {
+      await pumpRows(tester, 1);
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const ValueKey('row-0'))),
+      );
+      for (var step = 1; step <= 15; step++) {
+        await gesture.moveBy(
+          const Offset(20, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+      expect(pillIcon(tester, 0), BuzzIcons.mailOpen);
+      await gesture.up(timeStamp: const Duration(milliseconds: 1600));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(toggles.single, 1);
+      expect(read.single, isTrue);
+      await expectInertClose(tester, 0, BuzzIcons.mailOpen);
+      await tester.pumpAndSettle();
+      expect(toggles.single, 1);
+    });
+
+    testWidgets('after another row takes over', (tester) async {
+      await pumpRows(tester, 2);
+      Future<TestGesture> swipe(int i, {int pointer = 1}) async {
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.byKey(ValueKey('row-$i'))),
+          pointer: pointer,
+        );
+        for (var step = 1; step <= 8; step++) {
+          await gesture.moveBy(
+            const Offset(10, 0),
+            timeStamp: Duration(milliseconds: step * 50),
+          );
+          await tester.pump();
+        }
+        return gesture;
+      }
+
+      final first = await swipe(0);
+      await first.up(timeStamp: const Duration(milliseconds: 1000));
+      await tester.pumpAndSettle();
+      expect(pillIcon(tester, 0), BuzzIcons.mailOpen);
+      final second = await swipe(1, pointer: 2);
+      // A read elsewhere lands while the first row eases shut.
+      refresh(() => read[0] = true);
+      await expectInertClose(tester, 0, BuzzIcons.mailOpen);
+      expect(toggles, [0, 0]);
+      await second.up(timeStamp: const Duration(milliseconds: 1000));
+      await tester.pumpAndSettle();
+    });
   });
 
   testWidgets('a full swipe toward the trailing edge commits', (tester) async {
