@@ -473,9 +473,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       read.complete(false);
       rethrow;
     }
+    // As for a background read, a row left undated isn't a whole list.
     read.complete(
       ref.mounted &&
           buildGeneration == _buildGeneration &&
+          !_needsSnapshotRevalidation &&
           _channelListChangesRead >= _channelListChanges,
     );
     if (ref.mounted) _listenThreadFollows();

@@ -251,6 +251,33 @@ void _unreadReadinessCases() {
     await _settle();
     expect(session.membershipRequestCount, greaterThan(duringRead));
   });
+  test('background work learns the cold read left a row undated', () async {
+    final session =
+        _FakeRelaySession(
+            memberships: [_membership(_channelA, 'me')],
+            metadata: [_meta(id: _channelA, name: 'Alpha')],
+          )
+          ..initialStatus = SessionStatus.disconnected
+          ..messageBatchError = RelayException(
+            503,
+            '{"error":"query timed out"}',
+          );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    final loading = container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    final readsBefore = notifier.listReadsStarted;
+    session.setStatus(SessionStatus.connected);
+    await loading;
+    expect(notifier.listReadsStarted, readsBefore + 1);
+    expect(
+      await notifier.readListForBackgroundWork(
+        readsBefore,
+        stopped: () => false,
+      ),
+      isFalse,
+    );
+  });
   test('background work reports a read a newer refresh retired', () async {
     final session = _FakeRelaySession(
       memberships: [_membership(_channelA, 'me')],

@@ -5337,7 +5337,10 @@ class _FakeRelaySession extends RelaySessionNotifier {
   }
 
   @override
-  SessionState build() => const SessionState(status: SessionStatus.connected);
+  SessionState build() => SessionState(status: initialStatus);
+
+  /// The status the session starts in.
+  var initialStatus = SessionStatus.connected;
 
   @override
   Future<List<NostrEvent>> fetchHistory(
