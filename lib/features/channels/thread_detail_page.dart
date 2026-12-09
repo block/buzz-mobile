@@ -138,7 +138,7 @@ class ThreadDetailPage extends HookConsumerWidget {
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
     // Android: whether the keyboard settled open, for the linked reply.
-    final keyboardSettledOpen = useState(false);
+    final keyboardSettledOpen = useState(appView.viewInsets.bottom > 0);
     final shown = TickerMode.valuesOf(context).enabled;
     useEffect(() {
       if (!shown) return null;
