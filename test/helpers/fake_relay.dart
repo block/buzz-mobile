@@ -58,7 +58,6 @@ class FakeRelay {
   Completer<void>? _authHold;
   Completer<void>? _queryHold;
   bool Function(Map<String, dynamic> filter)? _queryHoldMatch;
-  var _queryHoldOnce = false;
   final DateTime Function()? _now;
   final Duration Function()? _elapsed;
 
@@ -162,14 +161,11 @@ class FakeRelay {
   Completer<void> holdReq() => _reqHold = Completer<void>();
 
   /// Holds HTTP queries until the completer completes, as a slow relay would:
-  /// those with a filter [match] accepts, or all of them. With [once], only
-  /// the next such query.
+  /// those with a filter [match] accepts, or all of them.
   Completer<void> holdQuery({
     bool Function(Map<String, dynamic> filter)? match,
-    bool once = false,
   }) {
     _queryHoldMatch = match;
-    _queryHoldOnce = once;
     return _queryHold = Completer<void>();
   }
 
@@ -387,7 +383,6 @@ class FakeRelay {
     final hold = _queryHold;
     final holdMatch = _queryHoldMatch;
     if (hold != null && (holdMatch == null || filters.any(holdMatch))) {
-      if (_queryHoldOnce) _queryHold = null;
       await hold.future;
       if (identical(_queryHold, hold)) _queryHold = null;
     }

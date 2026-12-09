@@ -32,9 +32,9 @@ final backgroundRefreshProvider = Provider<void>((ref) {
 /// The refresh [backgroundRefreshProvider] hands iOS's tasks to, wired to the
 /// app's session and channel list.
 final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
-  // List reads started before this run's connect, so its refresh can tell
-  // the read this connection started from an earlier one.
-  var readsBefore = 0;
+  // The session's connections before this run's connect, so its refresh can
+  // tell whether that connect made a new one.
+  var connectionsBefore = 0;
   return BackgroundRefresh(
     holdSession: (maxHold) =>
         ref.read(relaySessionProvider.notifier).holdForBackgroundWork(maxHold),
@@ -54,6 +54,9 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       if (!session.backgrounded && !ref.read(appForegroundProvider)) {
         session.onAppPaused();
       }
+      // A first list load is left for the app's first open: one that a grant
+      // ended unfinished would hold that open up.
+      if (!ref.read(channelsProvider.notifier).hasList) return false;
       ref.read(appLifecycleProvider);
       ref.read(activityProvider);
       ref.read(channelMutesProvider);
@@ -63,10 +66,7 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       return true;
     },
     connect: (timeout, stopped) {
-      final channels = ref.read(channelsProvider.notifier);
-      // Before connecting: the read this connection starts belongs to the run.
-      channels.noteBackgroundWork(stopped);
-      readsBefore = channels.listReadsStarted;
+      connectionsBefore = ref.read(channelsProvider.notifier).connections;
       return ref
           .read(relaySessionProvider.notifier)
           .connectForBackgroundWork(timeout: timeout);
@@ -78,7 +78,7 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       // The cached list and the last connection's settled unread history are
       // already there, so wait for this connection's read and its catch-up.
       final listed = await channels.readListForBackgroundWork(
-        readsBefore,
+        connectionsBefore,
         stopped: stopped,
       );
       if (!listed || stopped()) return false;

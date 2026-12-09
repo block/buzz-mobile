@@ -281,61 +281,35 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     _unreadCatchUpRetry.cancel();
   }
 
-  /// On a new connection, retires an in-flight read an older connection
-  /// started, so this connection's read starts now rather than after the old
-  /// one's requests time out. The read reports failure, and background work
-  /// waiting on it follows the new read.
-  void _retireReadOfOlderConnection() {
-    if (!_backgroundRefreshInFlight || _listReadConnection == _connections) {
-      return;
-    }
-    _listReadToken = null;
-    _backgroundRefreshInFlight = false;
-    _backgroundRefreshQueued = false;
-    final read = _listReadCompleter;
-    if (read != null && !read.isCompleted) read.complete(false);
-  }
-
   Future<void> _refreshInBackground({bool queueIfBusy = false}) async {
     if (_lifecycleRef.read(relaySessionProvider).status !=
         SessionStatus.connected) {
       return;
     }
-    if (_backgroundRefreshInFlight) {
+    // A read an older connection started never makes this one's wait: the
+    // new read retires it.
+    final connection = _connections;
+    if (_backgroundRefreshConnection == connection) {
       if (queueIfBusy) _backgroundRefreshQueued = true;
       return;
     }
     final generation = _buildGeneration;
-    _backgroundRefreshInFlight = true;
-    _listReadsStarted++;
-    _listReadSince = _lifecycleRef.read(appForegroundProvider)
-        ? null
-        : (_connections, _backgroundSpells);
-    _listReadRun = _runningBackgroundWork;
-    final token = _listReadToken = Object();
-    _listReadConnection = _connections;
-    final read = _listReadCompleter = Completer<bool>();
-    _listRead = read.future;
-    var installed = false;
+    _backgroundRefreshConnection = connection;
     try {
-      installed = _needsSnapshotRevalidation
-          ? await _refresh()
-          : await _readListInBackground();
+      if (_needsSnapshotRevalidation) {
+        await refresh();
+      } else {
+        await _readListInBackground();
+      }
     } finally {
-      final complete =
-          generation == _buildGeneration &&
-          !_needsSnapshotRevalidation &&
-          _channelListChangesRead >= _channelListChanges;
-      // Work waiting on this read learns whether it installed the list, not
-      // just whether the list is current, which a read that a newer one
-      // retired can't vouch for.
-      if (!read.isCompleted) read.complete(installed && complete);
-      // A retired read leaves the in-flight state to its replacement.
-      if (generation == _buildGeneration && identical(_listReadToken, token)) {
-        _backgroundRefreshInFlight = false;
+      // A retired read leaves the in-flight state to the newer connection's.
+      if (generation == _buildGeneration &&
+          _backgroundRefreshConnection == connection) {
+        _backgroundRefreshConnection = null;
         final queued = _backgroundRefreshQueued;
         _backgroundRefreshQueued = false;
-        if (complete) {
+        if (!_needsSnapshotRevalidation &&
+            _channelListChangesRead >= _channelListChanges) {
           // This read covered everything, including any read queued behind
           // it, so the backoff starts over.
           _listReadRetry.cancel();

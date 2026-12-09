@@ -5337,10 +5337,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
   }
 
   @override
-  SessionState build() => SessionState(status: initialStatus);
-
-  /// The status the session starts in.
-  var initialStatus = SessionStatus.connected;
+  SessionState build() => const SessionState(status: SessionStatus.connected);
 
   @override
   Future<List<NostrEvent>> fetchHistory(
@@ -5777,7 +5774,6 @@ class _ActivityReadState extends ReadStateNotifier {
 
 class _FakeAppLifecycleNotifier extends AppLifecycleNotifier {
   void pause() => state = AppLifecycleState.paused;
-  void resume() => state = AppLifecycleState.resumed;
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
 }

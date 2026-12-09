@@ -23,8 +23,6 @@ const _added = '22222222-2222-4222-8222-222222222222';
 const _third = '33333333-3333-4333-8333-333333333333';
 const _fourth = '55555555-5555-4555-8555-555555555555';
 const _dm = '44444444-4444-4444-8444-444444444444';
-const _failedRead = '66666666-6666-4666-8666-666666666666';
-const _addedLater = '77777777-7777-4777-8777-777777777777';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -1015,81 +1013,6 @@ void main() {
           unorderedEquals(['general', 'added', 'third', 'fourth']),
         );
 
-        // Opening Buzz just after the refresh's AUTH, before its connect has
-        // noticed, joins the read that AUTH started rather than read again.
-        leave();
-        async.elapse(const Duration(minutes: 3));
-        now = now.add(const Duration(minutes: 3));
-        final lateAuth = relay.holdAuth();
-        runRefresh();
-        async.elapse(const Duration(milliseconds: 100));
-        final readsBeforeAuth = membershipReads();
-        lateAuth.complete();
-        async.elapse(const Duration(milliseconds: 10));
-        expect(status(), SessionStatus.connected);
-        open();
-        connectWait();
-        expect(outcome, BackgroundRefreshOutcome.completed);
-        expect(membershipReads(), readsBeforeAuth + 1);
-
-        // Opening Buzz while the refresh is still going, after the read its
-        // AUTH started failed, reads the list at once rather than wait out
-        // the read's retry.
-        leave();
-        async.elapse(const Duration(minutes: 3));
-        now = now.add(const Duration(minutes: 3));
-        addChannel(_failedRead, 'failed read');
-        relay.failQuery(
-          (f) => f.containsKey('#p') && f['kinds'].contains(39002),
-        );
-        final failingAuth = relay.holdAuth();
-        runRefresh();
-        async.elapse(const Duration(milliseconds: 100));
-        final readsBeforeFailure = membershipReads();
-        failingAuth.complete();
-        async.elapse(const Duration(milliseconds: 10));
-        expect(membershipReads(), readsBeforeFailure + 1);
-        expect(names(), isNot(contains('failed read')));
-        open();
-        settle();
-        expect(membershipReads(), readsBeforeFailure + 2);
-        expect(names(), contains('failed read'));
-        connectWait();
-
-        // A channel this person was added to while the refresh waited on its
-        // unread catch-up was left for the open, which reads it even though
-        // the refresh's own read finished.
-        leave();
-        async.elapse(const Duration(minutes: 3));
-        now = now.add(const Duration(minutes: 3));
-        final slowCatchUp = relay.holdQuery(
-          match: (f) =>
-              f['since'] != null &&
-              (f['kinds'] as List).contains(EventKind.streamMessage),
-        );
-        runRefresh();
-        connectWait();
-        expect(outcome, isNull, reason: 'Still waiting on the catch-up');
-        final readsBeforeNotice = membershipReads();
-        addChannel(_addedLater, 'added later');
-        relay.deliver(
-          relay.sign(
-            kind: EventKind.memberAddedNotification,
-            tags: [
-              ['p', relay.pubkey],
-              ['h', _addedLater],
-            ],
-          ),
-        );
-        async.elapse(const Duration(seconds: 3));
-        expect(membershipReads(), readsBeforeNotice);
-        open();
-        settle();
-        expect(membershipReads(), readsBeforeNotice + 1);
-        expect(names(), contains('added later'));
-        slowCatchUp.complete();
-        settle();
-
         // The socket drops while the refresh's read waits on its membership
         // query. The next connection reads at once rather than queue behind
         // that read, and the refresh follows the new read.
@@ -1116,30 +1039,6 @@ void main() {
         settle();
         connectWait();
         expect(outcome, BackgroundRefreshOutcome.completed);
-
-        // A refresh that iOS ends while it waits for an older read starts no
-        // read of its own once that one finishes. Its socket stays open for
-        // the grace period, but the grant that wanted the read is gone.
-        leave();
-        async.elapse(const Duration(seconds: 1));
-        expect(status(), SessionStatus.connected);
-        final slowList = relay.holdQuery();
-        runRefresh();
-        final readsBeforeExpiry = membershipReads();
-        background.expire();
-        settle();
-        expect(outcome, BackgroundRefreshOutcome.expired);
-        runRefresh();
-        background.expire();
-        settle();
-        expect(outcome, BackgroundRefreshOutcome.expired);
-        slowList.complete();
-        settle();
-        expect(status(), SessionStatus.connected);
-        expect(membershipReads(), readsBeforeExpiry);
-        async.elapse(const Duration(seconds: 6));
-        open();
-        settle();
 
         // iOS can end a refresh with its read still out and suspend the app
         // before the grace disconnect. Opening Buzz later replaces that
@@ -1189,14 +1088,7 @@ void main() {
         );
         expect(
           names(),
-          unorderedEquals([
-            'general',
-            'added',
-            'third',
-            'fourth',
-            'failed read',
-            'added later',
-          ]),
+          unorderedEquals(['general', 'added', 'third', 'fourth']),
         );
 
         // Opening Buzz inside the grace period keeps the socket. A read the
@@ -1228,102 +1120,58 @@ void main() {
     },
   );
 
-  _firstListLoadInBackgroundCase(binding);
-}
-
-void _firstListLoadInBackgroundCase(TestWidgetsFlutterBinding binding) {
-  test('a first list load a background refresh left out neither delays nor '
-      'breaks the next open', () async {
-    for (final socketReplaced in [false, true]) {
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
-      fakeAsync((async) {
-        var now = DateTime(2026, 10, 20, 12);
-        final relay = FakeRelay(now: () => now);
-        relay.seed([
-          relay.sign(
-            kind: 39002,
-            tags: [
-              ['d', _channel],
-              ['p', relay.pubkey],
-            ],
-          ),
-          relay.sign(
-            kind: 39000,
-            tags: [
-              ['d', _channel],
-              ['name', 'general'],
-              ['t', 'stream'],
-              ['public'],
-            ],
-          ),
-        ]);
-        void lifecycle(AppLifecycleState state) =>
-            binding.handleAppLifecycleStateChanged(state);
-        // Signed in, then sent to the background before any list loaded.
-        lifecycle(AppLifecycleState.inactive);
-        lifecycle(AppLifecycleState.hidden);
-        lifecycle(AppLifecycleState.paused);
-        final container = ProviderContainer(
-          overrides: [
-            ...relay.overrides,
-            savedPrefsProvider.overrideWithValue(prefs),
-            ageSignalProvider.overrideWith(_AgeSignal.new),
-            activeCommunityProvider.overrideWith((ref) async => null),
+  test('a background refresh with no list loaded or saved skips at once, '
+      'and the first open loads the list', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    fakeAsync((async) {
+      final relay = FakeRelay();
+      relay.seed([
+        relay.sign(
+          kind: 39002,
+          tags: [
+            ['d', _channel],
+            ['p', relay.pubkey],
           ],
-        );
-        final background = container.read(backgroundRefreshRunProvider);
-        int membershipReads() => relay.queries
-            .expand((filters) => filters)
-            .where(
-              (f) =>
-                  f.containsKey('#p') &&
-                  f['kinds'].contains(39002) &&
-                  f['until'] == null,
-            )
-            .length;
-        void settle() => async.elapse(const Duration(milliseconds: 50));
+        ),
+        relay.sign(
+          kind: 39000,
+          tags: [
+            ['d', _channel],
+            ['name', 'general'],
+            ['t', 'stream'],
+            ['public'],
+          ],
+        ),
+      ]);
+      void lifecycle(AppLifecycleState state) =>
+          binding.handleAppLifecycleStateChanged(state);
+      // Signed in, then sent to the background before any list loaded.
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.paused);
+      final container = ProviderContainer(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+          ageSignalProvider.overrideWith(_AgeSignal.new),
+          activeCommunityProvider.overrideWith((ref) async => null),
+        ],
+      );
+      addTearDown(container.dispose);
+      final background = container.read(backgroundRefreshRunProvider);
+      BackgroundRefreshOutcome? outcome;
+      unawaited(background.run().then((value) => outcome = value));
+      async.elapse(const Duration(milliseconds: 50));
+      expect(outcome, BackgroundRefreshOutcome.signedOut);
 
-        // The refresh's connection starts the first list load, whose
-        // membership query goes unanswered until iOS ends the refresh.
-        final firstLoad = relay.holdQuery(
-          match: (f) => f.containsKey('#p') && f['kinds'].contains(39002),
-          once: true,
-        );
-        BackgroundRefreshOutcome? outcome;
-        unawaited(background.run().then((value) => outcome = value));
-        async.elapse(const Duration(milliseconds: 300));
-        expect(membershipReads(), 1);
-        background.expire();
-        settle();
-        expect(outcome, BackgroundRefreshOutcome.expired);
-
-        if (socketReplaced) {
-          // Suspended past the grace period: the clock moves, no timer.
-          now = now.add(const Duration(minutes: 3));
-        } else {
-          async.elapse(const Duration(seconds: 1));
-        }
-        lifecycle(AppLifecycleState.hidden);
-        lifecycle(AppLifecycleState.inactive);
-        lifecycle(AppLifecycleState.resumed);
-        final channels = container.listen(channelsProvider, (_, _) {});
-        async.elapse(const Duration(milliseconds: 300));
-        expect(channels.read().value?.map((c) => c.name), [
-          'general',
-        ], reason: 'socket replaced: $socketReplaced');
-        expect(membershipReads(), 2);
-
-        // The first load's answer arrives late and changes nothing.
-        firstLoad.complete();
-        async.elapse(const Duration(seconds: 1));
-        expect(channels.read().hasError, isFalse);
-        expect(channels.read().value?.map((c) => c.name), ['general']);
-        expect(membershipReads(), 2);
-        container.dispose();
-        async.elapse(const Duration(minutes: 1));
-      });
-    }
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.resumed);
+      final channels = container.listen(channelsProvider, (_, _) {});
+      async.elapse(const Duration(milliseconds: 300));
+      expect(channels.read().value?.map((c) => c.name), ['general']);
+    });
   });
 }
 

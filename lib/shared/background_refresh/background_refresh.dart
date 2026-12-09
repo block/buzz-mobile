@@ -28,8 +28,9 @@ enum BackgroundRefreshOutcome {
   /// iOS ended the task first.
   expired,
 
-  /// No one is signed in, or the session may not connect (an age-restricted
-  /// device), so there is nothing to refresh.
+  /// No one is signed in, the session may not connect (an age-restricted
+  /// device), or no channel list was ever loaded or saved, so there is
+  /// nothing to refresh.
   signedOut,
 
   /// The relay session did not connect in time.
@@ -56,7 +57,8 @@ class BackgroundRefresh {
   final void Function() Function(Duration maxHold) holdSession;
 
   /// Starts what a background launch builds no screen for, and returns whether
-  /// there is a session to refresh: someone is signed in and may connect.
+  /// there is a session to refresh: someone is signed in and may connect, and
+  /// a channel list was loaded or saved.
   final Future<bool> Function() prepare;
 
   /// Connects the relay session, and returns whether it did within the time.
