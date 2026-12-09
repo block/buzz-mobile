@@ -59,11 +59,17 @@ void _homeCommunityFlightTests(
             ),
           );
           await tester.pumpAndSettle();
-          final menu = find.byTooltip('Community menu');
+          final menu = find.byWidgetPredicate(
+            (w) =>
+                w is IosMessageCreateButton &&
+                w.accessibilityLabel == 'Community menu',
+          );
           final destination = tester.getCenter(menu);
-          await tester.tap(menu);
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Switch community'));
+          tester
+              .widget<IosMessageCreateButton>(menu)
+              .actions
+              .first
+              .onPressed!();
           await tester.pumpAndSettle();
           await tester.tap(
             find.byKey(const Key('community-switcher-row-bravo')),

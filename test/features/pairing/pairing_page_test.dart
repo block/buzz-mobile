@@ -540,6 +540,20 @@ void main() {
       expect(find.byTooltip('Back'), findsOneWidget);
     });
 
+    testWidgets('uses the native navigation bar on iOS', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      await tester.pumpWidget(
+        WidgetHelpers.testable(child: const PairingPage(addingCommunity: true)),
+      );
+
+      final nativeBar = tester.widget<UiKitView>(find.byType(UiKitView));
+      expect(nativeBar.viewType, 'buzz/ios_navigation_bar');
+      expect(nativeBar.creationParams, containsPair('title', ''));
+      debugDefaultTargetPlatformOverride = null;
+    });
+
     testWidgets('reveals pairing code field and connect action', (
       tester,
     ) async {
