@@ -232,6 +232,11 @@ class _SliverChannelsList extends HookConsumerWidget {
     final display = optionsKey == null
         ? const MessagesDisplay(messages: false)
         : ref.watch(messagesDisplayProvider);
+    // A quick filter narrows the list in place; rows stay in their sections.
+    final quick = useState(_QuickFilter.all);
+    final project = useState<String?>(null);
+    final quickFilter = display.messages ? quick.value : _QuickFilter.all;
+    final filtered = quickFilter != _QuickFilter.all;
     final pinned = soloSliver == null
         ? null
         : ref.watch(channelPinsProvider).store.channels;
@@ -448,9 +453,12 @@ class _SliverChannelsList extends HookConsumerWidget {
     }
 
     bool visible(String group, Channel channel) {
+      // Pins and the Unread section only show under All, so their rows only
+      // leave their own sections there.
       if (display.messages &&
-          (pinnedIds.contains(channel.id) ||
-              promotedIds.contains(channel.id) ||
+          ((!filtered &&
+                  (pinnedIds.contains(channel.id) ||
+                      promotedIds.contains(channel.id))) ||
               mutedChannelIds.contains(channel.id))) {
         return false;
       }
@@ -696,13 +704,18 @@ class _SliverChannelsList extends HookConsumerWidget {
       final group = sidebarGroupKey(key);
       ChannelSortMode mode() => display.sortFor(sortState.store, group);
       if (key == 'solo') return soloSliver;
-      final previewLimit = display.limitFor(filters?.store, group);
+      // A quick filter lists only its matches, so no "See all" row appears.
+      List<Channel> listed(List<Channel> rows) =>
+          filtered ? rows.where((c) => visible(group, c)).toList() : rows;
+      final previewLimit = filtered
+          ? null
+          : display.limitFor(filters?.store, group);
       if (key == 'starred' || key == 'channels' || key == 'dms') {
         if (key == 'starred' && rows.isEmpty) return null;
         return _ChannelSection(
           key: ValueKey(key),
           title: switch (key) {
-            'starred' => 'Starred',
+            'starred' => 'Favorites',
             'channels' => 'Team',
             _ => 'Direct messages',
           },
@@ -711,9 +724,11 @@ class _SliverChannelsList extends HookConsumerWidget {
           onToggle: () => toggleSection(key),
           // DMs default to the display-label alphabetical order (labels can
           // differ from channel names); Recent mode reorders by last message.
-          channels: key == 'dms' && mode() == ChannelSortMode.alpha
-              ? dmChannels
-              : sortChannelsForList(rows, mode()),
+          channels: listed(
+            key == 'dms' && mode() == ChannelSortMode.alpha
+                ? dmChannels
+                : sortChannelsForList(rows, mode()),
+          ),
           isVisible: (c) => visible(group, c),
           buildRow: (c, [onTap]) => row(c, key, onTap),
           buildDetail: buildDetail,
@@ -734,7 +749,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       return _CustomChannelSection(
         key: ValueKey(section.id),
         section: section,
-        channels: sortChannelsForList(rows, mode()),
+        channels: listed(sortChannelsForList(rows, mode())),
         isVisible: (c) => visible(group, c),
         buildRow: (c, [onTap]) => row(c, key, onTap),
         buildDetail: buildDetail,
@@ -784,9 +799,20 @@ class _SliverChannelsList extends HookConsumerWidget {
         : ref.watch(mobileSectionOrderProvider(orderKey)).value ??
               const <String>[];
     final labels = <String, String>{};
+    // Unreads shows exactly the Unread section All shows on top.
+    final activityShown =
+        activityRows.isNotEmpty &&
+        (quickFilter == _QuickFilter.all ||
+            quickFilter == _QuickFilter.unreads);
+    bool sectionShown(String key) => switch (quickFilter) {
+      _QuickFilter.all => true,
+      _QuickFilter.unreads => false,
+      _QuickFilter.favorites => key == 'starred',
+      _QuickFilter.project => key == project.value,
+    };
     final sections = <Widget>[
-      ?pinsCard,
-      if (activityRows.isNotEmpty)
+      if (!filtered) ?pinsCard,
+      if (activityShown)
         _ChannelSection(
           key: const ValueKey(activityKey),
           title: 'Unread',
@@ -805,11 +831,13 @@ class _SliverChannelsList extends HookConsumerWidget {
     for (final key in resolveMobileSectionOrder(keys, saved)) {
       final section = sectionFor(key);
       if (section == null && key != 'starred') continue;
-      if (section != null && buckets[key]?.isEmpty != true) {
+      if (section != null &&
+          sectionShown(key) &&
+          buckets[key]?.isEmpty != true) {
         sections.add(section);
       }
       labels[key] = switch (key) {
-        'starred' => 'Starred',
+        'starred' => 'Favorites',
         'solo' => 'Solo',
         'channels' => 'Team',
         'dms' => 'Direct messages',
@@ -819,7 +847,9 @@ class _SliverChannelsList extends HookConsumerWidget {
     // Option+Arrow steps through the rows each section shows, in order, as
     // desktop's sidebar does. A pin with an activity row is visited there.
     List<Channel> shownRows(String key) {
-      if (key == 'solo' || !sectionExpanded(key)) return const [];
+      if (key == 'solo' || !sectionShown(key) || !sectionExpanded(key)) {
+        return const [];
+      }
       if (key.startsWith('group:') &&
           layout.section(key.substring(6)) == null) {
         return const [];
@@ -830,6 +860,7 @@ class _SliverChannelsList extends HookConsumerWidget {
           ? dmChannels
           : sortChannelsForList(buckets[key] ?? const <Channel>[], mode);
       final matching = rows.where((c) => visible(group, c));
+      if (filtered) return matching.toList();
       return matching
           .take(display.limitFor(filters?.store, group) ?? rows.length)
           .toList();
@@ -838,13 +869,14 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool step({required bool forward, required bool unreadOnly}) {
       if (!context.mounted) return false;
       final pane = ConversationPaneScope.maybeOf(context);
-      final visibleActivity = sectionExpanded(activityKey)
+      final visibleActivity = activityShown && sectionExpanded(activityKey)
           ? activityRows
           : const <Channel>[];
       final activityIds = visibleActivity.map((c) => c.id).toSet();
       final rows = [
-        for (final pin in pins)
-          if (!activityIds.contains(pin.id)) pin,
+        if (!filtered)
+          for (final pin in pins)
+            if (!activityIds.contains(pin.id)) pin,
         ...visibleActivity,
         for (final key in resolveMobileSectionOrder(keys, saved))
           ...shownRows(key),
@@ -909,7 +941,27 @@ class _SliverChannelsList extends HookConsumerWidget {
           if (pinsCard != null) bucket(pinsCard),
           if (soloSliver != null) inset(soloSliver!),
           inset(const SliverToBoxAdapter(child: _EmptyState())),
-        ] else
+        ],
+        if (!empty && sections.isEmpty && filtered)
+          inset(
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(Grid.md),
+                child: Text(
+                  switch (quickFilter) {
+                    _QuickFilter.unreads => "You're all caught up",
+                    _QuickFilter.favorites => 'No favorites yet',
+                    _ => 'Nothing here yet',
+                  },
+                  textAlign: TextAlign.center,
+                  style: context.textTheme.bodyMedium?.copyWith(
+                    color: context.colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (!empty)
           for (final (index, section) in sections.indexed) ...[
             if (index > 0 && sections[index - 1] is! _HomePinsSection)
               const SliverToBoxAdapter(child: SizedBox(height: Grid.xxs)),
@@ -940,6 +992,27 @@ class _SliverChannelsList extends HookConsumerWidget {
         if (onSearch case final search?)
           inset(
             SliverToBoxAdapter(child: _MessagesSearchButton(onPressed: search)),
+          ),
+        // Chips sit below search so Search stays reachable wherever the
+        // list shows, including a folded Duo.
+        if (display.messages)
+          inset(
+            SliverToBoxAdapter(
+              child: _QuickFilterBar(
+                selected: quick.value,
+                projects: {
+                  for (final key in keys)
+                    if (key.startsWith('group:'))
+                      if (layout.section(key.substring(6)) case final section?)
+                        key: section.name,
+                },
+                project: project.value,
+                onSelected: (filter, projectKey) {
+                  quick.value = filter;
+                  if (projectKey != null) project.value = projectKey;
+                },
+              ),
+            ),
           ),
         inset(const SliverToBoxAdapter(child: _ReadStateSyncNotice())),
         if (inbox != null)

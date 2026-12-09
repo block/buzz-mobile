@@ -92,54 +92,78 @@ class SoloChatTile extends ConsumerWidget {
         isUnread: canMarkRead,
         nativeSession: session,
       ),
-      child: markMessagesRow(
+      child: _swipeToRead(
         context,
-        Stack(
-          children: [
-            if (selected)
-              Positioned.fill(
-                left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
-                right: Grid.gutter - Grid.xxs,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: context.colors.primaryContainer,
-                    borderRadius: BorderRadius.circular(Radii.container),
+        ref,
+        isUnread: canMarkRead,
+        child: markMessagesRow(
+          context,
+          Stack(
+            children: [
+              if (selected)
+                Positioned.fill(
+                  left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
+                  right: Grid.gutter - Grid.xxs,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: context.colors.primaryContainer,
+                      borderRadius: BorderRadius.circular(Radii.container),
+                    ),
                   ),
                 ),
-              ),
-            Semantics(
-              selected: selected,
-              value: hasActivityTarget ? 'Needs your attention' : null,
-              child: _MeChatRow(
-                channelId: channel.id,
-                name: channel.name,
-                isUnread: isUnread || inUnreadSection,
-                unreadCount: unreadCount,
-                onLongPress: () => openConversationListDetails(
-                  context,
-                  channel,
-                  viewer,
-                  personal: channel.isPersonalChat(viewer, legacyChannels),
-                  isUnread: canMarkRead,
-                ),
-                onTap:
-                    onTap ??
-                    () => openConversationPane(
-                      context,
-                      channel.id,
-                      (_) => ChannelDetailPage(
-                        channel: channel,
-                        personalChat: channel.isPersonalChat(
-                          viewer,
-                          legacyChannels,
+              Semantics(
+                selected: selected,
+                value: hasActivityTarget ? 'Needs your attention' : null,
+                child: _MeChatRow(
+                  channelId: channel.id,
+                  name: channel.name,
+                  isUnread: isUnread || inUnreadSection,
+                  unreadCount: unreadCount,
+                  onLongPress: () => openConversationListDetails(
+                    context,
+                    channel,
+                    viewer,
+                    personal: channel.isPersonalChat(viewer, legacyChannels),
+                    isUnread: canMarkRead,
+                  ),
+                  onTap:
+                      onTap ??
+                      () => openConversationPane(
+                        context,
+                        channel.id,
+                        (_) => ChannelDetailPage(
+                          channel: channel,
+                          personalChat: channel.isPersonalChat(
+                            viewer,
+                            legacyChannels,
+                          ),
                         ),
                       ),
-                    ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+
+  /// In Messages, Solo rows share the conversation rows' swipe to toggle
+  /// read state. The surface fill keeps the action hidden until it slides.
+  Widget _swipeToRead(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool isUnread,
+    required Widget child,
+  }) {
+    if (!MessagesSectionOptions.active(context)) return child;
+    return SwipeReadAction(
+      isRead: !isUnread,
+      onMarkRead: () =>
+          toggleChannelReadState(context, ref, channel.id, isUnread: true),
+      onMarkUnread: () =>
+          toggleChannelReadState(context, ref, channel.id, isUnread: false),
+      child: ColoredBox(color: context.colors.surface, child: child),
     );
   }
 }

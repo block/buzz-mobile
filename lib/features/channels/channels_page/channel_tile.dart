@@ -246,10 +246,31 @@ class _ChannelTile extends ConsumerWidget {
         ),
       ),
     );
-    if (channel.isDm && !channel.isSolo) return row;
+    final needsYou = isUnread || hasAttention || hasActivityTarget;
+    // Messages rows share Activity's swipe to toggle read state. The surface
+    // fill keeps the action hidden until the row slides.
+    final swipeRow = messages
+        ? SwipeReadAction(
+            isRead: !needsYou,
+            onMarkRead: () => toggleChannelReadState(
+              context,
+              ref,
+              channel.id,
+              isUnread: true,
+            ),
+            onMarkUnread: () => toggleChannelReadState(
+              context,
+              ref,
+              channel.id,
+              isUnread: false,
+            ),
+            child: ColoredBox(color: context.colors.surface, child: row),
+          )
+        : row;
+    if (channel.isDm && !channel.isSolo) return swipeRow;
     return IosConversationMenuRow(
       onMenu: (session) => _showChannelActions(context, ref, session),
-      child: row,
+      child: swipeRow,
     );
   }
 

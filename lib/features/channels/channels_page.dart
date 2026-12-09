@@ -1,4 +1,5 @@
 import '../../shared/widgets/use_scroll_to_top_on.dart';
+import '../../shared/widgets/swipe_read_action.dart';
 import '../../shared/widgets/pin_shortcut_grid.dart' show usesPhonePinLayout;
 import '../../shared/widgets/unread_count_badge.dart';
 import '../../shared/widgets/inventory_status_slot.dart';
@@ -10,10 +11,12 @@ import 'channel_sections/pin_shortcuts.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
 import '../../shared/widgets/native_route_controls.dart';
 import '../../shared/emoji/emoji_picker.dart';
+
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
+
 import 'channel_unread.dart';
 import 'channel_sections/collapsed_section_provider.dart';
 import 'channel_filter/channel_filter_activity.dart';
@@ -44,7 +47,9 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:duo_kit/duo_kit.dart';
+
 import '../../shared/widgets/duo_toolbar.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show PaintingContext, RenderRepaintBoundary, ScrollCacheExtent;
@@ -62,6 +67,7 @@ import '../../shared/community/community_grid_add.dart';
 import '../../shared/community/paired_community_landing.dart';
 import '../../shared/community/community_membership_provider.dart';
 import '../../shared/widgets/app_list.dart';
+import '../../shared/widgets/filter_chip_bar.dart';
 import 'channels_page/filters.dart';
 import 'channels_page/messages_activity.dart';
 import 'conversation_row_icon.dart';
@@ -121,6 +127,7 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
 
 part 'channels_page/body.dart';
+part 'channels_page/quick_filters.dart';
 part 'channels_page/home_buckets.dart';
 part 'channels_page/sections.dart';
 part 'channels_page/section_chats.dart';

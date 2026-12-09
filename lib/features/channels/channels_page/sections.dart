@@ -46,6 +46,14 @@ class _CustomChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: 'group:${section.id}',
         title: section.name,
+        onOptions: onSortModeChange == null
+            ? null
+            : (context) => _openSectionSort(
+                context,
+                title: section.name,
+                group: sectionSortGroupKey(section.id),
+                onSort: onSortModeChange!,
+              ),
         buildDetail: buildDetail,
         previewLimit: previewLimit,
         expanded: expanded,
@@ -54,6 +62,27 @@ class _CustomChannelSection extends StatelessWidget {
         buildRow: buildRow,
       ),
     ],
+  );
+}
+
+/// A section's own settings sheet, reading its current sort when opened so a
+/// See all page that outlived a change shows the change.
+void _openSectionSort(
+  BuildContext context, {
+  required String title,
+  required String group,
+  required ValueChanged<ChannelSortMode> onSort,
+}) {
+  final mode = ProviderScope.containerOf(
+    context,
+    listen: false,
+  ).read(channelSortProvider).sortModeFor(group);
+  showSectionViewSheet(
+    context,
+    title: title,
+    group: group,
+    sortMode: mode,
+    onSort: onSort,
   );
 }
 
@@ -370,6 +399,14 @@ class _ChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: group,
         title: title,
+        onOptions: sortMode == null || onSortModeChange == null
+            ? null
+            : (context) => _openSectionSort(
+                context,
+                title: title,
+                group: group,
+                onSort: onSortModeChange!,
+              ),
         buildDetail: buildDetail,
         previewLimit: previewLimit,
         expanded: expanded,
@@ -415,8 +452,11 @@ class _SectionChannelsBody extends StatelessWidget {
     required this.buildDetail,
     required this.previewLimit,
     this.emptySliver,
+    this.onOptions,
   });
 
+  /// Opens this section's own sort and view settings, from its See all page.
+  final void Function(BuildContext)? onOptions;
   final bool expanded;
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
@@ -455,6 +495,7 @@ class _SectionChannelsBody extends StatelessWidget {
                   title: title,
                   channels: channels,
                   buildDetail: buildDetail,
+                  onOptions: onOptions,
                 );
               },
             ),

@@ -125,7 +125,8 @@ void main() {
       of: find.byType(CustomScrollView),
       matching: find.text(text),
     );
-    double top(String text) => tester.getTopLeft(inList(text)).dy;
+    // A quick filter chip can share a section's name; the heading is last.
+    double top(String text) => tester.getTopLeft(inList(text).last).dy;
 
     for (final label in ['Old', 'Solo']) {
       final header = find
@@ -166,13 +167,17 @@ void main() {
     Future<void> openEdit() async {
       await tester.tap(find.byTooltip('Messages options'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Edit Sections'));
-      await tester.tap(find.text('Edit Sections'));
+      await tester.ensureVisible(find.text('Edit sections'));
+      await tester.tap(find.text('Edit sections'));
       await tester.pump();
       expect(find.byType(ReorderableListView), findsNothing);
       await tester.pumpAndSettle();
     }
 
+    // The quick filter chips also read Unreads, so look inside the sheet.
+    final inSheet = find.byType(BottomSheet);
+    Finder sheetText(String text) =>
+        find.descendant(of: inSheet, matching: find.text(text));
     await tester.tap(find.byTooltip('Messages options'));
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsOneWidget);
@@ -182,7 +187,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(MenuItemButton, 'Unreads'));
     await tester.pumpAndSettle();
-    expect(find.text('Unreads'), findsOneWidget);
+    expect(sheetText('Unreads'), findsOneWidget);
     await tester.tap(find.byTooltip('Discard changes'));
     await tester.pumpAndSettle();
     Future<void> openDisplay() async {
@@ -191,7 +196,7 @@ void main() {
     }
 
     await openDisplay();
-    expect(find.text('Unreads'), findsNothing);
+    expect(sheetText('Unreads'), findsNothing);
     expect(find.text('Sort'), findsOneWidget);
     Future<void> choose(Finder control, String label) async {
       await tester.tap(control);
@@ -211,7 +216,7 @@ void main() {
     expect(inList('solo-scratch'), findsNothing);
     await openDisplay();
     expect(find.text('Recent'), findsOneWidget);
-    expect(find.text('Unreads'), findsOneWidget);
+    expect(sheetText('Unreads'), findsOneWidget);
     await choose(sort, 'Recent');
     await choose(view, 'All chats');
     await tester.tap(find.byTooltip('Apply changes'));
@@ -332,7 +337,8 @@ void main() {
     final channelIcon = tester.getRect(
       find.byKey(const ValueKey('channel-icon-general')),
     );
-    expect(inList('Starred'), findsOneWidget);
+    // The section heading and its quick filter chip.
+    expect(inList('Favorites'), findsNWidgets(2));
     expect(inList('solo-star'), findsOneWidget);
     expect(find.byTooltip('solo-star'), findsNothing);
     expect(
@@ -488,7 +494,7 @@ void main() {
     await tester.pumpAndSettle();
     await openEdit();
     await tester.pumpAndSettle();
-    expect(find.text('Starred'), findsOneWidget);
+    expect(sheetText('Favorites'), findsOneWidget);
 
     final dmFocus = Focus.of(tester.element(handle('dms')));
     for (
@@ -517,7 +523,7 @@ void main() {
     stars.setStarred(true);
     await tester.pumpAndSettle();
     final labels = {
-      'starred': 'Starred',
+      'starred': 'Favorites',
       'group:launch': 'Launch',
       'group:later': 'Later',
       'channels': 'Team',

@@ -231,13 +231,38 @@ void _messagesActivityJourney(
       expect(detail.initialThreadRootId, parent);
     }
 
+    // Quick filter chips sit below search and narrow the list in place. The
+    // Unreads chip shows exactly the Unread section All shows on top.
+    final chipBar = find.byWidgetPredicate((w) => w is FilterChipBar);
+    Future<void> chip(String label) async {
+      await tester.tap(
+        find.descendant(of: chipBar, matching: find.text(label)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final unreadRows = {general.id, threadOnly.id, dm.id};
+    await chip('Unreads');
+    expect(find.text('Search...'), findsOneWidget);
+    expect(find.text('Unread'), findsOneWidget);
+    expect(find.text('Team'), findsNothing);
+    expect(find.text('Direct messages'), findsNothing);
+    for (final id in unreadRows) {
+      expect(find.byKey(ValueKey(id)), findsOneWidget);
+    }
+    await chip('Favorites');
+    expect(find.text('Search...'), findsOneWidget);
+    expect(find.text('Unread'), findsNothing);
+    expect(find.text('No favorites yet'), findsOneWidget);
+    await chip('All');
+    expect(headingY('Unread'), lessThan(headingY('Team')));
+
     pins.show({general.id, threadOnly.id, solo.id});
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('Open pinned general'), findsOneWidget);
     expect(find.text(solo.name), findsNWidgets(2));
-    final search = find
-        .ancestor(of: find.text('Search...'), matching: find.byType(InkWell))
-        .first;
+    // The pins sit below the quick filter chips, which sit below search.
+    final chips = find.byWidgetPredicate((w) => w is FilterChipBar);
     final pin = find.byTooltip('general');
     final artwork = find
         .descendant(
@@ -248,7 +273,7 @@ void _messagesActivityJourney(
         )
         .first;
     final above =
-        tester.getTopLeft(artwork).dy - tester.getBottomLeft(search).dy;
+        tester.getTopLeft(artwork).dy - tester.getBottomLeft(chips).dy;
     final below =
         tester.getTopLeft(find.text('Unread')).dy -
         tester
@@ -256,7 +281,10 @@ void _messagesActivityJourney(
               find.descendant(of: pin, matching: find.text('general')),
             )
             .dy;
-    expect(below, closeTo(above, 1));
+    // The chips' touch target pads their capsule, so the pins only need to
+    // clear the bar; the Unread heading keeps its own spacing.
+    expect(above, greaterThan(0));
+    expect(below, greaterThan(0));
     await tester.tap(find.byTooltip('general'));
     await tester.pumpAndSettle();
     expectDestination(general, null, null);
@@ -481,6 +509,18 @@ void _messagesActivityJourney(
     expect(pane.selectedId, isNot(solo.id));
     expect(stepper.step!(forward: false, unreadOnly: false), isTrue);
     expectDestination(solo, null, null);
+
+    // Under a chip, Next Unread steps only through the rows it shows: no
+    // pins, and the Unread section's rows open at their activity.
+    await chip('Unreads');
+    pane.clear();
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Open pinned ${solo.name}'), findsNothing);
+    expect(find.byKey(ValueKey(threadOnly.id)), findsOneWidget);
+    expect(find.byKey(ValueKey(dm.id)), findsOneWidget);
+    expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
+    expect({threadOnly.id, dm.id}, contains(pane.selectedId));
+    expect(pane.detailBuilder, isNotNull);
   });
 }
 

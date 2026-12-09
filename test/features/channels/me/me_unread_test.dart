@@ -412,7 +412,8 @@ void main() {
           FontWeight.w600,
         );
         expect(find.bySemanticsLabel('solo, unread'), findsOneWidget);
-        expect(find.text('Project'), findsOneWidget);
+        // The section heading and its quick filter chip share the name.
+        expect(find.text('Project'), findsNWidgets(2));
         expect(find.bySemanticsLabel('See all Project'), findsOneWidget);
         await tester.tap(find.text('Unread'));
         await tester.pumpAndSettle();
@@ -423,7 +424,7 @@ void main() {
         );
         reads.read('msg:reply', channels.timestamp);
         await tester.pumpAndSettle();
-        expect(find.text('Project'), findsOneWidget);
+        expect(find.text('Project'), findsNWidgets(2));
         expect(find.text('Unread'), findsNothing);
         expect(
           find.byKey(const ValueKey('solo-section-unread-Project')),

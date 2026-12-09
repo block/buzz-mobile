@@ -356,9 +356,13 @@ class _SectionViewSheet extends HookConsumerWidget {
       enabled: change != null,
       label: label,
       value: selected,
-      valueLabel: values[selected] ?? 'Section settings',
+      valueLabel: values[selected] ?? 'Per section',
       onSelected: (value) => change?.call(value),
       options: [
+        // The page-wide choice can hand control back to each section, whose
+        // own setting lives on its See all page.
+        if (global)
+          const BuzzSettingMenuOption(label: 'Per section', value: null),
         for (final entry in values.entries)
           BuzzSettingMenuOption(label: entry.value, value: entry.key),
       ],
@@ -507,7 +511,7 @@ class _SectionViewSheet extends HookConsumerWidget {
                           AppListCard.sheet(
                             children: [
                               AppListRow(
-                                title: 'Edit Sections',
+                                title: 'Edit sections',
                                 icon: BuzzIcons.pencil,
                                 onTap: saving.value
                                     ? null

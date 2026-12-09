@@ -4,6 +4,7 @@ import '../../helpers/widget_helpers.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
+import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_provider.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_manager.dart';
@@ -2110,8 +2111,8 @@ void main() {
             )
             .onPressed!();
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Edit Sections'));
-        await tester.tap(find.text('Edit Sections'));
+        await tester.ensureVisible(find.text('Edit sections'));
+        await tester.tap(find.text('Edit sections'));
         await tester.pumpAndSettle();
         expect(find.text('Display Options'), findsNothing);
         expect(find.byType(ReorderableListView), findsOneWidget);

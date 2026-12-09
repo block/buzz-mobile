@@ -58,6 +58,7 @@ import 'new_me_project.dart';
 import 'me_workspace_picker.dart';
 import 'me_recovery_dialog.dart';
 import '../channel_actions_sheet.dart';
+import '../../../shared/widgets/swipe_read_action.dart';
 import '../../../shared/share/share_suggestions.dart';
 import '../channel_detail_page.dart';
 import '../channel_management_provider.dart';
