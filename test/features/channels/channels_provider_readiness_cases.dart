@@ -181,6 +181,30 @@ void _unreadReadinessCases() {
       isFalse,
     );
   });
+  test('background work reports a read a newer refresh retired', () async {
+    final session = _FakeRelaySession(
+      memberships: [_membership(_channelA, 'me')],
+      metadata: [_meta(id: _channelA, name: 'Alpha')],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    await notifier.waitForUnreadCatchUp();
+
+    // The list is unchanged, so only the read's own outcome says whether it
+    // installed anything.
+    session.pauseNextHiddenDmQuery();
+    final reading = session.nextHiddenDmQueryStarted;
+    final listed = notifier.readListForBackgroundWork(
+      notifier.listReadsStarted,
+    );
+    await reading;
+    final refreshing = notifier.refresh();
+    session.resumePausedHiddenDmQuery();
+    expect(await listed, isFalse);
+    await refreshing;
+  });
   test('opening the app joins a list read background work started', () async {
     final session = _FakeRelaySession(
       memberships: [_membership(_channelA, 'me')],

@@ -298,18 +298,20 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         : (_connections, _backgroundSpells);
     final read = Completer<bool>();
     _listRead = read.future;
+    var installed = false;
     try {
-      if (_needsSnapshotRevalidation) {
-        await refresh();
-      } else {
-        await _readListInBackground();
-      }
+      installed = _needsSnapshotRevalidation
+          ? await _refresh()
+          : await _readListInBackground();
     } finally {
       final complete =
           generation == _buildGeneration &&
           !_needsSnapshotRevalidation &&
           _channelListChangesRead >= _channelListChanges;
-      read.complete(complete);
+      // Work waiting on this read learns whether it installed the list, not
+      // just whether the list is current, which a read that a newer one
+      // retired can't vouch for.
+      read.complete(installed && complete);
       if (generation == _buildGeneration) {
         _backgroundRefreshInFlight = false;
         final queued = _backgroundRefreshQueued;

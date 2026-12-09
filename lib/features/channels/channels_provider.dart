@@ -1068,7 +1068,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   }
 
   /// Reads the list again, keeping existing state on transient failure.
-  Future<void> _readListInBackground() async {
+  /// Returns whether this read installed a list, so false when it failed or
+  /// a newer read retired it.
+  Future<bool> _readListInBackground() async {
     try {
       final sessionState = ref.read(relaySessionProvider);
       final channels = await _fetch(
@@ -1077,13 +1079,15 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         fetchDirectory: false,
       );
       state = AsyncData(channels);
+      return true;
     } on StaleChannelRefresh {
-      return;
+      return false;
     } catch (error) {
       debugPrint('[ChannelsNotifier] background list read failed: $error');
       // The list may have changed since the last good read, so count this one
       // as unread to have it retried.
       _channelListChanges++;
+      return false;
     }
   }
 
@@ -1122,18 +1126,23 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// Best-effort refresh of memberships and, optionally, the open directory.
   /// Keeps usable UI state on failure. Decisions requiring fresh membership
   /// must use [fetchFresh] to receive the fetch error instead.
-  Future<void> refresh({bool fetchDirectory = false}) async {
+  Future<void> refresh({bool fetchDirectory = false}) =>
+      _refresh(fetchDirectory: fetchDirectory);
+
+  /// [refresh], returning whether it installed a list.
+  Future<bool> _refresh({bool fetchDirectory = false}) async {
     final sessionState = ref.read(relaySessionProvider);
     // Don't attempt to fetch when the session isn't connected — fetchHistory
     // would send REQs over an unauthenticated socket that either time out
     // (returning empty results) or get cancelled on disconnect, replacing the
     // cached channel list with [] or an error. Wait for `build()` to re-run
     // when the session transitions to connected.
-    if (sessionState.status != SessionStatus.connected) return;
+    if (sessionState.status != SessionStatus.connected) return false;
     try {
       await fetchFresh(fetchDirectory: fetchDirectory);
+      return true;
     } on StaleChannelRefresh {
-      return;
+      return false;
     } catch (error, stackTrace) {
       // A refresh failure cannot make already-fetched content disappear.
       if (state.value == null) {
@@ -1143,6 +1152,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           '[ChannelsNotifier] refresh failed; retaining cached list: $error',
         );
       }
+      return false;
     }
   }
 
