@@ -25308,6 +25308,71 @@ void main() {
       );
     });
 
+    testWidgets('thread Latest uses the safe area after the view changes', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: indexedThreadId('safe-reply-$i'),
+                  pubkey: 'alice',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Rotating to a navigation bar adds a bottom safe area, with no reply
+      // to rebuild the thread's listeners.
+      tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('thread-jump-to-latest')), findsNothing);
+
+      // The newest reply now sits half under the composer.
+      await tester.drag(
+        find.byKey(const ValueKey('thread-message-list')),
+        const Offset(0, 24),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('thread-jump-to-latest')),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('thread Latest settles across expanding lazy scroll extents', (
       tester,
     ) async {

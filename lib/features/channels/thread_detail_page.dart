@@ -456,10 +456,12 @@ class _ThreadDetailView extends HookConsumerWidget {
       return null;
     }, [composerHasFocus]);
 
+    final tailIsVisibleNow = useRef(threadTailIsVisible)
+      ..value = threadTailIsVisible;
     useEffect(() {
       void onPositionsChanged() {
         updateStickyDateHeader(itemPositionsListener.itemPositions.value);
-        final tailIsVisible = threadTailIsVisible();
+        final tailIsVisible = tailIsVisibleNow.value();
         if (!userOptedOutOfTailFollow.value && tailIsVisible) {
           followsThreadTail.value = true;
         }
