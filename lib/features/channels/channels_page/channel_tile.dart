@@ -279,7 +279,10 @@ class _ChannelTile extends ConsumerWidget {
     WidgetRef ref, [
     ConversationMenuSession? session,
   ]) {
-    if (!channel.isDm || channel.isSolo) {
+    // Android opens one anchored popover for every row, DMs included.
+    if (!channel.isDm ||
+        channel.isSolo ||
+        defaultTargetPlatform == TargetPlatform.android) {
       openConversationListDetails(
         context,
         channel,

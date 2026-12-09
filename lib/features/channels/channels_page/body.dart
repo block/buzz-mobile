@@ -235,7 +235,13 @@ class _SliverChannelsList extends HookConsumerWidget {
     // A quick filter narrows the list in place; rows stay in their sections.
     final quick = useState(_QuickFilter.all);
     final project = useState<String?>(null);
-    final quickFilter = display.messages ? quick.value : _QuickFilter.all;
+    // A project chip whose project is gone falls back to All.
+    final quickFilter =
+        !display.messages ||
+            (quick.value == _QuickFilter.project &&
+                !layout.sectionKeys.contains(project.value))
+        ? _QuickFilter.all
+        : quick.value;
     final filtered = quickFilter != _QuickFilter.all;
     final pinned = soloSliver == null
         ? null
@@ -699,14 +705,32 @@ class _SliverChannelsList extends HookConsumerWidget {
 
     activityLatest.value = openActivity;
 
+    List<Channel> orderedRows(String key) {
+      final mode = display.sortFor(sortState.store, sidebarGroupKey(key));
+      // DMs default to the display-label alphabetical order (labels can
+      // differ from channel names); Recent mode reorders by last message.
+      return key == 'dms' && mode == ChannelSortMode.alpha
+          ? dmChannels
+          : sortChannelsForList(buckets[key] ?? const <Channel>[], mode);
+    }
+
+    // Under a chip a section lists every row its View settings show,
+    // expanded whatever its collapsed state, and the list and Next Unread
+    // read the same rows.
+    final chipRows = <String, List<Channel>>{};
+    List<Channel> chipRowsFor(String key) => chipRows[key] ??= orderedRows(
+      key,
+    ).where((c) => visible(sidebarGroupKey(key), c)).toList();
+    bool expandedFor(String key) => filtered || sectionExpanded(key);
+    VoidCallback toggleFor(String key) =>
+        filtered ? () {} : () => toggleSection(key);
+
     Widget? sectionFor(String key) {
       final rows = buckets[key] ?? const <Channel>[];
       final group = sidebarGroupKey(key);
       ChannelSortMode mode() => display.sortFor(sortState.store, group);
       if (key == 'solo') return soloSliver;
-      // A quick filter lists only its matches, so no "See all" row appears.
-      List<Channel> listed(List<Channel> rows) =>
-          filtered ? rows.where((c) => visible(group, c)).toList() : rows;
+      final channels = filtered ? chipRowsFor(key) : orderedRows(key);
       final previewLimit = filtered
           ? null
           : display.limitFor(filters?.store, group);
@@ -720,15 +744,9 @@ class _SliverChannelsList extends HookConsumerWidget {
             _ => 'Direct messages',
           },
           group: group,
-          expanded: sectionExpanded(key),
-          onToggle: () => toggleSection(key),
-          // DMs default to the display-label alphabetical order (labels can
-          // differ from channel names); Recent mode reorders by last message.
-          channels: listed(
-            key == 'dms' && mode() == ChannelSortMode.alpha
-                ? dmChannels
-                : sortChannelsForList(rows, mode()),
-          ),
+          expanded: expandedFor(key),
+          onToggle: toggleFor(key),
+          channels: channels,
           isVisible: (c) => visible(group, c),
           buildRow: (c, [onTap]) => row(c, key, onTap),
           buildDetail: buildDetail,
@@ -749,13 +767,13 @@ class _SliverChannelsList extends HookConsumerWidget {
       return _CustomChannelSection(
         key: ValueKey(section.id),
         section: section,
-        channels: listed(sortChannelsForList(rows, mode())),
+        channels: channels,
         isVisible: (c) => visible(group, c),
         buildRow: (c, [onTap]) => row(c, key, onTap),
         buildDetail: buildDetail,
         previewLimit: previewLimit,
-        expanded: sectionExpanded(key),
-        onToggle: () => toggleSection(key),
+        expanded: expandedFor(key),
+        onToggle: toggleFor(key),
         edits: team == null ? null : editsFor(team, section.id),
         sortMode: mode(),
         onSortModeChange: sortSetter(group),
@@ -807,9 +825,13 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool sectionShown(String key) => switch (quickFilter) {
       _QuickFilter.all => true,
       _QuickFilter.unreads => false,
-      _QuickFilter.favorites => key == 'starred',
-      _QuickFilter.project => key == project.value,
+      _QuickFilter.favorites => key == 'starred' && chipRowsFor(key).isNotEmpty,
+      _QuickFilter.project =>
+        key == project.value && chipRowsFor(key).isNotEmpty,
     };
+    bool exists(String key) => key == 'solo'
+        ? soloSliver != null
+        : !key.startsWith('group:') || layout.section(key.substring(6)) != null;
     final sections = <Widget>[
       if (!filtered) ?pinsCard,
       if (activityShown)
@@ -817,8 +839,8 @@ class _SliverChannelsList extends HookConsumerWidget {
           key: const ValueKey(activityKey),
           title: 'Unread',
           group: activityKey,
-          expanded: sectionExpanded(activityKey),
-          onToggle: () => toggleSection(activityKey),
+          expanded: expandedFor(activityKey),
+          onToggle: toggleFor(activityKey),
           channels: activityRows,
           isVisible: (_) => true,
           buildRow: (channel, [onTap]) =>
@@ -829,13 +851,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         ),
     ];
     for (final key in resolveMobileSectionOrder(keys, saved)) {
-      final section = sectionFor(key);
-      if (section == null && key != 'starred') continue;
-      if (section != null &&
-          sectionShown(key) &&
-          buckets[key]?.isEmpty != true) {
-        sections.add(section);
-      }
+      if (!exists(key)) continue;
       labels[key] = switch (key) {
         'starred' => 'Favorites',
         'solo' => 'Solo',
@@ -843,24 +859,23 @@ class _SliverChannelsList extends HookConsumerWidget {
         'dms' => 'Direct messages',
         _ => layout.section(key.substring(6))!.name,
       };
+      // A section the chip hides is never built.
+      if (!sectionShown(key) || buckets[key]?.isEmpty == true) continue;
+      if (sectionFor(key) case final section?) sections.add(section);
     }
     // Option+Arrow steps through the rows each section shows, in order, as
     // desktop's sidebar does. A pin with an activity row is visited there.
     List<Channel> shownRows(String key) {
-      if (key == 'solo' || !sectionShown(key) || !sectionExpanded(key)) {
+      if (key == 'solo' ||
+          !exists(key) ||
+          !sectionShown(key) ||
+          !expandedFor(key)) {
         return const [];
       }
-      if (key.startsWith('group:') &&
-          layout.section(key.substring(6)) == null) {
-        return const [];
-      }
+      if (filtered) return chipRowsFor(key);
       final group = sidebarGroupKey(key);
-      final mode = display.sortFor(sortState.store, group);
-      final rows = key == 'dms' && mode == ChannelSortMode.alpha
-          ? dmChannels
-          : sortChannelsForList(buckets[key] ?? const <Channel>[], mode);
+      final rows = orderedRows(key);
       final matching = rows.where((c) => visible(group, c));
-      if (filtered) return matching.toList();
       return matching
           .take(display.limitFor(filters?.store, group) ?? rows.length)
           .toList();
@@ -869,7 +884,7 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool step({required bool forward, required bool unreadOnly}) {
       if (!context.mounted) return false;
       final pane = ConversationPaneScope.maybeOf(context);
-      final visibleActivity = activityShown && sectionExpanded(activityKey)
+      final visibleActivity = activityShown && expandedFor(activityKey)
           ? activityRows
           : const <Channel>[];
       final activityIds = visibleActivity.map((c) => c.id).toSet();
@@ -999,7 +1014,7 @@ class _SliverChannelsList extends HookConsumerWidget {
           inset(
             SliverToBoxAdapter(
               child: _QuickFilterBar(
-                selected: quick.value,
+                selected: quickFilter,
                 projects: {
                   for (final key in keys)
                     if (key.startsWith('group:'))

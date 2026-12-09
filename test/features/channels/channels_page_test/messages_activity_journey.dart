@@ -262,7 +262,10 @@ void _messagesActivityJourney(
     expect(find.bySemanticsLabel('Open pinned general'), findsOneWidget);
     expect(find.text(solo.name), findsNWidgets(2));
     // The pins sit below the quick filter chips, which sit below search.
-    final chips = find.byWidgetPredicate((w) => w is FilterChipBar);
+    // Measure from the painted chip, not its taller touch target.
+    final chips = find
+        .descendant(of: chipBar, matching: find.byType(FilterChip))
+        .first;
     final pin = find.byTooltip('general');
     final artwork = find
         .descendant(
@@ -281,10 +284,7 @@ void _messagesActivityJourney(
               find.descendant(of: pin, matching: find.text('general')),
             )
             .dy;
-    // The chips' touch target pads their capsule, so the pins only need to
-    // clear the bar; the Unread heading keeps its own spacing.
-    expect(above, greaterThan(0));
-    expect(below, greaterThan(0));
+    expect(below, closeTo(above, 1));
     await tester.tap(find.byTooltip('general'));
     await tester.pumpAndSettle();
     expectDestination(general, null, null);
@@ -518,9 +518,21 @@ void _messagesActivityJourney(
     expect(find.bySemanticsLabel('Open pinned ${solo.name}'), findsNothing);
     expect(find.byKey(ValueKey(threadOnly.id)), findsOneWidget);
     expect(find.byKey(ValueKey(dm.id)), findsOneWidget);
-    expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
-    expect({threadOnly.id, dm.id}, contains(pane.selectedId));
-    expect(pane.detailBuilder, isNotNull);
+    // Both ways, stepping wraps past the pinned Solo chat All would visit,
+    // and the reply opens at its anchor.
+    for (final (forward, unreadOnly, target) in [
+      (true, false, dm),
+      (true, true, threadOnly),
+      (true, false, dm),
+      (false, true, threadOnly),
+      (false, false, dm),
+    ]) {
+      expect(stepper.step!(forward: forward, unreadOnly: unreadOnly), isTrue);
+      expect(pane.selectedId, target.id);
+      if (target == threadOnly) {
+        expectDestination(threadOnly, otherReply.id, null);
+      }
+    }
   });
 }
 

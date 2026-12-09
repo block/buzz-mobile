@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
@@ -65,78 +66,85 @@ class SwipeReadAction extends HookWidget {
         final actionColor = isRead
             ? context.colors.primary
             : context.appColors.success;
-        return ClipRect(
-          child: Stack(
-            children: [
-              if (revealedWidth > 0)
-                PositionedDirectional(
-                  top: 0,
-                  end: 0,
-                  bottom: 0,
-                  width: revealedWidth,
-                  child: Padding(
-                    key: backgroundKey,
-                    padding: const EdgeInsets.all(_actionInset),
-                    child: _SwipeActionButton(
-                      key: actionKey,
-                      color: actionColor,
-                      foregroundColor: contrastForeground(actionColor),
-                      icon: isRead ? BuzzIcons.mail : BuzzIcons.mailOpen,
-                      label: isRead ? 'Mark unread' : 'Mark as read',
-                      onTap: toggleReadState,
+        final actionLabel = isRead ? 'Mark unread' : 'Mark as read';
+        // Assistive tech reaches the swipe as an action on the row.
+        return Semantics(
+          customSemanticsActions: {
+            CustomSemanticsAction(label: actionLabel): toggleReadState,
+          },
+          child: ClipRect(
+            child: Stack(
+              children: [
+                if (revealedWidth > 0)
+                  PositionedDirectional(
+                    top: 0,
+                    end: 0,
+                    bottom: 0,
+                    width: revealedWidth,
+                    child: Padding(
+                      key: backgroundKey,
+                      padding: const EdgeInsets.all(_actionInset),
+                      child: _SwipeActionButton(
+                        key: actionKey,
+                        color: actionColor,
+                        foregroundColor: contrastForeground(actionColor),
+                        icon: isRead ? BuzzIcons.mail : BuzzIcons.mailOpen,
+                        label: actionLabel,
+                        onTap: toggleReadState,
+                      ),
                     ),
                   ),
+                AnimatedSlide(
+                  offset: Offset(
+                    -swipeDirection * revealAmount.value / constraints.maxWidth,
+                    0,
+                  ),
+                  duration: reducedMotion || isDragging.value
+                      ? Duration.zero
+                      : const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragStart: (_) {
+                      isDragging.value = true;
+                      labelHapticFired.value = false;
+                    },
+                    onHorizontalDragUpdate: (details) {
+                      isDragging.value = true;
+                      final previous = revealAmount.value;
+                      final next =
+                          (previous - (details.delta.dx * swipeDirection))
+                              .clamp(0, actionExtent)
+                              .toDouble();
+                      if (!labelHapticFired.value &&
+                          previous < _labelRevealWidth &&
+                          next >= _labelRevealWidth) {
+                        labelHapticFired.value = true;
+                        unawaited(HapticFeedback.selectionClick());
+                      }
+                      revealAmount.value = next;
+                    },
+                    onHorizontalDragEnd: (details) {
+                      isDragging.value = false;
+                      final velocity = details.primaryVelocity ?? 0;
+                      final shouldCommit =
+                          (velocity * swipeDirection) < -900 ||
+                          revealAmount.value >= actionExtent * _commitThreshold;
+                      if (shouldCommit) {
+                        toggleReadState();
+                      } else {
+                        revealAmount.value =
+                            (velocity * swipeDirection) < -200 ||
+                                revealAmount.value >= _restingRevealWidth / 2
+                            ? _restingRevealWidth
+                            : 0;
+                      }
+                    },
+                    child: child,
+                  ),
                 ),
-              AnimatedSlide(
-                offset: Offset(
-                  -swipeDirection * revealAmount.value / constraints.maxWidth,
-                  0,
-                ),
-                duration: reducedMotion || isDragging.value
-                    ? Duration.zero
-                    : const Duration(milliseconds: 160),
-                curve: Curves.easeOutCubic,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onHorizontalDragStart: (_) {
-                    isDragging.value = true;
-                    labelHapticFired.value = false;
-                  },
-                  onHorizontalDragUpdate: (details) {
-                    isDragging.value = true;
-                    final previous = revealAmount.value;
-                    final next =
-                        (previous - (details.delta.dx * swipeDirection))
-                            .clamp(0, actionExtent)
-                            .toDouble();
-                    if (!labelHapticFired.value &&
-                        previous < _labelRevealWidth &&
-                        next >= _labelRevealWidth) {
-                      labelHapticFired.value = true;
-                      unawaited(HapticFeedback.selectionClick());
-                    }
-                    revealAmount.value = next;
-                  },
-                  onHorizontalDragEnd: (details) {
-                    isDragging.value = false;
-                    final velocity = details.primaryVelocity ?? 0;
-                    final shouldCommit =
-                        (velocity * swipeDirection) < -900 ||
-                        revealAmount.value >= actionExtent * _commitThreshold;
-                    if (shouldCommit) {
-                      toggleReadState();
-                    } else {
-                      revealAmount.value =
-                          (velocity * swipeDirection) < -200 ||
-                              revealAmount.value >= _restingRevealWidth / 2
-                          ? _restingRevealWidth
-                          : 0;
-                    }
-                  },
-                  child: child,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },

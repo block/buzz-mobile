@@ -174,10 +174,6 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    // The quick filter chips also read Unreads, so look inside the sheet.
-    final inSheet = find.byType(BottomSheet);
-    Finder sheetText(String text) =>
-        find.descendant(of: inSheet, matching: find.text(text));
     await tester.tap(find.byTooltip('Messages options'));
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsOneWidget);
@@ -185,9 +181,11 @@ void main() {
     final view = find.byKey(const ValueKey('messages-display-View'));
     await tester.tap(view);
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(MenuItemButton, 'Unreads'));
+    // The Unreads chip replaced the Unreads view.
+    expect(find.widgetWithText(MenuItemButton, 'Unreads'), findsNothing);
+    await tester.tap(find.widgetWithText(MenuItemButton, 'All chats'));
     await tester.pumpAndSettle();
-    expect(sheetText('Unreads'), findsOneWidget);
+    expect(find.text('All chats'), findsOneWidget);
     await tester.tap(find.byTooltip('Discard changes'));
     await tester.pumpAndSettle();
     Future<void> openDisplay() async {
@@ -196,7 +194,7 @@ void main() {
     }
 
     await openDisplay();
-    expect(sheetText('Unreads'), findsNothing);
+    expect(find.text('All chats'), findsNothing);
     expect(find.text('Sort'), findsOneWidget);
     Future<void> choose(Finder control, String label) async {
       await tester.tap(control);
@@ -207,16 +205,13 @@ void main() {
 
     final sort = find.byKey(const ValueKey('messages-display-Sort'));
     await choose(sort, 'Recent');
-    await choose(view, 'Unreads');
+    await choose(view, 'All chats');
     expect(find.text('Section containers'), findsNothing);
     await tester.tap(find.byTooltip('Apply changes'));
     await tester.pumpAndSettle();
-    expect(inList('general'), findsNothing);
-    expect(inList('design-crit'), findsNothing);
-    expect(inList('solo-scratch'), findsNothing);
     await openDisplay();
     expect(find.text('Recent'), findsOneWidget);
-    expect(sheetText('Unreads'), findsOneWidget);
+    expect(find.text('All chats'), findsOneWidget);
     await choose(sort, 'Recent');
     await choose(view, 'All chats');
     await tester.tap(find.byTooltip('Apply changes'));
@@ -273,6 +268,16 @@ void main() {
     );
     semantics.dispose();
 
+    // Filter to the Old project, which desktop's records below drop.
+    await tester.ensureVisible(find.text('Project'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Project'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Old').last);
+    await tester.pumpAndSettle();
+    expect(inList('design-crit'), findsOneWidget);
+    expect(inList('Team'), findsNothing);
+
     // Desktop saves its unified records; they arrive live.
     for (final head in [
       relay.event('channel-workspaces', {
@@ -299,6 +304,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(inList('Old'), findsNothing);
     expect(inList('Focus'), findsNothing);
+    // With its project gone, the chip falls back to All.
+    expect(inList('Team'), findsOneWidget);
+    expect(find.text('Project'), findsOneWidget);
 
     expect(find.byTooltip('pinned'), findsOneWidget);
     expect(inList('pinned'), findsOneWidget);
@@ -374,20 +382,40 @@ void main() {
     await tester.tap(inList('Launch'));
     await tester.pumpAndSettle();
     expect(inList('design-crit'), findsNothing);
-    await tester.tap(inList('Launch'));
+    // A project chip lists its section expanded, whatever its collapsed
+    // state, and only that section.
+    // On a narrow phone the chip row scrolls to reveal the menu chip.
+    await tester.ensureVisible(find.text('Project'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Project'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Launch').last);
+    await tester.pumpAndSettle();
+    expect(inList('design-crit'), findsOneWidget);
+    expect(inList('Team'), findsNothing);
+    await tester.ensureVisible(find.text('All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(inList('design-crit'), findsNothing);
+    await tester.tap(inList('Launch').last);
     await tester.pumpAndSettle();
     expect(inList('design-crit'), findsOneWidget);
 
-    // Apply the Home filter across desktop-owned sections and Solo.
+    // The Unreads chip narrows desktop-owned sections and Solo alike.
     soloUnread.setUnread(true);
     await tester.pumpAndSettle();
-    await openDisplay();
-    await choose(view, 'Unreads');
-    await tester.tap(find.byTooltip('Apply changes'));
+    await tester.ensureVisible(find.text('Unreads'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unreads'));
     await tester.pumpAndSettle();
     expect(inList('solo-plan'), findsOneWidget);
     expect(inList('design-crit'), findsNothing);
     expect(inList('solo-scratch'), findsNothing);
+    await tester.ensureVisible(find.text('All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
     expect(relay.published, isEmpty);
     await openDisplay();
     await choose(view, 'Active');
@@ -494,7 +522,14 @@ void main() {
     await tester.pumpAndSettle();
     await openEdit();
     await tester.pumpAndSettle();
-    expect(sheetText('Favorites'), findsOneWidget);
+    // The Favorites chip shares the section's name; look in the editor.
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Favorites'),
+      ),
+      findsOneWidget,
+    );
 
     final dmFocus = Focus.of(tester.element(handle('dms')));
     for (

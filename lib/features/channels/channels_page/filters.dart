@@ -221,12 +221,25 @@ class _SectionViewSheet extends HookConsumerWidget {
       channelSectionsProvider.select((state) => state.editable),
     );
     final originalManager = useRef(manager);
+    // A section's sort is the one its list uses: the page-wide sort when one
+    // is set, else its own saved sort, else the default for where it shows.
+    final page = !global && messages
+        ? ref.watch(messagesDisplayProvider)
+        : null;
+    final followsPage = page?.sort != null;
+    final sortStore = ref.watch(channelSortProvider.select((s) => s.store));
+    final currentSort = global || initialSort == null
+        ? initialSort
+        : (page ?? MessagesDisplay(messages: messages)).sortFor(
+            sortStore,
+            group,
+          );
     final sort = useState(
       draft != null
           ? draft!.sort
           : global
           ? display.sort
-          : initialSort,
+          : currentSort,
     );
     final mode = useState(
       draft != null
@@ -331,7 +344,10 @@ class _SectionViewSheet extends HookConsumerWidget {
           );
         }
         if (!context.mounted) return;
-        if (!global && sortEditable && sort.value != initialSort) {
+        if (!global &&
+            sortEditable &&
+            !followsPage &&
+            sort.value != currentSort) {
           onSort?.call(sort.value!);
         }
         Navigator.of(context).pop(nextAction);
@@ -421,6 +437,9 @@ class _SectionViewSheet extends HookConsumerWidget {
                           alignment: Alignment.topCenter,
                           curve: sectionExpandCurve,
                           child: AppListCard(
+                            label: followsPage
+                                ? 'Sort follows Display options'
+                                : null,
                             // A rounded clip around UIKit pickers also clips Flutter's
                             // following overlay, hiding the management actions below.
                             clipBehavior:
@@ -435,8 +454,10 @@ class _SectionViewSheet extends HookConsumerWidget {
                                   ChannelSortMode.alpha: 'A–Z',
                                   ChannelSortMode.recent: 'Recent',
                                 },
-                                sort.value,
-                                saving.value || (!global && !sortEditable)
+                                followsPage ? currentSort : sort.value,
+                                saving.value ||
+                                        (!global &&
+                                            (!sortEditable || followsPage))
                                     ? null
                                     : (value) => sort.value = value,
                               ),
@@ -444,7 +465,9 @@ class _SectionViewSheet extends HookConsumerWidget {
                                 'View',
                                 {
                                   ChannelFilterMode.all: 'All chats',
-                                  ChannelFilterMode.unreads: 'Unreads',
+                                  // Messages' Unreads chip replaces this view.
+                                  if (!messages)
+                                    ChannelFilterMode.unreads: 'Unreads',
                                   ChannelFilterMode.active: 'Active',
                                 },
                                 mode.value,

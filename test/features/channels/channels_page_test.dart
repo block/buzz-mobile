@@ -67,6 +67,7 @@ import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_provider.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_storage.dart';
+import 'package:buzz/features/channels/channels_page/messages_display.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
@@ -642,6 +643,238 @@ void main() {
       expect(find.text('No results'), findsOneWidget);
     },
   );
+
+  for (final reducedMotion in [false, true]) {
+    testWidgets('swiping Messages and Solo rows toggles read state'
+        '${reducedMotion ? ' with reduced motion' : ''}', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 900);
+      addTearDown(tester.view.reset);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final team = Channel(
+        id: 'swipe-team',
+        name: 'swipe-team',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'alice',
+        createdAt: DateTime(2025),
+        lastMessageAt: DateTime.fromMillisecondsSinceEpoch((now - 10) * 1000),
+        memberCount: 2,
+        isMember: true,
+      );
+      final solo = Channel(
+        id: 'swipe-solo',
+        name: 'Swipe planning',
+        channelType: 'stream',
+        labels: const ['buzz.solo'],
+        visibility: 'private',
+        description: '',
+        createdBy: 'aabb',
+        createdAt: DateTime(2025),
+        memberCount: 1,
+        isMember: true,
+      );
+      final read = _FakeReadStateNotifier(
+        ReadStateState(
+          isReady: true,
+          pubkey: 'aabb',
+          contexts: {team.id: now - 60, solo.id: now - 60},
+          version: 1,
+        ),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('messages-display.v1:swipe', '{"mode":"all"}');
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          disableAnimations: reducedMotion,
+          prefs: prefs,
+          soloSliver: const MePage(sliver: true),
+          overrides: [
+            mobileSectionOrderKeyProvider.overrideWithValue('swipe'),
+            channelsProvider.overrideWith(
+              () => _FakeNotifier(
+                [team, solo],
+                observedEventsByChannel: {
+                  team.id: [_observed(id: 'team-post', createdAt: now - 10)],
+                  solo.id: [_observed(id: 'solo-post', createdAt: now - 5)],
+                },
+              ),
+            ),
+            meGroupsProvider.overrideWith(
+              (_) => Stream.value(const MeGroups()),
+            ),
+            readStateProvider.overrideWith(() => read),
+            activityProvider.overrideWith(
+              () => _MessagesActivityTestFeed(
+                HomeFeedResponse(
+                  mentions: const [],
+                  needsAction: const [],
+                  activity: const [],
+                  agentActivity: const [],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      FontWeight? weight(Channel channel) =>
+          tester.widget<Text>(find.text(channel.name).first).style?.fontWeight;
+      Future<void> swipe(Channel channel) async {
+        final row = find.byKey(ValueKey(channel.id)).first;
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await tester.drag(row, Offset(-tester.getSize(row).width * .85, 0));
+        await tester.pumpAndSettle();
+      }
+
+      for (final channel in [team, solo]) {
+        expect(weight(channel), FontWeight.w600, reason: channel.name);
+        await swipe(channel);
+        expect(
+          read.markedContexts[channel.id],
+          channel == solo ? now - 5 : now - 10,
+          reason: channel.name,
+        );
+        expect(weight(channel), FontWeight.w400, reason: channel.name);
+        await swipe(channel);
+        expect(read.markedUnread, contains(channel.id));
+        expect(weight(channel), FontWeight.w600, reason: channel.name);
+      }
+
+      // Assistive tech gets the swipe as a row action with the same label.
+      final action = tester
+          .widget<Semantics>(
+            find
+                .descendant(
+                  of: find.byKey(ValueKey(team.id)).first,
+                  matching: find.byWidgetPredicate(
+                    (w) =>
+                        w is Semantics &&
+                        w.properties.customSemanticsActions != null,
+                  ),
+                )
+                .first,
+          )
+          .properties
+          .customSemanticsActions!;
+      expect(action.keys.single.label, 'Mark as read');
+      read.markedContexts.clear();
+      action.values.single();
+      await tester.pumpAndSettle();
+      expect(read.markedContexts[team.id], now - 10);
+    });
+  }
+
+  testWidgets('See all sort shows, saves and yields to the page-wide sort', (
+    tester,
+  ) async {
+    // Newest first is the reverse of A–Z, so the order shows the sort.
+    final channels = [
+      for (var i = 0; i < 8; i++)
+        Channel(
+          id: 'team-$i',
+          name: 'Team chat $i',
+          description: '',
+          memberCount: 1,
+          channelType: 'stream',
+          visibility: 'open',
+          createdBy: 'abc',
+          createdAt: DateTime(2025),
+          lastMessageAt: DateTime(2025, 1, 1 + i),
+          isMember: true,
+        ),
+    ];
+    await tester.pumpWidget(
+      buildTestable(
+        realHome: true,
+        overrides: [
+          channelFilterProvider.overrideWithValue(
+            _filterTestManager(
+              cached: ChannelFilterStore.empty().edit(
+                'channels',
+                ChannelFilterMode.all,
+              ),
+            ),
+          ),
+          channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+          channelSortProvider.overrideWith(_SavedSort.new),
+        ],
+      ),
+    );
+    WidgetHelpers.selectMessagesTab(tester);
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    );
+    expect(container.read(channelSortProvider).store.groups, isEmpty);
+    await tester.ensureVisible(find.text('See all'));
+    await tester.tap(find.text('See all'));
+    await tester.pumpAndSettle();
+    double top(int i) => tester.getTopLeft(find.text('Team chat $i')).dy;
+    expect(top(7), lessThan(top(6)));
+    final sortMenu = find.byKey(const ValueKey('section-menu-Sort'));
+    Future<void> openOptions() async {
+      await tester.tap(find.byTooltip('Team options').last);
+      await tester.pumpAndSettle();
+    }
+
+    // Fresh preferences: the sheet shows the Recent order the list uses, and
+    // choosing A–Z saves it.
+    await openOptions();
+    expect(
+      find.descendant(of: sortMenu, matching: find.text('Recent')),
+      findsOneWidget,
+    );
+    await tester.tap(sortMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(MenuItemButton, 'A–Z'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Apply changes'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(channelSortProvider).store.groups['channels'],
+      ChannelSortMode.alpha,
+    );
+    expect(top(0), lessThan(top(1)));
+    await openOptions();
+    expect(
+      find.descendant(of: sortMenu, matching: find.text('A–Z')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Discard changes'));
+    await tester.pumpAndSettle();
+
+    // A page-wide sort owns every section: the section's sort shows it,
+    // can't change, and says why.
+    await container
+        .read(messagesDisplayProvider.notifier)
+        .update(const MessagesDisplay(sort: ChannelSortMode.recent));
+    await tester.pumpAndSettle();
+    expect(top(7), lessThan(top(6)));
+    await openOptions();
+    expect(find.text('Sort follows Display options'), findsOneWidget);
+    expect(
+      find.descendant(of: sortMenu, matching: find.text('Recent')),
+      findsOneWidget,
+    );
+    expect(tester.widget<AppListRow>(sortMenu).onTap, isNull);
+    await tester.tap(find.byTooltip('Discard changes'));
+    await tester.pumpAndSettle();
+
+    // Per section hands the order back to the section's saved A–Z.
+    await container
+        .read(messagesDisplayProvider.notifier)
+        .update(const MessagesDisplay());
+    await tester.pumpAndSettle();
+    expect(top(0), lessThan(top(1)));
+    expect(
+      container.read(channelSortProvider).store.groups['channels'],
+      ChannelSortMode.alpha,
+    );
+  });
 
   presenceListTests(
     (overrides) => buildTestable(overrides: overrides),
@@ -5559,6 +5792,29 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     markedContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
   }
+
+  final List<String> markedUnread = [];
+
+  @override
+  bool markContextUnread(
+    String contextId, {
+    required String channelId,
+    String? threadRootId,
+    bool channelCatchUp = false,
+  }) {
+    markedUnread.add(contextId);
+    state = ReadStateState(
+      isReady: state.isReady,
+      pubkey: state.pubkey,
+      contexts: state.contexts,
+      version: state.version + 1,
+      forcedUnreadContexts: {
+        ...state.forcedUnreadContexts,
+        contextId: channelId,
+      },
+    );
+    return true;
+  }
 }
 
 ObservedUnreadEvent _observed({
@@ -5746,5 +6002,25 @@ class _PeerProfileQueryRelay extends PresenceTestRelay {
       peerProfileQueries++;
     }
     return [];
+  }
+}
+
+/// Keeps section sorts in memory, as a saved preference would.
+class _SavedSort extends ChannelSortNotifier {
+  @override
+  ChannelSortState build() => const ChannelSortState(isReady: true);
+
+  @override
+  void setSortModeFor(
+    String groupKey,
+    ChannelSortMode mode, {
+    Iterable<String>? liveSectionIds,
+  }) {
+    if (state.store.groups[groupKey] == mode) return;
+    state = ChannelSortState(
+      isReady: true,
+      store: ChannelSortStore(groups: {...state.store.groups, groupKey: mode}),
+      version: state.version + 1,
+    );
   }
 }

@@ -48,7 +48,10 @@ Future<bool?> showConversationPopover({
       final key =
           viewer?.toLowerCase() ??
           ref.watch(currentPubkeyProvider)?.toLowerCase();
+      // A DM has no managers, and files only by being starred, as its
+      // sheet does.
       final manage =
+          !channel.isDm &&
           key != null &&
           members.any(
             (member) =>
@@ -130,7 +133,7 @@ Future<bool?> showConversationPopover({
               BuzzIcons.folder,
               () => finish(workspace.openPicker!()),
             ),
-          if (!personal && sections.editable)
+          if (!personal && !channel.isDm && sections.editable)
             item('Move to section…', BuzzIcons.folderInput, () {
               final pageContext = Navigator.of(
                 context,

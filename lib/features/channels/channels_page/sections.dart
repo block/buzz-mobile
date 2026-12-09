@@ -46,12 +46,14 @@ class _CustomChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: 'group:${section.id}',
         title: section.name,
+        // The sheet shows the sort the list uses, read when it opens.
         onOptions: onSortModeChange == null
             ? null
-            : (context) => _openSectionSort(
+            : (context) => showSectionViewSheet(
                 context,
                 title: section.name,
                 group: sectionSortGroupKey(section.id),
+                sortMode: sortMode,
                 onSort: onSortModeChange!,
               ),
         buildDetail: buildDetail,
@@ -62,27 +64,6 @@ class _CustomChannelSection extends StatelessWidget {
         buildRow: buildRow,
       ),
     ],
-  );
-}
-
-/// A section's own settings sheet, reading its current sort when opened so a
-/// See all page that outlived a change shows the change.
-void _openSectionSort(
-  BuildContext context, {
-  required String title,
-  required String group,
-  required ValueChanged<ChannelSortMode> onSort,
-}) {
-  final mode = ProviderScope.containerOf(
-    context,
-    listen: false,
-  ).read(channelSortProvider).sortModeFor(group);
-  showSectionViewSheet(
-    context,
-    title: title,
-    group: group,
-    sortMode: mode,
-    onSort: onSort,
   );
 }
 
@@ -401,10 +382,11 @@ class _ChannelSection extends StatelessWidget {
         title: title,
         onOptions: sortMode == null || onSortModeChange == null
             ? null
-            : (context) => _openSectionSort(
+            : (context) => showSectionViewSheet(
                 context,
                 title: title,
                 group: group,
+                sortMode: sortMode,
                 onSort: onSortModeChange!,
               ),
         buildDetail: buildDetail,
