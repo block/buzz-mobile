@@ -29,7 +29,7 @@ class _App {
       connectTimeouts.add(timeout);
       return connects;
     },
-    refresh: () {
+    refresh: (_) {
       refreshStarted = true;
       return _refreshDone.future;
     },
@@ -175,7 +175,7 @@ void main() {
             () => releases++,
         prepare: () async => throw StateError('no auth'),
         connect: (_) async => true,
-        refresh: () async => true,
+        refresh: (_) async => true,
       );
       unawaited(_attach(refresh, []));
       async.flushMicrotasks();
@@ -204,7 +204,7 @@ void main() {
             stages.add('connect');
             return connected.future;
           },
-          refresh: () async {
+          refresh: (_) async {
             stages.add('refresh');
             return true;
           },
@@ -228,6 +228,33 @@ void main() {
           'release',
         ], reason: 'stopped in $stopIn');
       }
+    });
+  });
+
+  test('the refresh can tell when the run has ended, so it starts no read '
+      'for a grant that is gone', () {
+    fakeAsync((async) {
+      late bool Function() stopped;
+      final refreshing = Completer<bool>();
+      final refresh = BackgroundRefresh(
+        holdSession: (_) => () {},
+        prepare: () async => true,
+        connect: (_) async => true,
+        refresh: (value) {
+          stopped = value;
+          return refreshing.future;
+        },
+      );
+      BackgroundRefreshOutcome? outcome;
+      unawaited(refresh.run().then((value) => outcome = value));
+      async.flushMicrotasks();
+      expect(stopped(), isFalse);
+      refresh.expire();
+      async.flushMicrotasks();
+      expect(outcome, BackgroundRefreshOutcome.expired);
+      expect(stopped(), isTrue);
+      refreshing.complete(true);
+      async.flushMicrotasks();
     });
   });
 }

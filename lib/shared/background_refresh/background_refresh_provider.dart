@@ -68,12 +68,17 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
           .read(relaySessionProvider.notifier)
           .connectForBackgroundWork(timeout: timeout);
     },
-    refresh: () async {
+    refresh: (stopped) async {
       await ref.read(channelsProvider.future);
+      if (stopped()) return false;
       final channels = ref.read(channelsProvider.notifier);
       // The cached list and the last connection's settled unread history are
       // already there, so wait for this connection's read and its catch-up.
-      if (!await channels.readListForBackgroundWork(readsBefore)) return false;
+      final listed = await channels.readListForBackgroundWork(
+        readsBefore,
+        stopped: stopped,
+      );
+      if (!listed || stopped()) return false;
       await channels.waitForUnreadCatchUp();
       return !ref.read(unreadHistoryIncompleteProvider);
     },

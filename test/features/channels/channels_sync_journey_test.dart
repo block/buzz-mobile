@@ -1003,6 +1003,30 @@ void main() {
           unorderedEquals(['general', 'added', 'third', 'fourth']),
         );
 
+        // A refresh that iOS ends while it waits for an older read starts no
+        // read of its own once that one finishes. Its socket stays open for
+        // the grace period, but the grant that wanted the read is gone.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        expect(status(), SessionStatus.connected);
+        final slowList = relay.holdQuery();
+        runRefresh();
+        final readsBeforeExpiry = membershipReads();
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        runRefresh();
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        slowList.complete();
+        settle();
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeExpiry);
+        async.elapse(const Duration(seconds: 6));
+        open();
+        settle();
+
         // An age-restricted device never connects, so there is nothing to
         // refresh, and the run ends at once rather than at its deadline.
         (container.read(ageSignalProvider.notifier) as _AgeSignal).restrict();

@@ -245,10 +245,17 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   ///
   /// Once this returns true, [waitForUnreadCatchUp] waits for the catch-up
   /// that read started.
-  Future<bool> readListForBackgroundWork(int readsBefore) async {
+  ///
+  /// Returns false without starting a read once [stopped] is true: the work
+  /// may end while it waits for an older read.
+  Future<bool> readListForBackgroundWork(
+    int readsBefore, {
+    bool Function()? stopped,
+  }) async {
     while (ref.mounted &&
         ref.read(relaySessionProvider).status == SessionStatus.connected) {
       if (_listReadsStarted > readsBefore) return _listRead;
+      if (stopped?.call() ?? false) return false;
       if (_backgroundRefreshInFlight) {
         // An older read; this needs one that starts after it.
         await _listRead;

@@ -63,8 +63,10 @@ class BackgroundRefresh {
   final Future<bool> Function(Duration timeout) connect;
 
   /// Completes when the channel list and unread history have settled, and
-  /// returns whether reading the history succeeded throughout.
-  final Future<bool> Function() refresh;
+  /// returns whether reading the history succeeded throughout. Once
+  /// `stopped` returns true the run has ended, and the refresh starts no
+  /// further read.
+  final Future<bool> Function(bool Function() stopped) refresh;
 
   final Duration softDeadline;
 
@@ -124,7 +126,7 @@ class BackgroundRefresh {
     final connected = await connect(budget - startedAt.elapsed);
     if (stop.isCompleted) return stop.future;
     if (!connected) return BackgroundRefreshOutcome.unreachable;
-    return await refresh()
+    return await refresh(() => stop.isCompleted)
         ? BackgroundRefreshOutcome.completed
         : BackgroundRefreshOutcome.incomplete;
   }
