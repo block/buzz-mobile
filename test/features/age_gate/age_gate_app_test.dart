@@ -240,6 +240,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     // The platform reports a minor, so the check's answer is visible.
     var requests = 0;
+    var restores = 0;
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -255,10 +256,13 @@ void main() {
           ageRestrictedNotificationPurgerProvider.overrideWithValue(
             () async {},
           ),
+          ageAllowedNotificationRestorerProvider.overrideWithValue(
+            () async => restores++,
+          ),
           savedPrefsProvider.overrideWithValue(prefs),
           relaySessionProvider.overrideWith(_IdleSession.new),
         ],
-        child: const App(),
+        child: const AgeSignalPushBootstrap(child: App()),
       ),
     );
     // runApp draws a first frame even with frames off, as at a launch with
@@ -267,6 +271,8 @@ void main() {
     await tester.pump();
     expect(find.byType(AgeRestrictionPage), findsNothing);
     expect(requests, 0);
+    // Starting allowed lifts no restriction an earlier engine confirmed.
+    expect(restores, 0);
 
     // iOS reports `inactive`, then `resumed`. From `detached`, the binding
     // turns that `inactive` into `resumed` then `inactive`, with the scene
@@ -286,8 +292,9 @@ void main() {
     await tester.pump();
     expect(find.byType(AgeRestrictionPage), findsOneWidget);
     expect(requests, 1);
+    expect(restores, 0);
     await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('community loading holds the last platform badge value', (
     tester,
@@ -372,64 +379,13 @@ void main() {
     expect(badgeCounts.last, 0);
   });
 
-  testWidgets(
-    'opens app and restores push snapshots without a native age check',
-    (tester) async {
-      final relaySession = _CountingRelaySessionNotifier();
-      var requests = 0;
-      var snapshotRestorations = 0;
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(ageSignalChannel, (call) {
-            requests += 1;
-            throw PlatformException(code: 'unavailable');
-          });
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            authProvider.overrideWith(() => _AuthenticatedAuthNotifier()),
-            relaySessionProvider.overrideWith(() => relaySession),
-            ageAllowedNotificationRestorerProvider.overrideWithValue(() async {
-              snapshotRestorations += 1;
-              if (snapshotRestorations == 1) {
-                throw StateError('injected restoration failure');
-              }
-            }),
-            ageSignalPushSnapshotRetryWaitProvider.overrideWithValue(
-              (_) async {},
-            ),
-            savedPrefsProvider.overrideWithValue(prefs),
-          ],
-          child: const AgeSignalPushBootstrap(child: App()),
-        ),
-      );
-
-      await tester.pump();
-      await tester.pump();
-
-      expect(find.bySemanticsLabel('Checking age eligibility'), findsNothing);
-      expect(find.byType(HomePage), findsOneWidget);
-      // Home may also host a nested conversation navigator.
-      expect(find.byType(MaterialApp), findsOneWidget);
-      expect(relaySession.builds, 1);
-      expect(requests, ageGatingEnabled ? 1 : 0);
-      await tester.pump();
-      await tester.pump();
-      expect(snapshotRestorations, 2);
-    },
-    // iOS restores from the push bootstrap, retrying a failure.
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-  );
-
   for (final outcome in ['minor', 'adult', 'error', 'malformed', 'timeout']) {
     testWidgets('normal app and push start before native $outcome result', (
       tester,
     ) async {
-      // On Android only a check that finishes allowed releases the native
-      // restriction, which a live process may still hold from an earlier
-      // engine; the first, still-pending build releases nothing.
+      // Only a check that finishes allowed releases the native restriction,
+      // which a live process may still hold from an earlier engine; the
+      // first, still-pending build releases nothing.
       final response = Completer<Object?>();
       var requests = 0;
       var restrictions = 0;
@@ -498,7 +454,7 @@ void main() {
       );
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
-    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+    }, variant: _androidAndIOS);
   }
 
   testWidgets(
@@ -725,3 +681,8 @@ class _IdleSession extends RelaySessionNotifier {
   @override
   void onAppPaused() {}
 }
+
+final _androidAndIOS = TargetPlatformVariant({
+  TargetPlatform.android,
+  TargetPlatform.iOS,
+});
