@@ -13,7 +13,7 @@ import '../channels/message_actions.dart';
 import '../channels/edit_authority.dart';
 import '../channels/channels_provider.dart';
 import '../channels/channel_messages_provider.dart';
-import '../channels/channel_timeline_projection.dart';
+import '../../shared/channels/cached_thread_summary.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/message_mention_pill.dart';
 import '../channels/channel_identity_names_provider.dart';
