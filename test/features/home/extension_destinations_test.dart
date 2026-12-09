@@ -105,7 +105,11 @@ void main() {
           'sample',
           (_) => HookBuilder(
             builder: (context) {
-              usePinPopGuard(context, () => recording);
+              usePinPopGuard(
+                context,
+                () => recording,
+                lostWhenCovered: () => recording,
+              );
               return const Scaffold(body: Text('Conversation'));
             },
           ),

@@ -72,7 +72,6 @@ void main() {
           messenger.setMockMethodCallHandler(NativePhotoZoomPreview.channel, (
             call,
           ) async {
-            if (call.method == 'isSupported') return true;
             presented = call.arguments as Map;
             if (outcome == 'bridge-error') {
               throw PlatformException(code: 'presentation_failed');
@@ -162,7 +161,6 @@ void main() {
       messenger.setMockMethodCallHandler(NativePhotoZoomPreview.channel, (
         call,
       ) async {
-        if (call.method == 'isSupported') return true;
         final args = call.arguments as Map;
         expect(args['initialIndex'], 1);
         expect(pendingPreview.frame.isCompleted, isFalse);
@@ -251,7 +249,6 @@ void main() {
     messenger.setMockMethodCallHandler(NativePhotoZoomPreview.channel, (
       call,
     ) async {
-      if (call.method == 'isSupported') return true;
       final args = call.arguments as Map;
       expect(args['canDelete'], isTrue);
       // Permission is withdrawn while the gallery is open.
@@ -330,7 +327,6 @@ void main() {
       messenger.setMockMethodCallHandler(NativePhotoZoomPreview.channel, (
         call,
       ) async {
-        if (call.method == 'isSupported') return true;
         final session = (call.arguments as Map)['session'] as int;
         expect(pending.where((p) => p.started), isEmpty);
         requests.add(nativeCall('preview', session, 1));
@@ -491,7 +487,6 @@ void main() {
     messenger.setMockMethodCallHandler(NativePhotoZoomPreview.channel, (
       call,
     ) async {
-      if (call.method == 'isSupported') return true;
       final args = call.arguments as Map;
       if (call.method == 'imageFrame') {
         updates++;
@@ -597,7 +592,6 @@ void main() {
       messenger.setMockMethodCallHandler(NativePhotoZoomPreview.channel, (
         call,
       ) async {
-        if (call.method == 'isSupported') return true;
         if (call.method == 'imageFrame') {
           posterUpdated.complete();
           return null;
@@ -683,43 +677,6 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     }, skip: !NativePhotoZoomPreview.enabled);
   }
-
-  testWidgets(
-    'unsupported platform preserves existing gallery without decoding',
-    (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      late BuildContext context;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (value) {
-              context = value;
-              return const SizedBox();
-            },
-          ),
-        ),
-      );
-      messenger.setMockMethodCallHandler(NativePhotoZoomPreview.channel, (
-        call,
-      ) async {
-        expect(call.method, 'isSupported');
-        return false;
-      });
-      expect(
-        await NativePhotoZoomPreview.open(
-          context: context,
-          sourceKeys: [GlobalKey()],
-          providers: [provider],
-          urls: ['https://example.org/photo.jpg'],
-          initialIndex: 0,
-          onSelect: (_) async {},
-          labels: ['Photo'],
-        ),
-        isTrue,
-      );
-      debugDefaultTargetPlatformOverride = null;
-    },
-  );
 }
 
 class _PendingPreview extends ImageProvider<_PendingPreview> {

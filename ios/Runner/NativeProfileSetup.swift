@@ -342,7 +342,7 @@ private final class NativeProfileSetupController: UIViewController, UITextFieldD
     let stack = UIStackView(); stack.axis = .vertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = false
     let scroll = UIScrollView(); scroll.translatesAutoresizingMaskIntoConstraints = false
     NavigationTopEdge.configure(scroll, item: navigationItem)
-    if #available(iOS 15.0, *) { setContentScrollView(scroll) }
+    setContentScrollView(scroll)
     view.addSubview(scroll); scroll.addSubview(stack)
     // Content keeps its original keyboard-aware height while the scroll view
     // extends beneath navigation for the system soft edge.

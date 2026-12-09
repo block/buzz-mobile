@@ -8,10 +8,8 @@ struct BuzzControls: WidgetBundle {
   var body: some Widget {
     NewChatWidget()
     MessageBestieWidget()
-    if #available(iOS 18.0, *) {
-      NewChatControl()
-      MessageBestieControl()
-    }
+    NewChatControl()
+    MessageBestieControl()
   }
 }
 
@@ -36,8 +34,6 @@ struct MessageBestieWidget: Widget {
       type: "message-bestie",
       title: "Message Bestie",
       description: "Open your DM with your Bestie.",
-      // The controls' bubble.left.and.text.bubble.right needs iOS 17, and
-      // these widgets reach iOS 16.
       systemImage: "bubble.left.and.bubble.right"
     )
   }
@@ -76,7 +72,7 @@ private enum ShortcutWidget {
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(title)
       .accessibilityAddTraits(.isButton)
-      .widgetBackground()
+      .containerBackground(.clear, for: .widget)
     }
   }
 
@@ -97,21 +93,8 @@ private enum ShortcutWidget {
   }
 }
 
-private extension View {
-  /// iOS 17 requires a container background; earlier versions draw none.
-  @ViewBuilder
-  func widgetBackground() -> some View {
-    if #available(iOS 17.0, *) {
-      containerBackground(.clear, for: .widget)
-    } else {
-      self
-    }
-  }
-}
-
 // MARK: - Controls
 
-@available(iOS 18.0, *)
 struct NewChatControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: "xyz.block.buzz.control.new-chat") {
@@ -124,7 +107,6 @@ struct NewChatControl: ControlWidget {
   }
 }
 
-@available(iOS 18.0, *)
 struct MessageBestieControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: "xyz.block.buzz.control.message-bestie") {

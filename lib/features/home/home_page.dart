@@ -208,6 +208,15 @@ class HomePage extends HookConsumerWidget {
         reducedMotion: reducedMotion,
       ),
     );
+    // Activity covers the open conversation, beside the list on wide layouts
+    // and the Duo rail too, which would cancel a voice note being recorded.
+    // [gateContext] already depends on Home's route.
+    void openInboxFrom(BuildContext gateContext) {
+      final route = gateContext.mounted ? ModalRoute.of(gateContext) : null;
+      if (route != null && coveringConversationPaneLosesWork(route)) return;
+      openInbox();
+    }
+
     List<({String label, String symbol, VoidCallback onPressed})>
     communityActions(VoidCallback openSwitcher) => [
       // An internal build reaches only its organization's community.
@@ -256,7 +265,7 @@ class HomePage extends HookConsumerWidget {
           : communityActions(() => communitySwitcher.value?.call()),
     );
     Widget activityButton() => _NativeControlsGate(
-      builder: (_, nativeControlsVisible) =>
+      builder: (gateContext, nativeControlsVisible) =>
           defaultTargetPlatform == TargetPlatform.iOS && !nativeControlsVisible
           ? const SizedBox.square(dimension: buzzNavigationActionSize)
           : Stack(
@@ -270,7 +279,7 @@ class HomePage extends HookConsumerWidget {
                         height: buzzNavigationActionSize,
                         controlSize: buzzNavigationActionSize,
                         foregroundColor: context.colors.onSurface,
-                        onPressed: openInbox,
+                        onPressed: () => openInboxFrom(gateContext),
                       )
                     : IconButton.filledTonal(
                         tooltip: inboxLabel,
@@ -283,7 +292,7 @@ class HomePage extends HookConsumerWidget {
                           minimumSize: const Size.square(48),
                         ),
                         icon: const Icon(BuzzIcons.bell),
-                        onPressed: openInbox,
+                        onPressed: () => openInboxFrom(gateContext),
                       ),
                 Positioned.fill(
                   child: IgnorePointer(
@@ -569,11 +578,11 @@ class HomePage extends HookConsumerWidget {
           },
         );
     // An extension's page covers the open conversation, beside the list on
-    // wide layouts too, which would lose work in progress such as a voice
-    // note.
+    // wide layouts too, which would cancel a voice note being recorded, as
+    // Activity's does.
     bool extensionMayOpen(BuildContext gateContext) {
       final route = gateContext.mounted ? ModalRoute.of(gateContext) : null;
-      return route == null || !conversationPaneHoldsWork(route);
+      return route == null || !coveringConversationPaneLosesWork(route);
     }
 
     // Destinations from compiled-in extensions sit after Home and Messages,
