@@ -244,7 +244,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       StickyDateHeaderState.hidden,
       [channel.id],
     );
-    final composerDockHeight = useState(0.0);
+    final composerDockHeight = useValueNotifier(0.0);
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
     // Stable, so the message list can keep reusing its rows.
@@ -879,9 +879,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                           SessionStatus.reconnecting => 'Reconnecting',
                           _ => 'Loading',
                         },
-                        skeletonPadding: EdgeInsets.only(
-                          bottom: showsComposer ? composerDockHeight.value : 0,
-                        ),
+                        skeletonBottomInset: showsComposer
+                            ? composerDockHeight
+                            : null,
                         content: messagesState.when(
                           skipLoadingOnReload:
                               messagesState.hasValue && !messagesState.hasError,
@@ -950,9 +950,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               isArchived: resolvedChannel.isArchived,
                               appBarTitleContentHeight:
                                   appBarTitleContentHeight,
-                              composerBottomInset: showsComposer
-                                  ? composerDockHeight.value
-                                  : 0,
+                              composerDockHeight: showsComposer
+                                  ? composerDockHeight
+                                  : null,
                               // A read-only DM has no notice below to clear
                               // the bottom safe area, so its timeline does.
                               clearsBottomSafeArea: showsComposer
