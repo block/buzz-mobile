@@ -19,12 +19,14 @@ final class _Cover extends _Intent {
 }
 
 /// Showing conversation [id] in [pane], or closing its conversation when
-/// [id] is null.
+/// [id] is null. [replace] rebuilds the conversation even when it is
+/// already shown.
 final class _Show extends _Intent {
-  const _Show(this.pane, this.id);
+  const _Show(this.pane, this.id, {this.replace = false});
 
   final ConversationPaneController pane;
   final String? id;
+  final bool replace;
 }
 
 /// Switching community, which replaces both panes.
@@ -53,8 +55,10 @@ bool _mayDisturb(
   _Loss lossIn(ConversationPaneController pane) => switch (intent) {
     _Cover() => _Loss.hidden,
     _SwitchCommunity() => _Loss.closed,
-    _Show(pane: final target, :final id) =>
-      target == pane && id != pane.selectedId ? _Loss.closed : _Loss.none,
+    _Show(pane: final target, :final id, :final replace) =>
+      target == pane && (replace || id != pane.selectedId)
+          ? _Loss.closed
+          : _Loss.none,
     _LeaveFor(:final tab) when tab == currentTab => _Loss.none,
     _LeaveFor(:final tab) when pane == messages =>
       hidesMessagesChat(tab) ? _Loss.hidden : _Loss.none,

@@ -124,6 +124,7 @@ class CatchUpPage extends HookConsumerWidget {
     this.communityActions = const [],
     this.creationActions = const [],
     this.headerActions = const [],
+    this.mayOpenMenu,
   });
   final bool visible;
   final bool fullWidth;
@@ -139,6 +140,9 @@ class CatchUpPage extends HookConsumerWidget {
 
   /// Global header controls drawn before New, such as Search.
   final List<Widget> headerActions;
+
+  /// Asked before an Android header menu opens over the page.
+  final bool Function()? mayOpenMenu;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -435,6 +439,7 @@ class CatchUpPage extends HookConsumerWidget {
             width: androidNavigationActionSize,
             height: androidNavigationActionSize,
             actions: communityActions,
+            mayOpen: mayOpenMenu,
             trigger: CommunityAvatar(
               name: communityName,
               relayUrl: communityRelay,
@@ -490,6 +495,7 @@ class CatchUpPage extends HookConsumerWidget {
               AndroidExpandingMenuButton(
                 label: 'New',
                 actions: creationActions,
+                mayOpen: mayOpenMenu,
                 dividerBefore: const {3},
                 width: androidNavigationActionSize,
                 height: androidNavigationActionSize,

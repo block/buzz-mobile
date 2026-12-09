@@ -134,13 +134,14 @@ class HomePage extends HookConsumerWidget {
     // The latest [changeTab] and [openIn], for callbacks set up once.
     final changeTabLater = useRef<bool Function(MobileTab)>((_) => true);
     final openInLater =
-        useRef<bool Function(ConversationPaneController, String)>(
-          (_, _) => true,
+        useRef<bool Function(ConversationPaneController, String, bool)>(
+          (_, _, _) => true,
         );
     useEffect(() {
-      conversations.onOpen = (id) => openInLater.value(conversations, id);
-      activityConversations.onOpen = (id) =>
-          openInLater.value(activityConversations, id);
+      conversations.onOpen = (id, reopen) =>
+          openInLater.value(conversations, id, reopen);
+      activityConversations.onOpen = (id, reopen) =>
+          openInLater.value(activityConversations, id, reopen);
       return () => conversations.onOpen = activityConversations.onOpen = null;
     }, [conversations, activityConversations]);
     // Rotating the open Duo into the rail moves a chat opened over Home to
@@ -224,11 +225,12 @@ class HomePage extends HookConsumerWidget {
     // The latest gate, for callbacks a memoized page keeps.
     final gate = useRef<bool Function(_Intent)>((_) => true);
     bool mayDisturb(_Intent intent) => gate.value(intent);
+    bool mayCover() => mayDisturb(const _Cover());
     // [action], once the gate allows covering the workspace with it.
     VoidCallback? covering(VoidCallback? action) => action == null
         ? null
         : () {
-            if (mayDisturb(const _Cover())) action();
+            if (mayCover()) action();
           };
     void cover(VoidCallback action) => covering(action)!();
     void openSearch() => cover(
@@ -326,13 +328,13 @@ class HomePage extends HookConsumerWidget {
     changeTabLater.value = changeTab;
     // Every open in a pane. Messages' chat shows only on Messages when the
     // current tab hides it, so the open switches there first.
-    openInLater.value = (pane, id) {
+    openInLater.value = (pane, id, reopen) {
       final reveal =
           pane == conversations &&
           (revealMessagesOnOpen.value ||
               currentTab == MobileTab.activity ||
               currentTab == MobileTab.agents);
-      if (!mayDisturb(_Show(pane, id))) return false;
+      if (!mayDisturb(_Show(pane, id, replace: reopen))) return false;
       if (reveal && !changeTab(MobileTab.messages)) return false;
       if (pane == conversations) {
         openedOnHome.value = selectedTab.value == MobileTab.home;
@@ -434,6 +436,7 @@ class HomePage extends HookConsumerWidget {
           )
         : AndroidExpandingMenuButton(
             label: 'Community menu',
+            mayOpen: mayCover,
             actions: communityActions(openSwitcher),
             dividerBefore: OrganizationEnvironment.enabled
                 ? const {}
@@ -467,6 +470,7 @@ class HomePage extends HookConsumerWidget {
             key: const ValueKey('home-bottom-new'),
             label: 'New message',
             actions: creationActions,
+            mayOpen: mayCover,
             dividerBefore: const {3},
             width: mobileTabBarHeight,
             height: mobileTabBarHeight,
@@ -545,6 +549,7 @@ class HomePage extends HookConsumerWidget {
       // Every other layout has New in its tab bar or rail.
       creationActions: tabless ? creationActions : const [],
       headerActions: [searchButton()],
+      mayOpenMenu: mayCover,
       communityName: communityName,
       communityIcon: communityIcon,
       communityRelay: community?.relayUrl,
@@ -583,6 +588,7 @@ class HomePage extends HookConsumerWidget {
               key: avatarKey,
               child: AndroidExpandingMenuButton(
                 label: 'Community menu',
+                mayOpen: mayCover,
                 actions: communityActions(openSwitcher),
                 dividerBefore: OrganizationEnvironment.enabled
                     ? const {}

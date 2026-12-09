@@ -61,6 +61,7 @@ class AndroidExpandingMenuButton extends HookWidget {
     this.height = 56,
     this.dividerBefore = const {},
     this.sectionTitles = const {},
+    this.mayOpen,
     super.key,
   });
 
@@ -78,6 +79,9 @@ class AndroidExpandingMenuButton extends HookWidget {
   final Map<int, String> sectionTitles;
 
   final List<({String label, String symbol, VoidCallback? onPressed})> actions;
+
+  /// Asked before the menu opens, since its route covers the page beneath.
+  final bool Function()? mayOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -100,6 +104,7 @@ class AndroidExpandingMenuButton extends HookWidget {
                   foregroundColor: context.colors.onSurface,
                 ),
                 onPressed: () async {
+                  if (mayOpen?.call() == false) return;
                   final navigator = Navigator.of(context);
                   final box = buttonContext.findRenderObject() as RenderBox;
                   final overlay =

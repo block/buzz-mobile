@@ -197,9 +197,10 @@ class ConversationPaneController extends ChangeNotifier {
   final _nativeHeaderKey = GlobalKey();
 
   /// Reveals the pane for explicit navigation to the given id, including an
-  /// already selected chat. Returns false to cancel the open, such as when
-  /// revealing the pane or replacing its chat would lose work.
-  bool Function(String id)? onOpen;
+  /// already selected chat, which [reopen] rebuilds. Returns false to cancel
+  /// the open, such as when revealing the pane or replacing its chat would
+  /// lose work.
+  bool Function(String id, bool reopen)? onOpen;
   String? selectedId;
 
   /// Whether a sheet, viewer or other page covers the conversation.
@@ -259,7 +260,7 @@ class ConversationPaneController extends ChangeNotifier {
     bool animate = true,
     bool reopen = false,
   }) {
-    if (onOpen?.call(id) == false) return;
+    if (onOpen?.call(id, reopen) == false) return;
     if (id == selectedId && !reopen) return;
     if (reopen) _request++;
     selectedId = id;

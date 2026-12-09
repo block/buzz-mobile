@@ -525,6 +525,10 @@ void main() {
         () async => bar().selectTab(MobileTab.agents),
         () async => runNewAction(tester, 'New DM'),
         () => pressModShortcut(tester, LogicalKeyboardKey.keyK),
+        // Android's New menu is a route over the chat, so even opening it
+        // waits.
+        if (!scenario.ios)
+          () => tester.tap(find.byKey(const ValueKey('home-bottom-new'))),
         // Last, so the bridge check below sees its answer.
         if (scenario.ios) () => selectNativeTab('activity'),
       ]) {
@@ -535,6 +539,7 @@ void main() {
         expect(chat.recording(), isTrue, reason: '$scenario');
         expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
         expect(find.text(voiceNoteNotice), findsOneWidget, reason: '$scenario');
+        expect(find.text('New DM'), findsNothing, reason: '$scenario');
         ScaffoldMessenger.of(
           tester.element(find.byType(HomePage)),
         ).removeCurrentSnackBar();
@@ -549,6 +554,26 @@ void main() {
         bar().selectTab(MobileTab.home);
         await tester.pumpAndSettle();
         expect(find.text('Conversation'), findsOneWidget);
+        // Its Android community menu is a route over the chat too.
+        chat.record(true);
+        await tester.tap(
+          find.descendant(
+            of: find.byWidgetPredicate(
+              (w) =>
+                  w is AndroidExpandingMenuButton &&
+                  w.label == 'Community menu',
+            ),
+            matching: find.byType(TextButton),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(chat.recording(), isTrue);
+        expect(find.text(voiceNoteNotice), findsOneWidget);
+        expect(find.text('Switch community'), findsNothing);
+        ScaffoldMessenger.of(
+          tester.element(find.byType(HomePage)),
+        ).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
         for (final (recording, notice) in [
           (true, voiceNoteNotice),
           (false, attachmentsNotice),
@@ -585,6 +610,36 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       debugDefaultTargetPlatformOverride = null;
     }
+  });
+
+  testWidgets('reopening a chat holding work keeps it', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.view.physicalSize = const Size(1024, 768);
+    await pumpMessages(tester, await buildHome());
+    final pane = messagesPane(tester);
+    var staged = true;
+    final chat = openWorkingChat(tester, pane, staged: () => staged);
+    await tester.pumpAndSettle();
+    expect(chat.mounts(), 1);
+    // Reopening the shown chat rebuilds it, which would drop its staged
+    // attachments, so it is refused like opening another.
+    void reopen() => pane.open(
+      'Conversation',
+      (_) => const Scaffold(body: Text('Reopened')),
+      reopen: true,
+    );
+    reopen();
+    await tester.pumpAndSettle();
+    expect(find.text(attachmentsNotice), findsOneWidget);
+    expect(find.text('Conversation'), findsOneWidget);
+    expect(chat.mounts(), 1);
+    // Without work, the reopen goes ahead.
+    staged = false;
+    reopen();
+    await tester.pumpAndSettle();
+    expect(find.text('Reopened'), findsOneWidget);
+    expect(find.text('Conversation'), findsNothing);
   });
 
   testWidgets('leaving Activity keeps a chat there that holds work', (
