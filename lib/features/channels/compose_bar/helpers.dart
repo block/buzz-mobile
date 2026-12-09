@@ -222,17 +222,22 @@ void _useComposerKeyboardMetrics({
     // the keyboard is gone. Start the collapse once the inset drops well
     // below its peak, so it runs with the keyboard instead of after it. An
     // inset that settles above 0, or rises again, re-expands it.
-    var peakInset = 0.0;
+    var peakInset = appView.viewInsets.bottom;
+    var lastInset = peakInset;
     Timer? settle;
     void followAndroidInset(double inset) {
       settle?.cancel();
+      final rising = inset > lastInset;
+      lastInset = inset;
       if (inset <= 0) {
         peakInset = 0;
         return;
       }
       if (inset > peakInset) peakInset = inset;
       final lowering =
-          inset < peakInset * 0.85 && !(keepKeyboardSpace?.call() ?? false);
+          !rising &&
+          inset < peakInset * 0.85 &&
+          !(keepKeyboardSpace?.call() ?? false);
       if (lowering) {
         androidImeFallbackTimer.value?.cancel();
         androidImeTransitionStarted.value = false;

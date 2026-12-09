@@ -918,7 +918,8 @@ void main() {
       expect(expandedDecoration.borderRadius, BorderRadius.circular(22));
       expect(find.byType(TextField), findsOneWidget);
       expect(find.byTooltip('Emoji'), findsOneWidget);
-      expect(find.byTooltip('Dictate'), findsOneWidget);
+      // Android has no transcription backend yet.
+      expect(find.byTooltip('Dictate'), findsNothing);
     });
 
     testWidgets('opens a queued edit in the composer with its text focused', (
@@ -1453,9 +1454,16 @@ void main() {
         tester.view.viewInsets = const FakeViewPadding(bottom: 100);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
-        expect(tester.getSize(widthFinder).width, lessThan(expandedWidth));
+        final collapsingWidth = tester.getSize(widthFinder).width;
+        expect(collapsingWidth, lessThan(expandedWidth));
 
-        // A keyboard that settles above zero was a resize: re-expand.
+        // A keyboard that turns back up re-expands at once.
+        tester.view.viewInsets = const FakeViewPadding(bottom: 140);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(tester.getSize(widthFinder).width, greaterThan(collapsingWidth));
+
+        // So does one that settles above zero: that was a resize.
         await tester.pumpAndSettle();
         expect(tester.getSize(widthFinder).width, closeTo(expandedWidth, 0.1));
       } finally {
@@ -2251,9 +2259,7 @@ void main() {
         tester.view.viewInsets = const FakeViewPadding(bottom: 300);
         addTearDown(tester.view.reset);
         await tester.pump();
-        // Android keeps hidden selection handles in the overlay, and their
-        // touch area covers the plus while the text row first moves above it.
-        await tester.pump(const Duration(milliseconds: 160));
+        await tester.pump(const Duration(milliseconds: 80));
         await tester.tap(find.byTooltip('Add attachment').hitTestable());
         await tester.pumpAndSettle();
 

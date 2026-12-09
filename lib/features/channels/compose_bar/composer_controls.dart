@@ -52,7 +52,12 @@ class _ComposerControls extends StatelessWidget {
         const leadingStep = buttonWidth + Grid.xxs;
         const trailingStep = leadingStep + 6;
         const leading = leadingStep + buttonWidth + 2;
-        final trailing = buttonWidth + 2 + (showSend ? trailingStep : 0);
+        // Android has no device transcription backend yet, so no Dictate.
+        final showDictate = defaultTargetPlatform == TargetPlatform.iOS;
+        final trailingButtons = (showDictate ? 1 : 0) + (showSend ? 1 : 0);
+        final trailing = trailingButtons == 0
+            ? 0.0
+            : buttonWidth + 2 + (trailingButtons - 1) * trailingStep;
         final fieldWidth = constraints.maxWidth;
         final inlineWidth = math.max(
           0.0,
@@ -158,24 +163,25 @@ class _ComposerControls extends StatelessWidget {
                     ),
                   ),
                 ),
-                AnimatedPositioned(
-                  duration: transitionDuration,
-                  curve: Curves.easeOutCubic,
-                  right: showSend ? trailingStep : 0,
-                  bottom: 0,
-                  width: buttonWidth,
-                  child: Center(
-                    child: SizedBox.square(
-                      dimension: buttonWidth,
-                      child: IconButton(
-                        tooltip: 'Dictate',
-                        style: _composerIconStyle,
-                        icon: const Icon(BuzzIcons.mic, size: 24),
-                        onPressed: enabled ? onVoiceNote : null,
+                if (showDictate)
+                  AnimatedPositioned(
+                    duration: transitionDuration,
+                    curve: Curves.easeOutCubic,
+                    right: showSend ? trailingStep : 0,
+                    bottom: 0,
+                    width: buttonWidth,
+                    child: Center(
+                      child: SizedBox.square(
+                        dimension: buttonWidth,
+                        child: IconButton(
+                          tooltip: 'Dictate',
+                          style: _composerIconStyle,
+                          icon: const Icon(BuzzIcons.mic, size: 24),
+                          onPressed: enabled ? onVoiceNote : null,
+                        ),
                       ),
                     ),
                   ),
-                ),
                 Positioned(
                   right: 0,
                   bottom: 0,
@@ -192,6 +198,9 @@ class _ComposerControls extends StatelessWidget {
                           ? const SizedBox.shrink()
                           : defaultTargetPlatform == TargetPlatform.android
                           ? SizedBox.square(
+                              // Keyed so the switcher animates it in and out
+                              // rather than updating the empty box in place.
+                              key: const ValueKey('composer-send'),
                               dimension: buttonWidth,
                               child: _SendButton(
                                 isDisabled: onSend == null,
