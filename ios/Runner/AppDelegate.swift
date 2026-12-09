@@ -97,6 +97,9 @@ import os.log
       preconditionFailure("A scene connected before the Flutter engine started.")
     }
     let controller = BuzzFlutterViewController(engine: engine, nibName: nil, bundle: nil)
+    // A controller made with an engine shows black until the first frame;
+    // the launch screen covers that gap, as the storyboard's controller did.
+    _ = controller.loadDefaultSplashScreenView()
     attachCoordinators(to: controller, messenger: engine.binaryMessenger)
     return controller
   }
