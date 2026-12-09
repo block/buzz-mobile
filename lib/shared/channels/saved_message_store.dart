@@ -11,11 +11,14 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../community/community_provider.dart';
 import '../diagnostics/diagnostic_reporter.dart';
+import '../relay/channel_event_order.dart';
 import '../relay/nostr_models.dart';
 import '../relay/relay_provider.dart' show pubkeyFromNsec;
+import '../relay/thread_reference.dart' show isBroadcastReply;
 import 'saved_message_verification.dart';
 
 part 'saved_message_store_disk.dart';
+part 'saved_message_store_merge.dart';
 
 /// The local community and signing identity that own a saved page.
 typedef SavedMessageScope = ({String communityId, String pubkey});

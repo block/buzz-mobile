@@ -97,14 +97,11 @@ _DiskResult _accessDatabase(_DiskRequest request) {
     if (verified == null) return const _DiskResult();
     final (wires, byteSize) = verified;
     if (!existed) file.parent.createSync(recursive: true);
-    db = sqlite3.open(request.path);
-    db.execute('PRAGMA foreign_keys = ON');
-    db.execute('PRAGMA secure_delete = ON');
-    if (!existed) _initializeSchema(db);
-    _checkSchema(db);
-    db.execute('PRAGMA max_page_count = ${request.databasePageLimit}');
-    // Avoid multiple journal segments with sector padding during a write.
-    db.execute('PRAGMA cache_spill = OFF');
+    db = _openWritable(
+      request.path,
+      request.databasePageLimit,
+      create: !existed,
+    );
     return switch (request.action) {
       _DiskAction.read => _readPage(db, request.page),
       _DiskAction.inspect => _readPage(db, request.page, includePruned: true),
@@ -130,6 +127,27 @@ _DiskResult _accessDatabase(_DiskRequest request) {
     return const _DiskResult(reset: true);
   } finally {
     db?.close();
+  }
+}
+
+Database _openWritable(
+  String path,
+  int databasePageLimit, {
+  bool create = false,
+}) {
+  final db = sqlite3.open(path);
+  try {
+    db.execute('PRAGMA foreign_keys = ON');
+    db.execute('PRAGMA secure_delete = ON');
+    if (create) _initializeSchema(db);
+    _checkSchema(db);
+    db.execute('PRAGMA max_page_count = $databasePageLimit');
+    // Avoid multiple journal segments with sector padding during a write.
+    db.execute('PRAGMA cache_spill = OFF');
+    return db;
+  } catch (_) {
+    db.close();
+    rethrow;
   }
 }
 
@@ -379,10 +397,11 @@ _DiskResult _saveWithEviction(
   Database db,
   _DiskRequest request,
   Map<String, String> wires,
-  int byteSize,
-) {
+  int byteSize, {
+  int? openedAt,
+}) {
   try {
-    return _savePage(db, request, wires, byteSize);
+    return _savePage(db, request, wires, byteSize, openedAt: openedAt);
   } on SqliteException catch (error) {
     if (error.resultCode != SqlError.SQLITE_FULL) rethrow;
     // Indexes and references can fill the file before the wire budget.
@@ -392,6 +411,7 @@ _DiskResult _saveWithEviction(
       request,
       wires,
       byteSize,
+      openedAt: openedAt,
       databasePageBudget: request.databasePageLimit * 3 ~/ 4,
     );
   }
@@ -402,6 +422,7 @@ _DiskResult _savePage(
   _DiskRequest request,
   Map<String, String> selected,
   int byteSize, {
+  int? openedAt,
   int? databasePageBudget,
 }) {
   final page = request.page;
@@ -429,7 +450,8 @@ _DiskResult _savePage(
     if ((selected.isNotEmpty || pruned.isNotEmpty) &&
         byteSize <= request.payloadBudget) {
       _evictPages(db, request.payloadBudget - byteSize, databasePageBudget);
-      final insertedAt = DateTime.now().microsecondsSinceEpoch;
+      // A merge keeps the page's recency: only an open makes it recent.
+      final insertedAt = openedAt ?? DateTime.now().microsecondsSinceEpoch;
       db.execute('INSERT INTO pages VALUES (?, ?, ?, ?)', [
         page.channelId,
         page.rootId,
