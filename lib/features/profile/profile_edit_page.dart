@@ -213,7 +213,6 @@ class ProfileEditPage extends HookConsumerWidget {
         requireCurrentCommunity();
         final nextDraft = avatarDraft.value;
         if (nextDraft == null) return;
-        requireCurrentCommunity();
         final nextAvatar = await nextDraft.upload(uploadService);
         requireCurrentCommunity();
         await ref.read(profileProvider.notifier).updateAvatarUrl(nextAvatar);

@@ -54,43 +54,29 @@ class ProfileSetupAvatarEditor extends HookConsumerWidget {
     }, const []);
     final openingDraft = useMemoized(() => initialDraft, const []);
     final draft = useState<ProfileAvatarDraft?>(openingDraft);
-    final busy = useState(false);
     final returningToEmpty = useState(false);
-    final error = useState(false);
     final transition = useAnimationController(
       initialValue: anchoredPreview == null ? 1 : 0,
       duration: const Duration(milliseconds: 200),
     );
-    final VoidCallback? close = busy.value
+    void close() {
+      if (onFinished != null) {
+        returningToEmpty.value = initialDraft == null;
+        onFinished!(null);
+      } else {
+        Navigator.of(context).pop();
+      }
+    }
+
+    final routeIsCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    final result = draft.value;
+    final VoidCallback? done = !routeIsCurrent || result == null
         ? null
         : () {
             if (onFinished != null) {
-              returningToEmpty.value = initialDraft == null;
-              onFinished!(null);
+              onFinished!(result);
             } else {
-              Navigator.of(context).pop();
-            }
-          };
-    final routeIsCurrent = ModalRoute.isCurrentOf(context) ?? true;
-    final VoidCallback? done =
-        busy.value || !routeIsCurrent || draft.value == null
-        ? null
-        : () async {
-            busy.value = true;
-            error.value = false;
-            try {
-              final result = draft.value;
-              if (context.mounted && result != null) {
-                if (onFinished != null) {
-                  onFinished!(result);
-                } else {
-                  Navigator.of(context).pop(result);
-                }
-              }
-            } catch (_) {
-              if (context.mounted) error.value = true;
-            } finally {
-              if (context.mounted) busy.value = false;
+              Navigator.of(context).pop(result);
             }
           };
     final doneRef = useRef(done)..value = done;
@@ -106,7 +92,7 @@ class ProfileSetupAvatarEditor extends HookConsumerWidget {
           if (navigator.canPop()) {
             navigator.pop();
           } else {
-            closeRef.value?.call();
+            closeRef.value();
           }
         }
         if (call.method == 'hide' || call.method == 'reveal') {
@@ -148,13 +134,12 @@ class ProfileSetupAvatarEditor extends HookConsumerWidget {
         if (context.mounted) {
           channel.invokeMethod<void>('controls', {
             'canDone': done != null,
-            'busy': busy.value,
             'fullScreen': !routeIsCurrent,
           });
         }
       });
       return null;
-    }, [done != null, busy.value, routeIsCurrent]);
+    }, [done != null, routeIsCurrent]);
     if (anchoredPreview != null) {
       return Theme(
         data: utilitySurfaceThemeData(Theme.of(context)),
@@ -164,24 +149,19 @@ class ProfileSetupAvatarEditor extends HookConsumerWidget {
           resizeToAvoidBottomInset: false,
           body: Column(
             children: [
-              if (error.value)
-                const Text('Could not prepare this photo. Try again.'),
               Expanded(
-                child: IgnorePointer(
-                  ignoring: busy.value,
-                  child: ProfileAvatarEditor(
-                    anchoredPreview: previewBounds.value,
-                    previewKey: previewKey,
-                    previewOpacity: previewVisible.value ? 1 : 0,
-                    currentAvatarUrl: null,
-                    fallbackInitial: '+',
-                    emptyPreview: const ProfileSetupEmptyAvatar(),
-                    returningToEmpty: returningToEmpty.value,
-                    draft: draft.value,
-                    transition: transition,
-                    onDraftChanged: (value) => draft.value = value,
-                    onImageCameraActiveChanged: (_) {},
-                  ),
+                child: ProfileAvatarEditor(
+                  anchoredPreview: previewBounds.value,
+                  previewKey: previewKey,
+                  previewOpacity: previewVisible.value ? 1 : 0,
+                  currentAvatarUrl: null,
+                  fallbackInitial: '+',
+                  emptyPreview: const ProfileSetupEmptyAvatar(),
+                  returningToEmpty: returningToEmpty.value,
+                  draft: draft.value,
+                  transition: transition,
+                  onDraftChanged: (value) => draft.value = value,
+                  onImageCameraActiveChanged: (_) {},
                 ),
               ),
             ],
@@ -189,75 +169,59 @@ class ProfileSetupAvatarEditor extends HookConsumerWidget {
         ),
       );
     }
-    return PopScope(
-      canPop: !busy.value,
-      child: FrostedScaffold(
-        useUtilitySurfaceTheme: true,
-        resizeToAvoidBottomInset: false,
-        appBar: FrostedAppBar(
-          nativeTitle: 'Profile photo',
-          centerTitle: true,
-          title: const Text('Profile photo'),
-          leading: defaultTargetPlatform == TargetPlatform.iOS
-              ? IosGlassNavigationButton(
-                  icon: IosGlassNavigationIcon.back,
-                  semanticLabel: 'Back to profile',
-                  onPressed: close,
-                )
-              : IconButton(
-                  onPressed: close,
-                  tooltip: 'Back to profile',
-                  icon: const Icon(Icons.arrow_back),
-                ),
-          actions: [
-            if (defaultTargetPlatform == TargetPlatform.iOS)
-              IosGlassNavigationAction(
-                label: 'Done',
-                width: 72,
-                isBusy: busy.value,
-                onPressed: done,
+    return FrostedScaffold(
+      useUtilitySurfaceTheme: true,
+      resizeToAvoidBottomInset: false,
+      appBar: FrostedAppBar(
+        nativeTitle: 'Profile photo',
+        centerTitle: true,
+        title: const Text('Profile photo'),
+        leading: defaultTargetPlatform == TargetPlatform.iOS
+            ? IosGlassNavigationButton(
+                icon: IosGlassNavigationIcon.back,
+                semanticLabel: 'Back to profile',
+                onPressed: close,
               )
-            else
-              TextButton(
-                onPressed: done,
-                child: Text(busy.value ? 'Preparing…' : 'Done'),
+            : IconButton(
+                onPressed: close,
+                tooltip: 'Back to profile',
+                icon: const Icon(Icons.arrow_back),
               ),
-          ],
-        ),
-        body: Column(
-          children: [
-            if (error.value)
-              const Text('Could not prepare this photo. Try again.'),
-            Expanded(
-              child: IgnorePointer(
-                ignoring: busy.value,
-                child: LayoutBuilder(
-                  builder: (context, constraints) => SingleChildScrollView(
-                    physics: constraints.maxHeight < 720
-                        ? const ClampingScrollPhysics()
-                        : const NeverScrollableScrollPhysics(),
-                    child: SizedBox(
-                      height: constraints.maxHeight < 720
-                          ? 720
-                          : constraints.maxHeight,
-                      child: ProfileAvatarEditor(
-                        previewKey: previewKey,
-                        previewOpacity: previewVisible.value ? 1 : 0,
-                        currentAvatarUrl: null,
-                        fallbackInitial: '+',
-                        emptyPreview: const ProfileSetupEmptyAvatar(),
-                        draft: draft.value,
-                        transition: transition,
-                        onDraftChanged: (value) => draft.value = value,
-                        onImageCameraActiveChanged: (_) {},
-                      ),
-                    ),
+        actions: [
+          if (defaultTargetPlatform == TargetPlatform.iOS)
+            IosGlassNavigationAction(label: 'Done', width: 72, onPressed: done)
+          else
+            TextButton(onPressed: done, child: const Text('Done')),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                physics: constraints.maxHeight < 720
+                    ? const ClampingScrollPhysics()
+                    : const NeverScrollableScrollPhysics(),
+                child: SizedBox(
+                  height: constraints.maxHeight < 720
+                      ? 720
+                      : constraints.maxHeight,
+                  child: ProfileAvatarEditor(
+                    previewKey: previewKey,
+                    previewOpacity: previewVisible.value ? 1 : 0,
+                    currentAvatarUrl: null,
+                    fallbackInitial: '+',
+                    emptyPreview: const ProfileSetupEmptyAvatar(),
+                    draft: draft.value,
+                    transition: transition,
+                    onDraftChanged: (value) => draft.value = value,
+                    onImageCameraActiveChanged: (_) {},
                   ),
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

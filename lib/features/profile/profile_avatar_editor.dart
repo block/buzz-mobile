@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -99,23 +98,19 @@ class ProfileAvatarEditor extends HookConsumerWidget {
     final isPickingImage = useState(false);
     final isCapturingImage = useState(false);
     final cameraDisposal = useRef(CameraDisposalBarrier());
-    final imageSelectionGeneration = useRef(0);
     final error = useState<String?>(null);
 
     Future<void> selectGalleryImage() async {
       if (isPickingImage.value) return;
-      final operation = ++imageSelectionGeneration.value;
-      bool isCurrentOperation() =>
-          context.mounted && imageSelectionGeneration.value == operation;
       isPickingImage.value = true;
       error.value = null;
       try {
         final service = ref.read(mediaUploadServiceProvider);
         unawaited(HapticFeedback.lightImpact());
         final picked = await service.pickGalleryImage();
-        if (picked == null || !isCurrentOperation()) return;
+        if (picked == null || !context.mounted) return;
         final preparedPhoto = await service.prepareImageBytes(picked);
-        if (!context.mounted || !isCurrentOperation()) return;
+        if (!context.mounted) return;
         final cropped = await Navigator.of(context).push<Uint8List>(
           MaterialPageRoute(
             fullscreenDialog: true,
@@ -124,14 +119,14 @@ class ProfileAvatarEditor extends HookConsumerWidget {
             ),
           ),
         );
-        if (cropped == null || !isCurrentOperation()) return;
+        if (cropped == null || !context.mounted) return;
         onDraftChanged(ProfileImageAvatarDraft(cropped));
       } catch (_) {
-        if (isCurrentOperation()) {
+        if (context.mounted) {
           error.value = "We couldn't prepare that photo. Try again.";
         }
       } finally {
-        if (isCurrentOperation()) isPickingImage.value = false;
+        if (context.mounted) isPickingImage.value = false;
       }
     }
 
@@ -320,7 +315,7 @@ class ProfileAvatarEditor extends HookConsumerWidget {
                           : curvedEntrance.value;
                       final entranceOffset = anchoredPreview == null
                           ? collapsedPreviewOffset
-                          : anchoredPreview.top - previewTop;
+                          : 0.0;
                       return Transform.translate(
                         key: const ValueKey('avatar-editor-entrance-transform'),
                         offset: Offset(0, entranceOffset * (1 - progress)),
