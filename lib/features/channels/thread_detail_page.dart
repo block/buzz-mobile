@@ -41,6 +41,8 @@ import 'channel.dart';
 import 'channel_management_provider.dart' show currentPubkeyProvider;
 import 'channel_identity_names_provider.dart';
 import 'channel_link_navigation.dart';
+import 'open_channel_routes.dart';
+import 'open_conversation.dart';
 import 'channel_messages_provider.dart';
 import 'channel_typing_provider.dart';
 import 'inline_agent_typing.dart';
@@ -92,6 +94,29 @@ part 'thread_detail_page/app_bar.dart';
 part 'thread_detail_page/composer.dart';
 part 'thread_detail_page/landing_highlight.dart';
 part 'thread_detail_page/geometry.dart';
+
+/// A thread's page. [channelTimeline] is the page it was opened over when that
+/// page shows the thread's channel, so the title returns there.
+class ThreadPageRoute<T> extends ConversationPageRoute<T> {
+  ThreadPageRoute({required super.builder, this.channelTimeline});
+
+  final Route<Object?>? channelTimeline;
+}
+
+/// Opens [thread] over the page at [context].
+Future<void> pushThreadPage(BuildContext context, ThreadDetailPage thread) {
+  final below = ModalRoute.of(context);
+  final overChannel = ProviderScope.containerOf(
+    context,
+    listen: false,
+  ).read(openChannelRoutesProvider).showsTimeline(thread.channelId, below);
+  return Navigator.of(context).push(
+    ThreadPageRoute<void>(
+      builder: (_) => thread,
+      channelTimeline: overChannel ? below : null,
+    ),
+  );
+}
 
 /// Full-screen thread detail page.
 ///

@@ -10,7 +10,7 @@ class _CustomChannelSection extends StatelessWidget {
   /// Rows kept in the preview past its limit, such as those that look unread.
   final bool Function(Channel)? alwaysShown;
   final SectionChatRowBuilder buildRow;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final int? previewLimit;
   final bool expanded;
 
@@ -27,7 +27,7 @@ class _CustomChannelSection extends StatelessWidget {
     required this.isVisible,
     this.alwaysShown,
     required this.buildRow,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.previewLimit,
     required this.expanded,
     required this.onToggle,
@@ -62,7 +62,7 @@ class _CustomChannelSection extends StatelessWidget {
           sortMode: sortMode,
           onSort: (mode) => onSortModeChange?.call(mode),
         ),
-        buildDetail: buildDetail,
+        conversationFor: conversationFor,
         previewLimit: previewLimit,
         expanded: expanded,
         channels: channels,
@@ -356,7 +356,7 @@ class _ChannelSection extends StatelessWidget {
   /// Rows kept in the preview past its limit, such as those that look unread.
   final bool Function(Channel)? alwaysShown;
   final SectionChatRowBuilder buildRow;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final int? previewLimit;
   final String emptyLabel;
   final ChannelSortMode? sortMode;
@@ -372,7 +372,7 @@ class _ChannelSection extends StatelessWidget {
     required this.isVisible,
     this.alwaysShown,
     required this.buildRow,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.previewLimit,
     required this.emptyLabel,
     this.sortMode,
@@ -404,7 +404,7 @@ class _ChannelSection extends StatelessWidget {
                 sortMode: sortMode,
                 onSort: (mode) => onSortModeChange?.call(mode),
               ),
-        buildDetail: buildDetail,
+        conversationFor: conversationFor,
         previewLimit: previewLimit,
         expanded: expanded,
         channels: channels,
@@ -448,7 +448,7 @@ class _SectionChannelsBody extends StatelessWidget {
     required this.isVisible,
     this.alwaysShown,
     required this.buildRow,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.previewLimit,
     this.emptySliver,
     this.onOptions,
@@ -463,7 +463,7 @@ class _SectionChannelsBody extends StatelessWidget {
   /// Rows kept in the preview past its limit, such as those that look unread.
   final bool Function(Channel)? alwaysShown;
   final SectionChatRowBuilder buildRow;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final int? previewLimit;
   final Widget? emptySliver;
 
@@ -500,7 +500,7 @@ class _SectionChannelsBody extends StatelessWidget {
                   buildRow: buildRow,
                   title: title,
                   channels: channels,
-                  buildDetail: buildDetail,
+                  conversationFor: conversationFor,
                   onOptions: onOptions,
                 );
               },

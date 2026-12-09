@@ -38,7 +38,7 @@ import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/use_clock.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../channels/channel.dart';
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
@@ -439,19 +439,13 @@ class ActivityPage extends HookConsumerWidget {
           : thread.parentId;
 
       if (!context.mounted) return;
-      openConversationPane(
+      openConversation(
         context,
-        target.id,
-        (_) => ChannelDetailPage(
+        ConversationTarget(
           channel: resolvedChannel,
-          initialMessageId: target.id,
-          initialThreadRootId: threadRootId,
-          initialThreadRouteBehavior:
-              ConversationPaneScope.maybeOf(context) == null
-              ? InitialThreadRouteBehavior.replaceCurrentRoute
-              : InitialThreadRouteBehavior.push,
+          messageId: target.id,
+          threadRootId: threadRootId,
         ),
-        reopen: true,
       );
     }
 
@@ -464,18 +458,10 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      openConversationPane(
+      openConversation(
         context,
-        'draft:${draft.channelId}:${draft.threadHeadId}',
-        (_) => ChannelDetailPage(
-          channel: channel,
-          initialThreadRootId: draft.threadHeadId,
-          initialThreadRouteBehavior:
-              ConversationPaneScope.maybeOf(context) == null
-              ? InitialThreadRouteBehavior.replaceCurrentRoute
-              : InitialThreadRouteBehavior.push,
-        ),
-        reopen: true,
+        ConversationTarget(channel: channel, threadRootId: draft.threadHeadId),
+        selectionId: 'draft:${draft.channelId}:${draft.threadHeadId}',
       );
     }
 
@@ -496,13 +482,9 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      openConversationPane(
+      openConversation(
         context,
-        target.eventId,
-        (_) => ChannelDetailPage(
-          channel: channel,
-          initialMessageId: target.eventId,
-        ),
+        ConversationTarget(channel: channel, messageId: target.eventId),
       );
     }
 

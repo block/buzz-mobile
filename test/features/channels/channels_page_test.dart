@@ -5,6 +5,7 @@ import '../../helpers/widget_helpers.dart';
 
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
 import 'package:buzz/shared/widgets/section_state_chevron.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
@@ -114,6 +115,7 @@ import '../../shared/community/community_storage_test.dart'
     show FakeSecureStorage;
 import '../../helpers/recipient_directory_session.dart';
 import '../../helpers/thread_ids.dart';
+import '../../helpers/fake_relay.dart';
 
 part 'channels_page_test/presence_tests.dart';
 part 'channels_page_test/native_creation_tests.dart';
@@ -309,7 +311,7 @@ void main() {
                     title: 'Team',
                     channels: testChannels,
                     buildRow: (channel, [onTap]) => Text(channel.name),
-                    buildDetail: (_) => const SizedBox(),
+                    conversationFor: (c) => ConversationTarget(channel: c),
                   ),
                 );
               },
@@ -368,20 +370,49 @@ void main() {
   testWidgets('See all opens a searchable section page and selects a chat', (
     tester,
   ) async {
-    Channel? opened;
+    // Rooms enough to scroll the filtered list, each a real chat on the relay.
+    final rooms = [
+      for (var i = 0; i < 24; i++)
+        Channel(
+          id: 'design-room-$i',
+          name: 'design-room-$i',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'abc',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+        ),
+    ];
+    final relay = FakeRelay();
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    relay.seed([
+      relay.sign(
+        kind: EventKind.streamMessage,
+        content: 'Room 20 kickoff notes',
+        createdAt: now - 60,
+        tags: [
+          ['h', 'design-room-20'],
+        ],
+      ),
+    ]);
     await tester.pumpWidget(
       ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(emptyPrefs),
+          appLifecycleProvider.overrideWith(_CommunitySettingsLifecycle.new),
+        ],
         child: MaterialApp(
+          theme: AppTheme.light(),
           home: Scaffold(
             body: SectionShowMore(
               buildRow: (channel, [onTap]) =>
                   TextButton(onPressed: onTap, child: Text(channel.name)),
               title: 'Team',
-              channels: testChannels,
-              buildDetail: (c) {
-                opened = c;
-                return Scaffold(appBar: AppBar(), body: Text(c.name));
-              },
+              channels: [...testChannels, ...rooms],
+              conversationFor: (c) => ConversationTarget(channel: c),
             ),
           ),
         ),
@@ -462,7 +493,7 @@ void main() {
       await tester.pageBack();
     }
     await tester.pumpAndSettle();
-    expect(opened, isNull);
+    expect(find.byType(ChannelDetailPage), findsNothing);
     await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
     final editable = tester.state<EditableTextState>(find.byType(EditableText));
@@ -509,18 +540,53 @@ void main() {
     await tester.pump();
     expect(find.text('general'), findsNothing);
     final sectionRoute = ModalRoute.of(tester.element(find.byType(TextField)))!;
-    await tester.tap(find.text('design-forum'));
+    // Resolved once: the row it is found by scrolls away.
+    final listElement = tester.element(
+      find
+          .ancestor(
+            of: find.text('design-forum'),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    final list = find.byElementPredicate(
+      (element) => identical(element, listElement),
+    );
+    await tester.scrollUntilVisible(
+      find.text('design-room-20'),
+      200,
+      scrollable: list,
+    );
+    await tester.pumpAndSettle();
+    final scrolled = tester.state<ScrollableState>(list).position.pixels;
+    expect(scrolled, greaterThan(0));
+    await tester.tap(find.text('design-room-20'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(sectionRoute.secondaryAnimation!.value, 0);
     await tester.pumpAndSettle();
-    expect(opened?.id, '2');
+    expect(
+      tester
+          .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+          .channel
+          .id,
+      'design-room-20',
+    );
+    expect(find.text('Room 20 kickoff notes'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
+    expect(find.byType(ChannelDetailPage), findsNothing);
     expect(
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
       'DESIGN',
+    );
+    expect(tester.state<ScrollableState>(list).position.pixels, scrolled);
+    expect(find.text('design-room-20'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('design-forum'),
+      -200,
+      scrollable: list,
     );
     expect(find.text('design-forum'), findsOneWidget);
     if (defaultTargetPlatform == TargetPlatform.iOS) {
@@ -573,7 +639,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getTopRight(find.byType(TextField)).dx, lessThan(400));
       expect(
-        tester.getTopLeft(find.text('general').last).dx,
+        tester.getTopLeft(find.byType(ChannelDetailPage)).dx,
         greaterThanOrEqualTo(375),
       );
       expect(find.byType(TextField), findsOneWidget);

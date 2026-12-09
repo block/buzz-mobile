@@ -78,6 +78,8 @@ import 'package:pointycastle/digests/sha256.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
+import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/shared/relay/channel_window.dart';
@@ -132,6 +134,7 @@ import 'package:buzz/shared/emoji/emoji_burst.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/huddle/huddle.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_shape.dart';
 import 'package:buzz/shared/widgets/app_list_card.dart';
@@ -162,6 +165,7 @@ part 'channel_detail_page_test/swipe_reply_tests.dart';
 part 'channel_detail_page_test/review_avatar_tests.dart';
 part 'channel_detail_page_test/archive_navigation_tests.dart';
 part 'channel_detail_page_test/saved_channel_preview_tests.dart';
+part 'channel_detail_page_test/conversation_path_tests.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _huddleChannelId = '8d764100-fd8f-44cf-9c98-6d8fbd739b8c';
@@ -1662,6 +1666,7 @@ void main() {
   threadReplyRefreshTests();
   _editAuthorizationTests();
   threadTitleCapsuleTests();
+  _conversationPathTests();
   presenceTests();
   hiddenTabTests();
   actionRowTests();
@@ -5206,7 +5211,7 @@ void main() {
       expect(readState.markedContexts, {'msg:$threadIdRoot': 1000});
     });
 
-    testWidgets('the thread header names its channel under a static title', (
+    testWidgets('the thread header names its channel and opens it on tap', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(400, 800);
@@ -5244,15 +5249,23 @@ void main() {
         greaterThan(tester.getTopLeft(title).dy),
       );
 
-      // The title still reads "Thread" and is neither a control nor disabled.
+      // The title reads "Thread" and opens the conversation; the channel name
+      // under it stays visual only.
+      final button = find.byKey(const ValueKey('thread-app-bar-title-button'));
       final semantics = tester.ensureSemantics();
-      final node = tester.getSemantics(title);
+      final node = tester.getSemantics(button);
       expect(node.label, 'Thread');
+      expect(node.hint, 'Open channel');
       final data = node.getSemanticsData();
-      expect(data.flagsCollection.isButton, isFalse);
-      expect(data.flagsCollection.isEnabled, ui.Tristate.none);
+      expect(data.flagsCollection.isButton, isTrue);
+      expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
       expect(find.bySemanticsLabel('general'), findsNothing);
       semantics.dispose();
+
+      await tester.tap(channelName);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ChannelDetailPage), findsOneWidget);
     });
 
     testWidgets('the thread header keeps slack under its two lines', (
@@ -21768,8 +21781,7 @@ void main() {
           messages: const [],
           messagesNotifier: messagesNotifier,
           initialThreadRootId: threadIdRoot,
-          initialThreadRouteBehavior:
-              InitialThreadRouteBehavior.replaceCurrentRoute,
+          initialThreadRouteBehavior: InitialThreadRouteBehavior.inPlace,
         ),
       );
       await tester.pumpAndSettle();
@@ -21857,7 +21869,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('replaces a temporary channel route for an initial thread', (
+    testWidgets('opens an initial thread as the page itself, once', (
       tester,
     ) async {
       final root = _textMsg(
@@ -21891,15 +21903,12 @@ void main() {
             builder: (context) => Scaffold(
               body: Center(
                 child: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ChannelDetailPage(
-                        channel: _testChannel,
-                        initialMessageId: 'target',
-                        initialThreadRootId: threadIdRoot,
-                        initialThreadRouteBehavior:
-                            InitialThreadRouteBehavior.replaceCurrentRoute,
-                      ),
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(
+                      channel: _testChannel,
+                      messageId: 'target',
+                      threadRootId: threadIdRoot,
                     ),
                   ),
                   child: const Text('Open activity thread'),
@@ -21915,7 +21924,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ThreadDetailPage), findsOneWidget);
-      expect(find.byType(ChannelDetailPage), findsNothing);
+      // The thread is the page's own content, so the channel's list is gone.
+      expect(find.byKey(const ValueKey('channel-message-list')), findsNothing);
       expect(relaySession.visibleChannels, [_testChannel.id]);
       final navigator = Navigator.of(
         tester.element(find.byType(ThreadDetailPage)),
@@ -21931,12 +21941,112 @@ void main() {
       await tester.pumpAndSettle();
       expect(relaySession.visibleChannels, [_testChannel.id]);
 
+      // Opening the same thread again from a page above it stacks a new page
+      // rather than popping the page it sits on, which could hold unsaved work.
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(
+                      channel: _testChannel,
+                      messageId: 'target',
+                      threadRootId: threadIdRoot,
+                    ),
+                  ),
+                  child: const Text('Open it again'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open it again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Open it again'), findsNothing);
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Open it again'), findsOneWidget);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
 
       expect(find.text('Open activity thread'), findsOneWidget);
       expect(find.byType(ChannelDetailPage), findsNothing);
       expect(relaySession.visibleChannels, isEmpty);
+    });
+
+    testWidgets('an unread thread reply reopens in the selected pane', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1100, 800);
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+      );
+      final target = _textMsg(
+        id: 'target',
+        pubkey: 'bob',
+        content: 'Target reply',
+        createdAt: 1100,
+        extraTags: const [
+          ['e', threadIdRoot, '', 'reply'],
+        ],
+      );
+      Widget opener(String label, ConversationTarget target) => Builder(
+        builder: (context) => TextButton(
+          onPressed: () =>
+              openConversation(context, target, selectionId: _testChannel.id),
+          child: Text(label),
+        ),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root, target],
+          threadReplies: {
+            threadIdRoot: [target],
+          },
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+          home: AdaptiveConversationDestination(
+            child: Column(
+              children: [
+                opener('Open chat', ConversationTarget(channel: _testChannel)),
+                opener(
+                  'Open unread reply',
+                  ConversationTarget(
+                    channel: _testChannel,
+                    messageId: 'target',
+                    threadRootId: threadIdRoot,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open chat'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsNothing);
+
+      await tester.tap(find.text('Open unread reply'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
     });
 
     testWidgets('a covered page does not count as showing its chat', (
