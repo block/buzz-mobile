@@ -285,6 +285,22 @@ public final class BuzzNotificationReplyBuffer: @unchecked Sendable {
   /// its draft.
   public func expire(id: String, mayHavePublished: Bool) {
     guard let entry = remove(id: id) else { return }
+    Self.expire(entry, mayHavePublished: mayHavePublished)
+  }
+
+  /// Finishes every request at once, as at its deadline, as when the app's
+  /// Flutter engine stops and can no longer report on them.
+  public func expireAll(mayHavePublished: (String) -> Bool) {
+    lock.lock()
+    let expired = entries
+    entries = []
+    lock.unlock()
+    for entry in expired {
+      Self.expire(entry, mayHavePublished: mayHavePublished(entry.request.id))
+    }
+  }
+
+  private static func expire(_ entry: Entry, mayHavePublished: Bool) {
     entry.finish(
       mayHavePublished
         ? .unknown : .notSent(draftThreadRootID: entry.request.expiredDraftThreadRootID))
@@ -309,8 +325,8 @@ public final class BuzzNotificationReplyJournal: @unchecked Sendable {
   private let lock = NSLock()
   /// Ids handed to the app by this process, which aren't handed over twice.
   private var handedOver: Set<String> = []
-  /// Ids an earlier process recorded.
-  private let recovered: Set<String>
+  /// Ids an earlier process recorded, or a stopped engine was handed.
+  private var recovered: Set<String>
 
   public init(defaults: UserDefaults) {
     self.defaults = defaults
@@ -337,6 +353,16 @@ public final class BuzzNotificationReplyJournal: @unchecked Sendable {
       guard recovered.contains(reply["id"] ?? "") else { return reply }
       return reply.merging(["recovered": "true"]) { _, new in new }
     }
+  }
+
+  /// The app's Flutter engine stopped before reporting on what it was
+  /// handed. The next engine gets those again, marked `recovered` as after a
+  /// relaunch, so it keeps their drafts and never sends them.
+  public func restart() {
+    lock.lock()
+    defer { lock.unlock() }
+    recovered.formUnion(handedOver)
+    handedOver = []
   }
 
   /// Notes, before the app may publish a reply, that it may go out, so a
