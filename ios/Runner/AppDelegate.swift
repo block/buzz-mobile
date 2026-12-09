@@ -104,8 +104,9 @@ import os.log
 
   /// Stops the engine when its scene disconnects, as the scene's own engine
   /// stopped before the app started one at launch. Dart work still running
-  /// ends with it. Native requests waiting on Dart finish now, and updates for
-  /// Dart wait for the next engine.
+  /// ends with it. A pending age check and quick send calls fail now, held
+  /// notification replies end at their deadline, and updates for Dart wait
+  /// for the next engine.
   func discardEngine() {
     guard let engine = flutterEngine else { return }
     cancelAgeSignalRequest()
