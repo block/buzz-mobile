@@ -327,7 +327,7 @@ class PairingPage extends HookConsumerWidget {
                   ? (onFindCommunities ?? onBuilderlab)
                   : null,
               onImportIdentity: signedInOnboarding ? onImportIdentity : null,
-              onCreateCommunity: signedInOnboarding ? onCreateCommunity : null,
+              onCreateCommunity: onCreateCommunity,
               enteringCommunityLink: enteringCommunityLink,
               creatingCommunity: creatingCommunity,
               onSubmitCommunity: onSubmitCommunity,

@@ -131,11 +131,11 @@ void main() {
         }
       };
       await openEntry();
-      expect(find.text('Create a community'), findsNothing);
+      expect(find.text('Create a community'), findsOneWidget);
       expect(find.text('Continue with Builderlab'), findsNothing);
       expect(find.text('Use a pairing code'), findsNothing);
       // An independently resumed account restore still owns a root modal
-      // above Add; Add itself no longer offers account sign-in or creation.
+      // above Add; Add itself no longer offers account sign-in.
       await f.flow.signInAccount();
       await tester.pumpAndSettle();
       expect(f.admitted, isEmpty);

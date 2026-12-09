@@ -31,7 +31,7 @@ class OnboardingAppEntry extends HookConsumerWidget {
   final bool addingCommunity;
   final bool restoreAccount;
 
-  /// The switcher already lists account destinations above its Add action.
+  /// False where the caller already lists account destinations above Add.
   final bool showFindCommunities;
   final VoidCallback? onExit;
 

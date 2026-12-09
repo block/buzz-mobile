@@ -290,7 +290,7 @@ class _AddCommunityConnection extends HookWidget {
                   onPressed: busy ? null : onImportIdentity,
                   child: const Text('Use an existing identity'),
                 ),
-              if (onboarding && onCreateCommunity != null)
+              if (onCreateCommunity != null)
                 FilledButton(
                   style: FilledButton.styleFrom(
                     backgroundColor: context.controlSurface,

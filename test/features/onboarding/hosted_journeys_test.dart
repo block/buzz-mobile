@@ -90,6 +90,8 @@ void main() {
         await tester.tap(find.byKey(const Key('community-switcher-add')));
         await f.settle(tester);
         expect(find.text('Add a community'), findsOneWidget);
+        // The picker behind Add already lists the account's communities.
+        expect(find.text('Find my communities'), findsNothing);
         expect(f.probes, isEmpty);
         f.secondRelayFailures = 1;
         if (selfHosted) {
@@ -101,13 +103,16 @@ void main() {
           await f.tap(tester, 'Continue');
           await f.tap(tester, 'Saved identity');
         } else {
-          await f.tap(tester, 'Find my communities');
-          await tester.tap(find.byType(CommunityGridOption).first);
-          await f.settle(tester);
+          await f.tap(tester, 'Create a community');
+          await tester.enterText(
+            find.byKey(const Key('community-create-input')).hitTestable(),
+            'new-home',
+          );
+          await f.tap(tester, 'Continue');
         }
         final newRelay = selfHosted
             ? 'wss://my-community.example'
-            : 'wss://one.communities.buzz.xyz';
+            : 'wss://new-home.communities.buzz.xyz';
         final saved = await f.storage.loadAll();
         expect(saved.map((c) => c.relayUrl), [newRelay]);
         expect(await f.storage.loadActiveId(), saved.single.id);

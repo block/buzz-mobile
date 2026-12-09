@@ -130,7 +130,7 @@ void main() {
     });
 
     testWidgets(
-      'signed-in onboarding has ordered actions and switcher Add stays separate',
+      'signed-in onboarding has ordered actions and switcher Add still creates',
       (tester) async {
         var found = false;
         var created = false;
@@ -184,7 +184,7 @@ void main() {
         expect(find.text('Scan a QR code'), findsOneWidget);
         expect(find.text('Enter a community link'), findsOneWidget);
         expect(find.text('Find my communities'), findsNothing);
-        expect(find.text('Create a community'), findsNothing);
+        expect(find.text('Create a community'), findsOneWidget);
       },
     );
 

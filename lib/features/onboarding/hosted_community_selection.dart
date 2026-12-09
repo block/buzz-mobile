@@ -55,6 +55,8 @@ class HostedCommunitySelection extends HookConsumerWidget {
         builder: (_) => OnboardingAppEntry(
           addingCommunity: true,
           restoreAccount: false,
+          // This picker already lists the account's communities.
+          showFindCommunities: false,
           onExit: exit,
         ),
       );
