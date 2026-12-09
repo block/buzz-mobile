@@ -120,31 +120,31 @@ final class BuzzBackgroundRefresh {
   }
 
   private func deliver(_ delivery: BackgroundRefreshDelivery) {
-    guard let channel else {
-      reportFailure("Dart attached to the background refresh without a channel")
-      coordinator.finish(success: false)
-      return
-    }
     switch delivery {
-    case .run(let elapsed):
+    case .run(let id, let elapsed):
+      guard let channel else {
+        reportFailure("Dart attached to the background refresh without a channel")
+        coordinator.finish(run: id, success: false)
+        return
+      }
       channel.invokeMethod("run", arguments: ["elapsedMs": Int(elapsed * 1000)]) {
         [weak self] reply in
-        self?.dartReplied(reply)
+        self?.dartReplied(reply, run: id)
       }
     case .expire:
-      channel.invokeMethod("expire", arguments: nil)
+      channel?.invokeMethod("expire", arguments: nil)
     }
   }
 
-  private func dartReplied(_ reply: Any?) {
+  private func dartReplied(_ reply: Any?, run id: Int) {
     guard let success = reply as? Bool else {
       // A FlutterError, a missing handler or a malformed answer: Dart did not
       // run the refresh, and that is a bug rather than a failed refresh.
       reportFailure("Dart could not run the background refresh: \(String(describing: reply))")
-      coordinator.finish(success: false)
+      coordinator.finish(run: id, success: false)
       return
     }
-    coordinator.finish(success: success)
+    coordinator.finish(run: id, success: success)
   }
 
   /// Asks iOS for the next run. It fails where iOS offers no background

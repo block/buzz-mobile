@@ -2,9 +2,10 @@ import Foundation
 
 /// What native tells Dart about the background refresh in progress.
 public enum BackgroundRefreshDelivery: Equatable, Sendable {
-    /// Start refreshing. `elapsed` is how long the task has already been
-    /// running, which includes time spent waiting for Dart to attach.
-    case run(elapsed: TimeInterval)
+    /// Start refreshing. `id` names the run, for `finish(run:success:)`.
+    /// `elapsed` is how long the task has already been running, which
+    /// includes time spent waiting for Dart to attach.
+    case run(id: Int, elapsed: TimeInterval)
     /// iOS is ending the task: stop now.
     case expire
 }
@@ -32,6 +33,7 @@ public enum BackgroundRefreshExpiry: Equatable, Sendable {
 /// call the expiration handler on another queue, so hop to it first.
 public final class BackgroundRefreshCoordinator {
     private struct Run {
+        let id: Int
         let startedAt: Date
         let complete: (Bool) -> Void
         var delivered = false
@@ -39,6 +41,7 @@ public final class BackgroundRefreshCoordinator {
 
     private let now: () -> Date
     private var run: Run?
+    private var runs = 0
     private var deliver: ((BackgroundRefreshDelivery) -> Void)?
 
     public init(now: @escaping () -> Date = Date.init) {
@@ -61,7 +64,8 @@ public final class BackgroundRefreshCoordinator {
             complete(false)
             return false
         }
-        run = Run(startedAt: now(), complete: complete)
+        runs += 1
+        run = Run(id: runs, startedAt: now(), complete: complete)
         flush()
         return true
     }
@@ -73,11 +77,13 @@ public final class BackgroundRefreshCoordinator {
         flush()
     }
 
-    /// Dart finished the run. Ignored when the run already ended, such as by
-    /// expiry. Returns whether this completed the run.
+    /// Dart finished the run with this id. Ignored when that run already
+    /// ended, such as by expiry, even if another run has begun since: a late
+    /// answer must not end the next one. Returns whether this completed the
+    /// run.
     @discardableResult
-    public func finish(success: Bool) -> Bool {
-        guard let run else { return false }
+    public func finish(run id: Int, success: Bool) -> Bool {
+        guard let run, run.id == id else { return false }
         self.run = nil
         run.complete(success)
         return true
@@ -99,6 +105,6 @@ public final class BackgroundRefreshCoordinator {
         guard var pending = run, !pending.delivered, let deliver else { return }
         pending.delivered = true
         run = pending
-        deliver(.run(elapsed: now().timeIntervalSince(pending.startedAt)))
+        deliver(.run(id: pending.id, elapsed: now().timeIntervalSince(pending.startedAt)))
     }
 }
