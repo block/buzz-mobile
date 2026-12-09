@@ -112,30 +112,56 @@ class ReadStateCrypto {
   }
 
   /// Decrypts off the UI isolate each read-state ciphertext in [events] the
-  /// memo lacks, and remembers the plaintexts, so the merge that follows
-  /// reads them from the memo. One that fails is left out, so decrypting it
-  /// again still throws. If the worker cannot run, the merge decrypts in
-  /// place as before.
-  Future<void> prefetch(Iterable<NostrEvent> events) async {
-    final missing = {
-      for (final event in events)
-        if ((hasValidReadStateTags(event) ||
-                hasValidUnreadStateTags(event) ||
-                threadFollowsSlotOf(event) != null) &&
-            !_plaintextByCiphertext.containsKey(event.content))
-          event.content,
-    }.toList();
-    if (missing.isEmpty) return;
-    final List<String?> plaintexts;
-    try {
-      plaintexts = await _decryptOffIsolate(conversationKey, _decrypt, missing);
-    } catch (e) {
-      debugPrint('[ReadStateManager] decrypt worker failed: $e');
-      return;
+  /// memo lacks, remembers the plaintexts, and returns the decrypt the merge
+  /// of these [events] uses. It holds this snapshot's plaintexts, memo hits
+  /// included, independent of memo eviction: a snapshot larger than the memo
+  /// would otherwise evict them before the merge reads them, and the merge
+  /// would decrypt each one again on the UI isolate. One that fails is left
+  /// out, so decrypting it again still throws. If the worker cannot run, the
+  /// merge decrypts the misses in place as before.
+  Future<ReadStateDecrypt> prefetch(Iterable<NostrEvent> events) async {
+    final known = <String, String>{};
+    final missing = <String>{};
+    for (final event in events) {
+      if (!hasValidReadStateTags(event) &&
+          !hasValidUnreadStateTags(event) &&
+          threadFollowsSlotOf(event) == null) {
+        continue;
+      }
+      final ciphertext = event.content;
+      if (_plaintextByCiphertext[ciphertext] case final plaintext?) {
+        known[ciphertext] = plaintext;
+      } else {
+        missing.add(ciphertext);
+      }
     }
-    for (var i = 0; i < missing.length; i++) {
-      if (plaintexts[i] case final plaintext?) _remember(missing[i], plaintext);
+    if (missing.isNotEmpty) {
+      final ciphertexts = missing.toList();
+      try {
+        final plaintexts = await _decryptOffIsolate(
+          conversationKey,
+          _decrypt,
+          ciphertexts,
+        );
+        for (var i = 0; i < ciphertexts.length; i++) {
+          if (plaintexts[i] case final plaintext?) {
+            known[ciphertexts[i]] = plaintext;
+            _remember(ciphertexts[i], plaintext);
+          }
+        }
+      } catch (e) {
+        debugPrint('[ReadStateManager] decrypt worker failed: $e');
+      }
     }
+    return (ciphertext) {
+      final plaintext = known[ciphertext];
+      if (plaintext == null) return decrypt(ciphertext);
+      // Refresh recency only if still retained; re-adding an evicted entry
+      // here could evict another before this snapshot reads it.
+      final retained = _plaintextByCiphertext.remove(ciphertext);
+      if (retained != null) _plaintextByCiphertext[ciphertext] = retained;
+      return plaintext;
+    };
   }
 
   // Static, so the closure sent to the worker cannot capture this crypto and
@@ -563,10 +589,10 @@ class ReadStateManager {
     try {
       // Snapshot transport validates completeness and fences retired sessions.
       final events = await _relaySession!.fetchReadStateSnapshot();
-      await _crypto.prefetch(events);
+      final decrypt = await _crypto.prefetch(events);
       if (_disposed || !_servesThisCommunity) return false;
       final newest = _settleSnapshot(read, succeeded: true);
-      _mergeEvents(events);
+      _mergeEvents(events, decrypt: decrypt);
       if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
       _followsLoaded = true;
       _applySeedBaseline();
@@ -612,19 +638,20 @@ class ReadStateManager {
     return true;
   }
 
-  void _mergeEvents(List<NostrEvent> events) {
+  void _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
     if (!_servesThisCommunity) return;
+    decrypt ??= _crypto.decrypt;
     for (final event in events) {
       if (event.pubkey.toLowerCase() == pubkey.toLowerCase()) {
         if (threadFollowsSlotOf(event) case final slot?) {
-          _mergeFollowEvent(event, slot);
+          _mergeFollowEvent(event, slot, decrypt);
           continue;
         }
       }
       final decoded = decodeReadStateEvent(
         event,
         pubkey: pubkey,
-        decrypt: _crypto.decrypt,
+        decrypt: decrypt,
         blobMemo: _crypto.memoBlob,
       );
       if (decoded == null) continue;
@@ -852,9 +879,10 @@ class ReadStateManager {
         final read = ++_snapshotsStarted;
         final heads = Map.of(_followHeads);
         final List<NostrEvent> events;
+        final ReadStateDecrypt decrypt;
         try {
           events = await _relaySession.fetchReadStateSnapshot();
-          await _crypto.prefetch(events);
+          decrypt = await _crypto.prefetch(events);
         } catch (error) {
           // Retry on the same backoff as a failed sync; the retry re-syncs
           // and publishes the journaled marks.
@@ -878,7 +906,7 @@ class ReadStateManager {
         }
         checkConnection?.call();
         snapshot = events;
-        _mergeEvents(events);
+        _mergeEvents(events, decrypt: decrypt);
         if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
         _followsLoaded = recovered = true;
         _applySeedBaseline();
@@ -898,7 +926,7 @@ class ReadStateManager {
               decodeReadStateEvent(
                     event,
                     pubkey: pubkey,
-                    decrypt: _crypto.decrypt,
+                    decrypt: decrypt,
                     blobMemo: _crypto.memoBlob,
                   ) ==
                   null,
@@ -921,7 +949,7 @@ class ReadStateManager {
               decodeReadStateEvent(
                     event,
                     pubkey: pubkey,
-                    decrypt: _crypto.decrypt,
+                    decrypt: decrypt,
                     blobMemo: _crypto.memoBlob,
                   ) ==
                   null,

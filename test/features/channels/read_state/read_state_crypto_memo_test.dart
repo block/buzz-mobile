@@ -431,6 +431,145 @@ void main() {
       });
     }
 
+    group('a snapshot larger than the memo', () {
+      late _CountingCrypto counting;
+      late _CapturingRelaySession session;
+      late _RecordingSignedEventRelay relay;
+      late ReadStateManager manager;
+      late ReadStateCrypto otherDevice;
+      // Decrypts the hop ran, in place; the rest ran on the calling isolate.
+      var hopDecrypts = 0;
+      int uiDecrypts() => counting.decrypts - hopDecrypts;
+
+      NostrEvent slot(int i) => NostrEvent(
+        id: '$i'.padLeft(64, '0'),
+        pubkey: keys.public,
+        createdAt: 1700000000 + i,
+        kind: EventKind.readState,
+        tags: [
+          ['d', '${readStateDTagPrefix}slot$i'],
+          ['t', 'read-state'],
+        ],
+        content: otherDevice.encrypt(
+          jsonEncode(
+            ReadStateBlob(
+              clientId: 'device-$i',
+              contexts: {
+                for (var c = 0; c < 50; c++) 'channel-$i-$c': 1700000000 + c,
+              },
+            ).toJson(),
+          ),
+        ),
+        sig: 'sig',
+      );
+
+      int cost(NostrEvent event) =>
+          event.content.length + otherDevice.decrypt(event.content).length;
+
+      Future<void> start(List<NostrEvent> history, {required int bound}) async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        counting = _CountingCrypto(keys, maxRetainedLength: bound);
+        session = _CapturingRelaySession()..history = history;
+        relay = _RecordingSignedEventRelay();
+        manager = ReadStateManager(
+          pubkey: keys.public,
+          relayUrl: _relayUrl,
+          prefs: prefs,
+          crypto: counting.crypto,
+          relaySession: session,
+          signedEventRelay: relay,
+          remoteEnabled: true,
+          onChanged: () {},
+        );
+        addTearDown(() => manager.dispose(flushPending: false));
+        hopDecrypts = 0;
+        final prior = debugRunReadStateDecrypts;
+        addTearDown(() => debugRunReadStateDecrypts = prior);
+        debugRunReadStateDecrypts = (decrypts) async {
+          final before = counting.decrypts;
+          final plaintexts = decrypts();
+          hopDecrypts += counting.decrypts - before;
+          return plaintexts;
+        };
+      }
+
+      setUp(() => otherDevice = ReadStateCrypto.forTesting(_key(keys)));
+
+      test('a cold start decrypts nothing on the calling isolate', () async {
+        final followKey = threadFollowKey('channel-f', 'f' * 64);
+        final follow = NostrEvent(
+          id: 'f' * 64,
+          pubkey: keys.public,
+          createdAt: 1700000000,
+          kind: EventKind.readState,
+          tags: [
+            ['d', '$threadFollowsDTagPrefix${'f' * 32}'],
+            ['t', threadFollowsTag],
+          ],
+          content: otherDevice.encrypt(
+            ThreadFollowsBlob(
+              clientId: 'device-f',
+              entries: {
+                followKey: {'follow': true, 'at': 5},
+              },
+            ).encode(),
+          ),
+          sig: 'sig',
+        );
+        final history = [follow, for (var i = 0; i < 8; i++) slot(i)];
+        // Holds all but the last slot, so the first is evicted on insert.
+        final bound = history
+            .take(history.length - 1)
+            .map(cost)
+            .reduce((a, b) => a + b);
+        await start(history, bound: bound);
+
+        await manager.initialize();
+
+        expect(uiDecrypts(), 0);
+        expect(hopDecrypts, history.length);
+        expect(manager.effectiveContexts, hasLength(8 * 50));
+        expect(manager.threadFollows[followKey]?.follow, isTrue);
+      });
+
+      test('a publish whose snapshot crosses the bound decrypts nothing on '
+          'the calling isolate', () async {
+        final slots = [for (var i = 0; i < 8; i++) slot(i)];
+        final bound = slots.take(7).map(cost).reduce((a, b) => a + b);
+        await start(slots.take(7).toList(), bound: bound);
+        await manager.initialize();
+        expect(uiDecrypts(), 0);
+
+        // An eighth slot appears; the pre-publish fetch crosses the bound.
+        session.history = slots;
+        manager.markContextRead('channel-a', 1800000000);
+        await manager.flush();
+        expect(relay.contents, isNotEmpty);
+        expect(uiDecrypts(), 0);
+
+        // Our own blob echoes back, so the next publish's coordinate checks
+        // decode it alongside the others.
+        session.history = [
+          ...slots,
+          for (var i = 0; i < relay.contents.length; i++)
+            NostrEvent(
+              id: 'own-$i',
+              pubkey: keys.public,
+              createdAt: 1800000000 + i,
+              kind: EventKind.readState,
+              tags: relay.tags[i],
+              content: relay.contents[i],
+              sig: 'sig',
+            ),
+        ];
+        manager.markContextRead('channel-b', 1800000001);
+        await manager.flush();
+        expect(uiDecrypts(), 0);
+        expect(manager.getEffectiveTimestamp('channel-7-0'), 1700000000);
+      });
+    });
+
     test('echo and later pre-publish fetches do not re-decrypt', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -557,6 +696,7 @@ class _CapturingRelaySession extends RelaySessionNotifier {
 
 class _RecordingSignedEventRelay implements SignedEventRelay {
   final List<String> contents = [];
+  final List<List<List<String>>> tags = [];
 
   @override
   String? get pubkey => null;
@@ -571,6 +711,7 @@ class _RecordingSignedEventRelay implements SignedEventRelay {
     Future<bool> Function()? mayPublish,
   }) async {
     contents.add(content);
+    this.tags.add(tags);
     return NostrEvent(
       id: 'ack-${contents.length}',
       pubkey: '',
