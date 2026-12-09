@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../features/activity/activity_provider.dart';
+import '../../features/age_gate/age_signal_provider.dart';
 import '../../features/channels/channel_mutes/channel_mutes_provider.dart';
 import '../../features/channels/channel_sections/channel_sections_provider.dart';
 import '../../features/channels/channel_sort/channel_sort_provider.dart';
@@ -23,11 +24,18 @@ import 'background_refresh.dart';
 /// read: presence, the observer, the outbox and the Solo unread seeding.
 final backgroundRefreshProvider = Provider<void>((ref) {
   if (defaultTargetPlatform != TargetPlatform.iOS) return;
+  final refresh = ref.read(backgroundRefreshRunProvider);
+  ref.onDispose(detachBackgroundRefresh);
+  unawaited(attachBackgroundRefresh(refresh));
+});
 
+/// The refresh [backgroundRefreshProvider] hands iOS's tasks to, wired to the
+/// app's session and channel list.
+final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
   // List reads started before this run's connect, so its refresh can tell
   // the read this connection started from an earlier one.
   var readsBefore = 0;
-  final refresh = BackgroundRefresh(
+  return BackgroundRefresh(
     holdSession: (maxHold) =>
         ref.read(relaySessionProvider.notifier).holdForBackgroundWork(maxHold),
     prepare: () async {
@@ -36,6 +44,10 @@ final backgroundRefreshProvider = Provider<void>((ref) {
       final auth = await ref.read(authProvider.future);
       await ref.read(activeCommunityProvider.future);
       if (auth.status != AuthStatus.authenticated) return false;
+      // The app never connects an age-restricted session.
+      if (ref.read(ageSignalProvider) == AgeSignalState.restricted) {
+        return false;
+      }
       final session = ref.read(relaySessionProvider.notifier);
       // A launch in the background got no event saying so. Tell the session,
       // so it disconnects after the hold like it does after any background.
@@ -66,7 +78,4 @@ final backgroundRefreshProvider = Provider<void>((ref) {
       return !ref.read(unreadHistoryIncompleteProvider);
     },
   );
-
-  ref.onDispose(detachBackgroundRefresh);
-  unawaited(attachBackgroundRefresh(refresh));
 });
