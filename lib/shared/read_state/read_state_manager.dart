@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -22,6 +23,12 @@ part 'read_state_capacity.dart';
 part 'read_state_overrides.dart';
 part 'read_state_retry.dart';
 
+/// Runs a snapshot's decrypts off the UI isolate. Tests run them in place,
+/// since fake time never delivers another isolate's result.
+@visibleForTesting
+Future<List<String?>> Function(List<String?> Function() decrypts)
+debugRunReadStateDecrypts = (decrypts) => Isolate.run(decrypts);
+
 class ReadStateCrypto {
   final Uint8List conversationKey;
   final String Function(Uint8List conversationKey, String ciphertext) _decrypt;
@@ -30,7 +37,8 @@ class ReadStateCrypto {
   /// Plaintext by ciphertext, least recently used first. Under one NIP-44
   /// key a ciphertext always decrypts the same, and each publish and resume
   /// re-reads up to [readStateFetchLimit] of our own blobs, so repeats of the
-  /// pure-Dart, UI-isolate decrypt are served from this memo.
+  /// pure-Dart decrypt are served from this memo. [prefetch] fills it off the
+  /// UI isolate before a snapshot merges.
   final Map<String, String> _plaintextByCiphertext = {};
   int _retainedLength = 0;
 
@@ -102,6 +110,52 @@ class ReadStateCrypto {
     _remember(ciphertext, plaintext);
     return plaintext;
   }
+
+  /// Decrypts off the UI isolate each read-state ciphertext in [events] the
+  /// memo lacks, and remembers the plaintexts, so the merge that follows
+  /// reads them from the memo. One that fails is left out, so decrypting it
+  /// again still throws. If the worker cannot run, the merge decrypts in
+  /// place as before.
+  Future<void> prefetch(Iterable<NostrEvent> events) async {
+    final missing = {
+      for (final event in events)
+        if ((hasValidReadStateTags(event) ||
+                hasValidUnreadStateTags(event) ||
+                threadFollowsSlotOf(event) != null) &&
+            !_plaintextByCiphertext.containsKey(event.content))
+          event.content,
+    }.toList();
+    if (missing.isEmpty) return;
+    final List<String?> plaintexts;
+    try {
+      plaintexts = await _decryptOffIsolate(conversationKey, _decrypt, missing);
+    } catch (e) {
+      debugPrint('[ReadStateManager] decrypt worker failed: $e');
+      return;
+    }
+    for (var i = 0; i < missing.length; i++) {
+      if (plaintexts[i] case final plaintext?) _remember(missing[i], plaintext);
+    }
+  }
+
+  // Static, so the closure sent to the worker cannot capture this crypto and
+  // copy its memo across.
+  static Future<List<String?>> _decryptOffIsolate(
+    Uint8List key,
+    String Function(Uint8List conversationKey, String ciphertext) decrypt,
+    List<String> ciphertexts,
+  ) => debugRunReadStateDecrypts(
+    () => [
+      for (final ciphertext in ciphertexts)
+        () {
+          try {
+            return decrypt(key, ciphertext);
+          } catch (_) {
+            return null;
+          }
+        }(),
+    ],
+  );
 
   ReadStateBlob? memoBlob(
     String ciphertext,
@@ -509,6 +563,7 @@ class ReadStateManager {
     try {
       // Snapshot transport validates completeness and fences retired sessions.
       final events = await _relaySession!.fetchReadStateSnapshot();
+      await _crypto.prefetch(events);
       if (_disposed || !_servesThisCommunity) return false;
       final newest = _settleSnapshot(read, succeeded: true);
       _mergeEvents(events);
@@ -799,6 +854,7 @@ class ReadStateManager {
         final List<NostrEvent> events;
         try {
           events = await _relaySession.fetchReadStateSnapshot();
+          await _crypto.prefetch(events);
         } catch (error) {
           // Retry on the same backoff as a failed sync; the retry re-syncs
           // and publishes the journaled marks.

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:buzz/shared/crypto/nip44.dart';
@@ -9,6 +11,8 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../../helpers/signed_event.dart';
 
 const _relayUrl = 'https://relay.example';
 
@@ -240,6 +244,89 @@ void main() {
   });
 
   group('ReadStateManager decrypt work', () {
+    test(
+      'a cold-start snapshot decrypts off the calling isolate, keeps a '
+      'live mark that lands meanwhile, and still refuses a bad slot',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        // Counts only decrypts on this isolate: a worker bumps its own copy.
+        final counting = _CountingCrypto(keys);
+        final otherDevice = ReadStateCrypto.forTesting(_key(keys));
+        NostrEvent slot(String content, int i) => NostrEvent(
+          id: '$i'.padLeft(64, '0'),
+          pubkey: keys.public,
+          createdAt: 1700000000 + i,
+          kind: EventKind.readState,
+          tags: [
+            ['d', '${readStateDTagPrefix}slot$i'],
+            ['t', 'read-state'],
+          ],
+          content: content,
+          sig: 'sig',
+        );
+        String blob(int i, Map<String, int> contexts) => otherDevice.encrypt(
+          jsonEncode(
+            ReadStateBlob(clientId: 'device-$i', contexts: contexts).toJson(),
+          ),
+        );
+        final good = blob(0, {'channel-0': 10});
+        final session = _CapturingRelaySession()
+          ..history = [
+            slot(good, 0),
+            slot(blob(1, {'channel-1': 11}), 1),
+            // Flipped MAC: never decrypts.
+            slot('${good.substring(0, good.length - 4)}AAAA', 2),
+          ];
+        final manager = ReadStateManager(
+          pubkey: keys.public,
+          relayUrl: _relayUrl,
+          prefs: prefs,
+          crypto: counting.crypto,
+          relaySession: session,
+          signedEventRelay: _RecordingSignedEventRelay(),
+          remoteEnabled: true,
+          onChanged: () {},
+        );
+        addTearDown(() => manager.dispose(flushPending: false));
+
+        final prior = debugRunReadStateDecrypts;
+        addTearDown(() => debugRunReadStateDecrypts = prior);
+        final hopStarted = Completer<void>();
+        final release = Completer<void>();
+        debugRunReadStateDecrypts = (decrypts) async {
+          hopStarted.complete();
+          await release.future;
+          return Isolate.run(decrypts);
+        };
+
+        final initialized = manager.initialize();
+        await Future.any([hopStarted.future, initialized]);
+        expect(hopStarted.isCompleted, isTrue, reason: 'decrypts off-isolate');
+        // A peer's mark arrives live while the snapshot is still decrypting.
+        session.onEvent!(
+          signedBy(keys, slot(blob(3, {'channel-live': 30}), 3)),
+        );
+        expect(manager.getEffectiveTimestamp('channel-live'), 30);
+        final liveDecrypts = counting.decrypts;
+        release.complete();
+        await initialized;
+
+        expect(manager.effectiveContexts, {
+          'channel-0': 10,
+          'channel-1': 11,
+          'channel-live': 30,
+        });
+        expect(manager.syncError, isNull);
+        // Only the bad slot is retried here, so it still fails every time.
+        expect(counting.decrypts - liveDecrypts, 1);
+        expect(
+          () => counting.crypto.decrypt(session.history[2].content),
+          throwsA(anything),
+        );
+      },
+    );
+
     test('echo and later pre-publish fetches do not re-decrypt', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
