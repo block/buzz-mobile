@@ -35,6 +35,12 @@ enum AccountFailure {
   /// The server definitively refused this request (400/404/409/422); sending
   /// it again unchanged cannot succeed.
   rejected,
+
+  /// A purpose-bound identity login must be started again.
+  identityActionRequired,
+
+  /// The server supplied a bounded wait before an identity repair can proceed.
+  rateLimited,
 }
 
 class BuilderlabAccount {
@@ -110,6 +116,10 @@ class BuilderlabAccountClient {
   /// failure (`unreachable`, `insecure`, `timedOut`, `network`) or an
   /// unexpected status such as `http302`. Safe to show; callers clear it.
   String? lastUnavailableCause;
+
+  /// Safe identity-action failure metadata; never includes server text.
+  ({String path, int status, String? code, int? retryAfterSeconds})?
+  lastIdentityActionFailure;
 
   /// The key of the last relay assertion issued, which the account has bound
   /// by then. Callers clear it.
@@ -692,6 +702,7 @@ class BuilderlabAccountClient {
       // never hides the status. Only a verify conflict's body is read, for its
       // reason, and only for [conflictBodyTimeout] after its headers.
       var conflict = false;
+      AccountFailure? actionFailure;
       final bodyDeadline = Completer<void>();
       Timer? bodyTimer;
       final pending = boundedHttpResponse(
@@ -717,8 +728,30 @@ class BuilderlabAccountClient {
               'Builderlab ${accountOrigin.host} ${request.method} $path: HTTP $status contentType=${headers.headers['content-type']?.split(';').first}',
             );
           }
+          if ((status == 428 || status == 429) &&
+              path.startsWith('/v1/buzz/nostr-identities/')) {
+            actionFailure = status == 428
+                ? AccountFailure.identityActionRequired
+                : AccountFailure.rateLimited;
+            final seconds = int.tryParse(headers.headers['retry-after'] ?? '');
+            lastIdentityActionFailure = (
+              path: path,
+              status: status,
+              code: null,
+              retryAfterSeconds: seconds != null && seconds >= 0
+                  ? seconds
+                  : null,
+            );
+            bodyTimer = Timer(conflictBodyTimeout, bodyDeadline.complete);
+            return;
+          }
           if (status == 401) throw AccountFailure.signedOut;
-          if (status == 403) throw AccountFailure.denied;
+          if (status == 403) {
+            if (path == '/v1/buzz/nostr-identities/verify') {
+              lastRejectedRequest = (path: path, status: status, reason: null);
+            }
+            throw AccountFailure.denied;
+          }
           if (status == 409) {
             lastRejectedRequest = (path: path, status: status, reason: null);
             if (!_conflictReasonPaths.contains(path)) {
@@ -744,10 +777,21 @@ class BuilderlabAccountClient {
           ),
         ]);
       } catch (error, stackTrace) {
+        if (actionFailure != null) throw actionFailure!;
         if (conflict) throw AccountFailure.rejected;
         Error.throwWithStackTrace(error, stackTrace);
       } finally {
         bodyTimer?.cancel();
+      }
+      if (actionFailure != null) {
+        final metadata = lastIdentityActionFailure!;
+        lastIdentityActionFailure = (
+          path: path,
+          status: response.statusCode,
+          code: _errorCode(response.bodyBytes),
+          retryAfterSeconds: metadata.retryAfterSeconds,
+        );
+        throw actionFailure!;
       }
       if (conflict) {
         lastRejectedRequest = (

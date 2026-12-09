@@ -239,6 +239,15 @@ class HostedJourneyFixture {
               'uploaded': 1,
             }
           : <Object>[];
+    } else if (path.endsWith('/repair-eligibility')) {
+      // Legacy rejection journeys exercise the unavailable fallback. The full
+      // repair contract runs through the dedicated repair widget journey.
+      return http.Response(
+        jsonEncode({
+          'error': {'code': 'identity_action_unavailable'},
+        }),
+        404,
+      );
     } else if (path.endsWith('/current')) {
       if (expiredSession) return http.Response('{}', 401);
       result = {

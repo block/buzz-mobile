@@ -26,7 +26,8 @@ extension HostedFlowIdentityRecovery on HostedFlow {
         stage == HostedFlowStage.blocked &&
         (problem == HostedFlowProblem.requestRejected ||
             problem == HostedFlowProblem.identityRefused ||
-            problem == HostedFlowProblem.identityAlreadyBound) &&
+            problem == HostedFlowProblem.identityAlreadyBound ||
+            canRepairIdentity) &&
         rejected != null &&
         rejected.generation == _generation &&
         rejected.subject == account.account?.subject;
@@ -38,11 +39,20 @@ extension HostedFlowIdentityRecovery on HostedFlow {
     final rejected = _rejectedBinding;
     if (!canChooseDifferentIdentity || rejected == null) return Future.value();
     final shown = problem;
+    final repair = canRepairIdentity ? _repair : null;
     final generation = _nextGeneration();
     _set(HostedFlowStage.working);
     return _enqueue(() async {
       var released = false;
       try {
+        if (repair != null) {
+          // Only the explicit choice to switch keys sets this repairable key
+          // aside; offering repair never records a refusal on its own.
+          await identity.recordRefused(
+            rejected.pubkey,
+            subject: rejected.subject,
+          );
+        }
         released = await identity.releaseRejected(
           rejected.pubkey,
           subject: rejected.subject,
@@ -58,6 +68,7 @@ extension HostedFlowIdentityRecovery on HostedFlow {
       if (_disposed || generation != _generation) return;
       if (released) return _continue(generation);
       // The rejection still stands, so the choice can be made again.
+      _repair = repair?.withoutAction();
       _rejectedBinding = (
         subject: rejected.subject,
         pubkey: rejected.pubkey,
@@ -79,6 +90,31 @@ extension HostedFlowIdentityRecovery on HostedFlow {
     try {
       return await bind();
     } on AccountFailure catch (failure, stackTrace) {
+      if ((failure == AccountFailure.denied ||
+              failure == AccountFailure.rejected) &&
+          account.lastRejectedRequest?.path == _verifyPath &&
+          (account.lastRejectedRequest?.status == 403 ||
+              (account.lastRejectedRequest?.status == 409 &&
+                  const {
+                    _refusedKeyReason,
+                    _alreadyBoundReason,
+                  }.contains(account.lastRejectedRequest?.reason))) &&
+          account.account?.subject == subject &&
+          _isCurrent(generation)() &&
+          _target is! NostrBindDeepLink) {
+        final rejection = account.lastRejectedRequest;
+        if (await _offerRepair(subject, pubkey, generation)) {
+          if (_pairedPubkey == null && rejection?.status == 409) {
+            _rejectedBinding = (
+              subject: subject,
+              pubkey: pubkey,
+              generation: generation,
+            );
+          }
+          throw const _RepairPresented();
+        }
+        account.lastRejectedRequest = rejection;
+      }
       if (failure == AccountFailure.rejected &&
           account.lastRejectedRequest?.path == _verifyPath &&
           account.account?.subject == subject) {

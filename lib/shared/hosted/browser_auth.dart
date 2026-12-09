@@ -117,7 +117,10 @@ class BrowserAuth {
     }
   });
 
-  Future<void> start(Map<String, String> intent) async {
+  Future<void> start(
+    Map<String, String> intent, {
+    String? nostrIdentityActionId,
+  }) async {
     final generation = ++_generation;
     final uri = await _serial(() async {
       if (jsonEncode(intent).length > 16384) throw BrowserAuthFailure.storage;
@@ -146,12 +149,14 @@ class BrowserAuth {
       // Public accounts must finish web setup before native code issuance.
       // Organization accounts go straight to their single sign-on.
       final publicAccount =
+          nostrIdentityActionId == null &&
           !OrganizationEnvironment.enabled &&
           origin == HostedEnvironment.origin;
       return origin.replace(
         path: publicAccount ? '/auth/native' : '/api/goose/v1/auth/login',
         queryParameters: {
           if (!publicAccount) ...{'type': 'cli', 'product': 'buzz'},
+          'nostr_identity_action_id': ?nostrIdentityActionId,
           'returnTo': callback,
           'state': state,
           'code_challenge': base64UrlEncode(
