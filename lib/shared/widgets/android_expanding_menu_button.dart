@@ -9,8 +9,10 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../theme/theme.dart';
 import '../theme/buzz_icons.dart';
+import 'buzz_navigation_metrics.dart';
 import 'navigation_button_surface.dart';
 import 'agent_navigation_icon.dart';
+import 'outer_shadow.dart';
 
 class MenuSnapshotBoundary extends RepaintBoundary {
   const MenuSnapshotBoundary({super.key, required super.child});
@@ -67,6 +69,7 @@ class AndroidExpandingMenuButton extends HookWidget {
   final Widget? trigger;
   final Color? backgroundColor;
   final bool blurBackground;
+
   final double width, height;
   final Set<int> dividerBefore;
   final Map<int, String> sectionTitles;
@@ -113,7 +116,8 @@ class AndroidExpandingMenuButton extends HookWidget {
                   final captured = actions;
                   final route = _CreateMenuRoute(
                     anchor: rect,
-                    backgroundColor: backgroundColor ?? context.controlSurface,
+                    backgroundColor:
+                        backgroundColor ?? context.buzz.glassFloating,
                     expansionBounds: expansionBounds,
                     label: label,
                     trigger: trigger ?? const _NewLabel(),
@@ -151,7 +155,9 @@ class AndroidExpandingMenuButton extends HookWidget {
                 child: SizedBox(
                   width: width,
                   height: height,
-                  child: Center(child: trigger ?? const _NewLabel()),
+                  child: Center(
+                    child: _TriggerIcons(child: trigger ?? const _NewLabel()),
+                  ),
                 ),
               ),
             ),
@@ -294,36 +300,41 @@ class _CreateMenuRoute extends PopupRoute<int> {
               ),
             Positioned.fromRect(
               rect: rect,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
+              child: OuterShadow(
+                shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(Radii.navigationCapsule),
-                  boxShadow: [
-                    BoxShadow(
-                      color: context.colors.shadow.withValues(alpha: .16 * t),
-                      blurRadius: 24 * t,
-                      offset: Offset(0, 6 * t),
-                    ),
-                  ],
                 ),
+                shadows:
+                    BoxShadow.lerpList(
+                      const [],
+                      context.buzz.shadowFloating,
+                      t,
+                    ) ??
+                    const [],
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(Radii.navigationCapsule),
                   child: BackdropFilter(
-                    filter: ui.ImageFilter.blur(sigmaX: 16 * t, sigmaY: 16 * t),
+                    filter: ui.ImageFilter.blur(
+                      sigmaX: BuzzTokens.blurFloating,
+                      sigmaY: BuzzTokens.blurFloating,
+                    ),
                     child: Material(
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(
                           Radii.navigationCapsule,
                         ),
-                        side: context.navigationControlStroke,
+                        side: BorderSide(color: context.buzz.rimLit),
                       ),
-                      color: backgroundColor.withValues(alpha: 1 - .12 * t),
+                      color: backgroundColor,
                       child: Stack(
                         children: [
                           Positioned.fill(
                             child: IgnorePointer(
                               child: Opacity(
                                 opacity: (1 - t * 4).clamp(0.0, 1.0),
-                                child: Center(child: trigger),
+                                child: Center(
+                                  child: _TriggerIcons(child: trigger),
+                                ),
                               ),
                             ),
                           ),
@@ -499,4 +510,18 @@ class _CreateMenuRoute extends PopupRoute<int> {
       },
     );
   }
+}
+
+/// Draws a trigger's icon at the shared navigation glyph size, overriding the
+/// smaller default a Material button gives its content, so it matches the tabs
+/// beside it.
+class _TriggerIcons extends StatelessWidget {
+  const _TriggerIcons({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => IconTheme.merge(
+    data: const IconThemeData(size: buzzNavigationIconSize),
+    child: child,
+  );
 }

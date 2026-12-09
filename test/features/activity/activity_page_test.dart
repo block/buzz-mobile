@@ -518,7 +518,7 @@ void main() {
     final material = tester.widget<Material>(surface);
     final shape = material.shape! as RoundedRectangleBorder;
     expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-    expect(shape.side.color, Colors.black.withValues(alpha: 0.04));
+    expect(shape.side.color, tester.element(surface).buzz.borderStandard);
     expect(material.elevation, appPopoverElevation);
     expect(
       material.shadowColor,

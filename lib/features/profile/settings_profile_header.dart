@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../../shared/animated_avatar.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
@@ -279,46 +278,21 @@ class _PresencePill extends StatelessWidget {
                   width: 176,
                   alignment: AnchoredPopoverAlignment.center,
                   offset: const Offset(0, Grid.half),
-                  menuPadding: const EdgeInsets.symmetric(vertical: Grid.half),
                   surfaceKey: const ValueKey('settings-presence-popover'),
                   items: [
                     for (final option in const ['online', 'away', 'offline'])
-                      PopupMenuItem<String>(
+                      appMenuItem(
                         key: ValueKey('settings-presence-$option'),
                         value: option,
-                        height: Grid.xl,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: Grid.twelve,
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 10,
-                              height: 10,
-                              decoration: BoxDecoration(
-                                color: _presenceColor(context, option),
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: Grid.xxs),
-                            Expanded(
-                              child: Text(
-                                _presenceLabel(option),
-                                style: filterChipTextStyle.copyWith(
-                                  color: context.colors.onSurface,
-                                  fontWeight: option == effectivePresence
-                                      ? FontWeight.w500
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                            ),
-                            if (option == effectivePresence)
-                              Icon(
-                                BuzzIcons.check,
-                                size: 16,
-                                color: context.colors.primary,
-                              ),
-                          ],
+                        label: _presenceLabel(option),
+                        selected: option == effectivePresence,
+                        leading: Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: _presenceColor(context, option),
+                            shape: BoxShape.circle,
+                          ),
                         ),
                       ),
                   ],
@@ -366,5 +340,5 @@ Color _presenceColor(BuildContext context, String presence) =>
     switch (presence) {
       'online' => context.appColors.success,
       'away' => context.appColors.warning,
-      _ => context.colors.outline,
+      _ => context.buzz.statusOffline,
     };

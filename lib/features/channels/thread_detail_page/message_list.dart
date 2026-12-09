@@ -252,10 +252,8 @@ class _ThreadMessageList extends HookWidget {
                       padding: EdgeInsets.only(
                         left: messageListHorizontalGutter,
                         right: messageListHorizontalGutter,
-                        top: frostedAppBarHeight(
-                          context,
-                          alignWithStatusRegion: true,
-                        ),
+                        // The same height the thread header measures itself by.
+                        top: _threadHeaderHeight(context),
                         bottom: Grid.xs + bottomInset,
                       ),
                       // Head + replies + a stable zero-content tail target. The

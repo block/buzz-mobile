@@ -5080,6 +5080,55 @@ void main() {
       expect(readState.markedContexts, {'msg:$threadIdRoot': 1000});
     });
 
+    testWidgets('the thread header names its channel under a static title', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root],
+          threadReplies: const {threadIdRoot: []},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([root]).single,
+            allMessages: formatTimeline([root]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final title = find.byKey(const ValueKey('thread-app-bar-title'));
+      final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
+      expect(tester.widget<Text>(title).data, 'Thread');
+      expect(tester.widget<Text>(channelName).data, 'general');
+      expect(
+        tester.getTopLeft(channelName).dy,
+        greaterThan(tester.getTopLeft(title).dy),
+      );
+
+      // The title still reads "Thread" and is neither a control nor disabled.
+      final semantics = tester.ensureSemantics();
+      final node = tester.getSemantics(title);
+      expect(node.label, 'Thread');
+      final data = node.getSemanticsData();
+      expect(data.flagsCollection.isButton, isFalse);
+      expect(data.flagsCollection.isEnabled, ui.Tristate.none);
+      expect(find.bySemanticsLabel('general'), findsNothing);
+      semantics.dispose();
+    });
+
     testWidgets('a tall linked thread reply is read when the jump leaves it '
         'cut off', (tester) async {
       final readState = _SynchronousReadStateNotifier(

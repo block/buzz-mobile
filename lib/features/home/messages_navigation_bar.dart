@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../shared/widgets/navigation_button_surface.dart';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -49,31 +50,38 @@ class MessagesNavigationBar extends StatelessWidget {
         selectTab(destination);
       }
 
-      return Semantics(
-        label: label,
-        selected: selected,
-        button: true,
-        onTap: select,
-        child: InkWell(
-          excludeFromSemantics: true,
-          borderRadius: BorderRadius.circular(Radii.full),
+      final color = selected
+          ? context.colors.onSurface
+          : context.buzz.textNavigation;
+      return _PressSpring(
+        enabled: !_reduceShortcutMotion(context),
+        child: Semantics(
+          label: label,
+          selected: selected,
+          button: true,
           onTap: select,
-          child: SizedBox(
-            width: 64,
-            height: 48,
-            child: Center(
-              child: selected
-                  ? SvgPicture.asset(
-                      filledAsset,
-                      width: 24,
-                      height: 24,
-                      colorFilter: ColorFilter.mode(
-                        IconTheme.of(context).color!,
-                        BlendMode.srcIn,
-                      ),
-                      excludeFromSemantics: true,
-                    )
-                  : Icon(icon, size: 24),
+          child: InkWell(
+            excludeFromSemantics: true,
+            customBorder: const StadiumBorder(),
+            // The sliding fill is the tap's feedback; a ripple under it would
+            // be a second effect fighting the first.
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
+            onTap: select,
+            child: SizedBox(
+              width: 64,
+              height: 48,
+              child: Center(
+                child: selected
+                    ? SvgPicture.asset(
+                        filledAsset,
+                        width: 24,
+                        height: 24,
+                        colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+                        excludeFromSemantics: true,
+                      )
+                    : Icon(icon, size: 24, color: color),
+              ),
             ),
           ),
         ),
@@ -105,10 +113,11 @@ class MessagesNavigationBar extends StatelessWidget {
     }
     return NavigationButtonSurface(
       capsule: true,
+      floating: true,
       child: Material(
         type: MaterialType.transparency,
         child: Padding(
-          padding: const EdgeInsets.all(4),
+          padding: const EdgeInsets.all(Grid.half),
           child: Stack(
             children: [
               Positioned.fill(
@@ -118,15 +127,15 @@ class MessagesNavigationBar extends StatelessWidget {
                       : AlignmentDirectional.centerEnd,
                   duration: _reduceShortcutMotion(context)
                       ? Duration.zero
-                      : const Duration(milliseconds: 280),
-                  curve: Curves.easeInOut,
+                      : BuzzMotion.selection,
+                  curve: BuzzMotion.selectionCurve,
                   child: FractionallySizedBox(
                     widthFactor: 0.5,
                     heightFactor: 1,
                     child: DecoratedBox(
                       decoration: ShapeDecoration(
                         shape: const StadiumBorder(),
-                        color: context.colors.onSurface.withValues(alpha: 0.1),
+                        color: context.buzz.affordanceFloatingSelected,
                       ),
                     ),
                   ),
@@ -214,6 +223,42 @@ class _IosHomeTabs extends HookWidget {
       creationParams: appearance,
       onPlatformViewCreated: (id) =>
           bridge.value = MethodChannel('buzz/home_tabs/$id'),
+    );
+  }
+}
+
+/// Squeezes a tab slightly while pressed and springs it back on release, the
+/// pill's press response in place of a ripple.
+///
+/// The squeeze is paint only: the tab's hit region keeps its full size, so a
+/// tap near its edge still lands while it springs back. Only the primary
+/// button squeezes, since a secondary press never activates the tab.
+class _PressSpring extends HookWidget {
+  const _PressSpring({required this.enabled, required this.child});
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final pressed = useState(false);
+    if (!enabled) return child;
+    return Listener(
+      onPointerDown: (event) =>
+          pressed.value = event.buttons & kPrimaryButton != 0,
+      onPointerUp: (_) => pressed.value = false,
+      onPointerCancel: (_) => pressed.value = false,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: pressed.value ? 0.88 : 1),
+        duration: BuzzMotion.selection,
+        curve: BuzzMotion.pressCurve,
+        builder: (context, scale, child) => Transform.scale(
+          scale: scale,
+          transformHitTests: false,
+          child: child,
+        ),
+        child: child,
+      ),
     );
   }
 }
