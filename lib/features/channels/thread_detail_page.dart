@@ -298,6 +298,14 @@ class ThreadDetailPage extends HookConsumerWidget {
     // the frame it changes, rather than a frame late with the report.
     final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    // A landscape keyboard can hide the header, leaving only the status bar.
+    final linkedReplyTop =
+        FrostedScaffold.yieldsHeaderToKeyboard(
+          MediaQuery.sizeOf(context),
+          keyboardInset,
+        )
+        ? MediaQuery.viewPaddingOf(context).top
+        : _threadHeaderHeight(context);
     final bottomObstruction = canReply && !accessDenied
         ? composerDockHeight.value + math.max(0.0, safeBottom - keyboardInset)
         : safeBottom;
@@ -615,6 +623,7 @@ class ThreadDetailPage extends HookConsumerWidget {
           ? linkedReplyIndex()
           : null,
       height: viewportHeight,
+      top: linkedReplyTop,
       bottomInset: bottomObstruction,
       controller: itemScrollController,
       positions: itemPositionsListener,
@@ -1011,7 +1020,7 @@ class ThreadDetailPage extends HookConsumerWidget {
             .where((item) => item.index == target)
             .firstOrNull,
         anchor: activeThreadViewport.value?.anchor ?? 0,
-        top: _threadHeaderHeight(context),
+        top: linkedReplyTop,
         bottomInset: bottomObstruction,
       );
     };

@@ -16,7 +16,12 @@ double? _linkedReplyPlacement({
 }) {
   final oldHeight = oldPosition.viewportDimension;
   final newHeight = newPosition.viewportDimension;
-  if (row == null || newHeight >= oldHeight) return null;
+  // A jump in the same layout already placed the list.
+  if (row == null ||
+      newHeight >= oldHeight ||
+      newPosition.pixels != oldPosition.pixels) {
+    return null;
+  }
   final rowTop = row.itemLeadingEdge * oldHeight;
   final rowHeight = (row.itemTrailingEdge - row.itemLeadingEdge) * oldHeight;
   final composerTop = newHeight - bottomInset;
@@ -39,6 +44,7 @@ void _useKeepLinkedReplyVisible({
   required bool enabled,
   required int? target,
   required double height,
+  required double top,
   required double bottomInset,
   required ItemScrollController controller,
   required ItemPositionsListener positions,
@@ -59,7 +65,6 @@ void _useKeepLinkedReplyVisible({
       final position = positions.itemPositions.value
           .where((p) => p.index == target)
           .firstOrNull;
-      final top = _threadHeaderHeight(context);
       final bottom = height - bottomInset - Grid.xs;
       placed.value = true;
       // Moving a row that cannot fit between the header and the composer
@@ -81,7 +86,7 @@ void _useKeepLinkedReplyVisible({
       );
     });
     return () => cancelled = true;
-  }, [enabled, target, height, bottomInset]);
+  }, [enabled, target, height, top, bottomInset]);
 }
 
 void _useInitialTargetReady(

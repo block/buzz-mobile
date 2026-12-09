@@ -21904,6 +21904,7 @@ void main() {
       double statusBar = 0,
       Size size = const Size(844, 390),
       String linked = 'reply-10',
+      String linkedTail = '',
       double? imeOnFocus,
       ReadStateNotifier? readState,
     }) async {
@@ -21930,7 +21931,7 @@ void main() {
                 _textMsg(
                   id: 'reply-$i',
                   pubkey: 'bob',
-                  content: 'Reply $i',
+                  content: 'Reply $i${'reply-$i' == linked ? linkedTail : ''}',
                   createdAt: 1100 + i,
                   extraTags: const [
                     ['e', threadIdThreadDashRoot, '', 'reply'],
@@ -22010,6 +22011,38 @@ void main() {
             frostedAppBarHeight(tester.element(find.text('Reply 10'))),
           ),
         );
+        expect(
+          reply.bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')))
+                .dy,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'Android landscape lifts the linked reply over the composer when the '
+      'keyboard hides the header',
+      (tester) async {
+        await openLandscapeLinkedReply(
+          tester,
+          statusBar: 24,
+          linkedTail: '\nsecond line\nthird line',
+          imeOnFocus: 216,
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpAndSettle();
+
+        // The header yields to the keyboard, leaving room below the status
+        // bar for the linked reply.
+        expect(
+          find.byKey(const ValueKey('thread-app-bar-title')),
+          findsNothing,
+        );
+        final reply = tester.getRect(find.textContaining('Reply 10'));
+        expect(reply.top, greaterThanOrEqualTo(24));
         expect(
           reply.bottom,
           lessThanOrEqualTo(
