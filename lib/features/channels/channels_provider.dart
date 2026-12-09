@@ -583,6 +583,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       latestRequested,
       failedChannelIds: latestFailedIds,
+      ensureCurrent: fence.ensureCurrent,
     );
     final (displayNames, latestEvents) = await _fenced(fence, () async {
       await Future.wait(eagerError: true, [
@@ -765,13 +766,16 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// The relay rejects a request whose filters name more than
   /// [kMaxExplicitChannelValues] channels in aggregate, so larger batches are
   /// split into requests within that cap. An [optional] batch has no
-  /// fallback: any failed request makes it unavailable.
+  /// fallback: any failed request makes it unavailable. [ensureCurrent] is
+  /// checked before each wave, the fallback's included, so a retired read
+  /// sends nothing further.
   Future<List<NostrEvent>?> _fetchChannelHistoryBatch(
     RelaySessionNotifier session,
     List<NostrFilter> filters, {
     required String operation,
     Set<String>? failedChannelIds,
     bool optional = false,
+    void Function()? ensureCurrent,
   }) async {
     final requests = <List<NostrFilter>>[];
     var channelValues = 0;
@@ -793,6 +797,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       start < requests.length;
       start += _historyRequestConcurrency
     ) {
+      ensureCurrent?.call();
       final wave = requests.sublist(
         start,
         min(start + _historyRequestConcurrency, requests.length),
@@ -833,6 +838,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       fallback,
       failedChannelIds,
+      ensureCurrent,
     );
     return fallbackEvents == null ? null : [...events, ...fallbackEvents];
   }
@@ -841,6 +847,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     RelaySessionNotifier session,
     List<NostrFilter> filters,
     Set<String>? failedChannelIds,
+    void Function()? ensureCurrent,
   ) async {
     final events = <NostrEvent>[];
     var deadline = false;
@@ -852,6 +859,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // Stop sending once a filter hit the deadline; partial events are not
       // a result.
       if (deadline) return null;
+      ensureCurrent?.call();
       final end = min(start + _historyRequestConcurrency, filters.length);
       final results = await Future.wait(
         filters.sublist(start, end).map((filter) async {

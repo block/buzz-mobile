@@ -344,6 +344,7 @@ extension _ChannelLatestMessages on ChannelsNotifier {
     RelaySessionNotifier session,
     List<ChannelData> channels, {
     Set<String>? failedChannelIds,
+    void Function()? ensureCurrent,
   }) async {
     if (channels.isEmpty) {
       return (events: const <NostrEvent>[], authentic: const <String>{});
@@ -365,6 +366,7 @@ extension _ChannelLatestMessages on ChannelsNotifier {
       filters,
       operation: 'latest-message query',
       failedChannelIds: failedChannelIds,
+      ensureCurrent: ensureCurrent,
     );
     if (events == null) return null;
     return (

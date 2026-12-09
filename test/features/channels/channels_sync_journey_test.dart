@@ -23,6 +23,7 @@ const _added = '22222222-2222-4222-8222-222222222222';
 const _third = '33333333-3333-4333-8333-333333333333';
 const _fourth = '55555555-5555-4555-8555-555555555555';
 const _dm = '44444444-4444-4444-8444-444444444444';
+const _fifth = '66666666-6666-4666-8666-666666666666';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -1108,6 +1109,48 @@ void main() {
         expect(membershipReads(), readsBeforeKeptOpen + 1);
         stuckList.complete();
         settle();
+
+        // A reconnect retires a read waiting on its latest-message batch.
+        // When that batch then fails, the retired read sends no websocket
+        // fallback for it.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        addChannel(_fifth, 'fifth');
+        bool latestFor(Map<String, dynamic> f) =>
+            (f['#h'] as List?)?.contains(_fifth) == true &&
+            f['limit'] == 20 &&
+            f['since'] == null &&
+            f['until'] == null;
+        var batchHeld = false;
+        final heldBatch = relay.holdQuery(
+          match: (f) {
+            if (batchHeld || !latestFor(f)) return false;
+            return batchHeld = true;
+          },
+        );
+        runRefresh();
+        connectWait();
+        expect(batchHeld, isTrue);
+        relay.drop();
+        open();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(names(), contains('fifth'));
+        int latestReqs() => relay.reqs
+            .where(
+              (m) => m.skip(2).any((f) => latestFor(f as Map<String, dynamic>)),
+            )
+            .length;
+        final latestReqsBefore = latestReqs();
+        relay.failQuery(latestFor);
+        heldBatch.complete();
+        settle();
+        expect(
+          latestReqs(),
+          latestReqsBefore,
+          reason: 'The retired read sent a fallback after its batch failed',
+        );
 
         // An age-restricted device never connects, so there is nothing to
         // refresh, and the run ends at once rather than at its deadline.
