@@ -765,6 +765,53 @@ void main() {
     expect(await stored(), isNull);
   });
 
+  test('a slow account request never holds back relay sign-in', () async {
+    final listing = Completer<void>();
+    var issued = 0;
+    final client = BuilderlabAccountClient(
+      httpClient: MockClient((request) async {
+        final credential = request.headers['X-BB-Session-Credential'];
+        if (request.url.path.endsWith('/exchange')) {
+          issued++;
+          return http.Response(
+            jsonEncode({
+              'session_credential': 'session-$issued',
+              'expires_at': expiry,
+            }),
+            200,
+          );
+        }
+        // The first session is revoked while its agent listing is pending.
+        if (credential == 'session-1' && listing.isCompleted) {
+          return http.Response('{}', 401);
+        }
+        if (request.url.path.contains('/beekeeper/')) {
+          await listing.future;
+          return http.Response('{}', 401);
+        }
+        if (request.url.path.endsWith('/current')) {
+          return http.Response(jsonEncode({'identity': null}), 200);
+        }
+        return http.Response(
+          jsonEncode({'subject': 'account-1', 'expires_at': expiry}),
+          200,
+        );
+      }),
+    );
+    await client.exchange(code: 'code', verifier: verifier);
+    final listed = client.post('/v3/beekeeper/list-agents', {});
+    // The relay's identity read answers while the listing is still pending.
+    await client.currentIdentity().timeout(const Duration(seconds: 1));
+
+    // Signing in again before the listing's rejection arrives keeps the new
+    // session: only the session the request used may be cleared.
+    await client.exchange(code: 'code', verifier: verifier);
+    listing.complete();
+    await expectLater(listed, throwsA(AccountFailure.signedOut));
+    expect(client.account, isNotNull);
+    expect(jsonDecode((await stored())!)['credential'], 'session-2');
+  });
+
   test('only agent listings may exceed the default response bound', () async {
     // 100 KB: past the 64 KB default, as a few full-length instructions are.
     final large = jsonEncode({'status': 1, 'padding': 'x' * 100000});

@@ -158,14 +158,37 @@ final remoteAgentRegistrationRevisionProvider = Provider<int>((ref) {
   return revision;
 });
 
+/// How many times the relay session has become connected, so work that needs
+/// a live connection runs once per connection rather than at every status step.
+final relayConnectionsProvider = NotifierProvider<RelayConnections, int>(
+  RelayConnections.new,
+);
+
+class RelayConnections extends Notifier<int> {
+  @override
+  int build() {
+    ref.listen(relaySessionProvider.select((session) => session.status), (
+      _,
+      status,
+    ) {
+      if (status == SessionStatus.connected) state++;
+    });
+    return ref.read(relaySessionProvider).status == SessionStatus.connected
+        ? 1
+        : 0;
+  }
+}
+
 /// The active community's remote agents that the signed-in owner's registry
 /// reports ACTIVE. Remote workers wake on messages, so this means available,
 /// not socket presence.
 final availableRemoteAgentsProvider = FutureProvider<Set<String>>((ref) async {
   final community = ref.watch(activeCommunityProvider).asData?.value;
   if (!supportsRemoteAgents(community)) return const {};
-  // A reconnect retries a registry load that failed.
-  ref.watch(relaySessionProvider.select((session) => session.status));
+  // Loads and reads once per relay connection, so they never wait on its
+  // sign-in, and each reconnect retries a registry load that failed. Between
+  // connections the last result stays.
+  if (ref.watch(relayConnectionsProvider) == 0) return const {};
   final controller = ref.watch(remoteAgentControllerProvider);
   final active = controller.activeAgents;
   final revision = controller.registrationRevision;

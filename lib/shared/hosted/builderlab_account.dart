@@ -470,18 +470,22 @@ class BuilderlabAccountClient {
         'not an allowed Builderlab route',
       );
     }
+    // Only the session snapshot waits in the queue. The request itself runs
+    // outside it, so a slow call (an agent listing) never delays a relay's
+    // sign-in assertion queued behind it.
     return _serial(() async {
-      final epoch = _sessionEpoch;
       final credential = _credential;
       if (credential == null) throw AccountFailure.signedOut;
       _share();
       if (expectedSubject != null && _account?.subject != expectedSubject) {
         throw AccountFailure.denied;
       }
+      return (epoch: _sessionEpoch, credential: credential);
+    }).then((session) async {
       try {
         return await _request(
           path,
-          credential: credential,
+          credential: session.credential,
           body: body,
           signingKey: signingKey,
           signer: signer,
@@ -496,9 +500,11 @@ class BuilderlabAccountClient {
       // Routes also answer 401 for authorization failures, so only a rejected
       // session check ends the session.
       try {
-        await _verify(credential);
+        await _verify(session.credential);
       } on AccountFailure catch (failure) {
-        if (failure == AccountFailure.signedOut) await _clearSince(epoch);
+        if (failure == AccountFailure.signedOut) {
+          await _clearSince(session.epoch, credential: session.credential);
+        }
         rethrow;
       }
       throw AccountFailure.denied;
@@ -564,20 +570,25 @@ class BuilderlabAccountClient {
   }
 
   /// Ends a session a request found rejected, unless a sign-out already did.
-  Future<void> _clearSince(int epoch) => _storageQueue.run(() async {
-    if (epoch != _sessionEpoch) return;
-    if (readOnlySession) {
-      _credential = null;
-      _unshared = null;
-      _account = null;
-      if (!_disposed) {
-        _subject.value = null;
-        _sessionGeneration.value++;
-      }
-      return;
-    }
-    await _clear();
-  });
+  /// With [credential], only while that is still the adopted session: a
+  /// request running outside the queue can learn its session was rejected
+  /// after a newer sign-in replaced it.
+  Future<void> _clearSince(int epoch, {String? credential}) =>
+      _storageQueue.run(() async {
+        if (epoch != _sessionEpoch) return;
+        if (credential != null && _credential != credential) return;
+        if (readOnlySession) {
+          _credential = null;
+          _unshared = null;
+          _account = null;
+          if (!_disposed) {
+            _subject.value = null;
+            _sessionGeneration.value++;
+          }
+          return;
+        }
+        await _clear();
+      });
   Future<void> _clear() async {
     // A session saved but not yet restored (an offline launch) still backs
     // the push stops that follow, so read it before deleting it.

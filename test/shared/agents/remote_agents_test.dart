@@ -1003,6 +1003,17 @@ void main() {
       fakeAgent,
     });
     expect(container.read(presentedPresenceProvider)[fakeAgent], 'online');
+
+    // A reconnect reads the profile and registration once, after the socket
+    // is back, and the agent stays online meanwhile.
+    relay.reads.clear();
+    relay.step(SessionStatus.reconnecting);
+    expect(container.read(presentedPresenceProvider)[fakeAgent], 'online');
+    relay.step(SessionStatus.connected);
+    expect(await container.read(availableRemoteAgentsProvider.future), {
+      fakeAgent,
+    });
+    expect(relay.reads, [0, 30177]);
   }, skip: !HostedEnvironment.enabled);
 
   test(
@@ -1189,6 +1200,9 @@ NostrEvent _registration(String agent) => NostrEvent(
 /// Serves the owner's agent profile, and its registration once [live].
 class _AgentRelay extends RelaySessionNotifier {
   bool live = false;
+  final reads = <int>[];
+
+  void step(SessionStatus status) => state = SessionState(status: status);
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -1197,7 +1211,7 @@ class _AgentRelay extends RelaySessionNotifier {
   Future<List<NostrEvent>> fetchHistory(
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
-  }) async => switch (filter.kinds.single) {
+  }) async => switch ((reads..add(filter.kinds.single)).last) {
     0 => [signedAgentProfile(fakeAgentKeys, fakeOwner)],
     30177 when live => [_registration(fakeAgent)],
     _ => [],
