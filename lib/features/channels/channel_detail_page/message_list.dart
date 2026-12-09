@@ -626,7 +626,7 @@ class _MessageList extends HookConsumerWidget {
       },
       [
         channelId,
-        entries.length,
+        displayEntries,
         itemPositionsListener,
         appBarTitleContentHeight,
         composerDockHeight,

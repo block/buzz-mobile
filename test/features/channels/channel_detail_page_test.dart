@@ -17528,6 +17528,92 @@ void main() {
       expect(find.text('Load earlier messages'), findsOneWidget);
     });
 
+    testWidgets(
+      'rechecks older history after a same-count batch and dock resize',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 500);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final first = _systemMsg(
+          id: 'joined1',
+          payload: {'type': 'member_joined', 'actor': 'alice', 'target': 'bob'},
+          createdAt: 2000,
+        );
+        final second = _systemMsg(
+          id: 'joined2',
+          payload: {
+            'type': 'member_joined',
+            'actor': 'alice',
+            'target': 'carol',
+          },
+          createdAt: 4000,
+        );
+        final separator = _textMsg(
+          id: 'separator',
+          pubkey: 'abc123',
+          content: List.filled(35, 'Long separator').join('\n'),
+          createdAt: 3000,
+        );
+        final newest = _textMsg(
+          id: 'incoming-short',
+          pubkey: 'alice',
+          content: 'Short incoming',
+          createdAt: 5000,
+        );
+        final notifier = _FakeMessagesNotifier(
+          [first, separator, second],
+          olderPages: [
+            [_textMsg(id: 'before', pubkey: 'alice', content: 'Older chat')],
+          ],
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: notifier,
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+              'carol': UserProfile(pubkey: 'carol', displayName: 'Carol'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Message'));
+        await tester.pumpAndSettle();
+        final editor = find.byType(TextField);
+        await tester.enterText(editor, 'draft');
+        await tester.pumpAndSettle();
+        expect(notifier.fetchOlderCalls, 0);
+        final list = find.byKey(const ValueKey('channel-message-list'));
+        int items() => tester.widget<ScrollablePositionedList>(list).itemCount;
+        double padding() =>
+            tester.widget<ScrollablePositionedList>(list).padding!.bottom;
+        expect(items(), 3);
+        final initialPadding = padding();
+
+        notifier.setMessages([
+          first,
+          separator,
+          second,
+          newest,
+          _deletion(
+            id: 'del-separator',
+            targetIds: ['separator'],
+            createdAt: 5001,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(findRichText('Short incoming'), findsOneWidget);
+        expect(items(), 2 + notifier.fetchOlderCalls);
+        expect(find.text('Load earlier messages'), findsNothing);
+        await tester.enterText(editor, 'draft\nline 2\nline 3\nline 4');
+        await tester.pumpAndSettle();
+        expect(padding(), greaterThan(initialPadding));
+        expect(notifier.fetchOlderCalls, 1);
+        expect(findRichText('Older chat'), findsOneWidget);
+      },
+    );
+
     testWidgets('fills a short collapsed history without a scroll', (
       tester,
     ) async {
