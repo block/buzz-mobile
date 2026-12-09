@@ -125,7 +125,9 @@ Future<void> _quickSend(
     AppLifecycleState.paused || AppLifecycleState.detached => true,
     _ => false,
   };
-  if (paused) session.onAppResumed();
+  // A launch straight into the background never told the session, and
+  // resuming it would restart the startup connect it is still opening.
+  if (paused && session.backgrounded) session.onAppResumed();
   try {
     if (!await _connected(ref)) {
       if (dm == null) {

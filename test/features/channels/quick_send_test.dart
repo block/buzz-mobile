@@ -63,10 +63,26 @@ class _Relay extends RelaySessionNotifier {
   var pauses = 0;
 
   @override
-  void onAppPaused() => pauses++;
+  void onAppPaused() {
+    pauses++;
+    backgroundedNow = true;
+  }
+
+  /// Times the session was brought back from the background.
+  var resumes = 0;
 
   @override
-  void onAppResumed() => connect();
+  void onAppResumed() {
+    resumes++;
+    backgroundedNow = false;
+    connect();
+  }
+
+  /// Whether the session was told the app is in the background.
+  var backgroundedNow = false;
+
+  @override
+  bool get backgrounded => backgroundedNow;
 
   NostrEvent _sign(int kind, List<List<String>> tags) => NostrEvent.fromJson(
     nostr.Event.from(
@@ -272,7 +288,9 @@ void main() {
 
     // Buzz sat in the background long enough for its socket to close.
     (container.read(appLifecycleProvider.notifier) as _Lifecycle).background();
-    relay.state = const SessionState(status: SessionStatus.disconnected);
+    relay
+      ..state = const SessionState(status: SessionStatus.disconnected)
+      ..backgroundedNow = true;
     final pausesBefore = relay.pauses;
     // Its catch-up used the write quota, so the first try is turned away.
     relay.rateLimitNextMessage = true;
@@ -351,6 +369,22 @@ void main() {
     });
     expect(dropped?.message, contains('Check your Bestie DM'));
     expect(drafts.textFor(_Relay.dmId), 'Half a @Sam\n\nCall back\n\nThen Sam');
+
+    // A launch straight into the background, as Siri's can be, never told
+    // the session it is in the background, and its startup connect is still
+    // opening. The send waits for that connect rather than restart it.
+    relay
+      ..state = const SessionState(status: SessionStatus.connecting)
+      ..backgroundedNow = false;
+    final resumesBefore = relay.resumes;
+    Timer(const Duration(milliseconds: 100), relay.connect);
+    final (_, coldLaunch) = await siri('send', {
+      'text': 'And Sam',
+      'bestie': bestie.public,
+      'scope': scope,
+    });
+    expect(coldLaunch, isNull);
+    expect(relay.resumes, resumesBefore);
 
     // Leaving Home, for example on sign-out, takes the handler with it.
     await tester.pumpWidget(const SizedBox());
