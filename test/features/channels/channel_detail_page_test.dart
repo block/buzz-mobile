@@ -430,9 +430,20 @@ Widget _buildTestable({
               : fakeMessagesNotifier,
         ),
       if (savedPreview != null)
-        savedChannelPreviewProvider(
-          _channelId,
-        ).overrideWith((ref) => savedPreview),
+        savedChannelPreviewProvider(_channelId).overrideWith((ref) async {
+          // Read at load, as the real provider does, so prunes count.
+          final revision = ref.read(
+            savedMessagePreviewRevisionProvider(_channelId),
+          );
+          final preview = await savedPreview;
+          if (preview == null) return null;
+          return (
+            events: preview.events,
+            summaries: preview.summaries,
+            gapless: preview.gapless,
+            revision: preview.revision == null ? null : revision,
+          );
+        }),
       if (savedThreadPreview != null)
         savedThreadPreviewProvider.overrideWith((ref, _) => savedThreadPreview),
       channelMessagesProvider(_huddleChannelId).overrideWith(
@@ -749,7 +760,98 @@ Future<void> _scrollDetailsTo(WidgetTester tester, Finder target) async {
   await tester.pumpAndSettle();
 }
 
+/// A placeholder [SavedChannelPreview.revision]; the override replaces it.
+final _anyRevision = Object();
+
 void main() {
+  group('Android thread Latest after metrics change', () {
+    Future<void> openThread(WidgetTester tester) async {
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 30; i++)
+                _textMsg(
+                  id: 'reply-$i',
+                  pubkey: 'bob',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+          // Opened from the head alone, so the replies hydrate after the
+          // first build.
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([rootEvent]).single,
+            allMessages: formatTimeline([rootEvent]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final latest = find.byKey(const ValueKey('thread-jump-to-latest'));
+    final list = find.byKey(const ValueKey('thread-message-list'));
+
+    testWidgets('hides Latest at the tail after the keyboard closes', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      const pad = FakeViewPadding(top: 24, bottom: 24);
+      tester.view.viewPadding = pad;
+      tester.view.padding = pad;
+      addTearDown(tester.view.reset);
+      await openThread(tester);
+
+      await tester.drag(list, const Offset(0, 300));
+      await tester.pumpAndSettle();
+      expect(latest, findsOneWidget);
+      await tester.drag(list, const Offset(0, -2000));
+      await tester.pumpAndSettle();
+      expect(latest, findsNothing);
+
+      await tester.tap(find.text('Reply in thread…').hitTestable());
+      await tester.pump();
+      Future<void> keyboard(double inset) async {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        tester.view.padding = FakeViewPadding(
+          top: 24,
+          bottom: inset >= 24 ? 0 : 24 - inset,
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      for (var i = 1; i <= 18; i++) {
+        await keyboard(
+          (300 * Curves.easeOutCubic.transform(i / 18)).round() * 1.0,
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 640));
+      for (var i = 20; i >= 0; i--) {
+        await keyboard(
+          (300 * Curves.easeOutCubic.transform(i / 21)).round() * 1.0,
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 640));
+      await tester.pumpAndSettle();
+      expect(latest, findsNothing);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  });
   _ephemeralCountdownTests();
   _savedChannelPreviewTests();
   testWidgets('chat Back follows visibility of the conversation list', (
@@ -3763,6 +3865,9 @@ void main() {
     testWidgets('shows the first-load connection skeleton immediately', (
       tester,
     ) async {
+      tester.view.viewPadding = const FakeViewPadding(bottom: 34);
+      tester.view.padding = const FakeViewPadding(bottom: 34);
+      addTearDown(tester.view.reset);
       final relaySession = _ReconnectingRelaySession();
       await tester.pumpWidget(
         _buildTestable(
@@ -3797,6 +3902,20 @@ void main() {
             .label,
         'Reconnecting',
       );
+
+      // The skeleton sits on the composer with the keyboard down and up.
+      final row = find
+          .byWidgetPredicate((w) => '${w.runtimeType}' == '_MessageSkeletonRow')
+          .first;
+      final composer = find.byKey(const ValueKey('composer-surface'));
+      double gap() =>
+          tester.getTopLeft(composer).dy - tester.getRect(row).bottom;
+      final closedGap = gap();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      tester.view.padding = FakeViewPadding.zero;
+      await tester.pump();
+      await tester.pump();
+      expect(gap(), closeTo(closedGap, 1));
     });
 
     testWidgets(
@@ -5361,7 +5480,8 @@ void main() {
     });
 
     testWidgets(
-      'a thread tail behind the Android keyboard is not read at the bottom',
+      'a thread tail behind the composer over the Android keyboard is not '
+      'read at the bottom',
       (tester) async {
         final previousPlatform = debugDefaultTargetPlatformOverride;
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -5443,7 +5563,7 @@ void main() {
           tester
               .widget<ScrollablePositionedList>(list)
               .itemScrollController!
-              .jumpTo(index: replies.length, alignment: 0.8);
+              .jumpTo(index: replies.length, alignment: 0.92);
           await tester.pumpAndSettle();
           lifecycle.onUserScrollEnd!();
           await tester.pumpAndSettle();
@@ -5459,7 +5579,8 @@ void main() {
             greaterThan(coveredTop),
             reason: 'No part of the reply is in the reading area.',
           );
-          expect(row.bottom, lessThan(tester.getRect(list).bottom));
+          // The list ends at the keyboard, so the reply is laid out in it.
+          expect(row.top, lessThan(tester.getRect(list).bottom));
           expect(readState.markedContexts, isEmpty);
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.resumed,
@@ -5510,8 +5631,10 @@ void main() {
               pubkey: 'bob',
               content: 'Reply $i',
               createdAt: 1100 + i,
+              // Mentions, so each reply carries its own read mark.
               extraTags: const [
                 ['e', threadIdRoot, '', 'reply'],
+                ['p', 'self'],
               ],
             ),
         ];
@@ -5545,7 +5668,11 @@ void main() {
         await tester.pump();
         await tester.pump(androidImeMetricsSettleDelay);
         await tester.pumpAndSettle();
-        await tester.drag(messageList, const Offset(0, -150));
+        // A tall draft covers more of the list while it scrolls.
+        final field = find.byType(TextField);
+        await tester.enterText(field, List.filled(6, 'line').join('\n'));
+        await tester.pumpAndSettle();
+        await tester.drag(messageList, const Offset(0, -400));
         await tester.pumpAndSettle();
         readState.markedContexts.clear();
         await tester.pump(const Duration(milliseconds: 300));
@@ -5577,6 +5704,33 @@ void main() {
         // Replies sit under the keyboard. Replies above it were read
         // before the keyboard opened, so they need no new marks.
         expect(hiddenRows, greaterThan(0));
+
+        // Clearing the draft shrinks the composer over a still list. The
+        // replies it uncovers are read after the dwell, without a scroll.
+        final tallTop = coveredTop;
+        await tester.enterText(field, '');
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 600));
+        final shortTop = tester
+            .getTopLeft(find.byKey(const ValueKey('thread-composer-dock')))
+            .dy;
+        expect(shortTop, greaterThan(tallTop));
+        var uncovered = 0;
+        for (var i = 0; i < 40; i++) {
+          final row = find.byKey(ValueKey('thread-message-group-reply$i'));
+          if (row.evaluate().isEmpty) continue;
+          final rect = tester.getRect(row);
+          // The list keeps a small gap above the composer.
+          if (rect.bottom > tallTop && rect.bottom <= shortTop - Grid.xs) {
+            uncovered++;
+            expect(
+              readState.markedContexts.keys,
+              contains('msg:reply$i'),
+              reason: 'reply$i',
+            );
+          }
+        }
+        expect(uncovered, greaterThan(0));
       } finally {
         debugDefaultTargetPlatformOverride = previousPlatform;
       }
@@ -5612,7 +5766,7 @@ void main() {
       final scaffold = tester.widget<FrostedScaffold>(
         find.byType(FrostedScaffold).first,
       );
-      expect(scaffold.resizeToAvoidBottomInset, isTrue);
+      expect(scaffold.resizeToAvoidBottomInset, isNot(isFalse));
       final forum = tester.widget<ForumPostsView>(find.byType(ForumPostsView));
       expect(
         forum.headerHeight,
@@ -7873,6 +8027,215 @@ void main() {
       }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
     }
 
+    testWidgets('the bottom of a saved page reads only rows it showed', (
+      tester,
+    ) async {
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {_channelId: 1000},
+          version: 0,
+        ),
+      );
+      // The page reaches back to the read position at 1000.
+      final saved = [
+        for (var i = 0; i <= 40; i++)
+          _textMsg(
+            id: 'saved-$i',
+            pubkey: 'alice',
+            content: 'Saved message $i',
+            createdAt: 1000 + i,
+          ),
+      ];
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          messagesNotifier: _FakeMessagesNotifier([], hasLoadedMessages: false),
+          disableAnimations: true,
+          readStateNotifier: readState,
+          savedPreview: Future.value((
+            events: saved,
+            summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
+            revision: _anyRevision,
+          )),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(findRichText('Saved message 40'), findsOneWidget);
+      expect(findRichText('Saved message 1'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Unread rows above the screen keep the channel mark where it was.
+      expect(readState.markedContexts, isNot(contains(_channelId)));
+      expect(readState.markedContexts, contains('msg:saved-40'));
+    });
+
+    testWidgets(
+      'a saved page that starts after the read position waits for history',
+      (tester) async {
+        final readState = _SynchronousReadStateNotifier(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {_channelId: 1000},
+            version: 0,
+          ),
+        );
+        // A capped merge can have left out an unread message before these.
+        final saved = [
+          for (var i = 1; i <= 3; i++)
+            _textMsg(
+              id: 'saved-$i',
+              pubkey: 'alice',
+              content: 'Saved message $i',
+              createdAt: 1000 + i,
+            ),
+        ];
+        final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: messages,
+            disableAnimations: true,
+            readStateNotifier: readState,
+            savedPreview: Future.value((
+              events: saved,
+              summaries: <String, ChannelWindowThreadSummary>{},
+              gapless: true,
+              revision: _anyRevision,
+            )),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(findRichText('Saved message 1'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(readState.markedContexts, isNot(contains(_channelId)));
+
+        // History with the same rows reads the channel at the bottom.
+        messages.setMessages(saved);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(readState.markedContexts, contains(_channelId));
+      },
+    );
+
+    for (final gapless in [true, false]) {
+      testWidgets(
+        gapless
+            ? 'the bottom of a saved page that shows every unread row reads it'
+            : 'a saved page with a removed row waits for history',
+        (tester) async {
+          final readState = _SynchronousReadStateNotifier(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'self',
+              contexts: {_channelId: 1000},
+              version: 0,
+            ),
+          );
+          // The page reaches back to the read position and fits the screen.
+          final saved = [
+            for (var i = 0; i <= 3; i++)
+              _textMsg(
+                id: 'saved-$i',
+                pubkey: 'alice',
+                content: 'Saved message $i',
+                createdAt: 1000 + i,
+              ),
+          ];
+          final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              messagesNotifier: messages,
+              disableAnimations: true,
+              readStateNotifier: readState,
+              savedPreview: Future.value((
+                events: saved,
+                summaries: <String, ChannelWindowThreadSummary>{},
+                gapless: gapless,
+                revision: _anyRevision,
+              )),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(findRichText('Saved message 1'), findsOneWidget);
+          expect(findRichText('Saved message 3'), findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 300));
+          if (gapless) {
+            expect(readState.markedContexts, contains(_channelId));
+            return;
+          }
+          // An edit removed a row the page can no longer show.
+          expect(readState.markedContexts, isNot(contains(_channelId)));
+          messages.setMessages(saved);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(readState.markedContexts, contains(_channelId));
+        },
+      );
+    }
+
+    testWidgets('a prune after a saved page loads waits for history', (
+      tester,
+    ) async {
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {_channelId: 1000},
+          version: 0,
+        ),
+      );
+      final saved = [
+        for (var i = 0; i <= 3; i++)
+          _textMsg(
+            id: 'saved-$i',
+            pubkey: 'alice',
+            content: 'Saved message $i',
+            createdAt: 1000 + i,
+          ),
+      ];
+      final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          messagesNotifier: messages,
+          disableAnimations: true,
+          readStateNotifier: readState,
+          savedPreview: Future.value((
+            events: saved,
+            summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
+            revision: _anyRevision,
+          )),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(findRichText('Saved message 3'), findsOneWidget);
+      expect(readState.markedContexts, isNot(contains(_channelId)));
+
+      // A live edit removes a row from the page before the dwell ends.
+      ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+      ).invalidate(savedMessagePreviewRevisionProvider(_channelId));
+      // The projection and then the list rebuild, a frame each.
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(findRichText('Saved message 3'), findsOneWidget);
+      expect(readState.markedContexts, isNot(contains(_channelId)));
+
+      messages.setMessages(saved);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(readState.markedContexts, contains(_channelId));
+    });
+
     testWidgets('status bar jumps within saved rows before history is ready', (
       tester,
     ) async {
@@ -7898,6 +8261,8 @@ void main() {
           savedPreview: Future.value((
             events: saved,
             summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
+            revision: _anyRevision,
           )),
         ),
       );
@@ -7988,6 +8353,8 @@ void main() {
                   : Future.value((
                       events: newestPage,
                       summaries: <String, ChannelWindowThreadSummary>{},
+                      gapless: true,
+                      revision: _anyRevision,
                     )),
               users: const {
                 'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
@@ -8897,6 +9264,264 @@ void main() {
         variant: TargetPlatformVariant.only(TargetPlatform.iOS),
       );
     }
+
+    for (final interrupted in [false, true]) {
+      testWidgets(
+        'tail rides the composer through a quick keyboard '
+        'open${interrupted ? ' interrupted mid-settle' : ''}',
+        (tester) async {
+          tester.view.physicalSize = const Size(390, 844);
+          tester.view.devicePixelRatio = 1;
+          tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: [
+                for (var i = 0; i < 20; i++)
+                  _textMsg(
+                    id: 'msg$i',
+                    pubkey: 'alice',
+                    content: 'Message $i',
+                    createdAt: 1000 + i * 1000,
+                  ),
+              ],
+            ),
+          );
+          await tester.pumpAndSettle();
+          final latest = find.byKey(
+            const ValueKey('channel-message-group-msg19'),
+          );
+          final dock = find.byKey(const ValueKey('channel-composer-dock'));
+          double gap() =>
+              tester.getBottomLeft(latest).dy - tester.getTopLeft(dock).dy;
+          final gaps = <double>[];
+          final bottoms = <double>[];
+          void record() {
+            gaps.add(gap());
+            bottoms.add(tester.getBottomLeft(latest).dy);
+          }
+
+          record();
+          await tester.tap(find.text('Message'));
+          await tester.pump();
+          // The keyboard rises in steps while the composer opens to two rows,
+          // first through the navigation bar's padding.
+          for (final inset in const [20.0, 60.0, 140.0, 220.0]) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+          if (interrupted) {
+            // A packet lands after the quiet timer fires but before its frame.
+            Timer(
+              androidImeMetricsSettleDelay + const Duration(milliseconds: 5),
+              () => tester.view.viewInsets = const FakeViewPadding(bottom: 300),
+            );
+            final frames =
+                (androidImeMetricsSettleDelay.inMilliseconds + 8) ~/ 16 + 1;
+            for (var frame = 0; frame < frames; frame++) {
+              await tester.pump(const Duration(milliseconds: 16));
+              record();
+            }
+          } else {
+            tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+          }
+          for (var frame = 0; frame < 40; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+
+          final opened = gaps.length;
+
+          // Nothing moves once the keyboard and composer have settled.
+          final settled = bottoms.last;
+          await tester.pump(androidImeMetricsSettleDelay * 2);
+          await tester.pumpAndSettle();
+          expect(tester.getBottomLeft(latest).dy, closeTo(settled, 0.5));
+
+          // Closing runs the same way down, through the navigation bar again.
+          for (final inset in const [220.0, 140.0, 60.0, 20.0, 0.0]) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+          FocusManager.instance.primaryFocus?.unfocus();
+          for (var frame = 0; frame < 40; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+
+          if (defaultTargetPlatform == TargetPlatform.iOS) {
+            // As on main, iOS publishes the whole dock once it settles. The
+            // list then catches up in one step by the dock's net change: the
+            // composer's 36 growth less the 48 safe area the keyboard
+            // covered, not the growth alone.
+            final settledGap = gaps[opened - 1];
+            final beforeSettle = gaps
+                .take(opened)
+                .lastWhere((g) => (g - settledGap).abs() >= 0.5);
+            expect(
+              (settledGap - beforeSettle).abs(),
+              lessThanOrEqualTo(12.5),
+              reason: 'gaps: $gaps',
+            );
+          } else {
+            // The row moves with the keyboard in the frame the viewport
+            // changes. Only the composer's own spring is measured a frame
+            // late.
+            for (final g in gaps) {
+              expect(g.abs(), lessThan(12), reason: 'gaps: $gaps');
+            }
+          }
+          expect(gaps.last, closeTo(0, 1));
+          final closed = bottoms.last;
+          await tester.pumpAndSettle();
+          expect(tester.getBottomLeft(latest).dy, closeTo(closed, 0.5));
+        },
+        variant: const TargetPlatformVariant({
+          TargetPlatform.android,
+          TargetPlatform.iOS,
+        }),
+      );
+    }
+
+    testWidgets(
+      'Android thread keyboard frames reuse its rows and leave a thread '
+      'below it alone',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+        addTearDown(tester.view.reset);
+        final rootEvent = _textMsg(
+          id: threadIdThreadDashRoot,
+          pubkey: 'alice',
+          content: 'Thread root',
+          createdAt: 1000,
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [rootEvent],
+            threadReplies: {
+              threadIdThreadDashRoot: [
+                for (var i = 0; i < 12; i++)
+                  _textMsg(
+                    id: indexedThreadId('kb-reply-$i'),
+                    pubkey: i.isEven ? 'alice' : 'bob',
+                    content: 'Reply $i',
+                    createdAt: 1100 + i,
+                    extraTags: const [
+                      ['e', threadIdThreadDashRoot, '', 'reply'],
+                    ],
+                  ),
+                _textMsg(
+                  id: 'nested-0',
+                  pubkey: 'alice',
+                  content: 'Nested 0',
+                  createdAt: 1200,
+                  extraTags: [
+                    ['e', threadIdThreadDashRoot, '', 'root'],
+                    ['e', indexedThreadId('kb-reply-11'), '', 'reply'],
+                  ],
+                ),
+              ],
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        final threadHead = formatTimeline([rootEvent]).single;
+        Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ThreadDetailPage(
+              threadHead: threadHead,
+              allMessages: [threadHead],
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Map<String, Widget> rows() => {
+          for (final element
+              in find
+                  .byWidgetPredicate(
+                    (widget) =>
+                        widget.key is ValueKey<String> &&
+                        (widget.key! as ValueKey<String>).value.startsWith(
+                          'thread-message-send-',
+                        ),
+                  )
+                  .evaluate())
+            (element.widget.key! as ValueKey<String>).value: element.widget,
+        };
+        // Counts the page builds while the keyboard moves through [insets].
+        Future<int> rideKeyboard(List<double> insets) async {
+          final pages = <Widget>{tester.widget(find.byType(FrostedScaffold))};
+          for (final inset in insets) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            pages.add(tester.widget(find.byType(FrostedScaffold)));
+          }
+          await tester.pumpAndSettle();
+          return pages.length - 1;
+        }
+
+        // Only the list's padding follows each keyboard frame. The page
+        // rebuilds at most twice, as the keyboard passes the navigation bar,
+        // and the rows not at all.
+        const opening = [20.0, 40.0, 60.0, 100.0, 140.0, 180.0, 220.0, 300.0];
+        final before = rows();
+        expect(before, isNotEmpty);
+        await tester.tap(find.text('Reply in thread…').hitTestable());
+        await tester.pump();
+        expect(await rideKeyboard(opening), lessThanOrEqualTo(2));
+        expect(
+          await rideKeyboard([...opening.reversed.skip(1), 0]),
+          lessThanOrEqualTo(2),
+        );
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        final after = rows();
+        final kept = [
+          for (final key in before.keys)
+            if (after.containsKey(key)) key,
+        ];
+        expect(kept, isNotEmpty);
+        for (final key in kept) {
+          expect(identical(before[key], after[key]), isTrue, reason: key);
+        }
+
+        // A nested thread's keyboard leaves the thread below it as it was.
+        await tester.tap(
+          find.byKey(
+            ValueKey('nested-thread-summary-${indexedThreadId('kb-reply-11')}'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final coveredList = find.byKey(
+          const ValueKey('thread-message-list'),
+          skipOffstage: false,
+        );
+        expect(coveredList, findsNWidgets(2));
+        await tester.tap(find.text('Reply in thread…').hitTestable());
+        await tester.pump();
+        final coveredBefore = tester.widgetList(coveredList).first;
+        for (final inset in const [60.0, 140.0, 220.0, 300.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(
+            identical(tester.widgetList(coveredList).first, coveredBefore),
+            isTrue,
+            reason: 'keyboard at $inset',
+          );
+        }
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
 
     testWidgets(
       'keeps the followed tail anchored through composer and keyboard resize',
@@ -16726,6 +17351,8 @@ void main() {
           savedPreview: Future.value((
             events: hiddenPage,
             summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
+            revision: _anyRevision,
           )),
           users: const {
             'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
@@ -16900,6 +17527,92 @@ void main() {
       expect(messagesNotifier.fetchOlderCalls - before, 5);
       expect(find.text('Load earlier messages'), findsOneWidget);
     });
+
+    testWidgets(
+      'rechecks older history after a same-count batch and dock resize',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 500);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final first = _systemMsg(
+          id: 'joined1',
+          payload: {'type': 'member_joined', 'actor': 'alice', 'target': 'bob'},
+          createdAt: 2000,
+        );
+        final second = _systemMsg(
+          id: 'joined2',
+          payload: {
+            'type': 'member_joined',
+            'actor': 'alice',
+            'target': 'carol',
+          },
+          createdAt: 4000,
+        );
+        final separator = _textMsg(
+          id: 'separator',
+          pubkey: 'abc123',
+          content: List.filled(35, 'Long separator').join('\n'),
+          createdAt: 3000,
+        );
+        final newest = _textMsg(
+          id: 'incoming-short',
+          pubkey: 'alice',
+          content: 'Short incoming',
+          createdAt: 5000,
+        );
+        final notifier = _FakeMessagesNotifier(
+          [first, separator, second],
+          olderPages: [
+            [_textMsg(id: 'before', pubkey: 'alice', content: 'Older chat')],
+          ],
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: notifier,
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+              'carol': UserProfile(pubkey: 'carol', displayName: 'Carol'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Message'));
+        await tester.pumpAndSettle();
+        final editor = find.byType(TextField);
+        await tester.enterText(editor, 'draft');
+        await tester.pumpAndSettle();
+        expect(notifier.fetchOlderCalls, 0);
+        final list = find.byKey(const ValueKey('channel-message-list'));
+        int items() => tester.widget<ScrollablePositionedList>(list).itemCount;
+        double padding() =>
+            tester.widget<ScrollablePositionedList>(list).padding!.bottom;
+        expect(items(), 3);
+        final initialPadding = padding();
+
+        notifier.setMessages([
+          first,
+          separator,
+          second,
+          newest,
+          _deletion(
+            id: 'del-separator',
+            targetIds: ['separator'],
+            createdAt: 5001,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(findRichText('Short incoming'), findsOneWidget);
+        expect(items(), 2 + notifier.fetchOlderCalls);
+        expect(find.text('Load earlier messages'), findsNothing);
+        await tester.enterText(editor, 'draft\nline 2\nline 3\nline 4');
+        await tester.pumpAndSettle();
+        expect(padding(), greaterThan(initialPadding));
+        expect(notifier.fetchOlderCalls, 1);
+        expect(findRichText('Older chat'), findsOneWidget);
+      },
+    );
 
     testWidgets('fills a short collapsed history without a scroll', (
       tester,
@@ -21789,6 +22502,7 @@ void main() {
       double statusBar = 0,
       Size size = const Size(844, 390),
       String linked = 'reply-10',
+      String linkedTail = '',
       double? imeOnFocus,
       ReadStateNotifier? readState,
     }) async {
@@ -21815,7 +22529,7 @@ void main() {
                 _textMsg(
                   id: 'reply-$i',
                   pubkey: 'bob',
-                  content: 'Reply $i',
+                  content: 'Reply $i${'reply-$i' == linked ? linkedTail : ''}',
                   createdAt: 1100 + i,
                   extraTags: const [
                     ['e', threadIdThreadDashRoot, '', 'reply'],
@@ -21901,6 +22615,60 @@ void main() {
             tester
                 .getTopLeft(find.byKey(const ValueKey('composer-surface')))
                 .dy,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'Android landscape lifts the linked reply over the composer when the '
+      'keyboard hides the header',
+      (tester) async {
+        await openLandscapeLinkedReply(
+          tester,
+          statusBar: 24,
+          linkedTail: '\nsecond line\nthird line',
+          imeOnFocus: 216,
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpAndSettle();
+
+        // The header yields to the keyboard, leaving room below the status
+        // bar for the linked reply.
+        expect(
+          find.byKey(const ValueKey('thread-app-bar-title')),
+          findsNothing,
+        );
+        final reply = tester.getRect(find.textContaining('Reply 10'));
+        expect(reply.top, greaterThanOrEqualTo(24));
+        expect(
+          reply.bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')))
+                .dy,
+          ),
+        );
+
+        // Closing the keyboard brings the header back, and the reply stays
+        // below it.
+        for (final inset in [160.0, 100.0, 40.0, 0.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pumpAndSettle();
+        final header = find.byKey(const ValueKey('thread-app-bar-title'));
+        expect(header, findsOneWidget);
+        expect(
+          tester.getRect(find.textContaining('Reply 10')).top,
+          greaterThanOrEqualTo(
+            frostedAppBarHeight(
+              tester.element(header),
+              bottomHeight: conversationNavigationBottomPadding(
+                tester.element(header),
+              ),
+              alignWithStatusRegion: true,
+            ),
           ),
         );
       },
@@ -21999,7 +22767,10 @@ void main() {
       (tester) async {
         await openLandscapeLinkedReply(tester);
         final list = find.byType(ScrollablePositionedList).last;
-        final gesture = await tester.startGesture(tester.getCenter(list));
+        // Above the Latest button, which the keyboard brings up to the list's
+        // middle.
+        final grab = tester.getTopLeft(list) + const Offset(200, 40);
+        final gesture = await tester.startGesture(grab);
         await gesture.moveBy(const Offset(0, -20));
         await tester.pump();
         await gesture.moveBy(const Offset(0, -10));
@@ -22010,7 +22781,7 @@ void main() {
         await tester.pump();
         await gesture.up();
         await tester.pumpAndSettle();
-        await tester.drag(list, const Offset(0, -3000));
+        await tester.dragFrom(grab, const Offset(0, -3000));
         await tester.pumpAndSettle();
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
@@ -22804,8 +23575,8 @@ void main() {
         final mediaQueryHeight = MediaQuery.sizeOf(tester.element(list)).height;
         expect(
           listHeight,
-          closeTo(mediaQueryHeight, 0.5),
-          reason: 'Android keeps the thread viewport fixed behind the IME.',
+          closeTo(mediaQueryHeight - 300, 0.5),
+          reason: 'The thread viewport ends at the keyboard.',
         );
 
         completer.complete(replies);
@@ -24741,6 +25512,71 @@ void main() {
         ),
         isFalse,
         reason: 'A not-yet-laid-out lazy tail cannot trust stale extent.',
+      );
+    });
+
+    testWidgets('thread Latest uses the safe area after the view changes', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: indexedThreadId('safe-reply-$i'),
+                  pubkey: 'alice',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Rotating to a navigation bar adds a bottom safe area, with no reply
+      // to rebuild the thread's listeners.
+      tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('thread-jump-to-latest')), findsNothing);
+
+      // The newest reply now sits half under the composer.
+      await tester.drag(
+        find.byKey(const ValueKey('thread-message-list')),
+        const Offset(0, 24),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('thread-jump-to-latest')),
+        findsOneWidget,
       );
     });
 

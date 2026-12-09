@@ -1,4 +1,5 @@
 import '../../shared/widgets/tabler_star_icon.dart';
+import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 

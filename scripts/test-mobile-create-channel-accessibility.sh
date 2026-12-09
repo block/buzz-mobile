@@ -13,7 +13,7 @@ cat "$repo_root/ios/Runner/NavigationTopEdge.swift" \
   "$repo_root/ios/NativeControlTests/CreateChannelAccessibilityTests.swift" > "$fixture/test.swift"
 xcrun --sdk iphonesimulator swiftc -parse-as-library \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  -target "$(uname -m)-apple-ios16.0-simulator" \
+  -target "$(uname -m)-apple-ios18.0-simulator" \
   -F "$frameworks" -framework Flutter \
   -Xlinker -rpath -Xlinker "$frameworks" \
   "$fixture/test.swift" \

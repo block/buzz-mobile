@@ -14,8 +14,11 @@ permissions:
 
 jobs:
   # Pull requests run only the lanes their files can affect: docs-only changes
-  # skip both, and Android-only changes skip the macOS Swift lane. Pushes, the
-  # merge queue and any pull request whose diff can't be read run everything.
+  # skip both, Android-only changes skip the macOS Swift lanes, and a pull
+  # request to the default branch that changes only lib/ or test/
+  # skips the Native lane, which the merge queue still runs before it lands.
+  # Pushes, the merge queue and any pull request whose diff can't be read run
+  # everything.
   changes:
     name: Detect changed paths
     runs-on: ubuntu-26.04
@@ -25,6 +28,8 @@ jobs:
     outputs:
       app: ${{ steps.select.outputs.app }}
       swift: ${{ steps.select.outputs.swift }}
+      native: ${{ steps.select.outputs.native }}
+      swift-lanes: ${{ steps.select.outputs.swift-lanes }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         if: github.event_name == 'pull_request'
@@ -39,15 +44,29 @@ jobs:
         id: select
         env:
           EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          app=true swift=true
+          app=true swift=true native=true
           if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD); then
             code=$(printf '%s\n' "$files" | grep -v -E '(\.md$|^docs/)' || true)
             app=$([ -n "$code" ] && echo true || echo false)
             swift=$([ -n "$code" ] && printf '%s\n' "$code" | grep -q -v '^android/' && echo true || echo false)
+            # The release branches have no merge queue, so their pull requests
+            # always run Native. Changing a pull request's base doesn't rerun
+            # CI, so one moved to a release branch needs a new push, or a close
+            # and reopen, before its result can be trusted.
+            if [ "$swift" = false ] || { [ -n "$BASE_REF" ] && [ "$BASE_REF" = "$DEFAULT_BRANCH" ] \
+              && ! printf '%s\n' "$code" | grep -q -v -E '^(lib|test)/'; }; then
+              native=false
+            fi
           fi
+          lanes='["release"]'
+          [ "$native" = true ] && lanes='["native","release"]'
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "swift=$swift" >> "$GITHUB_OUTPUT"
+          echo "native=$native" >> "$GITHUB_OUTPUT"
+          echo "swift-lanes=$lanes" >> "$GITHUB_OUTPUT"
 
   mobile:
     name: Mobile (${{ matrix.name }})
@@ -78,9 +97,7 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           fetch-depth: 2
-      # cashapp/activate-hermit's step, inlined: it nests an unpinned actions/cache.
-      - name: Activate Hermit
-        run: ./bin/hermit env --raw >> "$GITHUB_ENV"
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
       - name: Compute Hermit cache key
         id: hermit-bin-hash
         run: |
@@ -206,7 +223,7 @@ jobs:
   # The unsigned release build needs nothing from the native lane, so it runs
   # beside it instead of after the simulator tests.
   mobile-swift:
-    name: Mobile Swift (${{ matrix.name }})
+    name: Mobile Swift (${{ matrix.lane == 'native' && 'Native' || 'Release' }})
     needs: [changes]
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
@@ -214,16 +231,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Native
-            lane: native
-          - name: Release
-            lane: release
+        # Release always runs with this job; selection drops Native when the
+        # pull request can't affect it.
+        lane: ${{ fromJSON(needs.changes.outputs.swift-lanes) }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      # cashapp/activate-hermit's step, inlined: it nests an unpinned actions/cache.
-      - name: Activate Hermit
-        run: ./bin/hermit env --raw >> "$GITHUB_ENV"
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
       - name: Install Flutter dependencies
         run: flutter pub get
       # `swift test` builds BuzzPushKit; the Release lane covers its release build.
@@ -270,9 +283,10 @@ jobs:
 
 
   # Advisory flake check: repeat the Flutter test files a pull request adds or
-  # changes ten times each, so a race inside a test surfaces before it lands
-  # on main. It skips when no test file changed and stays out of the required
-  # Mobile check; its own status and step summary carry the result.
+  # changes ten times each, split across five parallel jobs, so a race inside
+  # a test surfaces before it lands on main. It skips when no test file changed
+  # and stays out of the required Mobile check; its own statuses and step
+  # summaries carry the result.
   flake-select:
     name: Flake check selection
     if: github.event_name == 'pull_request'
@@ -288,8 +302,8 @@ jobs:
           # The merge commit's first parent is the base branch tip, so this
           # diff is exactly the pull request's change without a full clone.
           fetch-depth: 2
-      # Admits only plain path characters, and at most 20 files so ten
-      # repetitions fit the lane's timeout.
+      # Admits only plain path characters, and at most 20 files so each job's
+      # repetitions fit its timeout.
       - name: Select changed Flutter tests
         id: select
         run: |
@@ -318,11 +332,13 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      # cashapp/activate-hermit's step, inlined: it nests an unpinned actions/cache.
-      - name: Activate Hermit
-        run: ./bin/hermit env --raw >> "$GITHUB_ENV"
+      - uses: cashapp/activate-hermit@8b06fc4d5d6244e2dda86b9fedcfd10510f03483 # v1.1.6
       # Restores the Mobile lane's Hermit and pub caches read-only; that lane
       # saves them.
       - name: Compute Hermit cache key
@@ -349,6 +365,7 @@ jobs:
       - name: Repeat changed Flutter tests
         env:
           SELECTED: ${{ needs.flake-select.outputs.dart }}
+          BATCH: ${{ matrix.batch }}
         run: |
           read -r -a files <<< "$SELECTED"
           internal=(--dart-define=BUZZ_DISTRIBUTION=internal
@@ -364,7 +381,7 @@ jobs:
           mapfile -t int_files < <(pick scripts/internal-build-tests.txt)
           mapfile -t pub_files < <(pick scripts/public-build-tests.txt)
           failed=0
-          for i in $(seq 1 10); do
+          for i in $((BATCH * 2 - 1)) $((BATCH * 2)); do
             if flutter test "${files[@]}" \
               && { [ ${#int_files[@]} -eq 0 ] || flutter test "${internal[@]}" "${int_files[@]}"; } \
               && { [ ${#pub_files[@]} -eq 0 ] || flutter test "${public[@]}" "${pub_files[@]}"; }; then
@@ -376,8 +393,8 @@ jobs:
             echo "Iteration $i: $result"
           done
           {
-            echo "### Flake check (Flutter)"
-            echo "$failed of 10 iterations failed for: ${files[*]}"
+            echo "### Flake check (Flutter $BATCH/5)"
+            echo "$failed of 2 iterations failed for: ${files[*]}"
           } >> "$GITHUB_STEP_SUMMARY"
           test "$failed" -eq 0
 
@@ -435,6 +452,8 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           APP: ${{ needs.changes.outputs.app }}
           SWIFT: ${{ needs.changes.outputs.swift }}
+          NATIVE: ${{ needs.changes.outputs.native }}
+          LANES: ${{ needs.changes.outputs.swift-lanes }}
           MOBILE_RESULT: ${{ needs.mobile.result }}
           SWIFT_RESULT: ${{ needs.mobile-swift.result }}
         run: |
@@ -446,9 +465,10 @@ jobs:
             fi
           }
           test "$CHANGES_RESULT" = success || { echo "::error::Lane selection was $CHANGES_RESULT."; exit 1; }
-          case "$APP:$SWIFT" in
-            true:true | true:false | false:false) ;;
-            *) echo "::error::Unexpected lane selection app=$APP swift=$SWIFT."; exit 1 ;;
+          case "$APP:$SWIFT:$NATIVE:$LANES" in
+            'true:true:true:["native","release"]' | 'true:true:false:["release"]' \
+              | true:false:false:* | false:false:false:*) ;;
+            *) echo "::error::Unexpected lane selection app=$APP swift=$SWIFT native=$NATIVE lanes=$LANES."; exit 1 ;;
           esac
           status=0
           expect "$APP" "$MOBILE_RESULT" "Mobile" || status=1

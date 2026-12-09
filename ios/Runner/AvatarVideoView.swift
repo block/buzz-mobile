@@ -33,8 +33,10 @@ enum AvatarVideoSource {
       return url.host == "dwwgwmfqqjotj.cloudfront.net" ? url : nil
     }
     guard url.isFileURL, let cachesDirectory else { return nil }
-    let file = url.resolvingSymlinksInPath().standardizedFileURL
-    let root = cachesDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+    // Collapse `..` first: symlink resolution stops at a missing component
+    // and then collapses `..` as text, skipping links after it.
+    let file = url.standardizedFileURL.resolvingSymlinksInPath()
+    let root = cachesDirectory.standardizedFileURL.resolvingSymlinksInPath().path
     guard file.path.hasPrefix(root.hasSuffix("/") ? root : root + "/"),
           (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
     else { return nil }

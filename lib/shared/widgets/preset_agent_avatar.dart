@@ -86,7 +86,15 @@ class PresetAgentAvatar extends HookConsumerWidget {
     // Not the previous lookup's file: it may be another character's, or from
     // a closed community's cache.
     final saved = useFuture(lookup, preserveState: false);
-    final clipFile = saved.data;
+    // A saved clip the player couldn't open streams instead, in this mount.
+    final brokenFile = useState<String?>(null);
+    final fallingBack =
+        brokenFile.value != null && saved.data?.path == brokenFile.value;
+    final clipFile = fallingBack ? null : saved.data;
+    // The file whose fallback stream has been shown. A portrait that isn't
+    // playing (hidden, or the app inactive) waits to stream, since the player
+    // starts loading as soon as it exists; once shown, the stream stays.
+    final streamedFor = useRef<String?>(null);
     final sourceKnown =
         lookup == null || saved.connectionState == ConnectionState.done;
     final lifecycle = useAppLifecycleState();
@@ -111,17 +119,29 @@ class PresetAgentAvatar extends HookConsumerWidget {
       artwork = posterImage;
     } else if (isIos && !sourceKnown) {
       artwork = posterImage;
+    } else if (isIos &&
+        fallingBack &&
+        !playing &&
+        streamedFor.value != brokenFile.value) {
+      artwork = posterImage;
     } else if (isIos) {
+      if (fallingBack) streamedFor.value = brokenFile.value;
       final source = clipFile == null ? videoUrl : Uri.file(clipFile.path);
       artwork = IosAvatarVideo(
         key: ValueKey(source),
         url: source,
-        // A saved clip that fails to play streams on the next open.
+        // A saved clip that fails to play is dropped, and the clip streams.
         onFailed: clipFile == null
             ? null
-            : () => unawaited(clips?.remove(videoUrl)),
-        // A streamed clip is saved only once it plays, so an avatar scrolled
-        // past before its first frame downloads nothing extra.
+            : () {
+                unawaited(clips?.remove(videoUrl));
+                // The player reports failure while it builds.
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (context.mounted) brokenFile.value = clipFile.path;
+                });
+              },
+        // A streamed clip is saved only once its first frame is ready, so an
+        // avatar scrolled past or hidden before then downloads nothing extra.
         onReady: clipFile == null && saveClip
             ? () => unawaited(clips?.fill(videoUrl))
             : null,

@@ -100,7 +100,6 @@ struct QuickSendError: Error, CustomLocalizedStringResourceConvertible {
   var localizedStringResource: LocalizedStringResource { "\(message)" }
 }
 
-@available(iOS 16.0, *)
 struct MessageBestieIntent: AppIntent {
   static var title: LocalizedStringResource = "Message my Bestie"
   static var description = IntentDescription("Sends a message in your DM with your Bestie without opening Buzz.")
@@ -118,7 +117,6 @@ struct MessageBestieIntent: AppIntent {
   }
 }
 
-@available(iOS 16.0, *)
 struct BuzzAppShortcuts: AppShortcutsProvider {
   static var appShortcuts: [AppShortcut] {
     AppShortcut(

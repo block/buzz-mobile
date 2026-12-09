@@ -739,7 +739,7 @@ class _ThreadSummaryRow extends ConsumerWidget {
       hasReactions: message.reactions.isNotEmpty,
       onTap: () {
         Navigator.of(context).push(
-          MaterialPageRoute<void>(
+          ConversationPageRoute<void>(
             builder: (_) => ThreadDetailPage(
               threadHead: message,
               allMessages: readAllMessages(),

@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:buzz/features/channels/channel_timeline_projection.dart';
+import 'package:buzz/main.dart' show buildRootProviderScope;
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/home/home_feed_snapshot_storage.dart';
+import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:flutter/semantics.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
@@ -52,6 +55,7 @@ import 'package:flutter_test/flutter_test.dart';
 part 'catch_up_page_review_cases.dart';
 part 'catch_up_page_fixtures.dart';
 part 'catch_up_wes_cases.dart';
+part 'catch_up_thread_loop_cases.dart';
 
 const author =
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -75,6 +79,11 @@ class _Profiles extends UserCacheNotifier {
   @override
   Map<String, UserProfile> build() => {
     author: const UserProfile(pubkey: author, displayName: 'Honey'),
+    'long-byline': const UserProfile(
+      pubkey: 'long-byline',
+      displayName:
+          'A very long display name that reaches the opposite side of the thread card',
+    ),
   };
 
   @override
@@ -124,6 +133,7 @@ Future<void> _openHome(
   bool includeDm = false,
   bool groupDm = false,
   List<InboxItem>? inbox,
+  ValueNotifier<List<InboxItem>>? liveInbox,
   List<NostrEvent> history = const [],
   List<NostrEvent>? timeline,
   String viewer = 'reader',
@@ -133,6 +143,7 @@ Future<void> _openHome(
   bool relayParents = false,
   List<CatchUpReactionTarget>? auxLoads,
   bool iosMetricsHost = false,
+  ChannelWindowThreadSummary? cachedSummary,
 }) async {
   final rows = [
     ...?inbox,
@@ -155,6 +166,13 @@ Future<void> _openHome(
           ),
       ]),
   ];
+  List<InboxItem> readInbox(Ref ref) {
+    if (liveInbox == null) return rows;
+    liveInbox.addListener(ref.invalidateSelf);
+    ref.onDispose(() => liveInbox.removeListener(ref.invalidateSelf));
+    return liveInbox.value;
+  }
+
   if (existingPrefs == null) SharedPreferences.setMockInitialValues({});
   final prefs = existingPrefs ?? await SharedPreferences.getInstance();
   await tester.pumpWidget(
@@ -219,8 +237,6 @@ Future<void> _openHome(
           relayConfigProvider.overrideWithBuild(
             (ref, notifier) => RelayConfig(baseUrl: relayUrl),
           ),
-        if (homeSnapshots != null)
-          homeFeedSnapshotStorageProvider.overrideWithValue(homeSnapshots),
         if (liveFeed != null)
           catchUpFeedProvider.overrideWith((ref) {
             liveFeed.addListener(ref.invalidateSelf);
@@ -251,7 +267,16 @@ Future<void> _openHome(
           catchUpIncompleteProvider.overrideWithValue(false)
         else if (!historyReady && !completeWindow)
           catchUpIncompleteProvider.overrideWithValue(true),
-        savedPrefsProvider.overrideWithValue(prefs),
+        ...buildRootProviderScope(
+          prefs: prefs,
+          homeFeedSnapshots: homeSnapshots,
+          child: page,
+        ).overrides,
+        if (cachedSummary != null)
+          channelThreadSummariesProvider((
+            channelId: 'mobile',
+            personal: false,
+          )).overrideWithBuild((ref, notifier) => {root: cachedSummary}),
         if (!relayParents)
           catchUpParentProvider.overrideWith(
             (ref, target) async => NostrEvent(
@@ -281,8 +306,8 @@ Future<void> _openHome(
           ),
         readStateProvider.overrideWith(reads ?? _Reads.new),
         userCacheProvider.overrideWith(_Profiles.new),
-        observedInboxItemsProvider.overrideWithValue(rows),
-        inboxItemsProvider.overrideWithValue(rows),
+        observedInboxItemsProvider.overrideWith(readInbox),
+        inboxItemsProvider.overrideWith(readInbox),
       ],
       child: MaterialApp(
         theme: dark ? AppTheme.dark() : AppTheme.light(),
@@ -304,6 +329,7 @@ Future<void> _openHome(
 void main() {
   _reviewRegressionTests();
   _wesRegressionTests();
+  _threadLoopTests();
   testWidgets('with animations disabled, revealed cards accept taps', (
     tester,
   ) async {
@@ -2246,6 +2272,65 @@ void main() {
     },
   );
 
+  testWidgets('light Unreads reaction outline matches the card', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    await _openHome(
+      tester,
+      relay: relay,
+      page: ChannelUnreadsPage(
+        channelId: 'mobile',
+        channelPageBuilder: (_) => const SizedBox(),
+      ),
+      inbox: buildInboxItems([
+        FeedItem(
+          id: root,
+          kind: EventKind.streamMessage,
+          pubkey: author,
+          content: 'Original mention',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['h', 'mobile'],
+          ],
+          category: 'mention',
+        ),
+      ]),
+    );
+    relay.deliver(
+      'mobile',
+      const NostrEvent(
+        id: 'light-outline-reaction',
+        pubkey: 'another-reader',
+        createdAt: 110,
+        kind: EventKind.reaction,
+        tags: [
+          ['e', root],
+          ['h', 'mobile'],
+        ],
+        content: '👍',
+        sig: '',
+      ),
+    );
+    await tester.pumpAndSettle();
+    final card = find
+        .ancestor(
+          of: find.text('Original mention'),
+          matching: find.byType(Card),
+        )
+        .first;
+    final row = tester.widget<ReactionRow>(
+      find.descendant(of: card, matching: find.byType(ReactionRow)),
+    );
+    expect(
+      tester.widget<Card>(card).color,
+      AppTheme.light().colorScheme.surface,
+    );
+    expect(row.strokeColor, AppTheme.light().colorScheme.surface);
+  });
+
   testWidgets(
     'first reaction opens bubble padding and the emoji peaks before the capsule appears',
     (tester) async {
@@ -2546,6 +2631,9 @@ void main() {
   for (final (viewer, scale) in [
     ('reader', 1.0),
     ('reader', 2.0),
+    ('reader', 1.5),
+    ('earlier-author', 1.0),
+    ('visitor', 1.0),
     ('observer', 1.0),
   ]) {
     testWidgets('nested thread opener for $viewer at ${scale}x', (
@@ -2553,6 +2641,11 @@ void main() {
     ) async {
       tester.platformDispatcher.textScaleFactorTestValue = scale;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final collision = scale == 1.5;
+      if (collision) {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+      }
       final long = viewer == 'observer';
       final body = long
           ? 'Which shot should we keep? ' * 16
@@ -2578,10 +2671,10 @@ void main() {
         ],
         relay: _ReactionRelay(serveThreadWindow: !long),
         inbox: buildInboxItems([
-          const FeedItem(
+          FeedItem(
             id: 'earlier-reply',
             kind: 9,
-            pubkey: 'earlier-author',
+            pubkey: collision ? 'long-byline' : 'earlier-author',
             content: 'I like the wide one.',
             createdAt: 75,
             channelId: 'mobile',
@@ -2625,62 +2718,96 @@ void main() {
         lessThan(tester.getTopLeft(later).dy),
       );
       final more = find.descendant(of: card, matching: find.text('See more'));
-      if (long) {
-        final before = tester.getTopLeft(earlier).dy;
-        await tester.ensureVisible(more);
-        await tester.tap(more);
-        await tester.pumpAndSettle();
-        expect(find.text('Show less'), findsOneWidget);
-        expect(tester.getTopLeft(earlier).dy, greaterThan(before));
-      } else {
-        expect(more, findsNothing);
-      }
+      expect(more, findsNothing);
       final countLink = find.descendant(
         of: card,
-        matching: find.text(long ? 'View thread' : 'See all replies'),
+        matching: find.text('3 more replies'),
       );
-      if (!long) {
-        final link = find.ancestor(
-          of: countLink,
-          matching: find.byType(TextButton),
-        );
-        expect(tester.getSize(link).height, kMinInteractiveDimension);
-        final loop = find.ancestor(
-          of: countLink,
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is CustomPaint &&
-                widget.painter.runtimeType.toString() == '_ThreadLoopPainter',
-          ),
-        );
+      if (long) {
+        expect(countLink, findsNothing);
         expect(
-          find.descendant(of: card, matching: find.byType(ReactionRow)),
+          find.descendant(of: card, matching: find.text('See all replies')),
           findsOneWidget,
         );
-        final canvas = TestRecordingCanvas();
-        tester
-            .widget<CustomPaint>(loop)
-            .painter!
-            .paint(canvas, tester.getSize(loop));
-        final stroke = canvas.invocations
-            .singleWhere((call) => call.invocation.memberName == #drawPath)
-            .invocation
-            .positionalArguments;
-        final path = stroke.first as Path;
-        final paint = stroke.last as Paint;
-        final strokeTop =
-            tester.getTopLeft(loop).dy +
-            path.getBounds().top -
-            paint.strokeWidth / 2;
-        final avatar = find
-            .descendant(of: card, matching: find.byType(AvatarImage))
-            .first;
-        expect(strokeTop - tester.getBottomLeft(avatar).dy, closeTo(8, 0.01));
-        expect(
-          tester.getBottomLeft(loop).dy,
-          greaterThan(tester.getBottomLeft(earlier).dy),
-        );
+        return;
       }
+      final link = find.ancestor(
+        of: countLink,
+        matching: find.byType(TextButton),
+      );
+      expect(
+        tester.getSize(link).height,
+        greaterThanOrEqualTo(kMinInteractiveDimension),
+      );
+      final loop = find.ancestor(
+        of: countLink,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is CustomPaint &&
+              widget.painter.runtimeType.toString() == '_ThreadLoopPainter',
+        ),
+      );
+      expect(
+        find.descendant(of: card, matching: find.byType(ReactionRow)),
+        findsOneWidget,
+      );
+      final canvas = TestRecordingCanvas();
+      tester
+          .widget<CustomPaint>(loop)
+          .painter!
+          .paint(canvas, tester.getSize(loop));
+      final stroke = canvas.invocations
+          .singleWhere((call) => call.invocation.memberName == #drawPath)
+          .invocation
+          .positionalArguments;
+      final path = stroke.first as Path;
+      final paint = stroke.last as Paint;
+      final strokeTop =
+          tester.getTopLeft(loop).dy +
+          path.getBounds().top -
+          paint.strokeWidth / 2;
+      final avatar = find
+          .descendant(of: card, matching: find.byType(AvatarImage))
+          .first;
+      expect(strokeTop - tester.getBottomLeft(avatar).dy, closeTo(8, 0.01));
+      final ownOpener = viewer == 'reader';
+      final labelGap = ownOpener
+          ? tester.getTopLeft(avatar).dx - tester.getTopRight(countLink).dx
+          : tester.getTopLeft(countLink).dx - tester.getTopRight(avatar).dx;
+      expect(labelGap, closeTo(Grid.xxs + messageBubbleHorizontalInset, 0.01));
+      final nextAvatar = find
+          .descendant(of: card, matching: find.byType(AvatarImage))
+          .at(1);
+      final nextBubble = find
+          .ancestor(
+            of: earlier,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Container && widget.decoration is BoxDecoration,
+            ),
+          )
+          .first;
+      final endAt = collision
+          ? find
+                .descendant(of: card, matching: find.byType(MessageAuthorMeta))
+                .at(1)
+          : ownOpener || viewer == 'earlier-author'
+          ? nextBubble
+          : nextAvatar;
+      final contour = path.computeMetrics().single;
+      final stem = contour.getTangentForOffset(0)!.position;
+      final tail = contour.getTangentForOffset(contour.length)!.position;
+      expect(tail.dx, closeTo(stem.dx, 0.01));
+      final strokeBottom =
+          tester.getTopLeft(loop).dy +
+          path.getBounds().bottom +
+          paint.strokeWidth / 2;
+      expect(tester.getTopLeft(endAt).dy - strokeBottom, closeTo(8, 0.01));
+
+      expect(
+        tester.getBottomLeft(loop).dy,
+        greaterThan(tester.getBottomLeft(earlier).dy),
+      );
       await tester.ensureVisible(countLink);
       await tester.tap(countLink);
       await tester.pumpAndSettle();
@@ -2711,7 +2838,7 @@ void main() {
     expect(find.byType(AndroidExpandingMenuButton), findsNothing);
   });
 
-  testWidgets('a forum opener shows View thread without a count lookup', (
+  testWidgets('a forum opener links to all replies without a summary lookup', (
     tester,
   ) async {
     final relay = _ReactionRelay();
@@ -2743,7 +2870,7 @@ void main() {
       matching: find.byType(Card),
     );
     expect(
-      find.descendant(of: card, matching: find.text('View thread')),
+      find.descendant(of: card, matching: find.text('See all replies')),
       findsOneWidget,
     );
     expect(
@@ -2754,59 +2881,99 @@ void main() {
     );
   });
 
-  testWidgets('Home loads the root and omits the already-seen nested parent', (
-    tester,
-  ) async {
-    final relay = _ReactionRelay();
-    NostrEvent event(String id, String pubkey, String content) => NostrEvent(
-      id: id,
-      pubkey: pubkey,
-      createdAt: 50,
-      kind: 9,
-      tags: const [
-        ['h', 'mobile'],
-      ],
-      content: content,
-      sig: '',
-    );
-    relay.parentEvents.addAll([
-      event(root, 'reader', 'Which shot should we keep?'),
-      event(nestedParentId, author, 'The wide one?'),
-    ]);
-    await _openHome(
-      tester,
-      viewer: 'observer',
-      relay: relay,
-      relayParents: true,
-      inbox: buildInboxItems([
-        const FeedItem(
-          id: 'nested-reply',
-          kind: 9,
-          pubkey: 'reply-author',
-          content: 'Keep the wide shot.',
-          createdAt: 100,
+  for (final served in [true, false]) {
+    testWidgets(
+      'Home loads the root (served: $served) and omits the already-seen nested parent',
+      (tester) async {
+        final response = Completer<List<NostrEvent>>();
+        final relay = _ReactionRelay()..parentResponse = response.future;
+        NostrEvent event(String id, String pubkey, String content) =>
+            NostrEvent(
+              id: id,
+              pubkey: pubkey,
+              createdAt: 50,
+              kind: 9,
+              tags: const [
+                ['h', 'mobile'],
+              ],
+              content: content,
+              sig: '',
+            );
+        relay.parentEvents.addAll([
+          event(root, 'reader', 'Which shot should we keep?'),
+          event(nestedParentId, author, 'The wide one?'),
+        ]);
+        await _openHome(
+          tester,
+          viewer: 'observer',
+          cachedSummary: const ChannelWindowThreadSummary(
+            replyCount: 5,
+            descendantCount: 5,
+            lastReplyAt: 100,
+            participantPubkeys: [],
+          ),
+          relay: relay,
+          relayParents: true,
+          inbox: buildInboxItems([
+            const FeedItem(
+              id: 'nested-reply',
+              kind: 9,
+              pubkey: 'reply-author',
+              content: 'Keep the wide shot.',
+              createdAt: 100,
+              channelId: 'mobile',
+              channelName: 'mobile',
+              tags: [
+                ['e', root, '', 'root'],
+                ['e', nestedParentId, '', 'reply'],
+              ],
+              category: 'activity',
+            ),
+          ]),
+        );
+        await tester.tap(find.text('1 thread reply'));
+        await tester.pumpAndSettle();
+        expect(find.text('Loading original message…'), findsOneWidget);
+        final cache = channelThreadSummariesProvider((
           channelId: 'mobile',
-          channelName: 'mobile',
-          tags: [
-            ['e', root, '', 'root'],
-            ['e', nestedParentId, '', 'reply'],
-          ],
-          category: 'activity',
-        ),
-      ]),
+          personal: false,
+        ));
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(CatchUpPage)),
+        );
+        expect(scope.exists(cache), isFalse);
+        if (!served) {
+          final subscription = scope.listen(cache, (_, _) {});
+          addTearDown(subscription.close);
+        }
+        response.complete(served ? relay.parentEvents : []);
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            served
+                ? 'Which shot should we keep?'
+                : 'Original message unavailable.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text(served ? 'See all replies' : '4 more replies'),
+          findsOneWidget,
+        );
+        final histories = [for (final filter in relay.parents) ?filter.ids];
+        expect(histories.single, orderedEquals([root]));
+        final reactionReads = [
+          for (final filters in relay.queries)
+            for (final filter in filters)
+              if (filter.tags['#h']?.contains('mobile') ?? false)
+                ?filter.tags['#e'],
+        ];
+        // The seen parent has no bubble or reaction lookup.
+        expect(
+          reactionReads.expand((ids) => ids),
+          isNot(contains(nestedParentId)),
+        );
+      },
     );
-    await tester.tap(find.text('1 thread reply'));
-    await tester.pumpAndSettle();
-    expect(find.text('Which shot should we keep?'), findsOneWidget);
-    final histories = [for (final filter in relay.parents) ?filter.ids];
-    expect(histories.single, orderedEquals([root]));
-    final reactionReads = [
-      for (final filters in relay.queries)
-        for (final filter in filters)
-          if (filter.tags['#h']?.contains('mobile') ?? false)
-            ?filter.tags['#e'],
-    ];
-    // The seen parent has no bubble or reaction lookup.
-    expect(reactionReads.expand((ids) => ids), isNot(contains(nestedParentId)));
-  });
+  }
 }

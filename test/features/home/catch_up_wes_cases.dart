@@ -326,6 +326,43 @@ void _wesRegressionTests() {
     },
   );
 
+  testWidgets('a new reply holds the confirmed loop count during refresh', (
+    tester,
+  ) async {
+    List<InboxItem> replies(int count) => buildInboxItems([
+      for (var i = 0; i < count; i++)
+        FeedItem(
+          id: 'reply-$i',
+          kind: 9,
+          pubkey: author,
+          content: 'Reply $i',
+          createdAt: 100 + i,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['e', root, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+    ]);
+    final inbox = ValueNotifier(replies(2));
+    addTearDown(inbox.dispose);
+    final relay = _ReactionRelay(serveThreadWindow: true);
+    await _openHome(tester, liveInbox: inbox, relay: relay);
+    await tester.tap(find.text('1 thread reply'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 more replies'), findsOneWidget);
+    final refresh = Completer<int>();
+    relay.nextDescendantCount = refresh.future;
+    inbox.value = replies(3);
+    await tester.pumpAndSettle();
+    expect(find.text('Reply 2'), findsOneWidget);
+    expect(find.text('3 more replies'), findsOneWidget);
+    expect(find.text('See all replies'), findsNothing);
+    refresh.complete(7);
+    await tester.pumpAndSettle();
+    expect(find.text('4 more replies'), findsOneWidget);
+  });
   testWidgets('Unreads keeps replies usable when a mounted opener is deleted', (
     tester,
   ) async {
@@ -339,7 +376,7 @@ void _wesRegressionTests() {
       ),
       inbox: buildInboxItems([
         feedMessage(root, 'Original mention'),
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 4; i++)
           feedMessage('reply-$i', 'Reply $i', mention: false),
       ]),
     );
@@ -365,14 +402,16 @@ void _wesRegressionTests() {
     expect(tester.takeException(), isNull);
     await tester.pumpAndSettle();
     expect(opener, findsNothing);
-    final reply = find.text('Reply 4');
+    expect(find.text('Original message was deleted.'), findsOneWidget);
+    expect(find.text('See all replies'), findsOneWidget);
+    final reply = find.text('Reply 3');
     await tester.ensureVisible(reply);
     await tester.tap(reply);
     await tester.pumpAndSettle();
     final destination = tester.widget<ChannelDetailPage>(
       find.byType(ChannelDetailPage).last,
     );
-    expect(destination.initialMessageId, 'reply-4');
+    expect(destination.initialMessageId, 'reply-3');
     expect(destination.initialThreadRootId, root);
   });
   testWidgets('Reply on a nested DM opens the immediate parent', (

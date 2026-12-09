@@ -29,7 +29,6 @@ import 'package:buzz/shared/relay/media_image.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -189,37 +188,9 @@ void main() {
           findsOneWidget,
         );
       }
-      // iOS 16 stops before any identity generation, binding or admission.
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('buzz/hosted_hpke'),
-        (_) async => false,
-      );
-      try {
-        await f.flow.signInAccount();
-        expect(f.flow.problem, HostedFlowProblem.unsupportedPlatform);
-        expect(await f.store.read(), isNull);
-        expect(f.bound, isNull);
-        expect(f.probes, isEmpty);
-      } finally {
-        debugDefaultTargetPlatformOverride = null;
-      }
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('buzz/hosted_hpke'),
-        (call) async => call.method == 'isSupported'
-            ? true
-            : {
-                'enc': Uint8List.fromList([4, ...List.filled(64, 2)]),
-                'ciphertext': Uint8List(48),
-              },
-      );
-      if (importing) {
-        // Keep the authenticated account; import is an in-app setup action.
-        await f.settle(tester);
-        await tester.tap(find.byTooltip('Back').hitTestable());
-      } else {
-        await f.flow.signOutAccount();
-      }
+      // Importing keeps the authenticated account; import is an in-app setup
+      // action.
+      if (!importing) await f.flow.signOutAccount();
       await f.settle(tester);
       expect(await f.store.read(), isNull);
       var failUpload = true;
@@ -1833,21 +1804,9 @@ void main() {
         // Account restoration may resume independently of the Add choices.
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           const MethodChannel('buzz/hosted_hpke'),
-          (call) async {
-            expect(
-              call.method,
-              'isSupported',
-              reason: 'Recovery must not seal a new backup',
-            );
-            return false;
-          },
+          (call) async => fail('Recovery must not seal a new backup'),
         );
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        try {
-          await f.flow.signInAccount();
-        } finally {
-          debugDefaultTargetPlatformOverride = null;
-        }
+        await f.flow.signInAccount();
         await f.settle(tester);
         expect(f.flow.stage, HostedFlowStage.chooseCommunities);
         expect(f.probes, isEmpty);

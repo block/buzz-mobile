@@ -88,6 +88,31 @@ void main() {
       expect(await disk.contains(other.toString()), isTrue);
     });
 
+    test('overlapping fills of one clip send one request', () async {
+      // Avatars showing one clip join its pending fill, even one that fails.
+      final sent = Completer<void>();
+      final reply = Completer<void>();
+      final cache = PresetClipCache(
+        disk,
+        MockClient((request) async {
+          requests.add(request.url);
+          if (!sent.isCompleted) sent.complete();
+          await reply.future;
+          return http.Response('', 503);
+        }),
+      );
+      final first = cache.fill(clipUrl);
+      await sent.future;
+      final rest = [cache.fill(clipUrl), cache.fill(clipUrl)];
+      reply.complete();
+      await Future.wait([first, ...rest]);
+      expect(requests, [clipUrl]);
+
+      // A later play retries.
+      await cache.fill(clipUrl);
+      expect(requests, [clipUrl, clipUrl]);
+    });
+
     test('saves only a successful video response', () async {
       await clips(status: 403, type: 'application/xml').fill(clipUrl);
       await clips(type: 'text/html').fill(clipUrl);
