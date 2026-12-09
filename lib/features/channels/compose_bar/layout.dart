@@ -204,6 +204,7 @@ class _ComposeBarLayout extends HookWidget {
             textStyle: textStyle,
             attachmentStrip: attachmentStrip,
             errorLabel: errorLabel,
+            errorText: uploadError,
             editor: _buildTextField(context),
           )
         else
@@ -538,11 +539,13 @@ class _ComposerEditingContent extends HookWidget {
     required this.textStyle,
     required this.attachmentStrip,
     required this.errorLabel,
+    required this.errorText,
     required this.editor,
   });
 
   final _AttachmentStrip? attachmentStrip;
   final Widget? errorLabel;
+  final String? errorText;
   final TextStyle textStyle;
   final Widget editor;
 
@@ -604,6 +607,22 @@ class _ComposerEditingContent extends HookWidget {
           minEditor -
           (attachmentStrip != null && !inlineAttachment ? 80 : 0),
     );
+    // Android used to draw the error uncapped. When the keyboard leaves it
+    // less than a line, toast it instead so a failed upload is never silent.
+    final toastError =
+        defaultTargetPlatform == TargetPlatform.android &&
+        errorText != null &&
+        errorBudget < minEditor;
+    final toastedError = toastError ? errorText : null;
+    useEffect(() {
+      if (toastedError == null) return null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) {
+          showBuzzToast(context, toastedError, kind: ToastKind.error);
+        }
+      });
+      return null;
+    }, [toastedError]);
     final content = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -616,14 +635,14 @@ class _ComposerEditingContent extends HookWidget {
                 maxHeight -
                     minEditor -
                     Grid.xxs -
-                    (errorLabel == null ? 0 : minEditor),
+                    (errorLabel == null || toastError ? 0 : minEditor),
               ),
             ),
             child: attachmentStrip,
           ),
           const SizedBox(height: Grid.xxs),
         ],
-        if (errorLabel != null)
+        if (errorLabel != null && !toastError)
           ConstrainedBox(
             constraints: BoxConstraints(maxHeight: errorBudget),
             child: SingleChildScrollView(primary: false, child: errorLabel),

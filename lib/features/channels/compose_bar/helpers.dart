@@ -238,7 +238,7 @@ void _useComposerKeyboardMetrics({
       if (inset > peakInset) peakInset = inset;
       final lowering =
           !rising &&
-          inset < peakInset * 0.85 &&
+          inset < peakInset * 0.5 &&
           !(keepKeyboardSpace?.call() ?? false);
       if (lowering) {
         androidImeFallbackTimer.value?.cancel();

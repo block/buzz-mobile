@@ -1447,6 +1447,18 @@ void main() {
         final expandedWidth = tester.getSize(widthFinder).width;
         expect(expandedWidth, greaterThan(compactWidth));
 
+        // Gboard's emoji panel and back moves the inset by a quarter; the
+        // keyboard stays up, so the composer does not dip.
+        for (final inset in [400.0, 300.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(
+            tester.getSize(widthFinder).width,
+            closeTo(expandedWidth, 0.1),
+          );
+        }
+
         // Partway down, the composer is already collapsing.
         tester.view.viewInsets = const FakeViewPadding(bottom: 200);
         await tester.pump();
@@ -6992,6 +7004,58 @@ void main() {
       expect(find.textContaining('upload failed'), findsOneWidget);
       expect(find.text('Keep this draft'), findsOneWidget);
       expect(find.byTooltip('Remove attachment'), findsOneWidget);
+    });
+
+    testWidgets('toasts an upload error the keyboard leaves no room for', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(844, 390);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final uploadService = MediaUploadService(
+        baseUrl: 'https://relay.example',
+        nsec: nostr.Keys.generate().nsec,
+        httpClient: http_testing.MockClient(
+          (request) async => http.Response('bad upload', 401),
+        ),
+        pickGalleryVideo: () async => null,
+        pickGalleryImage: () async =>
+            XFile.fromData(_pngBytes, name: 'tiny.png'),
+      );
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: uploadService,
+          onSend:
+              (
+                content,
+                mentionPubkeys, {
+                mediaTags = const <List<String>>[],
+              }) async {},
+        ),
+      );
+      await _openSystemPhotoPicker(tester);
+      await tester.pumpAndSettle();
+      await _expandComposer(tester);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 285);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Keep this draft');
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await _pumpUntilUpload(
+        tester,
+        () => find.textContaining('upload failed').evaluate().isNotEmpty,
+      );
+      await tester.pump();
+
+      // Shown once, as a toast outside the squeezed composer.
+      expect(find.textContaining('upload failed'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('composer-width-transition')),
+          matching: find.textContaining('upload failed'),
+        ),
+        findsNothing,
+      );
+      await tester.pumpAndSettle(const Duration(seconds: 10));
     });
 
     testWidgets('shows a failed upload connection error with its name', (
