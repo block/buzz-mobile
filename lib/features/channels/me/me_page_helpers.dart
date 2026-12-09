@@ -124,10 +124,9 @@ class SoloChatTile extends ConsumerWidget {
                 ),
                 onTap:
                     onTap ??
-                    () => openConversationPane(
+                    () => openConversation(
                       context,
-                      channel.id,
-                      (_) => ChannelDetailPage(
+                      ConversationTarget(
                         channel: channel,
                         personalChat: channel.isPersonalChat(
                           viewer,

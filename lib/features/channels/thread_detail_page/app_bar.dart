@@ -23,6 +23,31 @@ FrostedAppBar _threadAppBar(
       Navigator.canPop(context) &&
       Theme.of(context).platform == TargetPlatform.iOS;
 
+  // The title is the way into the conversation; native iOS and Flutter chrome
+  // share this one action. Over its own channel it returns there, keeping any
+  // work in the thread; elsewhere it opens the channel unless covering the
+  // thread would lose a recording.
+  void openConversationFromTitle(Channel channel) {
+    final route = ModalRoute.of(context);
+    if (route is ThreadPageRoute &&
+        (route.channelTimeline?.isActive ?? false)) {
+      if (!routeHoldsWork(route)) Navigator.of(context).pop();
+      return;
+    }
+    if (coveringRouteLosesWork(route)) return;
+    unawaited(
+      openConversation(
+        context,
+        ConversationTarget(channel: channel),
+        usePane: false,
+      ),
+    );
+  }
+
+  final onTitlePressed = channel == null
+      ? null
+      : () => openConversationFromTitle(channel);
+
   return FrostedAppBar(
     horizontalInset: Theme.of(context).platform == TargetPlatform.android
         ? Grid.gutter
@@ -34,6 +59,7 @@ FrostedAppBar _threadAppBar(
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: 'Thread',
     nativeSubtitle: channelDisplayName,
+    onNativeTitlePressed: onTitlePressed,
     leading: usesNativeIosGlassBackButton
         ? IosGlassNavigationButton(
             key: const ValueKey('thread-ios-glass-back'),
@@ -47,23 +73,37 @@ FrostedAppBar _threadAppBar(
         : null,
     iconColor: context.colors.primary,
     // "Thread" over the conversation it belongs to, centered and apart from
-    // Back, matching the native iOS header.
+    // Back, matching the native iOS header. Back returns to wherever the
+    // thread was opened from; the title is the way into the conversation.
     centerTitle: true,
     title: ConstrainedBox(
       constraints: BoxConstraints(
         maxWidth: conversationTitleMaxWidth(MediaQuery.sizeOf(context).width),
       ),
-      child: _ThreadHeaderTitle(subtitle: channelDisplayName),
+      child: _ThreadHeaderTitle(
+        subtitle: channelDisplayName,
+        hint: channel?.isDm ?? false ? 'Open conversation' : 'Open channel',
+        onTap: onTitlePressed,
+      ),
     ),
   );
 }
 
-/// The thread header's static title. It reads as "Thread", as before; the
+/// The thread header's title. It reads as "Thread", as before; the
 /// conversation name beneath it is visual only.
 class _ThreadHeaderTitle extends StatelessWidget {
-  const _ThreadHeaderTitle({required this.subtitle});
+  const _ThreadHeaderTitle({
+    required this.subtitle,
+    required this.hint,
+    required this.onTap,
+  });
 
   final String subtitle;
+  final String hint;
+
+  /// Opens the thread's conversation. Without a loaded conversation the
+  /// heading stays static rather than reading as a disabled button.
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -74,7 +114,7 @@ class _ThreadHeaderTitle extends StatelessWidget {
     final subtitleStyle = context.textTheme.bodySmall?.copyWith(
       color: context.colors.onSurfaceVariant,
     );
-    return Padding(
+    final heading = Padding(
       padding: const EdgeInsets.symmetric(horizontal: Grid.xxs),
       // At large text sizes a header can't fit both lines; the title stays
       // and the second line steps aside.
@@ -115,6 +155,21 @@ class _ThreadHeaderTitle extends StatelessWidget {
             ],
           );
         },
+      ),
+    );
+    final tap = onTap;
+    if (tap == null) return heading;
+    return Semantics(
+      button: true,
+      hint: hint,
+      child: InkWell(
+        key: const ValueKey('thread-app-bar-title-button'),
+        borderRadius: BorderRadius.circular(Radii.md),
+        onTap: tap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: heading,
+        ),
       ),
     );
   }

@@ -619,32 +619,22 @@ class _SliverChannelsList extends HookConsumerWidget {
       },
     );
 
-    void openChat(Channel channel) {
-      if (!context.mounted) return;
-      isSoloRow(channel)
-          ? openConversationPane(
-              context,
-              channel.id,
-              (_) => ChannelDetailPage(
-                channel: channel,
-                personalChat: channel.isPersonalChat(
-                  currentPubkey,
-                  legacySoloIds,
-                ),
-              ),
-            )
-          : openFilteredChannel(channel);
-    }
-
-    Widget buildDetail(Channel channel) => isSoloRow(channel)
-        ? ChannelDetailPage(
+    ConversationTarget conversationFor(Channel channel) => isSoloRow(channel)
+        ? ConversationTarget(
             channel: channel,
             personalChat: channel.isPersonalChat(currentPubkey, legacySoloIds),
           )
-        : ChannelDetailPage(
+        : ConversationTarget(
             channel: channel,
             placement: ChannelRoutePlacement.ordinary,
           );
+
+    void openChat(Channel channel) {
+      if (!context.mounted) return;
+      isSoloRow(channel)
+          ? openConversation(context, conversationFor(channel))
+          : openFilteredChannel(channel);
+    }
 
     Future<void> openActivity(Channel channel) async {
       final target = targets[channel.id];
@@ -656,7 +646,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         Widget buildUnreads(BuildContext _) => CoveredRouteKeyboardInsets(
           child: unreadsPageBuilder(
             channelId: channel.id,
-            channelPageBuilder: (_) => buildDetail(channel),
+            conversation: conversationFor(channel),
           ),
         );
         final pane = ConversationPaneScope.maybeOf(context);
@@ -669,23 +659,19 @@ class _SliverChannelsList extends HookConsumerWidget {
         }
         return;
       }
-      final hasPane = ConversationPaneScope.maybeOf(context) != null;
-      openConversationPane(
+      // The list highlights the open row by channel, not by message.
+      openConversation(
         context,
-        channel.id,
-        (_) => ChannelDetailPage(
+        ConversationTarget(
           channel: channel,
+          messageId: target.messageId,
+          threadRootId: target.threadHeadId,
           placement: isSoloRow(channel)
               ? ChannelRoutePlacement.lookup
               : ChannelRoutePlacement.ordinary,
           personalChat: channel.isPersonalChat(currentPubkey, legacySoloIds),
-          initialMessageId: target.messageId,
-          initialThreadRootId: target.threadHeadId,
-          initialThreadRouteBehavior: hasPane
-              ? InitialThreadRouteBehavior.push
-              : InitialThreadRouteBehavior.replaceCurrentRoute,
         ),
-        reopen: true,
+        selectionId: channel.id,
       );
     }
 
@@ -716,7 +702,7 @@ class _SliverChannelsList extends HookConsumerWidget {
               : sortChannelsForList(rows, mode()),
           isVisible: (c) => visible(group, c),
           buildRow: (c, [onTap]) => row(c, key, onTap),
-          buildDetail: buildDetail,
+          conversationFor: conversationFor,
           previewLimit: previewLimit,
           emptyLabel: switch (key) {
             'channels' => 'No stream channels yet',
@@ -737,7 +723,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         channels: sortChannelsForList(rows, mode()),
         isVisible: (c) => visible(group, c),
         buildRow: (c, [onTap]) => row(c, key, onTap),
-        buildDetail: buildDetail,
+        conversationFor: conversationFor,
         previewLimit: previewLimit,
         expanded: sectionExpanded(key),
         onToggle: () => toggleSection(key),
@@ -770,10 +756,11 @@ class _SliverChannelsList extends HookConsumerWidget {
               );
             },
             currentPubkey: currentPubkey,
-            onOpen: (channel) => openPinnedConversation(
+            // A pin returns to the chat if it is already open.
+            onOpen: (channel) => openConversation(
               context,
-              channel.id,
-              (_) => buildDetail(channel),
+              conversationFor(channel),
+              returnToChat: true,
             ),
           )
         : null;
@@ -797,7 +784,7 @@ class _SliverChannelsList extends HookConsumerWidget {
           isVisible: (_) => true,
           buildRow: (channel, [onTap]) =>
               row(channel, sectionKeyOf[channel.id]!, onTap, true),
-          buildDetail: buildDetail,
+          conversationFor: conversationFor,
           previewLimit: null,
           emptyLabel: '',
         ),

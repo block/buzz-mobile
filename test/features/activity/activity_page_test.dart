@@ -1370,11 +1370,10 @@ void main() {
       expect(page.channel.id, channelId);
       expect(page.initialThreadRootId, threadIdParentDashReply);
       expect(page.initialMessageId, 'reply-event');
+      // The thread is the page itself, so one Back returns to Activity.
       expect(
         page.initialThreadRouteBehavior,
-        scenario.wide
-            ? InitialThreadRouteBehavior.push
-            : InitialThreadRouteBehavior.replaceCurrentRoute,
+        InitialThreadRouteBehavior.inPlace,
       );
       if (scenario.wide) {
         final controller = ConversationPaneScope.maybeOf(

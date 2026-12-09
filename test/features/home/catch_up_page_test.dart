@@ -42,6 +42,7 @@ import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/flapping_bee.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:flutter/material.dart';
@@ -1503,7 +1504,8 @@ void main() {
     expect(tester.getSize(editor).width, feed.width);
     expect(tester.getCenter(editor).dx, feed.center.dx);
     expect(tester.testTextInput.isVisible, isTrue);
-    expect(chatPage, findsNothing);
+    // The thread is the chat page's own content: no channel composer remains.
+    expect(find.byKey(const ValueKey('channel-composer-dock')), findsNothing);
     await Navigator.of(tester.element(thread)).maybePop();
     await tester.pumpAndSettle();
     expect(find.byType(CatchUpPage), findsOneWidget);

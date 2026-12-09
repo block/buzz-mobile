@@ -133,6 +133,17 @@ bool _popToFirst(NavigatorState? navigator) {
   return cleared;
 }
 
+/// Whether closing [route] would lose work, such as staged attachments, an
+/// upload or a voice note being recorded, or the page refuses to close.
+bool routeHoldsWork(Route<dynamic> route) =>
+    (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
+    route.popDisposition == RoutePopDisposition.doNotPop;
+
+/// Whether a page pushed over [route] would lose its work, such as a voice
+/// note being recorded.
+bool coveringRouteLosesWork(Route<dynamic>? route) =>
+    _coverGuards[route]?.any((guard) => guard()) ?? false;
+
 bool _holdsWork(NavigatorState navigator, {bool inSheet = false}) =>
     _pinPopGuards.entries.any(
       (entry) =>
@@ -253,6 +264,10 @@ class ConversationPaneController extends ChangeNotifier {
   /// Goes back in this pane's conversation as the system Back does: a page
   /// over it first, then the conversation itself, honoring page vetoes.
   void maybePopConversation() => unawaited(_detail?.maybePop());
+
+  /// The navigator showing the selection and the pages over it, while a pane
+  /// hosts it and its conversation is in use.
+  NavigatorState? get detailNavigator => _detail;
 
   void open(
     String id,
@@ -974,8 +989,7 @@ void openPinnedConversation(
           route.settings is Page ||
           route.isFirst ||
           route is! PageRoute ||
-          (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
-          route.popDisposition == RoutePopDisposition.doNotPop,
+          routeHoldsWork(route),
     );
     return;
   }

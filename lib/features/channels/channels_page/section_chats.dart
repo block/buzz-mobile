@@ -76,12 +76,12 @@ SectionChatContent _watchSectionChats(
             sectionId: section?.teamId,
             onTap: onTap!,
           ),
-    buildDetail: (c) => solo(c)
-        ? ChannelDetailPage(
+    conversationFor: (c) => solo(c)
+        ? ConversationTarget(
             channel: c,
             personalChat: c.isPersonalChat(viewer, legacy),
           )
-        : ChannelDetailPage(
+        : ConversationTarget(
             channel: c,
             placement: ChannelRoutePlacement.ordinary,
           ),

@@ -40,7 +40,11 @@ class ChannelDetailPage extends HookConsumerWidget {
     // A forum reply opened from Home shows the post's thread, not the channel.
     final forumThread =
         current.isForum && focusComposer && initialThreadRootId != null;
-    final (:messageTarget, :pendingTarget) = useOpenChannelRoute(
+    final (
+      :messageTarget,
+      :pendingTarget,
+      :timelineHosted,
+    ) = useOpenChannelRoute(
       ref,
       channel.id,
       registers: !forumThread,
@@ -96,6 +100,7 @@ class ChannelDetailPage extends HookConsumerWidget {
         initialThreadRootId: initialThreadRootId,
         messageTarget: messageTarget,
         pendingTarget: pendingTarget,
+        timelineHosted: timelineHosted,
         targetsAwaitWindow: targetsAwaitWindow,
         initialThreadRouteBehavior: initialThreadRouteBehavior,
         focusComposer: focusComposer,

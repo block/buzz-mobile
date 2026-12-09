@@ -7,7 +7,7 @@ class _CustomChannelSection extends StatelessWidget {
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
   final SectionChatRowBuilder buildRow;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final int? previewLimit;
   final bool expanded;
   final VoidCallback onToggle;
@@ -21,7 +21,7 @@ class _CustomChannelSection extends StatelessWidget {
     required this.channels,
     required this.isVisible,
     required this.buildRow,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.previewLimit,
     required this.expanded,
     required this.onToggle,
@@ -46,7 +46,7 @@ class _CustomChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: 'group:${section.id}',
         title: section.name,
-        buildDetail: buildDetail,
+        conversationFor: conversationFor,
         previewLimit: previewLimit,
         expanded: expanded,
         channels: channels,
@@ -332,7 +332,7 @@ class _ChannelSection extends StatelessWidget {
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
   final SectionChatRowBuilder buildRow;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final int? previewLimit;
   final String emptyLabel;
   final ChannelSortMode? sortMode;
@@ -347,7 +347,7 @@ class _ChannelSection extends StatelessWidget {
     required this.channels,
     required this.isVisible,
     required this.buildRow,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.previewLimit,
     required this.emptyLabel,
     this.sortMode,
@@ -370,7 +370,7 @@ class _ChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: group,
         title: title,
-        buildDetail: buildDetail,
+        conversationFor: conversationFor,
         previewLimit: previewLimit,
         expanded: expanded,
         channels: channels,
@@ -412,7 +412,7 @@ class _SectionChannelsBody extends StatelessWidget {
     required this.channels,
     required this.isVisible,
     required this.buildRow,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.previewLimit,
     this.emptySliver,
   });
@@ -421,7 +421,7 @@ class _SectionChannelsBody extends StatelessWidget {
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
   final SectionChatRowBuilder buildRow;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final int? previewLimit;
   final Widget? emptySliver;
 
@@ -454,7 +454,7 @@ class _SectionChannelsBody extends StatelessWidget {
                   buildRow: buildRow,
                   title: title,
                   channels: channels,
-                  buildDetail: buildDetail,
+                  conversationFor: conversationFor,
                 );
               },
             ),
