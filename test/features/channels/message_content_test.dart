@@ -19,6 +19,9 @@ import 'package:buzz/shared/widgets/page_indicator.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'package:url_launcher_platform_interface/link.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
@@ -806,14 +809,12 @@ void main() {
     ) async {
       await tester.pumpWidget(
         _testable(
-          const MessageContent(
-            content: 'Write to [support](mailto:support@example.com)',
-          ),
+          const MessageContent(content: 'Write to [support](support-page)'),
         ),
       );
       await tester.longPressAt(linkCenter(tester, 'support'));
       await tester.pumpAndSettle();
-      expect(find.text('mailto:support@example.com'), findsOneWidget);
+      expect(find.text('support-page'), findsOneWidget);
       expect(find.text('Copy link'), findsOneWidget);
       expect(find.text('Share link'), findsOneWidget);
       expect(find.text('Open link'), findsNothing);
@@ -825,9 +826,7 @@ void main() {
       final semantics = tester.ensureSemantics();
       await tester.pumpWidget(
         _testable(
-          const MessageContent(
-            content: 'Write to [support](mailto:support@example.com)',
-          ),
+          const MessageContent(content: 'Write to [support](support-page)'),
         ),
       );
       await tester.tapAt(linkCenter(tester, 'support'));
@@ -844,6 +843,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Copy link'), findsOneWidget);
       semantics.dispose();
+    });
+
+    for (final url in [
+      'mailto:support@example.com',
+      'itms-services://?action=download-manifest&url=https%3A%2F%2Fexample.com%2Fmanifest.plist',
+    ]) {
+      testWidgets('a tap or Open hands $url to the OS', (tester) async {
+        final launcher = _FakeUrlLauncher();
+        await tester.pumpWidget(
+          _testable(MessageContent(content: 'Get it [here]($url)')),
+        );
+        await tester.tapAt(linkCenter(tester, 'here'));
+        await tester.pumpAndSettle();
+        expect(launcher.launched, [url]);
+        expect(find.text('Copy link'), findsNothing);
+
+        await tester.longPressAt(linkCenter(tester, 'here'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Open link'));
+        await tester.pumpAndSettle();
+        expect(launcher.launched, [url, url]);
+      });
+    }
+
+    testWidgets('a link no app can handle shows a toast', (tester) async {
+      final launcher = _FakeUrlLauncher()..result = false;
+      await tester.pumpWidget(
+        _testable(const MessageContent(content: 'Call [us](tel:+15555550100)')),
+      );
+      await tester.tapAt(linkCenter(tester, 'us'));
+      await tester.pumpAndSettle();
+      expect(launcher.launched, ['tel:+15555550100']);
+      expect(find.text('Could not open link'), findsOneWidget);
     });
 
     for (final (platform, label) in [
@@ -4261,4 +4293,26 @@ Photos
       });
     });
   });
+}
+
+/// Records the links handed to the OS and answers whether an app took them.
+class _FakeUrlLauncher extends UrlLauncherPlatform
+    with MockPlatformInterfaceMixin {
+  _FakeUrlLauncher() {
+    final previous = UrlLauncherPlatform.instance;
+    UrlLauncherPlatform.instance = this;
+    addTearDown(() => UrlLauncherPlatform.instance = previous);
+  }
+
+  final launched = <String>[];
+  bool result = true;
+
+  @override
+  LinkDelegate? get linkDelegate => null;
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    launched.add(url);
+    return result;
+  }
 }

@@ -832,11 +832,22 @@ class MessageContent extends HookConsumerWidget {
         }
         return;
       }
-      if (uri.scheme != 'http' && uri.scheme != 'https') return;
-
       final auth = ref.read(mediaGetAuthServiceProvider);
-      if (!auth.isRelayMediaUrl(url)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      final isWebLink = uri.scheme == 'http' || uri.scheme == 'https';
+      if (!isWebLink || !auth.isRelayMediaUrl(url)) {
+        // Any other scheme (mailto:, tel:, itms-services:) goes to the OS,
+        // which knows which app handles it.
+        var opened = false;
+        try {
+          opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+        } on PlatformException {
+          opened = false;
+        }
+        if (opened || !context.mounted) return;
+        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+          const SnackBar(content: Text('Could not open link')),
+          kind: ToastKind.error,
+        );
         return;
       }
 
@@ -855,9 +866,8 @@ class MessageContent extends HookConsumerWidget {
       }
     }
 
-    // openLink handles only these schemes; the sheet hides Open for others.
-    final scheme = Uri.tryParse(url)?.scheme;
-    final canOpen = scheme == 'buzz' || scheme == 'http' || scheme == 'https';
+    // Every link with a scheme can be opened; the OS decides which app.
+    final canOpen = Uri.tryParse(url)?.hasScheme ?? false;
     void showActions() => _showLinkActions(
       context,
       url: url,
