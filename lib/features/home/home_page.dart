@@ -248,6 +248,9 @@ class HomePage extends HookConsumerWidget {
       key: ValueKey(communityId),
       visible: visible,
       fullWidth: fullWidthHome,
+      tabBarTopInset: strip == null || (wide && !hasRail)
+          ? mobileTabBarTop(context)
+          : null,
       creationActions: hasRail ? const [] : creationActions,
       communityName: communityName,
       communityIcon: communityIcon,

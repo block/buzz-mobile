@@ -171,6 +171,7 @@ part 'channel_detail_page/app_bar.dart';
 part 'channel_detail_page/composer_dock.dart';
 part 'channel_detail_page/dm_identity.dart';
 part 'channel_detail_page/deep_link_targets.dart';
+part 'channel_detail_page/unread_coverage.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
@@ -905,6 +906,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               pendingTarget: pendingTarget,
                               notifier: ref.watch(messagesProvider.notifier),
                               relayHistoryReady: timeline.relayHistoryReady,
+                              savedPage: timeline.savedPage,
                               inlineTyping:
                                   resolvedChannel.isMember &&
                                       !resolvedChannel.isArchived

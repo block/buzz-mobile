@@ -111,6 +111,10 @@ class BuilderlabAccountClient {
   /// unexpected status such as `http302`. Safe to show; callers clear it.
   String? lastUnavailableCause;
 
+  /// The key of the last relay assertion issued, which the account has bound
+  /// by then. Callers clear it.
+  String? lastAssertedPubkey;
+
   /// Runs [operation], giving it the clock hint of the last refusal (403) that
   /// its own requests to any account client received: how many minutes the
   /// local clock looked off from the server's `Date` when its headers arrived,
@@ -511,15 +515,17 @@ class BuilderlabAccountClient {
     String relay,
     String nsec, {
     required String expectedSubject,
-  }) => _post(
-    '/v1/buzz/identity/assertions',
-    {
-      'relay_url': relay,
-      'nostr_pubkey': AccountIdentityStore.publicKeyForNsec(nsec),
-    },
-    signingKey: nsec,
-    expectedSubject: expectedSubject,
-  );
+  }) async {
+    final pubkey = AccountIdentityStore.publicKeyForNsec(nsec);
+    final value = await _post(
+      '/v1/buzz/identity/assertions',
+      {'relay_url': relay, 'nostr_pubkey': pubkey},
+      signingKey: nsec,
+      expectedSubject: expectedSubject,
+    );
+    lastAssertedPubkey = pubkey;
+    return value;
+  }
 
   /// A relay assertion from the session that signed out within
   /// [pushStopWindow], for a push-stop request only. That session is never

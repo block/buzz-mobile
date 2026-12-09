@@ -68,7 +68,6 @@ class ChannelUnreadsPage extends ConsumerWidget {
     final bottom = conversationNavigationBottomPadding(context);
     final theme = Theme.of(context);
     final colors = _catchUpColors(theme);
-    final strokeColor = context.colors.surface;
     return FrostedScaffold(
       useUtilitySurfaceTheme: theme.brightness == Brightness.light,
       backgroundColor: colors.background,
@@ -146,7 +145,7 @@ class ChannelUnreadsPage extends ConsumerWidget {
                   return _FeedCard(
                     key: ValueKey(card.id),
                     item: card,
-                    strokeColor: strokeColor,
+                    strokeColor: colors.card,
                     cardColor: colors.card,
                     openOnStack: true,
                   );

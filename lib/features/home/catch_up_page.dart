@@ -13,6 +13,7 @@ import '../channels/message_actions.dart';
 import '../channels/edit_authority.dart';
 import '../channels/channels_provider.dart';
 import '../channels/channel_messages_provider.dart';
+import '../channels/channel_timeline_projection.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/message_mention_pill.dart';
 import '../channels/channel_identity_names_provider.dart';
@@ -89,6 +90,12 @@ final _recapSpacing = TextStyle(
   );
 }
 
+// Dark neutral 4 sits one palette step above the neutral 3 Home card.
+Color _homeMessageSurface(BuildContext context) =>
+    context.theme.brightness == Brightness.dark
+    ? const Color(0xFF232323)
+    : context.colors.surface;
+
 const _caughtUpHeadline = 'You’re all caught up.';
 TextStyle _catchUpHeading(BuildContext context) =>
     messageBodyTextStyle.copyWith(
@@ -107,6 +114,7 @@ class CatchUpPage extends HookConsumerWidget {
     super.key,
     this.visible = true,
     this.fullWidth = false,
+    this.tabBarTopInset,
     this.communityName = '',
     this.communityIcon,
     this.communityRelay,
@@ -116,6 +124,7 @@ class CatchUpPage extends HookConsumerWidget {
   });
   final bool visible;
   final bool fullWidth;
+  final double? tabBarTopInset;
   final String communityName;
   final String? communityIcon;
   final String? communityRelay;
@@ -313,7 +322,6 @@ class CatchUpPage extends HookConsumerWidget {
     cards.removeWhere((id, _) => !ids.contains(id));
     Widget buildCard(_FeedRow row) => cards.putIfAbsent(row.id, () {
       final anchor = cardKeys[row.id]!;
-      final strokeColor = context.colors.surface;
       return _VisibleHomeValue<CatchUpEntry?>(
         key: ValueKey(('card', row.id)),
         initial: null,
@@ -329,13 +337,19 @@ class CatchUpPage extends HookConsumerWidget {
           key: ValueKey(('card-body', row.id)),
           item: item,
           anchor: anchor,
-          strokeColor: strokeColor,
+          strokeColor: theme.brightness == Brightness.dark
+              ? colors.card
+              : context.colors.surface,
           cardColor: colors.card,
         ),
       );
     });
+    // Each card already contributes Grid.half below its painted edge.
+    final feedBottomPadding = tabBarTopInset == null
+        ? 190.0
+        : tabBarTopInset! + Grid.xs - Grid.half;
     final content = Padding(
-      padding: const EdgeInsets.fromLTRB(Grid.half, 0, Grid.half, 190),
+      padding: EdgeInsets.fromLTRB(Grid.half, 0, Grid.half, feedBottomPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -742,7 +756,7 @@ class CatchUpPage extends HookConsumerWidget {
           ),
       ],
       if (!feedPending && !caughtUp)
-        const SliverToBoxAdapter(child: SizedBox(height: 190)),
+        SliverToBoxAdapter(child: SizedBox(height: feedBottomPadding)),
     ];
     final feed = CustomScrollView(
       // Rotation swaps the wrapper; the key moves the feed with its scroll.

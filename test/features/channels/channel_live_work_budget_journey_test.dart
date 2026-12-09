@@ -515,6 +515,15 @@ void main() {
             .reduce((maxTs, ts) => ts > maxTs ? ts : maxTs) +
         10;
 
+    var openerDeletionChanges = 0;
+    final openerDeletion = container.listen(
+      catchUpParentDeletedProvider((
+        channelId: _channelId,
+        messageId: 'untouched-opener',
+      )),
+      (_, _) => openerDeletionChanges++,
+    );
+    addTearDown(openerDeletion.close);
     var previewIndexBuilds = 0;
     final preview = container.listen(
       channelThreadPreviewSnapshotProvider(_channelId),
@@ -818,6 +827,7 @@ void main() {
           ? tester.widget(find.byKey(untouchedKey))
           : null;
 
+      openerDeletionChanges = 0;
       previewIndexBuilds = 0;
       timelinePublishes = 0;
       channelsPublishes = 0;
@@ -838,6 +848,11 @@ void main() {
         timelinePublishes,
         lessThanOrEqualTo(scenario.maxTimelinePublishes),
         reason: '${scenario.name}: timeline publishes per flush',
+      );
+      expect(
+        openerDeletionChanges,
+        0,
+        reason: 'Unrelated bursts preserve the opener state',
       );
       expect(
         previewIndexBuilds,
