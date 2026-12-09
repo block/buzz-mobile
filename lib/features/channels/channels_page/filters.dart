@@ -234,13 +234,20 @@ class _SectionViewSheet extends HookConsumerWidget {
             sortStore,
             group,
           );
+    // A section keeps only a sort the user picked here; untouched, it shows
+    // and keeps the live value, so a synced change isn't saved back over.
     final sort = useState(
       draft != null
           ? draft!.sort
           : global
           ? display.sort
-          : currentSort,
+          : null,
     );
+    final shownSort = global
+        ? sort.value
+        : followsPage
+        ? currentSort
+        : sort.value ?? currentSort;
     final mode = useState(
       draft != null
           ? draft!.mode
@@ -347,6 +354,7 @@ class _SectionViewSheet extends HookConsumerWidget {
         if (!global &&
             sortEditable &&
             !followsPage &&
+            sort.value != null &&
             sort.value != currentSort) {
           onSort?.call(sort.value!);
         }
@@ -454,7 +462,7 @@ class _SectionViewSheet extends HookConsumerWidget {
                                   ChannelSortMode.alpha: 'A–Z',
                                   ChannelSortMode.recent: 'Recent',
                                 },
-                                followsPage ? currentSort : sort.value,
+                                shownSort,
                                 saving.value ||
                                         (!global &&
                                             (!sortEditable || followsPage))

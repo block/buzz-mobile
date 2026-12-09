@@ -10,7 +10,9 @@ class _CustomChannelSection extends StatelessWidget {
   final Widget Function(Channel) buildDetail;
   final int? previewLimit;
   final bool expanded;
-  final VoidCallback onToggle;
+
+  /// Null while a chip controls expansion: the heading has no disclosure.
+  final VoidCallback? onToggle;
   final _SectionEdits? edits;
   final ChannelSortMode sortMode;
   final ValueChanged<ChannelSortMode>? onSortModeChange;
@@ -232,7 +234,9 @@ final _sectionEmoji = RegExp(
 class _CustomSectionHeader extends StatelessWidget {
   final WorkspaceSection section;
   final bool expanded;
-  final VoidCallback onToggle;
+
+  /// Null while a chip controls expansion: the heading has no disclosure.
+  final VoidCallback? onToggle;
   final _SectionEdits? edits;
   final ChannelSortMode sortMode;
   final ValueChanged<ChannelSortMode>? onSortModeChange;
@@ -298,12 +302,12 @@ class _CustomSectionHeader extends StatelessWidget {
               // The options button stays its own screen-reader stop.
               child: Semantics(
                 label: label,
-                button: true,
-                expanded: expanded,
+                button: onToggle != null,
+                expanded: onToggle == null ? null : expanded,
                 onTap: onToggle,
                 excludeSemantics: true,
                 child: SectionHeadingLabel(
-                  expanded: expanded,
+                  expanded: onToggle == null ? null : expanded,
                   label: hasPrefix
                       ? label.substring(first.length).trimLeft()
                       : label,
@@ -338,7 +342,9 @@ class _ChannelSection extends StatelessWidget {
   /// The sort and filter group key, such as `channels` or `dms`.
   final String group;
   final bool expanded;
-  final VoidCallback onToggle;
+
+  /// Null while a chip controls expansion: the heading has no disclosure.
+  final VoidCallback? onToggle;
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
   final SectionChatRowBuilder buildRow;
@@ -519,7 +525,9 @@ class _SectionHeader extends StatelessWidget {
   final String label;
   final String group;
   final bool expanded;
-  final VoidCallback onToggle;
+
+  /// Null while a chip controls expansion: the heading has no disclosure.
+  final VoidCallback? onToggle;
   final ChannelSortMode? sortMode;
 
   /// Null when the sort is read-only; the menu still offers filters.
@@ -565,12 +573,15 @@ class _SectionHeader extends StatelessWidget {
           children: [
             Expanded(
               child: Semantics(
-                button: true,
-                expanded: expanded,
+                button: onToggle != null,
+                expanded: onToggle == null ? null : expanded,
                 label: label,
                 excludeSemantics: true,
                 onTap: onToggle,
-                child: SectionHeadingLabel(label: label, expanded: expanded),
+                child: SectionHeadingLabel(
+                  label: label,
+                  expanded: onToggle == null ? null : expanded,
+                ),
               ),
             ),
             if (sortMode case final mode? when !messages) ...[

@@ -235,11 +235,19 @@ class _SliverChannelsList extends HookConsumerWidget {
     // A quick filter narrows the list in place; rows stay in their sections.
     final quick = useState(_QuickFilter.all);
     final project = useState<String?>(null);
-    // A project chip whose project is gone falls back to All.
-    final quickFilter =
-        !display.messages ||
-            (quick.value == _QuickFilter.project &&
-                !layout.sectionKeys.contains(project.value))
+    // A project chip whose project is gone resets to All, so it doesn't
+    // return on its own if the project comes back.
+    final projectGone =
+        quick.value == _QuickFilter.project &&
+        !layout.sectionKeys.contains(project.value);
+    useEffect(() {
+      if (projectGone) {
+        quick.value = _QuickFilter.all;
+        project.value = null;
+      }
+      return null;
+    }, [projectGone]);
+    final quickFilter = !display.messages || projectGone
         ? _QuickFilter.all
         : quick.value;
     final filtered = quickFilter != _QuickFilter.all;
@@ -722,8 +730,11 @@ class _SliverChannelsList extends HookConsumerWidget {
       key,
     ).where((c) => visible(sidebarGroupKey(key), c)).toList();
     bool expandedFor(String key) => filtered || sectionExpanded(key);
-    VoidCallback toggleFor(String key) =>
-        filtered ? () {} : () => toggleSection(key);
+    VoidCallback? toggleFor(String key) =>
+        filtered ? null : () => toggleSection(key);
+    // Chip rows already passed the View settings.
+    bool Function(Channel) visibleIn(String group) =>
+        filtered ? (_) => true : (c) => visible(group, c);
 
     Widget? sectionFor(String key) {
       final rows = buckets[key] ?? const <Channel>[];
@@ -747,7 +758,7 @@ class _SliverChannelsList extends HookConsumerWidget {
           expanded: expandedFor(key),
           onToggle: toggleFor(key),
           channels: channels,
-          isVisible: (c) => visible(group, c),
+          isVisible: visibleIn(group),
           buildRow: (c, [onTap]) => row(c, key, onTap),
           buildDetail: buildDetail,
           previewLimit: previewLimit,
@@ -768,7 +779,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         key: ValueKey(section.id),
         section: section,
         channels: channels,
-        isVisible: (c) => visible(group, c),
+        isVisible: visibleIn(group),
         buildRow: (c, [onTap]) => row(c, key, onTap),
         buildDetail: buildDetail,
         previewLimit: previewLimit,

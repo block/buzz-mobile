@@ -970,7 +970,26 @@ void main() {
       find.descendant(of: sortMenu, matching: find.text('A–Z')),
       findsOneWidget,
     );
-    await tester.tap(find.byTooltip('Discard changes'));
+
+    // A sort synced while the sheet is open shows there, and Apply without
+    // touching Sort keeps it rather than saving the old one back.
+    container
+        .read(channelSortProvider.notifier)
+        .setSortModeFor('channels', ChannelSortMode.recent);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: sortMenu, matching: find.text('Recent')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Apply changes'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(channelSortProvider).store.groups['channels'],
+      ChannelSortMode.recent,
+    );
+    container
+        .read(channelSortProvider.notifier)
+        .setSortModeFor('channels', ChannelSortMode.alpha);
     await tester.pumpAndSettle();
 
     // A page-wide sort owns every section: the section's sort shows it,

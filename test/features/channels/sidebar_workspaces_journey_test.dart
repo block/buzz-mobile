@@ -3,6 +3,7 @@ import '../../helpers/widget_helpers.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/shared/widgets/section_state_chevron.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_manager.dart';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -279,19 +280,20 @@ void main() {
     expect(inList('Team'), findsNothing);
 
     // Desktop saves its unified records; they arrive live.
+    final unified = {
+      'version': 1,
+      'sections': [
+        {'id': 'launch', 'name': 'Launch', 'icon': '🚀', 'order': 0},
+        {'id': 'later', 'name': 'Later', 'order': 1},
+      ],
+      'assignments': {'design-crit': 'launch', 'solo-plan': 'launch'},
+      // Saved with Team above Solo. Later is newer than the reorder, so
+      // it follows Launch.
+      'sectionOrder': ['starred', 'group:launch', 'channels', 'solo', 'dms'],
+      'legacyImportClosed': true,
+    };
     for (final head in [
-      relay.event('channel-workspaces', {
-        'version': 1,
-        'sections': [
-          {'id': 'launch', 'name': 'Launch', 'icon': '🚀', 'order': 0},
-          {'id': 'later', 'name': 'Later', 'order': 1},
-        ],
-        'assignments': {'design-crit': 'launch', 'solo-plan': 'launch'},
-        // Saved with Team above Solo. Later is newer than the reorder, so
-        // it follows Launch.
-        'sectionOrder': ['starred', 'group:launch', 'channels', 'solo', 'dms'],
-        'legacyImportClosed': true,
-      }, now),
+      relay.event('channel-workspaces', unified, now),
       relay.event('channel-workspace-sort', {
         'version': 1,
         'groups': {'section:launch': 'recent'},
@@ -307,6 +309,28 @@ void main() {
     // With its project gone, the chip falls back to All.
     expect(inList('Team'), findsOneWidget);
     expect(find.text('Project'), findsOneWidget);
+    // and stays there when the project comes back.
+    for (final (offset, record) in [
+      (
+        1,
+        {
+          ...unified,
+          'sections': [
+            ...unified['sections']! as List,
+            {'id': 'old', 'name': 'Old', 'order': 2},
+          ],
+        },
+      ),
+      (2, unified),
+    ]) {
+      final head = relay.event('channel-workspaces', record, now + offset);
+      relay
+        ..stored.add(head)
+        ..emit(head);
+      await tester.pumpAndSettle();
+      expect(inList('Old'), offset == 1 ? findsOneWidget : findsNothing);
+      expect(inList('Team'), findsOneWidget);
+    }
 
     expect(find.byTooltip('pinned'), findsOneWidget);
     expect(inList('pinned'), findsOneWidget);
@@ -393,6 +417,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(inList('design-crit'), findsOneWidget);
     expect(inList('Team'), findsNothing);
+    // While the chip controls expansion, the heading has no disclosure.
+    final chipSemantics = tester.ensureSemantics();
+    expect(find.byKey(const ValueKey('Launch')), findsNothing);
+    expect(
+      tester.getSemantics(find.widgetWithText(SectionHeadingLabel, 'Launch')),
+      isSemantics(isButton: false, hasExpandedState: false),
+    );
+    chipSemantics.dispose();
+    await tester.tap(find.widgetWithText(SectionHeadingLabel, 'Launch'));
+    await tester.pumpAndSettle();
+    expect(inList('design-crit'), findsOneWidget);
     await tester.ensureVisible(find.text('All'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('All'));
@@ -581,7 +616,7 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
 
-    final base = relay.stored.firstWhere(
+    final base = relay.stored.lastWhere(
       (e) => e.getTagValue('d') == 'channel-workspaces',
     );
     final concurrent = relay.decrypt(base) as Map;
