@@ -913,6 +913,16 @@ void main() {
                   f['until'] == null,
             )
             .length;
+        // Requests for a membership page after the first.
+        int membershipPages() => relay.queries
+            .expand((filters) => filters)
+            .where(
+              (f) =>
+                  f.containsKey('#p') &&
+                  f['kinds'].contains(39002) &&
+                  f['until'] != null,
+            )
+            .length;
         List<String> names() => [
           for (final channel in channels.read().requireValue) channel.name,
         ];
@@ -1080,8 +1090,16 @@ void main() {
         connectWait();
         expect(status(), SessionStatus.connected);
         expect(membershipReads(), readsBeforeHttpOpen + 1);
+        final pagesBeforeAnswer = membershipPages();
         slowMemberships.complete();
         settle();
+        expect(
+          membershipPages(),
+          pagesBeforeAnswer + 1,
+          reason:
+              'Only the new read asks for the next page; the retired one '
+              'stops',
+        );
         expect(
           names(),
           unorderedEquals(['general', 'added', 'third', 'fourth']),
