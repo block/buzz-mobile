@@ -5554,6 +5554,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     markedContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);

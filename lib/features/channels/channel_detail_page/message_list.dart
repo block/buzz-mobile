@@ -718,7 +718,7 @@ class _MessageList extends HookConsumerWidget {
         notifier.clearForcedUnread(channelId);
       }
       for (final mark in marks.entries) {
-        notifier.markContextRead(mark.key, mark.value);
+        notifier.markContextRead(mark.key, mark.value, fromReadingDwell: true);
       }
     }
 

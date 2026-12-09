@@ -118,22 +118,71 @@ class ReadStateStorage {
     return journal;
   }
 
-  Future<void> writeJournal(String pubkey, String encoded, {Object? owner}) {
-    final lane = (_lanes[_prefs] ??= {}).putIfAbsent(pubkey, _JournalLane.new);
-    Future<void> write() async {
+  Map<String, int> pendingViewportReads(String key) =>
+      _lanes[_prefs]![key]!.viewportReads;
+
+  String _viewportKey(String key) => 'buzz.nip-rs.journal.v1.reads:$key';
+
+  Map<String, int> readViewportReads(String key, int generation) {
+    final raw = _prefs.get(_viewportKey(key));
+    if (raw is! String) return {};
+    try {
+      final record = asStringObjectMap(jsonDecode(raw));
+      if (record == null || record['gen'] != generation) return {};
+      final reads = asStringObjectMap(record['reads']);
+      if (reads == null) return {};
+      final result = <String, int>{};
+      for (final MapEntry(:key, :value) in reads.entries) {
+        if (value is! int || value <= 0 || isOverrideContext(key)) return {};
+        result[key] = value;
+      }
+      return result;
+    } on FormatException {
+      return {};
+    }
+  }
+
+  Future<void> writeViewportReads(
+    String key,
+    String encoded, {
+    required Object owner,
+  }) => _writeJournal(key, owner, () async {
+    if (!await _prefs.setString(_viewportKey(key), encoded)) {
+      throw StateError('Unable to persist viewport reads');
+    }
+  });
+
+  Future<void> writeJournal(String key, String encoded, {Object? owner}) =>
+      _writeJournal(key, owner, () async {
+        if (!await _prefs.setString('buzz.nip-rs.journal.v1:$key', encoded)) {
+          throw StateError('Unable to persist read-state journal');
+        }
+        final sideKey = _viewportKey(key);
+        if (!_prefs.containsKey(sideKey)) return;
+        // The new generation already invalidates this record if removal
+        // fails or the app exits between these two platform calls.
+        try {
+          await _prefs.remove(sideKey);
+        } catch (error) {
+          debugPrint(
+            '[ReadStateManager] unable to remove folded reads: $error',
+          );
+        }
+      });
+
+  Future<void> _writeJournal(
+    String key,
+    Object? owner,
+    Future<void> Function() write,
+  ) {
+    final lane = (_lanes[_prefs] ??= {}).putIfAbsent(key, _JournalLane.new);
+    final result = lane.saved.then((_) {
       if (owner != null && !identical(lane.owner, owner)) {
         throw StateError('Read-state journal writer retired');
       }
-      if (!await _prefs.setString('buzz.nip-rs.journal.v1:$pubkey', encoded)) {
-        throw StateError('Unable to persist read-state journal');
-      }
-    }
-
+      return write();
+    });
     // One queue across owner replacements, including a write already in I/O.
-    final result = lane.saved.then(
-      (_) => write(),
-      onError: (Object _, StackTrace _) => write(),
-    );
     lane.saved = result.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},
@@ -288,6 +337,7 @@ bool _isValidSlotId(String? value) {
 }
 
 class _JournalLane {
+  final viewportReads = <String, int>{};
   Object? owner;
   Future<void> saved = Future.value();
 }
