@@ -144,8 +144,8 @@ Xcode 26 or Xcode 27.
 
 The native cryptography dependency is pinned upstream C source in
 `ios/BuzzPushKit/Sources/CSecp256k1`; it requires no Swift build-plugin approval.
-GitHub's mobile CI currently uses the Xcode default of its `macos-latest`
-runner. Release builds configure their toolchain separately.
+GitHub's mobile CI uses Xcode 27.2 on its `xcode-27` runner. Release builds
+configure their toolchain separately.
 
 ## Run
 
