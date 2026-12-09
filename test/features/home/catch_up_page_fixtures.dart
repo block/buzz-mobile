@@ -3,6 +3,8 @@ part of 'catch_up_page_test.dart';
 class _ReactionRelay extends RelaySessionNotifier {
   _ReactionRelay({this.serveThreadWindow = false});
   final bool serveThreadWindow;
+  Future<int>? nextDescendantCount;
+  Future<List<NostrEvent>>? parentResponse;
 
   void setStatus(SessionStatus status) => state = SessionState(status: status);
   final parentEvents = <NostrEvent>[];
@@ -43,6 +45,7 @@ class _ReactionRelay extends RelaySessionNotifier {
         content: content,
         sig: '',
       );
+      final total = await nextDescendantCount ?? 5;
       return [
         row(root, EventKind.streamMessage, const [
           ['h', 'mobile'],
@@ -53,7 +56,7 @@ class _ReactionRelay extends RelaySessionNotifier {
           const [
             ['e', root],
           ],
-          '{"reply_count":2,"descendant_count":5,"last_reply_at":100,"participants":[]}',
+          '{"reply_count":2,"descendant_count":$total,"last_reply_at":100,"participants":[]}',
         ),
         row('bounds', EventKind.channelWindowBounds, [
           ['d', 'mobile:50:${filter.extensions['before_id']}'],
@@ -69,7 +72,7 @@ class _ReactionRelay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     parents.add(filter);
-    return parentEvents;
+    return await parentResponse ?? parentEvents;
   }
 
   void deliver(String channel, NostrEvent event) {

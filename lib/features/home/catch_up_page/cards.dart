@@ -8,26 +8,16 @@ double _cardMessageAvatarSize(BuildContext context) => math.min(
 );
 
 class _ExpandableHomeCard extends HookWidget {
-  const _ExpandableHomeCard({
-    required this.child,
-    required this.color,
-    this.previewHeight,
-    this.controlColor,
-  });
+  const _ExpandableHomeCard({required this.child, required this.color});
   final Color color;
-  final double? previewHeight;
-  final Color? controlColor;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final expanded = useState(false);
     final overflows = useState(false);
-    final limit = previewHeight ?? MediaQuery.sizeOf(context).height / 3;
-    final buttonSpace =
-        expanded.value || (previewHeight != null && overflows.value)
-        ? 48.0
-        : 0.0;
+    final limit = MediaQuery.sizeOf(context).height / 3;
+    final buttonSpace = expanded.value ? 48.0 : 0.0;
     return AnimatedSize(
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
@@ -93,7 +83,6 @@ class _ExpandableHomeCard extends HookWidget {
                   },
                   style: TextButton.styleFrom(
                     alignment: Alignment.bottomCenter,
-                    foregroundColor: controlColor,
                     padding: const EdgeInsets.only(bottom: 16),
                   ),
                   child: Text(expanded.value ? 'Show less' : 'See more'),
@@ -369,6 +358,7 @@ typedef _BubbleBuilder =
       NostrEvent event,
       Widget Function(double, TimelineMessage) child, {
       Widget Function(Widget)? wrapMessage,
+      Widget Function(Widget?)? layout,
       Widget? trailing,
       double avatarGutter,
     });
@@ -643,7 +633,8 @@ class _ChannelRecap extends StatelessWidget {
 }
 
 class _CardByline extends ConsumerWidget {
-  const _CardByline({required this.author, required this.at});
+  const _CardByline({required this.author, required this.at, this.metaKey});
+  final Key? metaKey;
   final String author;
   final int at;
 
@@ -658,6 +649,7 @@ class _CardByline extends ConsumerWidget {
         bottom: Grid.quarter,
       ),
       child: MessageAuthorMeta(
+        key: metaKey,
         mainAxisSize: MainAxisSize.min,
         timestampGap: Grid.half,
         displayName: own ? 'You' : profile?.label ?? shortPubkey(author),

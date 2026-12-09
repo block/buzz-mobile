@@ -69,9 +69,7 @@ final class InlinePhotoPickerPlatformView: NSObject, FlutterPlatformView {
 
     containerView.backgroundColor = .clear
     containerView.clipsToBounds = true
-    if #available(iOS 17.0, *) {
-      installPicker()
-    }
+    installPicker()
   }
 
   deinit {
@@ -87,7 +85,6 @@ final class InlinePhotoPickerPlatformView: NSObject, FlutterPlatformView {
     containerView
   }
 
-  @available(iOS 17.0, *)
   private func installPicker() {
     var configuration = PHPickerConfiguration(photoLibrary: .shared())
     configuration.filter = .any(of: [.images, .videos])

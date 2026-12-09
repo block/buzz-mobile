@@ -1,3 +1,4 @@
+import '../../shared/widgets/pin_shortcut_grid.dart' show usesPhonePinLayout;
 import '../../shared/widgets/unread_count_badge.dart';
 import '../../shared/widgets/inventory_status_slot.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';

@@ -55,7 +55,7 @@ class _ThreadMessage extends HookConsumerWidget {
               () {
                 if (!context.mounted) return;
                 Navigator.of(context).push(
-                  MaterialPageRoute<void>(
+                  ConversationPageRoute<void>(
                     builder: (_) => ThreadDetailPage(
                       threadHead: message,
                       allMessages: replyMessages,

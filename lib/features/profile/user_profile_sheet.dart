@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../shared/widgets/profile_action_chip.dart';
+import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/app_list_card.dart';
 
 import 'package:flutter/services.dart';
@@ -59,7 +60,7 @@ Future<void> showUserProfileSheet(
   );
   if (channel == null || !context.mounted) return;
   await Navigator.of(context).push(
-    MaterialPageRoute<void>(
+    ConversationPageRoute<void>(
       builder: (_) => ChannelDetailPage(
         channel: channel,
         placement: ChannelRoutePlacement.ordinary,

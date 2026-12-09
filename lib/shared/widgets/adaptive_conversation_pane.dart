@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -13,6 +16,8 @@ import 'ios_navigation_metrics.dart';
 import 'duo_workspace_scaffold.dart';
 
 import '../theme/theme.dart';
+
+part 'adaptive_conversation_pane/bottom_controls_clearance.dart';
 
 /// Duo uses the phone navigation model in portrait, even on its large display.
 /// Callers inside a pane supply the full window size.
@@ -280,15 +285,15 @@ Route<dynamic>? conversationPaneDetailCover(Route<dynamic> route) {
   return top?.settings is Page ? null : top;
 }
 
-/// Unwinds a compact destination or a centered conversation for a shortcut,
-/// without bypassing page vetoes. Returns false for other routes or when a
-/// nested page refuses to close.
+/// Unwinds a compact destination or a centered conversation for a shortcut
+/// or tab, without bypassing page vetoes or composer work. Returns false for
+/// other routes or when a nested page refuses to close.
 bool popCompactConversationDestination(Route<dynamic> route) {
   final navigator = switch (route) {
     CenteredConversationRoute(:final _column) => _column,
     _ => _compactPaneNavigators[route],
   }?.currentState;
-  if (navigator == null) return false;
+  if (navigator == null || _holdsWork(navigator)) return false;
   var cleared = false;
   navigator.popUntil((nested) {
     if (nested.popDisposition == RoutePopDisposition.doNotPop) return true;
@@ -298,6 +303,76 @@ bool popCompactConversationDestination(Route<dynamic> route) {
   return cleared;
 }
 
+/// Whether leaving the compact chat over [route] loses work like a voice note.
+bool compactConversationHoldsWork(Route<dynamic> route) {
+  final navigator = _compactPaneNavigators[route]?.currentState;
+  return navigator != null && _holdsWork(navigator);
+}
+
+/// Whether a page pushed over [route] would lose work in the conversation
+/// pane, in any layout, such as a voice note being recorded. Staged
+/// attachments and uploads survive being covered, so they don't count.
+bool coveringConversationPaneLosesWork(Route<dynamic> route) {
+  final navigator = _paneNavigators[route]?.currentState;
+  return navigator != null &&
+      _coverGuards.entries.any(
+        (entry) =>
+            entry.key.navigator == navigator &&
+            entry.value.any((guard) => guard()),
+      );
+}
+
+bool _holdsWork(NavigatorState navigator) => _pinPopGuards.entries.any(
+  (entry) =>
+      entry.key.navigator == navigator && entry.value.any((guard) => guard()),
+);
+
+/// Tracks whether a sheet, viewer or other page covers the conversation, so
+/// controls drawn over the pane, like a phone tab bar, can step aside.
+class _DetailCoverObserver extends NavigatorObserver {
+  ValueNotifier<bool>? covered;
+  final _routes = <Route<dynamic>>[];
+
+  static bool _covers(Route<dynamic> route) =>
+      route.settings is! Page && route is! ConversationPageRoute;
+
+  void _sync() => covered?.value = _routes.isNotEmpty && _covers(_routes.last);
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _routes.add(route);
+    _sync();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _routes.remove(route);
+    // Controls return once a closing sheet has left, not over it.
+    if (route is TransitionRoute) {
+      unawaited(route.completed.then((_) => _sync()));
+    } else {
+      _sync();
+    }
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _routes.remove(route);
+    _sync();
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    final index = oldRoute == null ? -1 : _routes.indexOf(oldRoute);
+    if (newRoute != null) {
+      index < 0 ? _routes.add(newRoute) : _routes[index] = newRoute;
+    } else if (index >= 0) {
+      _routes.removeAt(index);
+    }
+    _sync();
+  }
+}
+
 /// Selection belongs to the workspace, rather than to a particular display pose.
 class ConversationPaneController extends ChangeNotifier {
   final _nativeHeaderKey = GlobalKey();
@@ -305,6 +380,9 @@ class ConversationPaneController extends ChangeNotifier {
   /// Reveals the pane for explicit navigation, including an already selected chat.
   VoidCallback? onOpen;
   String? selectedId;
+
+  /// Whether a sheet, viewer or other page covers the conversation.
+  final detailCovered = ValueNotifier(false);
 
   /// Keeps the last conversation identifiable when a compact detail closes.
   String? lastOpenedId;
@@ -337,6 +415,12 @@ class ConversationPaneController extends ChangeNotifier {
     selectedId = null;
     detailBuilder = null;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    detailCovered.dispose();
+    super.dispose();
   }
 }
 
@@ -393,6 +477,14 @@ class ConversationPaneScope
           ?.active ??
       true;
 
+  /// Whether the conversation is on screen, even under a sheet or other
+  /// route: false only while the list or another tab hides it.
+  static bool isShownOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_ConversationPaneActive>()
+          ?.shown ??
+      true;
+
   /// [isActiveOf] read once, for callers outside build.
   static bool readActive(BuildContext context) =>
       context
@@ -406,13 +498,18 @@ class ConversationPaneScope
 }
 
 class _ConversationPaneActive extends InheritedWidget {
-  const _ConversationPaneActive({required this.active, required super.child});
+  const _ConversationPaneActive({
+    required this.active,
+    this.shown = true,
+    required super.child,
+  });
 
   final bool active;
+  final bool shown;
 
   @override
   bool updateShouldNotify(_ConversationPaneActive oldWidget) =>
-      active != oldWidget.active;
+      active != oldWidget.active || shown != oldWidget.shown;
 }
 
 /// Keeps both the list and its detail navigator mounted across compact/regular
@@ -432,6 +529,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     this.expandList = false,
     this.listToolbarSlots = 0,
     this.pauseCoveredList = true,
+    this.detailBottomClearance = 0,
     super.key,
   });
 
@@ -445,6 +543,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
   /// Whether a covered list pauses as a whole. When false, the list pauses
   /// its own slots with [PauseWhenCovered].
   final bool pauseCoveredList;
+
+  /// Room conversations and their threads keep for controls drawn over the
+  /// pane, such as a phone tab bar. Other routes over them don't get it.
+  final double detailBottomClearance;
 
   /// Optional list share of the usable width; defaults to the compact sidebar.
   final double? listWidthFraction;
@@ -464,6 +566,9 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     final screenObserver = useMemoized(
       ref.read(diagnosticScreenTrailProvider).observer,
     );
+    // Lives with the navigator and reports to the current controller.
+    final coverObserver = useMemoized(_DetailCoverObserver.new)
+      ..covered = controller.detailCovered;
     useEffect(() => screenObserver.dispose, [screenObserver]);
     final navigator = useMemoized(() => GlobalKey<NavigatorState>());
     final ownerRoute = ModalRoute.of(context);
@@ -570,6 +675,8 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                               ),
                             ),
                             child: DuoToolbarScope(
+                              showsAdjacentConversation:
+                                  wide && detailActive && selected != null,
                               strip: strip,
                               contentInsets: EdgeInsets.only(
                                 left: leftInset,
@@ -615,6 +722,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                           // what arrives while the user is elsewhere.
                           child: _ConversationPaneActive(
                             active: detailShown,
+                            shown: detailActive,
                             child: DuoToolbarScope(
                               strip: strip,
                               leadingSlots: wide ? listToolbarSlots : 0,
@@ -641,81 +749,85 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                   },
                                   child: ExcludeFocus(
                                     excluding: expandList || selected == null,
-                                    child: NavigatorPopHandler<Object?>(
-                                      enabled:
-                                          detailActive &&
-                                          wide &&
-                                          persistentSelection,
-                                      onPopWithResult: (result) =>
-                                          navigator.currentState!.pop(result),
-                                      child: Navigator(
-                                        requestFocus:
-                                            !expandList && selected != null,
-                                        key: navigator,
-                                        observers: [
-                                          routeObserver,
-                                          screenObserver,
-                                        ],
-                                        pages: [
-                                          if (!(wide &&
-                                              persistentSelection &&
-                                              selected != null))
-                                            MaterialPage<void>(
-                                              key: const ValueKey(
-                                                'conversation-placeholder',
-                                              ),
-                                              // Compact panes show the list
-                                              // through this page while a
-                                              // detail pushes or pops.
-                                              child: !wide
-                                                  ? const SizedBox.shrink()
-                                                  : Material(
-                                                      color: context
-                                                          .colors
-                                                          .surface,
-                                                      child: Center(
-                                                        child:
-                                                            emptyContent ??
-                                                            Text(
-                                                              emptyLabel,
-                                                              textAlign:
-                                                                  TextAlign
-                                                                      .center,
-                                                              style: Theme.of(context)
-                                                                  .textTheme
-                                                                  .bodyLarge
-                                                                  ?.copyWith(
-                                                                    color: Theme.of(
-                                                                      context,
-                                                                    ).colorScheme.onSurfaceVariant,
-                                                                    decoration:
-                                                                        TextDecoration
-                                                                            .none,
-                                                                  ),
-                                                            ),
+                                    child: _BottomControlsClearance(
+                                      clearance: detailBottomClearance,
+                                      child: NavigatorPopHandler<Object?>(
+                                        enabled:
+                                            detailActive &&
+                                            wide &&
+                                            persistentSelection,
+                                        onPopWithResult: (result) =>
+                                            navigator.currentState!.pop(result),
+                                        child: Navigator(
+                                          requestFocus:
+                                              !expandList && selected != null,
+                                          key: navigator,
+                                          observers: [
+                                            routeObserver,
+                                            screenObserver,
+                                            coverObserver,
+                                          ],
+                                          pages: [
+                                            if (!(wide &&
+                                                persistentSelection &&
+                                                selected != null))
+                                              MaterialPage<void>(
+                                                key: const ValueKey(
+                                                  'conversation-placeholder',
+                                                ),
+                                                // Compact panes show the list
+                                                // through this page while a
+                                                // detail pushes or pops.
+                                                child: !wide
+                                                    ? const SizedBox.shrink()
+                                                    : Material(
+                                                        color: context
+                                                            .colors
+                                                            .surface,
+                                                        child: Center(
+                                                          child:
+                                                              emptyContent ??
+                                                              Text(
+                                                                emptyLabel,
+                                                                textAlign:
+                                                                    TextAlign
+                                                                        .center,
+                                                                style: Theme.of(context)
+                                                                    .textTheme
+                                                                    .bodyLarge
+                                                                    ?.copyWith(
+                                                                      color: Theme.of(
+                                                                        context,
+                                                                      ).colorScheme.onSurfaceVariant,
+                                                                      decoration:
+                                                                          TextDecoration
+                                                                              .none,
+                                                                    ),
+                                                              ),
+                                                        ),
                                                       ),
-                                                    ),
-                                            ),
-                                          if (selected != null)
-                                            _ConversationDetailPage(
-                                              key: controller.selectionKey,
-                                              animate:
-                                                  !wide &&
-                                                  controller.animateSelection,
-                                              child: _CoveringDetail(
-                                                covering: coveringDetail,
-                                                mounted: mountedDetails,
-                                                builder:
-                                                    controller.detailBuilder!,
                                               ),
-                                            ),
-                                        ],
-                                        onDidRemovePage: (page) {
-                                          if (page.key ==
-                                              controller.selectionKey) {
-                                            controller.clear();
-                                          }
-                                        },
+                                            if (selected != null)
+                                              _ConversationDetailPage(
+                                                key: controller.selectionKey,
+                                                animate:
+                                                    !wide &&
+                                                    controller.animateSelection,
+                                                child: _CoveringDetail(
+                                                  covering: coveringDetail,
+                                                  mounted: mountedDetails,
+                                                  builder:
+                                                      controller.detailBuilder!,
+                                                ),
+                                              ),
+                                          ],
+                                          onDidRemovePage: (page) {
+                                            if (page.key ==
+                                                controller.selectionKey) {
+                                              controller.clear();
+                                            }
+                                          },
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -919,7 +1031,8 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
   _ConversationDetailPage get _page => settings as _ConversationDetailPage;
 
   @override
-  Widget buildContent(BuildContext context) => _page.child;
+  Widget buildContent(BuildContext context) =>
+      _ClearsBottomControls(child: _page.child);
 
   @override
   Duration get transitionDuration =>
@@ -943,18 +1056,37 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
   );
 }
 
-final _pinPopGuards = Expando<Set<bool Function()>>();
+final _pinPopGuards = <Route<dynamic>, Set<bool Function()>>{};
+final _coverGuards = <Route<dynamic>, Set<bool Function()>>{};
 
 /// Keeps pin navigation from discarding transient composer state on this route.
-void usePinPopGuard(BuildContext context, bool Function() shouldKeepRoute) {
+/// [lostWhenCovered] is work that covering the route discards too, like a
+/// recording; it also keeps the route.
+void usePinPopGuard(
+  BuildContext context,
+  bool Function() shouldKeepRoute, {
+  bool Function()? lostWhenCovered,
+}) {
   final route = ModalRoute.of(context);
   final current = useRef(shouldKeepRoute)..value = shouldKeepRoute;
+  final covered = useRef(lostWhenCovered)..value = lostWhenCovered;
   useEffect(() {
     if (route == null) return null;
-    final guards = _pinPopGuards[route] ??= {};
-    bool guard() => current.value();
-    guards.add(guard);
-    return () => guards.remove(guard);
+    bool lost() => covered.value?.call() ?? false;
+    bool guard() => current.value() || lost();
+    void add(Map<Route<dynamic>, Set<bool Function()>> to, bool Function() g) =>
+        (to[route] ??= {}).add(g);
+    void remove(Map<Route<dynamic>, Set<bool Function()>> from, Object g) {
+      final guards = from[route]?..remove(g);
+      if (guards != null && guards.isEmpty) from.remove(route);
+    }
+
+    add(_pinPopGuards, guard);
+    add(_coverGuards, lost);
+    return () {
+      remove(_pinPopGuards, guard);
+      remove(_coverGuards, lost);
+    };
   }, [route]);
 }
 

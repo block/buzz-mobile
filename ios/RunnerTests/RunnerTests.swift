@@ -21,6 +21,11 @@ class RunnerTests: XCTestCase {
     try Data([0]).write(to: outside)
     let link = clips.appendingPathComponent("link.mp4")
     try manager.createSymbolicLink(at: link, withDestinationURL: outside)
+    let outsideDir = base.appendingPathComponent("outside", isDirectory: true)
+    try manager.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+    try Data([0]).write(to: outsideDir.appendingPathComponent("x.mp4"))
+    try manager.createSymbolicLink(
+      at: caches.appendingPathComponent("dirlink"), withDestinationURL: outsideDir)
     func allowed(_ url: String) -> Bool {
       AvatarVideoSource.assetURL(url, cachesDirectory: caches) != nil
     }
@@ -32,6 +37,9 @@ class RunnerTests: XCTestCase {
     XCTAssertFalse(allowed(outside.absoluteString))
     XCTAssertFalse(allowed(link.absoluteString), "a symlink out of the caches")
     XCTAssertFalse(allowed(clips.absoluteString), "a directory")
+    XCTAssertFalse(
+      allowed(caches.absoluteString + "missing/../dirlink/x.mp4"),
+      "a directory symlink out of the caches after a missing component")
     XCTAssertFalse(allowed(clips.appendingPathComponent("../../../../../outside.mp4").absoluteString))
     XCTAssertFalse(allowed(clips.appendingPathComponent("missing.mp4").absoluteString))
     XCTAssertFalse(AvatarVideoSource.assetURL(clip.absoluteString, cachesDirectory: nil) != nil)
@@ -894,7 +902,6 @@ class RunnerTests: XCTestCase {
 
   @MainActor
   func testCompactConversationLabelsFitAccessibilityXXXL() async throws {
-    guard #available(iOS 17.0, *) else { return }
     for subtitle in ["36 members", "Online"] {
       let parent = UIViewController()
       parent.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge

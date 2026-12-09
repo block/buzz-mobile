@@ -41,7 +41,7 @@ class _NestedThreadSummaryRow extends ConsumerWidget {
             hasReactions: replyMessage.reactions.isNotEmpty,
             onTap: () {
               Navigator.of(context).push(
-                MaterialPageRoute<void>(
+                ConversationPageRoute<void>(
                   builder: (_) => ThreadDetailPage(
                     threadHead: replyMessage,
                     allMessages: allMessages,

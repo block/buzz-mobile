@@ -166,9 +166,8 @@ class ComposeBar extends HookConsumerWidget {
       () =>
           attachments.value.isNotEmpty ||
           preparingAttachments.value > 0 ||
-          uploadingCount.value > 0 ||
-          voiceNote.isPreparing ||
-          voiceNote.isRecording,
+          uploadingCount.value > 0,
+      lostWhenCovered: () => voiceNote.isPreparing || voiceNote.isRecording,
     );
     final voiceNoteRef = useRef(voiceNote)..value = voiceNote;
     final mentions = useListenableSelector(

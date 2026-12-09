@@ -53,6 +53,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
   const DuoToolbarScope({
     required this.strip,
     required this.active,
+    this.showsAdjacentConversation = false,
     this.contentInsets = EdgeInsets.zero,
     this.leadingSlots = 0,
     required super.child,
@@ -61,12 +62,14 @@ class DuoToolbarScope extends InheritedModel<Object> {
 
   final FoldStrip? strip;
   final bool active;
+  final bool showsAdjacentConversation;
   final EdgeInsets contentInsets;
 
   /// Space above detail actions for the workspace's persistent rail controls.
   final int leadingSlots;
 
   static const Object _stripAspect = #strip;
+  static const Object _adjacentAspect = #adjacent;
 
   static DuoToolbarScope? maybeOf(BuildContext context) =>
       InheritedModel.inheritFrom<DuoToolbarScope>(context);
@@ -81,8 +84,18 @@ class DuoToolbarScope extends InheritedModel<Object> {
         aspect: _stripAspect,
       )?.strip;
 
+  /// Whether the adjacent pane shows the selected conversation, depending on
+  /// nothing else, so pins don't rebuild when [active] flips under a route.
+  static bool showsAdjacentConversationOf(BuildContext context) =>
+      InheritedModel.inheritFrom<DuoToolbarScope>(
+        context,
+        aspect: _adjacentAspect,
+      )?.showsAdjacentConversation ??
+      false;
+
   @override
   bool updateShouldNotify(DuoToolbarScope oldWidget) =>
+      showsAdjacentConversation != oldWidget.showsAdjacentConversation ||
       strip != oldWidget.strip ||
       active != oldWidget.active ||
       contentInsets != oldWidget.contentInsets ||
@@ -94,6 +107,8 @@ class DuoToolbarScope extends InheritedModel<Object> {
     Set<Object> dependencies,
   ) =>
       (dependencies.contains(_stripAspect) && strip != oldWidget.strip) ||
+      (dependencies.contains(_adjacentAspect) &&
+          showsAdjacentConversation != oldWidget.showsAdjacentConversation) ||
       (dependencies.contains(#contentInsets) &&
           contentInsets != oldWidget.contentInsets);
 }

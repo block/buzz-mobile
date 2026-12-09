@@ -440,11 +440,12 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
           ),
         )
         .entries;
+    // A DM hidden behind another tab drops its live identity subscription.
+    final identityLive =
+        sessionStatus == SessionStatus.connected &&
+        ConversationPaneScope.isShownOf(context);
     useEffect(() {
-      if (sessionStatus != SessionStatus.connected ||
-          identitySubscriptionPubkeys.isEmpty) {
-        return null;
-      }
+      if (!identityLive || identitySubscriptionPubkeys.isEmpty) return null;
       var disposed = false;
       var subscriptionFailed = false;
       void markFailed() {
@@ -484,7 +485,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         disposed = true;
         unsubscribe?.call();
       };
-    }, [sessionStatus, resolvedChannel.id, identitySubscriptionKey]);
+    }, [identityLive, resolvedChannel.id, identitySubscriptionKey]);
     final isAgentIdentityUnresolved =
         isOneToOneDm &&
         (sessionStatus != SessionStatus.connected ||
@@ -947,8 +948,12 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               isArchived: resolvedChannel.isArchived,
                               appBarTitleContentHeight:
                                   appBarTitleContentHeight,
+                              // A read-only DM has no notice below to clear
+                              // the bottom safe area, so its timeline does.
                               composerBottomInset: showsComposer
                                   ? composerDockHeight.value
+                                  : resolvedChannel.isDm
+                                  ? MediaQuery.viewPaddingOf(context).bottom
                                   : 0,
                               composerFocusNode: showsComposer
                                   ? composerFocusNode

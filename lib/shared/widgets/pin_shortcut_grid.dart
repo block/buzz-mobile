@@ -11,6 +11,14 @@ import 'duo_toolbar.dart';
 
 const _compactSlotSize = 80.0;
 
+bool usesPhonePinLayout(BuildContext context, {required bool duoPins}) =>
+    !duoPins && MediaQuery.sizeOf(context).shortestSide < 600;
+
+String? selectedPinId(BuildContext context) =>
+    DuoToolbarScope.showsAdjacentConversationOf(context)
+    ? ConversationPaneScope.maybeOf(context)?.selectedId
+    : null;
+
 /// Pin shortcuts scroll horizontally when they exceed the available width.
 class PinShortcutGrid<T> extends HookWidget {
   const PinShortcutGrid({
@@ -70,7 +78,8 @@ class PinShortcutGrid<T> extends HookWidget {
       const [],
     );
     final rail = duoPins ? duoContentInsetsOf(context) : EdgeInsets.zero;
-    final scrollInsets = duoPins
+    final scrollInsets =
+        duoPins || usesPhonePinLayout(context, duoPins: duoPins)
         ? EdgeInsets.only(
             left: rail.left + Grid.gutter,
             right: rail.right + Grid.gutter,
@@ -195,11 +204,7 @@ class PinShortcutGrid<T> extends HookWidget {
                           Semantics(
                             button: true,
                             onLongPress: hold,
-                            selected:
-                                ConversationPaneScope.maybeOf(
-                                  context,
-                                )?.lastOpenedId ==
-                                idOf(item),
+                            selected: selectedPinId(context) == idOf(item),
                             onTap: () => onOpen(item),
                             label: 'Open pinned $name',
                             excludeSemantics: true,
