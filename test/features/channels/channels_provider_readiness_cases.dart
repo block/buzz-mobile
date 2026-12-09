@@ -197,14 +197,16 @@ void _unreadReadinessCases() {
     final session = _FakeRelaySession(
       memberships: [_membership(_channelA, 'me')],
       metadata: [_meta(id: _channelA, name: 'Alpha')],
-    );
+    )..initialStatus = SessionStatus.disconnected;
     final container = _buildContainer(session: session);
     addTearDown(container.dispose);
     // Background work notes the reads before it connects, then waits for the
     // list that connection loads.
-    const readsBefore = 0;
-    await container.read(channelsProvider.future);
+    final loading = container.read(channelsProvider.future);
     final notifier = container.read(channelsProvider.notifier);
+    final readsBefore = notifier.listReadsStarted;
+    session.setStatus(SessionStatus.connected);
+    await loading;
     final memberships = session.membershipRequestCount;
     expect(
       await notifier.readListForBackgroundWork(
