@@ -57,8 +57,8 @@ class SwipeReadAction extends HookWidget {
     final isOpen = useState(false);
     final dragReveal = useState<double?>(null);
     final openHapticFired = useRef(false);
-    // Once the action starts closing it is an inert leftover: it keeps the
-    // look it had when closing began and takes no taps.
+    // Once a close begins the action stops being a button: it keeps the look
+    // it had then, as decoration with nothing to tap, focus or activate.
     final readNow = useRef(isRead)..value = isRead;
     final closingIsRead = useRef(isRead);
     // The action's icon lines up with the row's icons, and the action stays
@@ -78,6 +78,7 @@ class SwipeReadAction extends HookWidget {
     final swipeDirection = Directionality.of(context) == TextDirection.ltr
         ? 1.0
         : -1.0;
+    // Every close goes through here, so it captures the look it starts with.
     void closeActions() {
       closingIsRead.value = readNow.value;
       dragReveal.value = null;
@@ -99,6 +100,13 @@ class SwipeReadAction extends HookWidget {
     void toggleReadState() {
       closeActions();
       isRead ? onMarkUnread() : onMarkRead();
+    }
+
+    // Only the open row's resting action can toggle it.
+    void tapAction() {
+      if (_openRow.value == row && isOpen.value && dragReveal.value == null) {
+        toggleReadState();
+      }
     }
 
     return LayoutBuilder(
@@ -140,23 +148,17 @@ class SwipeReadAction extends HookWidget {
                           _actionInset,
                           _actionInset,
                         ),
-                        child: IgnorePointer(
-                          ignoring: closing,
-                          child: ExcludeSemantics(
-                            excluding: closing,
-                            child: _SwipeActionButton(
-                              key: actionKey,
-                              color: actionColor,
-                              foregroundColor: contrastForeground(actionColor),
-                              icon: pillIsRead
-                                  ? BuzzIcons.mail
-                                  : BuzzIcons.mailOpen,
-                              semanticLabel: pillIsRead
-                                  ? 'Mark unread'
-                                  : 'Mark as read',
-                              onTap: toggleReadState,
-                            ),
-                          ),
+                        child: _SwipeActionButton(
+                          key: actionKey,
+                          color: actionColor,
+                          foregroundColor: contrastForeground(actionColor),
+                          icon: pillIsRead
+                              ? BuzzIcons.mail
+                              : BuzzIcons.mailOpen,
+                          semanticLabel: pillIsRead
+                              ? 'Mark unread'
+                              : 'Mark as read',
+                          onTap: closing ? null : tapAction,
                         ),
                       ),
                     ),
@@ -211,8 +213,9 @@ class SwipeReadAction extends HookWidget {
                   }
                 },
                 onHorizontalDragCancel: () {
-                  dragReveal.value = null;
-                  if (_openRow.value == row) _openRow.value = null;
+                  if (_openRow.value != row) return;
+                  closeActions();
+                  _openRow.value = null;
                 },
                 child: child,
               ),
@@ -229,7 +232,9 @@ class _SwipeActionButton extends StatelessWidget {
   final Color foregroundColor;
   final IconData icon;
   final String semanticLabel;
-  final VoidCallback onTap;
+
+  /// Null once the action is closing: it is then decoration only.
+  final VoidCallback? onTap;
 
   const _SwipeActionButton({
     super.key,
@@ -241,30 +246,37 @@ class _SwipeActionButton extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: color,
-    borderRadius: BorderRadius.circular(Radii.full),
-    clipBehavior: Clip.antiAlias,
-    child: InkWell(
-      onTap: onTap,
+  Widget build(BuildContext context) {
+    // The icon shows once the action has room for it.
+    final glyph = LayoutBuilder(
+      builder: (context, constraints) => constraints.maxWidth < Grid.lg
+          ? const SizedBox.shrink()
+          : Center(
+              child: Icon(
+                icon,
+                size: Grid.inventoryIconSize,
+                color: foregroundColor,
+              ),
+            ),
+    );
+    final tap = onTap;
+    return Material(
+      color: color,
       borderRadius: BorderRadius.circular(Radii.full),
-      child: Semantics(
-        button: true,
-        label: semanticLabel,
-        excludeSemantics: true,
-        // The icon shows once the action has room for it.
-        child: LayoutBuilder(
-          builder: (context, constraints) => constraints.maxWidth < Grid.lg
-              ? const SizedBox.shrink()
-              : Center(
-                  child: Icon(
-                    icon,
-                    size: Grid.inventoryIconSize,
-                    color: foregroundColor,
-                  ),
-                ),
-        ),
-      ),
-    ),
-  );
+      clipBehavior: Clip.antiAlias,
+      // Dropping the button also cancels any press already on it.
+      child: tap == null
+          ? ExcludeSemantics(child: glyph)
+          : InkWell(
+              onTap: tap,
+              borderRadius: BorderRadius.circular(Radii.full),
+              child: Semantics(
+                button: true,
+                label: semanticLabel,
+                excludeSemantics: true,
+                child: glyph,
+              ),
+            ),
+    );
+  }
 }

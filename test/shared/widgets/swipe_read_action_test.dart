@@ -4,6 +4,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/swipe_read_action.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -162,33 +163,37 @@ void main() {
             body: StatefulBuilder(
               builder: (context, setState) {
                 refresh = setState;
-                return Column(
-                  children: [
-                    for (var i = 0; i < count; i++)
-                      SizedBox(
-                        width: 360,
-                        height: 44,
-                        child: SwipeReadAction(
-                          key: ValueKey('row-$i'),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: Grid.gutter,
-                          ),
-                          backgroundKey: ValueKey('background-$i'),
-                          isRead: read[i],
-                          onMarkRead: () => setState(() {
-                            toggles[i]++;
-                            read[i] = true;
-                          }),
-                          onMarkUnread: () => setState(() {
-                            toggles[i]++;
-                            read[i] = false;
-                          }),
-                          child: const SizedBox.expand(
-                            child: ColoredBox(color: Colors.white),
+                // A vertical drag claims touches, as a scrolling list would.
+                return GestureDetector(
+                  onVerticalDragStart: (_) {},
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < count; i++)
+                        SizedBox(
+                          width: 360,
+                          height: 44,
+                          child: SwipeReadAction(
+                            key: ValueKey('row-$i'),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: Grid.gutter,
+                            ),
+                            backgroundKey: ValueKey('background-$i'),
+                            isRead: read[i],
+                            onMarkRead: () => setState(() {
+                              toggles[i]++;
+                              read[i] = true;
+                            }),
+                            onMarkUnread: () => setState(() {
+                              toggles[i]++;
+                              read[i] = false;
+                            }),
+                            child: const SizedBox.expand(
+                              child: ColoredBox(color: Colors.white),
+                            ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 );
               },
             ),
@@ -271,6 +276,98 @@ void main() {
       expect(toggles, [0, 0]);
       await second.up(timeStamp: const Duration(milliseconds: 1000));
       await tester.pumpAndSettle();
+    });
+
+    Future<TestGesture> swipeOpen(
+      WidgetTester tester,
+      int i,
+      int pointer,
+    ) async {
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(ValueKey('row-$i'))),
+        pointer: pointer,
+      );
+      for (var step = 1; step <= 8; step++) {
+        await gesture.moveBy(
+          const Offset(10, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+      return gesture;
+    }
+
+    testWidgets('Enter on a focused action does nothing once it closes', (
+      tester,
+    ) async {
+      await pumpRows(tester, 2);
+      final first = await swipeOpen(tester, 0, 1);
+      await first.up(timeStamp: const Duration(milliseconds: 1000));
+      await tester.pumpAndSettle();
+      final focus = Focus.of(
+        tester.element(
+          find.descendant(of: pill(0), matching: find.byType(Icon)),
+        ),
+      )..requestFocus();
+      await tester.pump();
+      expect(focus.hasFocus, isTrue);
+      final second = await swipeOpen(tester, 1, 2);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(pill(0), findsOneWidget);
+      expect(toggles, [0, 0]);
+      expect(read, [false, false]);
+      await second.up(timeStamp: const Duration(milliseconds: 1000));
+      await tester.pumpAndSettle();
+      expect(toggles, [0, 0]);
+    });
+
+    testWidgets('a finger held on the action through a takeover', (
+      tester,
+    ) async {
+      await pumpRows(tester, 2);
+      final first = await swipeOpen(tester, 0, 1);
+      await first.up(timeStamp: const Duration(milliseconds: 1000));
+      await tester.pumpAndSettle();
+      final held = await tester.startGesture(
+        tester.getCenter(pill(0)),
+        pointer: 3,
+      );
+      await tester.pump();
+      final second = await swipeOpen(tester, 1, 2);
+      expect(pill(0), findsOneWidget);
+      await held.up();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(toggles, [0, 0]);
+      expect(read, [false, false]);
+      await second.up(timeStamp: const Duration(milliseconds: 1000));
+      await tester.pumpAndSettle();
+      expect(toggles, [0, 0]);
+    });
+
+    testWidgets('a cancelled drag closes with the current look', (
+      tester,
+    ) async {
+      await pumpRows(tester, 1);
+      final first = await swipeOpen(tester, 0, 1);
+      await first.up(timeStamp: const Duration(milliseconds: 1000));
+      await tester.pumpAndSettle();
+      // A read elsewhere lands while the row rests open.
+      refresh(() => read[0] = true);
+      await tester.pump();
+      expect(pillIcon(tester, 0), BuzzIcons.mail);
+      // A touch on the row that a vertical drag claims cancels the swipe.
+      final touch = await tester.startGesture(
+        tester.getCenter(find.byKey(const ValueKey('row-0'))),
+      );
+      await touch.moveBy(const Offset(0, 40));
+      await tester.pump();
+      await expectInertClose(tester, 0, BuzzIcons.mail);
+      await touch.up();
+      await tester.pumpAndSettle();
+      expect(toggles.single, 0);
+      expect(read.single, isTrue);
     });
   });
 
