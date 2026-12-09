@@ -23,7 +23,8 @@ part 'read_state_capacity.dart';
 part 'read_state_overrides.dart';
 part 'read_state_retry.dart';
 
-/// Runs a snapshot's decrypts off the UI isolate. Tests run them in place,
+/// Runs a snapshot's decrypts off the UI isolate when their total exceeds
+/// [ReadStateCrypto.defaultMinOffIsolateLength]. Tests run them in place,
 /// since fake time never delivers another isolate's result.
 @visibleForTesting
 Future<List<String?>> Function(List<String?> Function() decrypts)
@@ -33,6 +34,7 @@ class ReadStateCrypto {
   final Uint8List conversationKey;
   final String Function(Uint8List conversationKey, String ciphertext) _decrypt;
   final int _maxRetainedLength;
+  final int _minOffIsolateLength;
 
   /// Plaintext by ciphertext, least recently used first. Under one NIP-44
   /// key a ciphertext always decrypts the same, and each publish and resume
@@ -53,13 +55,23 @@ class ReadStateCrypto {
   /// next use (27 slots measured about 2.6M).
   static const defaultMaxRetainedLength = 8000000;
 
+  /// Missing ciphertext, in code units, above which [prefetch] decrypts off
+  /// the UI isolate. A full slot's ciphertext is 54,704 code units and costs
+  /// about 5 ms to decrypt on a Pixel 9a, so sets up to this (two full
+  /// slots, 109,408) cost at most about 15 ms in place, while a worker adds
+  /// 18 to 45 ms before the merge. Three full slots (164,112) and a real
+  /// account's cold start (27 slots, about 1.48M) still go off-isolate.
+  static const defaultMinOffIsolateLength = 160000;
+
   ReadStateCrypto._(
     this.conversationKey, {
     String Function(Uint8List conversationKey, String ciphertext) decrypt =
         nip44Decrypt,
     int maxRetainedLength = defaultMaxRetainedLength,
+    int minOffIsolateLength = defaultMinOffIsolateLength,
   }) : _decrypt = decrypt,
-       _maxRetainedLength = maxRetainedLength;
+       _maxRetainedLength = maxRetainedLength,
+       _minOffIsolateLength = minOffIsolateLength;
 
   /// Builds a crypto around a known key with a counting or bounded memo.
   @visibleForTesting
@@ -68,10 +80,12 @@ class ReadStateCrypto {
     String Function(Uint8List conversationKey, String ciphertext) decrypt =
         nip44Decrypt,
     int maxRetainedLength = defaultMaxRetainedLength,
+    int minOffIsolateLength = defaultMinOffIsolateLength,
   }) : this._(
          conversationKey,
          decrypt: decrypt,
          maxRetainedLength: maxRetainedLength,
+         minOffIsolateLength: minOffIsolateLength,
        );
 
   static ReadStateCrypto? tryCreate({
@@ -112,8 +126,10 @@ class ReadStateCrypto {
   }
 
   /// Decrypts off the UI isolate each read-state ciphertext in [events] the
-  /// memo lacks, remembers the plaintexts, and returns the decrypt the merge
-  /// of these [events] uses. It holds this snapshot's plaintexts, memo hits
+  /// memo lacks, when they total more than [defaultMinOffIsolateLength]
+  /// (smaller sets are decrypted in place by the merge, as they come up),
+  /// remembers the plaintexts, and returns the decrypt the merge of these
+  /// [events] uses. It holds this snapshot's plaintexts, memo hits
   /// included, independent of memo eviction: a snapshot larger than the memo
   /// would otherwise evict them before the merge reads them, and the merge
   /// would decrypt each one again on the UI isolate. One that fails is left
@@ -122,6 +138,7 @@ class ReadStateCrypto {
   Future<ReadStateDecrypt> prefetch(Iterable<NostrEvent> events) async {
     final known = <String, String>{};
     final missing = <String>{};
+    var missingLength = 0;
     for (final event in events) {
       if (!hasValidReadStateTags(event) &&
           !hasValidUnreadStateTags(event) &&
@@ -131,11 +148,11 @@ class ReadStateCrypto {
       final ciphertext = event.content;
       if (_plaintextByCiphertext[ciphertext] case final plaintext?) {
         known[ciphertext] = plaintext;
-      } else {
-        missing.add(ciphertext);
+      } else if (missing.add(ciphertext)) {
+        missingLength += ciphertext.length;
       }
     }
-    if (missing.isNotEmpty) {
+    if (missingLength > _minOffIsolateLength) {
       final ciphertexts = missing.toList();
       try {
         final plaintexts = await _decryptOffIsolate(
@@ -155,7 +172,7 @@ class ReadStateCrypto {
     }
     return (ciphertext) {
       final plaintext = known[ciphertext];
-      if (plaintext == null) return decrypt(ciphertext);
+      if (plaintext == null) return known[ciphertext] = decrypt(ciphertext);
       // Refresh recency only if still retained; re-adding an evicted entry
       // here could evict another before this snapshot reads it.
       final retained = _plaintextByCiphertext.remove(ciphertext);

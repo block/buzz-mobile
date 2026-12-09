@@ -20,7 +20,11 @@ const _relayUrl = 'https://relay.example';
 /// A crypto whose cipher work is counted: [decrypts] is how many times the
 /// real NIP-44 decrypt ran.
 class _CountingCrypto {
-  _CountingCrypto(nostr.Keys keys, {int? maxRetainedLength}) {
+  _CountingCrypto(
+    nostr.Keys keys, {
+    int? maxRetainedLength,
+    int minOffIsolateLength = ReadStateCrypto.defaultMinOffIsolateLength,
+  }) {
     final key = _key(keys);
     crypto = ReadStateCrypto.forTesting(
       key,
@@ -30,6 +34,7 @@ class _CountingCrypto {
       },
       maxRetainedLength:
           maxRetainedLength ?? ReadStateCrypto.defaultMaxRetainedLength,
+      minOffIsolateLength: minOffIsolateLength,
     );
   }
 
@@ -252,7 +257,7 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         final prefs = await SharedPreferences.getInstance();
         // Counts only decrypts on this isolate: a worker bumps its own copy.
-        final counting = _CountingCrypto(keys);
+        final counting = _CountingCrypto(keys, minOffIsolateLength: 0);
         final otherDevice = ReadStateCrypto.forTesting(_key(keys));
         NostrEvent slot(String content, int i) => NostrEvent(
           id: '$i'.padLeft(64, '0'),
@@ -400,7 +405,10 @@ void main() {
           pubkey: keys.public,
           relayUrl: _relayUrl,
           prefs: prefs,
-          crypto: ReadStateCrypto.forTesting(_key(keys)),
+          crypto: ReadStateCrypto.forTesting(
+            _key(keys),
+            minOffIsolateLength: 0,
+          ),
           relaySession: session,
           signedEventRelay: _RecordingSignedEventRelay(),
           remoteEnabled: true,
@@ -469,7 +477,11 @@ void main() {
       Future<void> start(List<NostrEvent> history, {required int bound}) async {
         SharedPreferences.setMockInitialValues({});
         final prefs = await SharedPreferences.getInstance();
-        counting = _CountingCrypto(keys, maxRetainedLength: bound);
+        counting = _CountingCrypto(
+          keys,
+          maxRetainedLength: bound,
+          minOffIsolateLength: 0,
+        );
         session = _CapturingRelaySession()..history = history;
         relay = _RecordingSignedEventRelay();
         manager = ReadStateManager(
@@ -568,6 +580,82 @@ void main() {
         expect(uiDecrypts(), 0);
         expect(manager.getEffectiveTimestamp('channel-7-0'), 1700000000);
       });
+    });
+
+    test('a sync that finds one new slot decrypts it in place', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final counting = _CountingCrypto(keys);
+      final otherDevice = ReadStateCrypto.forTesting(_key(keys));
+      NostrEvent slot(int i, Map<String, int> extra) => NostrEvent(
+        id: '$i-${extra.length}'.padLeft(64, '0'),
+        pubkey: keys.public,
+        createdAt: 1700000000 + i + extra.length,
+        kind: EventKind.readState,
+        tags: [
+          ['d', '${readStateDTagPrefix}slot$i'],
+          ['t', 'read-state'],
+        ],
+        content: otherDevice.encrypt(
+          jsonEncode(
+            ReadStateBlob(
+              clientId: 'device-$i',
+              contexts: {
+                for (var c = 0; c < 700; c++)
+                  'channel-$i-$c'.padRight(40, 'x'): 1700000000 + c,
+                ...extra,
+              },
+            ).toJson(),
+          ),
+        ),
+        sig: 'sig',
+      );
+      final slots = [for (var i = 0; i < 4; i++) slot(i, const {})];
+      const threshold = ReadStateCrypto.defaultMinOffIsolateLength;
+      expect(slots.first.content.length, lessThan(threshold));
+      expect(
+        slots.fold<int>(0, (sum, e) => sum + e.content.length),
+        greaterThan(threshold),
+      );
+      final session = _CapturingRelaySession()..history = slots;
+      final manager = ReadStateManager(
+        pubkey: keys.public,
+        relayUrl: _relayUrl,
+        prefs: prefs,
+        crypto: counting.crypto,
+        relaySession: session,
+        signedEventRelay: _RecordingSignedEventRelay(),
+        remoteEnabled: true,
+        onChanged: () {},
+      );
+      addTearDown(() => manager.dispose(flushPending: false));
+      var hops = 0;
+      var hopDecrypts = 0;
+      final prior = debugRunReadStateDecrypts;
+      addTearDown(() => debugRunReadStateDecrypts = prior);
+      debugRunReadStateDecrypts = (decrypts) async {
+        hops++;
+        final before = counting.decrypts;
+        final plaintexts = decrypts();
+        hopDecrypts += counting.decrypts - before;
+        return plaintexts;
+      };
+
+      await manager.initialize();
+      expect(hops, 1);
+      expect(counting.decrypts - hopDecrypts, 0);
+      expect(manager.effectiveContexts, hasLength(4 * 700));
+
+      // Another device rewrites slot 0 with one more mark.
+      session.history = [
+        slot(0, const {'channel-new': 1700005000}),
+        ...slots.skip(1),
+      ];
+      manager.markContextRead('channel-a', 1800000000);
+      await manager.flush();
+      expect(hops, 1);
+      expect(counting.decrypts - hopDecrypts, 1);
+      expect(manager.getEffectiveTimestamp('channel-new'), 1700005000);
     });
 
     test('echo and later pre-publish fetches do not re-decrypt', () async {
