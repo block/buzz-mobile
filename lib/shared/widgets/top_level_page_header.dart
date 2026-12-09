@@ -9,7 +9,8 @@ import 'frosted_app_bar.dart';
 import 'frosted_scaffold.dart';
 
 /// Space between a top-level header's controls row and the content below.
-double get topLevelPageBottomPadding => defaultTargetPlatform == TargetPlatform.iOS
+double get topLevelPageBottomPadding =>
+    defaultTargetPlatform == TargetPlatform.iOS
     ? Grid.xxs + 2 * Grid.quarter
     : Grid.xxs;
 
@@ -121,7 +122,7 @@ class TopLevelPageScaffold extends StatelessWidget {
             filters: filters != null,
           ),
           bottom: topLevelPageHeaderBottom(context, filters: filters),
-          bottomOnBackdrop: true,
+          seeThrough: true,
         ),
         body: body,
       );
@@ -165,6 +166,7 @@ class TopLevelPageScaffold extends StatelessWidget {
                 filters: filters != null,
               ),
               bottom: topLevelPageHeaderBottom(context, filters: filters),
+              seeThrough: true,
             ),
             body: body,
           ),

@@ -29,10 +29,10 @@ void _activityTopLevelHeaderJourneys(
   );
   final filters = find.byKey(const ValueKey('activity-filters'));
   final list = find.byType(CustomScrollView);
-  // The solid header that runs from the top of the screen past the chips.
-  // It only appears once rows are under the header.
+  // The fade that runs from the top of the screen past the chips. It only
+  // appears once rows are under the header.
   final headerSurface = find.byWidgetPredicate(
-    (w) => w is NavigationBackdrop && w.scrim && w.suppressNativeView,
+    (w) => w is NavigationBackdrop && w.fade && w.suppressNativeView,
   );
 
   testWidgets('iOS Activity collapses its title and keeps its filters', (

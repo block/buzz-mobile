@@ -181,11 +181,10 @@ class FrostedAppBar extends StatelessWidget {
   /// Height reserved for [bottom].
   final double bottomHeight;
 
-  /// Whether [bottom] is part of the header, on the bar's own surface,
-  /// rather than a separate opaque strip under it. Once content scrolls
-  /// under, iOS draws one solid header down past it with a soft edge below,
-  /// as Android does, so the bar and its bottom read as one surface.
-  final bool bottomOnBackdrop;
+  /// Whether content scrolls under the whole header, [bottom] included,
+  /// with no surface. Once content is under it, it fades out toward the top
+  /// of the screen on both platforms, so the glass controls sit over it.
+  final bool seeThrough;
 
   /// Widgets displayed on the trailing (right) side.
   final List<Widget> actions;
@@ -303,7 +302,7 @@ class FrostedAppBar extends StatelessWidget {
     this.titleOverlay,
     this.bottom,
     this.bottomHeight = 0,
-    this.bottomOnBackdrop = false,
+    this.seeThrough = false,
     this.actions = const [],
     this.horizontalInset,
     this.iconColor,
@@ -541,19 +540,18 @@ class FrostedAppBar extends StatelessWidget {
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                // Once content scrolls under, one solid header from the top
-                // of the screen down past [bottom], with the soft fade below
-                // it, as on Android, so no row reads through the bottom row.
-                // The slot stays fixed so the native bar above is never
-                // rebuilt.
+                // Once content scrolls under, it fades out toward the top of
+                // the screen across the whole header, as on Android. The slot
+                // stays fixed so the native bar above is never rebuilt.
                 Positioned(
                   top: 0,
                   left: 0,
                   right: 0,
                   height: barHeight + bottomHeight,
-                  child: bottomOnBackdrop && scrollOffset > 0
+                  child: seeThrough && scrollOffset > 0
                       ? const IgnorePointer(
                           child: NavigationBackdrop(
+                            fade: true,
                             suppressNativeView: true,
                             child: SizedBox.expand(),
                           ),
@@ -648,7 +646,7 @@ class FrostedAppBar extends StatelessWidget {
                     height: bottomHeight,
                     child: Padding(
                       padding: railInsets,
-                      child: bottom is SizedBox || bottomOnBackdrop
+                      child: bottom is SizedBox || seeThrough
                           ? bottom!
                           : ColoredBox(
                               color: context.colors.surface,
@@ -865,6 +863,7 @@ class FrostedAppBar extends StatelessWidget {
 
     final child = NavigationBackdrop(
       active: paintsFrost,
+      fade: seeThrough,
       suppressNativeView: nativeSuppressed,
       child: background,
     );

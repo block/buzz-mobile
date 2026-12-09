@@ -18,7 +18,13 @@ class NavigationBackdrop extends StatelessWidget {
     required this.child,
     this.active = true,
     this.suppressNativeView = false,
+    this.fade = false,
   });
+
+  /// Lets content scroll under the whole header with no surface: the page
+  /// color is strongest behind the status bar and title and fades to clear
+  /// at the bottom, so glass controls and chips sit over the content.
+  final bool fade;
 
   final Widget child;
 
@@ -43,6 +49,50 @@ class NavigationBackdrop extends StatelessWidget {
                   backdropOnly: true,
                   alwaysFrosted: true,
                 ),
+              ),
+            ),
+          ),
+          child,
+        ],
+      );
+    }
+    if (fade) {
+      if (!active) return child;
+      // Gradient themes make the Scaffold transparent; fall back to the
+      // opaque surface so the fade still hides rows under the status bar.
+      final scaffoldColor =
+          Scaffold.maybeOf(context)?.widget.backgroundColor ??
+          Theme.of(context).scaffoldBackgroundColor;
+      final page = scaffoldColor.a == 1
+          ? scaffoldColor
+          : context.colors.surface;
+      final statusInset = MediaQuery.paddingOf(context).top;
+      return Stack(
+        children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final height = constraints.maxHeight;
+                  final status = height > 0
+                      ? (statusInset / height).clamp(0.0, 0.5)
+                      : 0.0;
+                  return DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: [0, status, 0.6, 1],
+                        colors: [
+                          page,
+                          page.withValues(alpha: 0.95),
+                          page.withValues(alpha: 0.75),
+                          page.withValues(alpha: 0),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
           ),
