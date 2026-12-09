@@ -764,6 +764,94 @@ Future<void> _scrollDetailsTo(WidgetTester tester, Finder target) async {
 final _anyRevision = Object();
 
 void main() {
+  group('Android thread Latest after metrics change', () {
+    Future<void> openThread(WidgetTester tester) async {
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 30; i++)
+                _textMsg(
+                  id: 'reply-$i',
+                  pubkey: 'bob',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+          // Opened from the head alone, so the replies hydrate after the
+          // first build.
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([rootEvent]).single,
+            allMessages: formatTimeline([rootEvent]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final latest = find.byKey(const ValueKey('thread-jump-to-latest'));
+    final list = find.byKey(const ValueKey('thread-message-list'));
+
+    testWidgets('hides Latest at the tail after the keyboard closes', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      const pad = FakeViewPadding(top: 24, bottom: 24);
+      tester.view.viewPadding = pad;
+      tester.view.padding = pad;
+      addTearDown(tester.view.reset);
+      await openThread(tester);
+
+      await tester.drag(list, const Offset(0, 300));
+      await tester.pumpAndSettle();
+      expect(latest, findsOneWidget);
+      await tester.drag(list, const Offset(0, -2000));
+      await tester.pumpAndSettle();
+      expect(latest, findsNothing);
+
+      await tester.tap(find.text('Reply in thread…').hitTestable());
+      await tester.pump();
+      Future<void> keyboard(double inset) async {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        tester.view.padding = FakeViewPadding(
+          top: 24,
+          bottom: inset >= 24 ? 0 : 24 - inset,
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      for (var i = 1; i <= 18; i++) {
+        await keyboard(
+          (300 * Curves.easeOutCubic.transform(i / 18)).round() * 1.0,
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 640));
+      for (var i = 20; i >= 0; i--) {
+        await keyboard(
+          (300 * Curves.easeOutCubic.transform(i / 21)).round() * 1.0,
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 640));
+      await tester.pumpAndSettle();
+      expect(latest, findsNothing);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  });
   _ephemeralCountdownTests();
   _savedChannelPreviewTests();
   testWidgets('chat Back follows visibility of the conversation list', (

@@ -968,7 +968,7 @@ class _ThreadDetailView extends HookConsumerWidget {
     useEffect(() {
       final observer = ImeMetricsSettleObserver(
         onMetricsSettled: () {
-          realignThreadTailAfterMetricsChange();
+          realignAfterMetricsChange.value();
           if (!context.mounted) return;
           keyboardSettledOpen.value = appView.viewInsets.bottom > 0;
         },
