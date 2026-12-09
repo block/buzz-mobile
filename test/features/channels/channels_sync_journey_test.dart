@@ -1090,6 +1090,33 @@ void main() {
         slowCatchUp.complete();
         settle();
 
+        // The socket drops while the refresh's read waits on its membership
+        // query. The next connection reads at once rather than queue behind
+        // that read, and the refresh follows the new read.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final firstAnswer = relay.holdQuery(
+          match: (f) => f.containsKey('#p') && f['kinds'].contains(39002),
+        );
+        runRefresh();
+        connectWait();
+        final readsBeforeDrop = membershipReads();
+        final reconnectAuth = relay.holdAuth();
+        relay.drop();
+        open();
+        settle();
+        expect(status(), isNot(SessionStatus.connected));
+        expect(membershipReads(), readsBeforeDrop);
+        reconnectAuth.complete();
+        settle();
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeDrop + 1);
+        firstAnswer.complete();
+        settle();
+        connectWait();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+
         // A refresh that iOS ends while it waits for an older read starts no
         // read of its own once that one finishes. Its socket stays open for
         // the grace period, but the grant that wanted the read is gone.

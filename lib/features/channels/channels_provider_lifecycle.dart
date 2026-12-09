@@ -281,13 +281,14 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     _unreadCatchUpRetry.cancel();
   }
 
-  /// On a new connection, retires an in-flight read that background work
-  /// started and has since ended, so this connection's read starts now
-  /// rather than after the old one's requests time out. The read reports
-  /// failure. A read the app started for itself is left to finish.
-  void _retireReadOfEndedWork() {
-    final run = _listReadRun;
-    if (!_backgroundRefreshInFlight || run == null || !run()) return;
+  /// On a new connection, retires an in-flight read an older connection
+  /// started, so this connection's read starts now rather than after the old
+  /// one's requests time out. The read reports failure, and background work
+  /// waiting on it follows the new read.
+  void _retireReadOfOlderConnection() {
+    if (!_backgroundRefreshInFlight || _listReadConnection == _connections) {
+      return;
+    }
     _listReadToken = null;
     _backgroundRefreshInFlight = false;
     _backgroundRefreshQueued = false;
@@ -312,6 +313,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         : (_connections, _backgroundSpells);
     _listReadRun = _runningBackgroundWork;
     final token = _listReadToken = Object();
+    _listReadConnection = _connections;
     final read = _listReadCompleter = Completer<bool>();
     _listRead = read.future;
     var installed = false;

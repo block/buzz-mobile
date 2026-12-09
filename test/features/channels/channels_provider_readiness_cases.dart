@@ -222,7 +222,7 @@ void _unreadReadinessCases() {
     );
     expect(notifier.listReadsStarted, 1);
   });
-  test('a reconnect leaves the app\'s own list read to finish', () async {
+  test('a reconnect retires the read an older connection started', () async {
     final session = _FakeRelaySession(
       memberships: [_membership(_channelA, 'me')],
       metadata: [_meta(id: _channelA, name: 'Alpha')],
@@ -232,26 +232,34 @@ void _unreadReadinessCases() {
     await container.read(channelsProvider.future);
     final notifier = container.read(channelsProvider.notifier);
     await notifier.waitForUnreadCatchUp();
-    // Background work that ended earlier names no read the app starts later.
-    notifier.noteBackgroundWork(() => true);
 
     session.setStatus(SessionStatus.reconnecting);
     session.pauseNextHiddenDmQuery();
     final reading = session.nextHiddenDmQueryStarted;
     session.setStatus(SessionStatus.connected);
     await reading;
+    final readsBefore = notifier.listReadsStarted;
+    final listed = notifier.readListForBackgroundWork(
+      readsBefore - 1,
+      stopped: () => false,
+    );
     final duringRead = session.membershipRequestCount;
     session.setStatus(SessionStatus.reconnecting);
     session.setStatus(SessionStatus.connected);
     await _settle();
     expect(
       session.membershipRequestCount,
-      duringRead,
-      reason: 'The second connection waits for the read already out',
+      greaterThan(duringRead),
+      reason: 'The new connection reads without waiting for the old read',
+    );
+    expect(notifier.listReadsStarted, readsBefore + 1);
+    expect(
+      await listed,
+      isTrue,
+      reason: 'Background work follows the new read',
     );
     session.resumePausedHiddenDmQuery();
     await _settle();
-    expect(session.membershipRequestCount, greaterThan(duringRead));
   });
   test('background work learns the cold read left a row undated', () async {
     final session =

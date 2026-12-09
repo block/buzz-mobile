@@ -158,6 +158,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   // no longer owns the in-flight state.
   Object? _listReadToken;
   Completer<bool>? _listReadCompleter;
+  int? _listReadConnection;
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -275,7 +276,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     noteBackgroundWork(stopped);
     while (ref.mounted &&
         ref.read(relaySessionProvider).status == SessionStatus.connected) {
-      if (_listReadsStarted > readsBefore) return _listRead;
+      if (_listReadsStarted > readsBefore) return _followListRead(stopped);
       if (stopped()) return false;
       if (_backgroundRefreshInFlight) {
         // An older read; this needs one that starts after it.
@@ -287,6 +288,23 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       if (generation != _buildGeneration) return false;
     }
     return false;
+  }
+
+  /// Waits for the latest list read. When a newer read retired it, as a new
+  /// connection does, follows that one until a read installs the list or the
+  /// work stops.
+  Future<bool> _followListRead(bool Function() stopped) async {
+    var read = _listRead;
+    while (true) {
+      final installed = await read;
+      if (installed ||
+          stopped() ||
+          !ref.mounted ||
+          identical(read, _listRead)) {
+        return installed;
+      }
+      read = _listRead;
+    }
   }
 
   Map<String, Map<String, ObservedUnreadEvent>>
@@ -366,7 +384,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         // Live events sent while disconnected are not replayed, so the list
         // may have changed. Counting that lets a failed read be retried.
         _channelListChanges++;
-        _retireReadOfEndedWork();
+        _retireReadOfOlderConnection();
         unawaited(_refreshInBackground(queueIfBusy: true));
       }
     });
