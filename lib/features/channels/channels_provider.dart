@@ -159,6 +159,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Object? _listReadToken;
   Completer<bool>? _listReadCompleter;
   int? _listReadConnection;
+  // While build()'s first list load is out, a newer read retires it rather
+  // than wait for it, and the build settles with the list that read installs.
+  bool _coldReadInFlight = false;
+  List<Channel>? _coldReplacedWith;
+  Completer<List<Channel>>? _coldReplacement;
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -451,6 +456,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
     ref.onDispose(() {
       _buildGeneration++;
+      _coldReadInFlight = false;
+      _coldReplacedWith = null;
+      final coldReplacement = _coldReplacement;
+      _coldReplacement = null;
+      coldReplacement?.completeError(const StaleChannelRefresh());
       _refreshCoordinator.retireInFlight();
       _clearLiveSubscriptions();
       _latestObservedByChannel.clear();
@@ -493,12 +503,29 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _listReadRun = _runningBackgroundWork;
     final read = Completer<bool>();
     _listRead = read.future;
-    final List<Channel> channels;
+    List<Channel> channels;
+    _coldReadInFlight = true;
     try {
       channels = await _fetch(subscribeLive: true);
+    } on StaleChannelRefresh {
+      read.complete(false);
+      if (!ref.mounted || buildGeneration != _buildGeneration) rethrow;
+      // A newer read retired this one, as opening the app or a new
+      // connection does, so the list is the one that read installs.
+      channels =
+          _coldReplacedWith ??
+          await (_coldReplacement ??= Completer<List<Channel>>()).future;
+      if (ref.mounted) _listenThreadFollows();
+      return channels;
     } catch (_) {
       read.complete(false);
       rethrow;
+    } finally {
+      if (buildGeneration == _buildGeneration) {
+        _coldReadInFlight = false;
+        _coldReplacedWith = null;
+        _coldReplacement = null;
+      }
     }
     // As for a background read, a row left undated isn't a whole list.
     read.complete(
@@ -1159,11 +1186,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         fetchLastMessage: false,
         fetchDirectory: false,
       );
-      state = AsyncData(channels);
+      _installList(channels);
       return true;
     } on StaleChannelRefresh {
       return false;
-    } catch (error) {
+    } catch (error, stackTrace) {
+      _failColdReplacement(error, stackTrace);
       debugPrint('[ChannelsNotifier] background list read failed: $error');
       // The list may have changed since the last good read, so count this one
       // as unread to have it retried.
@@ -1184,10 +1212,15 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     bool fetchLastMessage = true,
   }) async {
     final generation = _buildGeneration;
-    try {
-      await future;
-    } catch (_) {
-      // A failed initial list must not prevent an explicit network retry.
+    // A first list load still out is retired by this read rather than
+    // waited for: it may be a background refresh's, left out when iOS ended
+    // it, with nothing bounding how long it takes.
+    if (!_coldReadInFlight) {
+      try {
+        await future;
+      } catch (_) {
+        // A failed initial list must not prevent an explicit network retry.
+      }
     }
     if (!ref.mounted || generation != _buildGeneration) {
       throw const StaleChannelRefresh();
@@ -1200,8 +1233,24 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
     );
-    state = AsyncData(channels);
+    _installList(channels);
     return channels;
+  }
+
+  void _installList(List<Channel> channels) {
+    state = AsyncData(channels);
+    if (!_coldReadInFlight) return;
+    _coldReplacedWith = channels;
+    _coldReplacement?.complete(channels);
+    _coldReplacement = null;
+  }
+
+  /// A read that would have replaced a retired first list load failed, so
+  /// the load fails with it.
+  void _failColdReplacement(Object error, StackTrace stackTrace) {
+    final replacement = _coldReplacement;
+    _coldReplacement = null;
+    replacement?.completeError(error, stackTrace);
   }
 
   /// Best-effort refresh of memberships and, optionally, the open directory.
@@ -1225,6 +1274,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     } on StaleChannelRefresh {
       return false;
     } catch (error, stackTrace) {
+      _failColdReplacement(error, stackTrace);
       // A refresh failure cannot make already-fetched content disappear.
       if (state.value == null) {
         state = AsyncError(error, stackTrace);

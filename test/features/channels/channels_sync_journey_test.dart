@@ -1227,6 +1227,104 @@ void main() {
       });
     },
   );
+
+  _firstListLoadInBackgroundCase(binding);
+}
+
+void _firstListLoadInBackgroundCase(TestWidgetsFlutterBinding binding) {
+  test('a first list load a background refresh left out neither delays nor '
+      'breaks the next open', () async {
+    for (final socketReplaced in [false, true]) {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      fakeAsync((async) {
+        var now = DateTime(2026, 10, 20, 12);
+        final relay = FakeRelay(now: () => now);
+        relay.seed([
+          relay.sign(
+            kind: 39002,
+            tags: [
+              ['d', _channel],
+              ['p', relay.pubkey],
+            ],
+          ),
+          relay.sign(
+            kind: 39000,
+            tags: [
+              ['d', _channel],
+              ['name', 'general'],
+              ['t', 'stream'],
+              ['public'],
+            ],
+          ),
+        ]);
+        void lifecycle(AppLifecycleState state) =>
+            binding.handleAppLifecycleStateChanged(state);
+        // Signed in, then sent to the background before any list loaded.
+        lifecycle(AppLifecycleState.inactive);
+        lifecycle(AppLifecycleState.hidden);
+        lifecycle(AppLifecycleState.paused);
+        final container = ProviderContainer(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+            ageSignalProvider.overrideWith(_AgeSignal.new),
+            activeCommunityProvider.overrideWith((ref) async => null),
+          ],
+        );
+        final background = container.read(backgroundRefreshRunProvider);
+        int membershipReads() => relay.queries
+            .expand((filters) => filters)
+            .where(
+              (f) =>
+                  f.containsKey('#p') &&
+                  f['kinds'].contains(39002) &&
+                  f['until'] == null,
+            )
+            .length;
+        void settle() => async.elapse(const Duration(milliseconds: 50));
+
+        // The refresh's connection starts the first list load, whose
+        // membership query goes unanswered until iOS ends the refresh.
+        final firstLoad = relay.holdQuery(
+          match: (f) => f.containsKey('#p') && f['kinds'].contains(39002),
+          once: true,
+        );
+        BackgroundRefreshOutcome? outcome;
+        unawaited(background.run().then((value) => outcome = value));
+        async.elapse(const Duration(milliseconds: 300));
+        expect(membershipReads(), 1);
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+
+        if (socketReplaced) {
+          // Suspended past the grace period: the clock moves, no timer.
+          now = now.add(const Duration(minutes: 3));
+        } else {
+          async.elapse(const Duration(seconds: 1));
+        }
+        lifecycle(AppLifecycleState.hidden);
+        lifecycle(AppLifecycleState.inactive);
+        lifecycle(AppLifecycleState.resumed);
+        final channels = container.listen(channelsProvider, (_, _) {});
+        async.elapse(const Duration(milliseconds: 300));
+        expect(channels.read().value?.map((c) => c.name), [
+          'general',
+        ], reason: 'socket replaced: $socketReplaced');
+        expect(membershipReads(), 2);
+
+        // The first load's answer arrives late and changes nothing.
+        firstLoad.complete();
+        async.elapse(const Duration(seconds: 1));
+        expect(channels.read().hasError, isFalse);
+        expect(channels.read().value?.map((c) => c.name), ['general']);
+        expect(membershipReads(), 2);
+        container.dispose();
+        async.elapse(const Duration(minutes: 1));
+      });
+    }
+  });
 }
 
 class _AgeSignal extends AgeSignalNotifier {
