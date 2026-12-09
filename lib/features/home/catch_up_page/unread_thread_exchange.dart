@@ -144,7 +144,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
       initial: (parent: null, loading: false, deleted: false),
       requireCurrentRoute: true,
       read: (ref) {
-        if (cached) return (parent: null, loading: false, deleted: false);
+        if (cached) return (parent: null, loading: true, deleted: false);
         final deleted = ref.watch(catchUpParentDeletedProvider(target));
         if (cachedPreview || deleted) {
           return (

@@ -1231,10 +1231,61 @@ void main() {
         originals.singleWhere((card) => card.section == 'Solo'),
       ]),
     );
+    // The edit record outlives its card, so a returning card stays retired.
     expect(jsonDecode(revisedFile.readAsStringSync())['invalidated'], [
       'mention',
       'reply',
     ]);
+    await tester.runAsync(() => boundedStore.write(aToken, originals));
+    await openSaved(a, storage: HomeFeedSnapshotStorage(revisedRoot));
+    expect(find.text('First community mention'), findsNothing);
+    expect(find.text('Update in Walkthrough prep'), findsOneWidget);
+    // At the cap the oldest ids go, not the snapshot.
+    final solo = originals.singleWhere((card) => card.section == 'Solo');
+    // Three busy rounds stay under the byte budget but pass the id cap.
+    final busy = [
+      for (var i = 0; i < 4200; i++)
+        NostrEvent(
+          id: i.toRadixString(16).padLeft(64, '0'),
+          pubkey: '',
+          kind: EventKind.streamMessage,
+          createdAt: 1,
+          tags: const [],
+          content: '',
+          sig: '',
+        ),
+    ];
+    final cappedStore = HomeFeedSnapshotStorage(revisedRoot);
+    final cappedToken = cappedStore.capture(root, a);
+    await tester.runAsync(() async {
+      for (var round = 0; round < 3; round++) {
+        final events = busy.sublist(round * 1400, (round + 1) * 1400);
+        await cappedStore.write(cappedToken, [
+          solo,
+          (
+            id: 'busy-$round',
+            channelId: solo.channelId,
+            section: 'Mentions',
+            source: solo.source,
+            primaryId: events.first.id,
+            threadId: null,
+            events: events,
+            mentionIds: {events.first.id},
+          ),
+        ]);
+        await cappedStore.prune(cappedToken, {
+          for (final event in events) event.id,
+        });
+      }
+    });
+    final capped = List<String>.from(
+      jsonDecode(revisedFile.readAsStringSync())['invalidated'] as List,
+    );
+    expect(capped, hasLength(4096));
+    expect(capped, isNot(contains('mention')));
+    expect(capped.last, busy.last.id);
+    await openSaved(a, storage: HomeFeedSnapshotStorage(revisedRoot));
+    expect(find.text('Update in Walkthrough prep'), findsOneWidget);
 
     const opener = NostrEvent(
       id: root,
