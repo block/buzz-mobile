@@ -856,37 +856,6 @@ void main() {
     expect(prefs.getString('$_scope:pending'), isNotNull);
   });
 
-  test(
-    'a registration reply after an account switch stays with its account',
-    () async {
-      final registry = FakeRegistry(bound: fakeOwner.public)
-        ..registrationGate = Completer<void>();
-      final controller = await _controller(registry);
-      final prefs = await SharedPreferences.getInstance();
-      const otherScope = 'other-pending';
-      final other =
-          'remote-agents:${HostedEnvironment.origin.host}:other-owner';
-      await prefs.setString('$other:pending', otherScope);
-      final creating = controller.create(
-        _community(),
-        'Scout',
-        modelId: 'test-model',
-        reasoningEffort: 'high',
-      );
-      await pumpEventQueue();
-      expect(registry.calls, contains('register-agent'));
-      registry.subject = 'other-owner';
-      registry.registrationGate!.complete();
-      expect(await creating, isFalse);
-      // The identity the server allocated stays with the account that asked.
-      final saved = jsonDecode(prefs.getString('$_scope:pending')!) as Map;
-      expect(saved['pubkey'], fakeAgent);
-      expect(prefs.getString('$other:pending'), otherScope);
-      expect(controller.pending, isNull);
-      expect(registry.calls, isNot(contains('attest-agent')));
-    },
-  );
-
   test('another account never sees the previous registry', () async {
     final registry = FakeRegistry(bound: fakeOwner.public);
     final controller = await _controller(registry);
@@ -910,6 +879,45 @@ void main() {
     expect(controller.agents, isEmpty);
     expect(controller.owner, isNull);
   });
+
+  test(
+    'a registration answered after an account switch stays with its account',
+    () async {
+      final registry = FakeRegistry(bound: fakeOwner.public)
+        ..registerGate = Completer<void>();
+      final controller = await _controller(registry);
+      final other =
+          'remote-agents:${HostedEnvironment.origin.host}:other-owner';
+      final otherSetup = jsonEncode({'name': 'Mine', 'request': 'other'});
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('$other:pending', otherSetup);
+
+      final creating = controller.create(
+        _community(),
+        'Scout',
+        modelId: 'test-model',
+        reasoningEffort: 'high',
+      );
+      while (!registry.calls.contains('register-agent')) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      // The first account signs out and another signs in before the reply.
+      registry.signedIn = false;
+      registry.subject = 'other-owner';
+      registry.signedIn = true;
+      registry.registerGate!.complete();
+
+      expect(await creating, isFalse);
+      expect(registry.calls, isNot(contains('attest-agent')));
+      expect(prefs.getString('$other:pending'), otherSetup);
+      // The account that registered it can still resume the same identity.
+      expect(
+        jsonDecode(prefs.getString('$_scope:pending')!)['pubkey'],
+        fakeAgent,
+      );
+      expect(controller.pending?['pubkey'], isNull);
+    },
+  );
 
   test('a failed registry load retries on the next load', () async {
     final registry = FakeRegistry(bound: 'f' * 64);
