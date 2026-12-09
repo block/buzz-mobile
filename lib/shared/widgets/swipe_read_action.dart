@@ -142,6 +142,11 @@ class SwipeReadAction extends HookWidget {
                         openHapticFired.value = true;
                         unawaited(HapticFeedback.selectionClick());
                       }
+                      // Each crossing of the commit point ticks, either way.
+                      final commitAt = actionExtent * _commitThreshold;
+                      if ((previous < commitAt) != (next < commitAt)) {
+                        unawaited(HapticFeedback.selectionClick());
+                      }
                       revealAmount.value = next;
                     },
                     onHorizontalDragEnd: (details) {

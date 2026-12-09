@@ -1677,81 +1677,101 @@ void main() {
     expect(markReadMaterial.color, isNot(markUnreadMaterial.color));
   });
 
-  testWidgets('swipe action is icon-only with one haptic once fully open', (
-    tester,
-  ) async {
-    final hapticCalls = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-          if (call.method == 'HapticFeedback.vibrate') {
-            hapticCalls.add(call);
-          }
-          return null;
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, null),
-    );
+  testWidgets(
+    'swipe action is icon-only and ticks when open and at the commit point',
+    (tester) async {
+      final hapticCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'HapticFeedback.vibrate') {
+              hapticCalls.add(call);
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
 
-    await tester.pumpWidget(
-      await buildTestable(
-        readContexts: {'ch1': now, 'ch2': now, 'thread:$threadIdRoot1': now},
-      ),
-    );
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        await buildTestable(
+          readContexts: {'ch1': now, 'ch2': now, 'thread:$threadIdRoot1': now},
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    final row = find.byKey(const ValueKey('inbox-row-m1'));
-    final gesture = await tester.startGesture(tester.getCenter(row));
-    for (var step = 1; step <= 7; step++) {
+      final row = find.byKey(const ValueKey('inbox-row-m1'));
+      final gesture = await tester.startGesture(tester.getCenter(row));
+      for (var step = 1; step <= 7; step++) {
+        await gesture.moveBy(
+          const Offset(10, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+
+      final action = find.byKey(const ValueKey('inbox-swipe-read-m1'));
+      expect(action, findsOneWidget);
+      expect(
+        find.descendant(of: action, matching: find.byIcon(BuzzIcons.mail)),
+        findsOneWidget,
+      );
+      expect(find.text('Mark unread'), findsNothing);
+      expect(hapticCalls, isEmpty);
+
+      for (var step = 8; step <= 9; step++) {
+        await gesture.moveBy(
+          const Offset(10, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+      expect(find.text('Mark unread'), findsNothing);
+      expect(
+        find.descendant(
+          of: action,
+          matching: find.bySemanticsLabel('Mark unread'),
+        ),
+        findsOneWidget,
+      );
+      expect(hapticCalls, hasLength(1));
+      expect(hapticCalls.single.arguments, 'HapticFeedbackType.selectionClick');
+
       await gesture.moveBy(
-        const Offset(10, 0),
-        timeStamp: Duration(milliseconds: step * 50),
+        const Offset(-20, 0),
+        timeStamp: const Duration(milliseconds: 550),
       );
       await tester.pump();
-    }
-
-    final action = find.byKey(const ValueKey('inbox-swipe-read-m1'));
-    expect(action, findsOneWidget);
-    expect(
-      find.descendant(of: action, matching: find.byIcon(BuzzIcons.mail)),
-      findsOneWidget,
-    );
-    expect(find.text('Mark unread'), findsNothing);
-    expect(hapticCalls, isEmpty);
-
-    for (var step = 8; step <= 9; step++) {
       await gesture.moveBy(
-        const Offset(10, 0),
-        timeStamp: Duration(milliseconds: step * 50),
+        const Offset(20, 0),
+        timeStamp: const Duration(milliseconds: 600),
       );
       await tester.pump();
-    }
-    expect(find.text('Mark unread'), findsNothing);
-    expect(
-      find.descendant(
-        of: action,
-        matching: find.bySemanticsLabel('Mark unread'),
-      ),
-      findsOneWidget,
-    );
-    expect(hapticCalls, hasLength(1));
-    expect(hapticCalls.single.arguments, 'HapticFeedbackType.selectionClick');
+      expect(hapticCalls, hasLength(1));
 
-    await gesture.moveBy(
-      const Offset(-20, 0),
-      timeStamp: const Duration(milliseconds: 550),
-    );
-    await tester.pump();
-    await gesture.moveBy(
-      const Offset(20, 0),
-      timeStamp: const Duration(milliseconds: 600),
-    );
-    await tester.pump();
-    expect(hapticCalls, hasLength(1));
+      // Crossing the commit point ticks each time, out and back.
+      final commitAt = tester.getSize(row).width * .58;
+      final pastCommit = commitAt - tester.getSize(action).width - 8 + 10;
+      var at = 600;
+      for (final (dx, ticks) in [
+        (pastCommit, 2),
+        (-20.0, 3),
+        (20.0, 4),
+        (-20.0, 5),
+      ]) {
+        await gesture.moveBy(
+          Offset(dx, 0),
+          timeStamp: Duration(milliseconds: at += 50),
+        );
+        await tester.pump();
+        expect(hapticCalls, hasLength(ticks));
+      }
 
-    await gesture.up();
-    await tester.pumpAndSettle();
-  });
+      await gesture.up(timeStamp: Duration(milliseconds: at + 500));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsNothing);
+    },
+  );
 
   testWidgets('commits the inbox read-state action past the swipe threshold', (
     tester,
