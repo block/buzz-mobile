@@ -51,8 +51,11 @@ class SwipeReadAction extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
-    final revealAmount = useState(0.0);
-    final isDragging = useState(false);
+    // At rest the row is only open or closed; its width follows the current
+    // padding. Only a drag holds a live offset, and the slide animates the
+    // settle from it.
+    final isOpen = useState(false);
+    final dragReveal = useState<double?>(null);
     final openHapticFired = useRef(false);
     // The action's icon lines up with the row's icons, and the action stays
     // on screen. It rests open as wide as its touch target.
@@ -64,12 +67,18 @@ class SwipeReadAction extends HookWidget {
           (Grid.xl - Grid.inventoryIconSize) / 2,
     );
     final restingRevealWidth = actionStart + Grid.xl + _actionInset;
+    final reveal =
+        dragReveal.value ?? (isOpen.value ? restingRevealWidth : 0.0);
 
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final swipeDirection = Directionality.of(context) == TextDirection.ltr
         ? 1.0
         : -1.0;
-    void closeActions() => revealAmount.value = 0;
+    void closeActions() {
+      dragReveal.value = null;
+      isOpen.value = false;
+    }
+
     final row = useMemoized(Object.new);
     useEffect(() {
       void closeIfOther() {
@@ -90,9 +99,7 @@ class SwipeReadAction extends HookWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final actionExtent = constraints.maxWidth;
-        final revealedWidth = revealAmount.value
-            .clamp(0, actionExtent)
-            .toDouble();
+        final revealedWidth = reveal.clamp(0, actionExtent).toDouble();
         final actionColor = isRead
             ? context.colors.primary
             : context.appColors.success;
@@ -131,10 +138,10 @@ class SwipeReadAction extends HookWidget {
                   ),
                 AnimatedSlide(
                   offset: Offset(
-                    swipeDirection * revealAmount.value / constraints.maxWidth,
+                    swipeDirection * reveal / constraints.maxWidth,
                     0,
                   ),
-                  duration: reducedMotion || isDragging.value
+                  duration: reducedMotion || dragReveal.value != null
                       ? Duration.zero
                       : const Duration(milliseconds: 160),
                   curve: Curves.easeOutCubic,
@@ -142,14 +149,13 @@ class SwipeReadAction extends HookWidget {
                     behavior: HitTestBehavior.opaque,
                     onHorizontalDragStart: (_) {
                       _openRow.value = row;
-                      isDragging.value = true;
+                      dragReveal.value = reveal;
                       openHapticFired.value = false;
                     },
                     // A swipe another row has since taken over does nothing.
                     onHorizontalDragUpdate: (details) {
-                      if (_openRow.value != row) return;
-                      isDragging.value = true;
-                      final previous = revealAmount.value;
+                      final previous = dragReveal.value;
+                      if (_openRow.value != row || previous == null) return;
                       final next =
                           (previous + (details.delta.dx * swipeDirection))
                               .clamp(0, actionExtent)
@@ -165,27 +171,26 @@ class SwipeReadAction extends HookWidget {
                       if ((previous < commitAt) != (next < commitAt)) {
                         unawaited(HapticFeedback.selectionClick());
                       }
-                      revealAmount.value = next;
+                      dragReveal.value = next;
                     },
                     onHorizontalDragEnd: (details) {
-                      isDragging.value = false;
-                      if (_openRow.value != row) return;
+                      final released = dragReveal.value;
+                      dragReveal.value = null;
+                      if (_openRow.value != row || released == null) return;
                       final velocity = details.primaryVelocity ?? 0;
                       final shouldCommit =
                           (velocity * swipeDirection) > 900 ||
-                          revealAmount.value >= actionExtent * _commitThreshold;
+                          released >= actionExtent * _commitThreshold;
                       if (shouldCommit) {
                         toggleReadState();
                       } else {
-                        revealAmount.value =
+                        isOpen.value =
                             (velocity * swipeDirection) > 200 ||
-                                revealAmount.value >= restingRevealWidth / 2
-                            ? restingRevealWidth
-                            : 0;
+                            released >= restingRevealWidth / 2;
                       }
                     },
                     onHorizontalDragCancel: () {
-                      isDragging.value = false;
+                      dragReveal.value = null;
                       if (_openRow.value == row) _openRow.value = null;
                     },
                     child: child,

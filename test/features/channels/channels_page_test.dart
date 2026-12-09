@@ -1147,6 +1147,109 @@ void main() {
     );
   }
 
+  for (final direction in TextDirection.values) {
+    testWidgets(
+      'an open swipe keeps its icon aligned when the badge clears (${direction.name})',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(800, 900);
+        addTearDown(tester.view.reset);
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final team = Channel(
+          id: 'badge-team',
+          name: 'badge-team',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'alice',
+          createdAt: DateTime(2025),
+          lastMessageAt: DateTime.fromMillisecondsSinceEpoch((now - 5) * 1000),
+          memberCount: 2,
+          isMember: true,
+        );
+        final read = _FakeReadStateNotifier(
+          ReadStateState(
+            isReady: true,
+            pubkey: 'aabb',
+            contexts: {team.id: now - 60},
+            version: 1,
+          ),
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('messages-display.v1:badge', '{"mode":"all"}');
+        await tester.pumpWidget(
+          buildTestable(
+            messages: true,
+            prefs: prefs,
+            textDirection: direction,
+            overrides: [
+              mobileSectionOrderKeyProvider.overrideWithValue('badge'),
+              channelsProvider.overrideWith(() => _FakeNotifier([team])),
+              readStateProvider.overrideWith(() => read),
+              activityProvider.overrideWith(
+                () => _MessagesActivityTestFeed(
+                  HomeFeedResponse(
+                    mentions: [
+                      for (final age in [10, 5])
+                        FeedItem(
+                          id: 'badge-$age',
+                          kind: 9,
+                          pubkey: 'alice',
+                          content: 'Update $age',
+                          createdAt: now - age,
+                          channelId: team.id,
+                          channelName: team.name,
+                          tags: const [
+                            ['p', 'aabb'],
+                          ],
+                          category: 'mention',
+                        ),
+                    ],
+                    needsAction: const [],
+                    activity: const [],
+                    agentActivity: const [],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final row = find.byKey(ValueKey(team.id)).first;
+        expect(find.text('2'), findsOneWidget);
+        final toTrailing = direction == TextDirection.ltr ? 1.0 : -1.0;
+        await tester.drag(row, Offset(60 * toTrailing, 0));
+        await tester.pumpAndSettle();
+
+        // Reading one of the two mentions elsewhere clears the badge while
+        // the row rests open.
+        read.markContextRead(msgContextKey('badge-10'), now);
+        await tester.pumpAndSettle();
+        expect(find.text('2'), findsNothing);
+        final icon = find.descendant(
+          of: find.byType(SwipeReadAction),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Icon &&
+                (w.icon == BuzzIcons.mail || w.icon == BuzzIcons.mailOpen),
+          ),
+        );
+        expect(icon, findsOneWidget);
+        final iconRect = tester.getRect(icon);
+        // Closed again, the row's own icon sits where the action's did.
+        await tester.drag(row, Offset(-60 * toTrailing, 0));
+        await tester.pumpAndSettle();
+        expect(icon, findsNothing);
+        final rowIcon = tester.getRect(
+          find.byKey(ValueKey('channel-icon-${team.id}')),
+        );
+        direction == TextDirection.ltr
+            ? expect(iconRect.left, closeTo(rowIcon.left, .01))
+            : expect(iconRect.right, closeTo(rowIcon.right, .01));
+      },
+    );
+  }
+
   for (final row in ['channel', 'Solo', 'DM']) {
     testWidgets('Android long press on a $row keeps main\'s actions', (
       tester,
