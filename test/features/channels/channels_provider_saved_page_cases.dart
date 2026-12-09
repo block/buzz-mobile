@@ -248,6 +248,57 @@ void _savedPageCatchUpCases() {
     },
   );
 
+  test('a window the page could not take ends the run of reads', () async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final directory = await Directory.systemTemp.createTemp('buzz-page-hole');
+    addTearDown(() => directory.delete(recursive: true));
+    final aSaved = _othersPost(_channelA, now - 7200, 'a saved');
+    final bSaved = _othersPost(_channelB, now - 7200, 'b saved');
+    // Together over the saved page's size limit, so the merge skips them,
+    // and old enough that the next catch-up does not read them again.
+    final huge = [
+      for (var index = 0; index < 25; index++)
+        _othersPost(
+          _channelA,
+          now - 7000 + index,
+          '$index ${'x' * (100 * 1024)}',
+        ),
+    ];
+    final session = _FakeRelaySession(
+      memberships: [
+        _membership(_channelA, _activityPk),
+        _membership(_channelB, _activityPk),
+      ],
+      metadata: [
+        _meta(id: _channelA, name: 'alpha'),
+        _meta(id: _channelB, name: 'bravo'),
+      ],
+      recentMessages: huge,
+    );
+    final container = _containerWithSavedPages(session, directory);
+    await _savePage(container, _channelA, [aSaved]);
+    await _savePage(container, _channelB, [bSaved]);
+    (container.read(readStateProvider.notifier) as _ActivityReadState)
+      ..markReadThrough(_channelA, aSaved.createdAt)
+      ..markReadThrough(_channelB, bSaved.createdAt);
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    await notifier.waitForUnreadCatchUp();
+    // The first read's lookup and its skipped write, in queue order.
+    await _pageIds(container, _channelA);
+    expect(await _pageIds(container, _channelA), [aSaved.id]);
+
+    // Joining this read to the page would hide the skipped posts. B is whole
+    // and shows the merge ran.
+    final a1 = _othersPost(_channelA, now - 30, 'a1');
+    final b1 = _othersPost(_channelB, now - 30, 'b1');
+    session.recentMessages = [...huge, a1, b1];
+    await notifier.refresh();
+    await notifier.waitForUnreadCatchUp();
+    await _waitForPageLength(container, _channelB, 2);
+    expect(await _pageIds(container, _channelA), [aSaved.id]);
+  });
+
   for (final retired in [false, true]) {
     test(
       'a catch-up ${retired ? 'retired mid-flight leaves' : 'that lands extends'} '
@@ -289,8 +340,9 @@ void _savedPageCatchUpCases() {
         await _settle();
 
         if (retired) {
-          // Give a write that should not happen time to land.
-          await Future<void>.delayed(const Duration(milliseconds: 500));
+          // The store's queue is FIFO: the first read waits for the lookup
+          // and the second for any write the lookup queued.
+          await _pageIds(container, _channelA);
           expect(await _pageIds(container, _channelA), [aSaved.id]);
         } else {
           await _waitForPageLength(container, _channelA, 2);

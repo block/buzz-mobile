@@ -417,6 +417,12 @@ _DiskResult _saveWithEviction(
   }
 }
 
+/// Thrown, after rolling back, when making room for a page would evict a
+/// page opened at or after the page being saved.
+final class _EvictionRefused implements Exception {
+  const _EvictionRefused();
+}
+
 _DiskResult _savePage(
   Database db,
   _DiskRequest request,
@@ -449,7 +455,13 @@ _DiskResult _savePage(
     _deletePage(db, page.channelId, page.rootId);
     if ((selected.isNotEmpty || pruned.isNotEmpty) &&
         byteSize <= request.payloadBudget) {
-      _evictPages(db, request.payloadBudget - byteSize, databasePageBudget);
+      _evictPages(
+        db,
+        request.payloadBudget - byteSize,
+        databasePageBudget,
+        // A merge keeps its recency, so it displaces only older pages.
+        openedBefore: openedAt,
+      );
       // A merge keeps the page's recency: only an open makes it recent.
       final insertedAt = openedAt ?? DateTime.now().microsecondsSinceEpoch;
       db.execute('INSERT INTO pages VALUES (?, ?, ?, ?)', [
@@ -497,9 +509,14 @@ _DiskResult _savePage(
   return const _DiskResult();
 }
 
-void _evictPages(Database db, int budget, int? databasePageBudget) {
+void _evictPages(
+  Database db,
+  int budget,
+  int? databasePageBudget, {
+  int? openedBefore,
+}) {
   final pages = db.select('''
-    SELECT channel_id, root_id, byte_size FROM pages ORDER BY opened_at, channel_id, root_id
+    SELECT channel_id, root_id, byte_size, opened_at FROM pages ORDER BY opened_at, channel_id, root_id
   ''');
   var total = pages.fold(0, (sum, page) => sum + (page['byte_size'] as int));
   for (final page in pages) {
@@ -507,6 +524,9 @@ void _evictPages(Database db, int budget, int? databasePageBudget) {
         (databasePageBudget == null ||
             _allocatedDatabasePages(db) <= databasePageBudget)) {
       break;
+    }
+    if (openedBefore != null && (page['opened_at'] as int) >= openedBefore) {
+      throw const _EvictionRefused();
     }
     _deletePage(db, page['channel_id'] as String, page['root_id'] as String);
     total -= page['byte_size'] as int;

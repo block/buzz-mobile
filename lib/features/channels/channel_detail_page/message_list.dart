@@ -65,6 +65,25 @@ class _MessageList extends HookConsumerWidget {
     this.restoreComposerFocus,
   });
 
+  /// Whether [visible] holds every row newer than the channel's read
+  /// position. Before relay history loads the list shows a saved page, whose
+  /// bottom reads the rows above it only when they were all seen.
+  bool _showsAllUnread(
+    ReadStateState readState,
+    Iterable<TimelineMessage> visible,
+  ) {
+    final readAt = readState.effectiveTimestamp(channelId);
+    final shown = {for (final message in visible) message.id};
+    final self = currentPubkey?.toLowerCase();
+    return entries.every((entry) {
+      final message = entry.message;
+      return message.isSystem ||
+          message.pubkey.toLowerCase() == self ||
+          (readAt != null && message.createdAt <= readAt) ||
+          shown.contains(message.id);
+    });
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final handoff = useAgentReplyHandoffs(channelId, inlineTyping, allMessages);
@@ -676,7 +695,8 @@ class _MessageList extends HookConsumerWidget {
           itemPositionsListener.itemPositions.value.any(
             (position) =>
                 position.index == 0 && position.itemLeadingEdge >= bottomEdge,
-          );
+          ) &&
+          (relayHistoryReady || _showsAllUnread(readState, visible));
       // Displaying a row ends its device-local unread before it is read.
       final endCatchUp = clearCovered(visible);
       final marks = readingMarks(

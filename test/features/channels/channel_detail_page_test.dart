@@ -7873,6 +7873,48 @@ void main() {
       }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
     }
 
+    testWidgets('the bottom of a saved page reads only rows it showed', (
+      tester,
+    ) async {
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {_channelId: 1000},
+          version: 0,
+        ),
+      );
+      final saved = [
+        for (var i = 1; i <= 40; i++)
+          _textMsg(
+            id: 'saved-$i',
+            pubkey: 'alice',
+            content: 'Saved message $i',
+            createdAt: 1000 + i,
+          ),
+      ];
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          messagesNotifier: _FakeMessagesNotifier([], hasLoadedMessages: false),
+          disableAnimations: true,
+          readStateNotifier: readState,
+          savedPreview: Future.value((
+            events: saved,
+            summaries: <String, ChannelWindowThreadSummary>{},
+          )),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(findRichText('Saved message 40'), findsOneWidget);
+      expect(findRichText('Saved message 1'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Unread rows above the screen keep the channel mark where it was.
+      expect(readState.markedContexts, isNot(contains(_channelId)));
+      expect(readState.markedContexts, contains('msg:saved-40'));
+    });
+
     testWidgets('status bar jumps within saved rows before history is ready', (
       tester,
     ) async {

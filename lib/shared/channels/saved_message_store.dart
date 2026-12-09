@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -93,6 +94,9 @@ final savedMessageStoreProvider = Provider<SavedMessageStore>((ref) {
 /// A bounded, disposable store of previously opened conversations.
 final class SavedMessageStore {
   static const maxPageEvents = 2101; // 50 rows, summaries and two aux hops.
+
+  /// The rows a merged page keeps at least: the channel window's page size.
+  static const mergedPageRows = 50;
 
   SavedMessageStore({
     required Future<Directory?> Function() root,

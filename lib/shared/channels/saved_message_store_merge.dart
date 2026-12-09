@@ -10,69 +10,95 @@ typedef SavedCatchUpWindow = ({int coveredFrom, List<NostrEvent> events});
 
 /// Extends saved channel pages from what a reconnect catch-up already read.
 extension SavedMessageCatchUp on SavedMessageStore {
-  /// Merges each channel's [windows] entry into its saved page.
+  /// Merges each channel's [windows] entry into its saved page, and returns
+  /// the channels whose page now holds its window.
   ///
   /// Only a page that already exists is written, and only when the window
   /// connects to it: the window starts no later than the second after the
-  /// page's newest message. Otherwise the page stays as it is. A merge keeps
-  /// the page's other events, adds the window's top-level messages and keeps
-  /// the newest events within [SavedMessageStore.maxPageEvents]. It never
-  /// writes while a purge is pending, and a channel or identity retired after
-  /// this call is left alone, as in [save].
-  Future<void> mergeCatchUp(
+  /// page's newest message. A merge adds the window's top-level messages
+  /// newer than that message, except the targets of edits and deletions this
+  /// store has seen, and keeps the newest rows: as many as the page held, and
+  /// at least [SavedMessageStore.mergedPageRows]. A page keeps its recency,
+  /// so a merge that would evict a page opened since is skipped. Each page is
+  /// written by its own operation, so a read queued meanwhile waits for one
+  /// page at most. Nothing is written while a purge is pending, and a channel
+  /// or identity retired after this call is left alone, as in [save].
+  Future<Set<String>> mergeCatchUp(
     SavedMessageScope scope,
     Map<String, SavedCatchUpWindow> windows,
   ) async {
-    if (windows.isEmpty) return;
+    if (windows.isEmpty) return const {};
     final key = _scopeKey(scope);
     // Taken before any await, so a removal queued from now on retires them.
     final tickets = {
       for (final channelId in windows.keys)
         channelId: capture(scope, (channelId: channelId, rootId: '')),
     };
-    Map<String, SavedCatchUpWindow> current() => {
-      for (final entry in windows.entries)
-        if (isCurrent(tickets[entry.key]!)) entry.key: entry.value,
-    };
-
-    // The newest message of each saved page is read first, so that no window
-    // of a channel without a connecting page is copied to the worker.
     final newest = await _enqueueWithoutPurge((directory) async {
-      final channels = current();
-      if (channels.isEmpty) return null;
+      final channelIds = [
+        for (final channelId in windows.keys)
+          if (isCurrent(tickets[channelId]!)) channelId,
+      ];
+      if (channelIds.isEmpty) return null;
       final result = await _runCatchUpOnWorker(
-        _CatchUpRequest(path: _path(directory, key), windows: channels),
+        _CatchUpRequest(path: _path(directory, key), channelIds: channelIds),
       );
       if (result.reset) _reportReset();
       return result.newest;
     });
-    if (newest == null || newest.isEmpty) return;
-    final connecting = {
-      for (final entry in windows.entries)
-        if (newest[entry.key] case final at?
-            when entry.value.coveredFrom <= at + 1)
-          entry.key: entry.value,
-    };
-    if (connecting.isEmpty) return;
+    if (newest == null) return const {};
 
-    await _enqueueWithoutPurge((directory) async {
-      final channels = {
-        for (final entry in connecting.entries)
-          if (isCurrent(tickets[entry.key]!)) entry.key: entry.value,
-      };
-      if (channels.isEmpty) return null;
-      final result = await _runCatchUpOnWorker(
-        _CatchUpRequest(
-          path: _path(directory, key),
-          windows: channels,
-          merge: true,
-          payloadBudget: payloadBudget,
-          databasePageLimit: databasePageLimit,
-        ),
-      );
-      if (result.reset) _reportReset();
-      return result.newest;
-    });
+    final incorporated = <String>{};
+    for (final MapEntry(key: channelId, value: window) in windows.entries) {
+      final at = newest[channelId];
+      if (at == null || window.coveredFrom > at + 1) continue;
+      final ticket = tickets[channelId]!;
+      final rows = _rowsToAdd(ticket, window.events, after: at);
+      if (rows.isEmpty) {
+        if (isCurrent(ticket)) incorporated.add(channelId);
+        continue;
+      }
+      final written = await _enqueueWithoutPurge((directory) async {
+        if (!isCurrent(ticket)) return null;
+        final result = await _runCatchUpOnWorker(
+          _CatchUpRequest(
+            path: _path(directory, key),
+            channelIds: [channelId],
+            coveredFrom: window.coveredFrom,
+            rows: rows,
+            payloadBudget: payloadBudget,
+            databasePageLimit: databasePageLimit,
+          ),
+        );
+        if (result.reset) _reportReset();
+        return result.written;
+      });
+      if (written == true) incorporated.add(channelId);
+    }
+    return incorporated;
+  }
+
+  /// The messages of [events] that a page whose newest message is at
+  /// [after] would gain: newer ones its channel timeline shows, other than
+  /// the targets of edits and deletions this store has seen.
+  List<NostrEvent> _rowsToAdd(
+    SavedMessageTicket ticket,
+    List<NostrEvent> events, {
+    required int after,
+  }) {
+    final candidates = [
+      for (final event in events)
+        if (event.createdAt > after && _surfacesAtTopLevel(event)) event,
+    ];
+    final mutated = threadMutations(ticket, [
+      for (final event in candidates) event.id,
+    ]);
+    return [
+      for (final event in candidates)
+        if (!mutated.edited.contains(event.id) &&
+            !mutated.deleted.contains(event.id))
+          event,
+    ];
   }
 
   /// Runs [operation] on the serial queue unless a purge is pending, which
@@ -88,29 +114,38 @@ extension SavedMessageCatchUp on SavedMessageStore {
   });
 }
 
+/// Reads the newest message of each listed page or, with [rows], merges
+/// them into the one listed page.
 final class _CatchUpRequest {
   const _CatchUpRequest({
     required this.path,
-    required this.windows,
-    this.merge = false,
+    required this.channelIds,
+    this.coveredFrom = 0,
+    this.rows,
     this.payloadBudget = 0,
     this.databasePageLimit = 0,
   });
 
   final String path;
-  final Map<String, SavedCatchUpWindow> windows;
-
-  /// Whether to write the windows, rather than read each page's newest row.
-  final bool merge;
+  final List<String> channelIds;
+  final int coveredFrom;
+  final List<NostrEvent>? rows;
   final int payloadBudget;
   final int databasePageLimit;
 }
 
 final class _CatchUpResult {
-  const _CatchUpResult({this.newest = const {}, this.reset = false});
+  const _CatchUpResult({
+    this.newest = const {},
+    this.written = false,
+    this.reset = false,
+  });
 
   /// The `created_at` of the newest top-level message of each saved page.
   final Map<String, int> newest;
+
+  /// Whether the page holds the merged rows.
+  final bool written;
   final bool reset;
 }
 
@@ -124,6 +159,15 @@ final class _SavedPage {
   final Map<String, String> wires;
   final List<NostrEvent> events;
   final int openedAt;
+
+  /// The `created_at` of the newest message, as [_newestRows] reads it.
+  int? get newest {
+    int? newest;
+    for (final event in events.where(_isTimelineRow)) {
+      if (newest == null || event.createdAt > newest) newest = event.createdAt;
+    }
+    return newest;
+  }
 }
 
 // Not a closure in the store, which would carry the store to the worker.
@@ -137,37 +181,49 @@ _CatchUpResult _runCatchUp(_CatchUpRequest request) {
     // Recover any hot rollback journal before reading.
     db = sqlite3.open(request.path, mode: OpenMode.readWrite);
     _checkSchema(db);
-    if (!request.merge) {
-      return _CatchUpResult(newest: _newestRows(db, request.windows.keys));
+    final rows = request.rows;
+    if (rows == null) {
+      return _CatchUpResult(newest: _newestRows(db, request.channelIds));
     }
+    final channelId = request.channelIds.single;
     final author =
         db.select('SELECT pubkey FROM relay_author').firstOrNull?['pubkey']
             as String?;
-    final pages = {
-      for (final channelId in request.windows.keys)
-        channelId: ?_loadPage(db, channelId),
-    };
+    final page = _loadPage(db, channelId);
     db.close();
     db = null;
+    // The page can have changed since its newest message was read.
+    final newest = page?.newest;
+    if (page == null || newest == null || request.coveredFrom > newest + 1) {
+      return const _CatchUpResult();
+    }
+    final added = [
+      for (final row in rows)
+        if (row.createdAt > newest && !page.wires.containsKey(row.id)) row,
+    ];
+    if (added.isEmpty) return const _CatchUpResult(written: true);
 
     // Signature verification runs with no SQLite connection open.
-    final merges = <String, (_DiskRequest, Map<String, String>, int, int)>{};
-    for (final MapEntry(key: channelId, value: page) in pages.entries) {
-      final merge = _mergePage(
-        request,
-        channelId,
-        page,
-        request.windows[channelId]!.events,
-        author,
-      );
-      if (merge != null) merges[channelId] = merge;
-    }
-    if (merges.isEmpty) return const _CatchUpResult();
+    final merge = _mergePage(request, channelId, page, added, author);
+    if (merge == null) return const _CatchUpResult();
+    final (diskRequest, wires, byteSize) = merge;
     db = _openWritable(request.path, request.databasePageLimit);
-    for (final (diskRequest, wires, byteSize, openedAt) in merges.values) {
-      _saveWithEviction(db, diskRequest, wires, byteSize, openedAt: openedAt);
+    try {
+      _saveWithEviction(
+        db,
+        diskRequest,
+        wires,
+        byteSize,
+        openedAt: page.openedAt,
+      );
+    } on _EvictionRefused {
+      return const _CatchUpResult();
+    } on SqliteException catch (error) {
+      // Still full after evicting the pages it may: keep the page as it was.
+      if (error.resultCode != SqlError.SQLITE_FULL) rethrow;
+      return const _CatchUpResult();
     }
-    return const _CatchUpResult();
+    return const _CatchUpResult(written: true);
   } on SqliteException catch (error) {
     if (!_isInvalidDatabase(error)) rethrow;
     db?.close();
@@ -184,7 +240,7 @@ _CatchUpResult _runCatchUp(_CatchUpRequest request) {
   }
 }
 
-Map<String, int> _newestRows(Database db, Iterable<String> channelIds) => {
+Map<String, int> _newestRows(Database db, List<String> channelIds) => {
   for (final row in db.select(
     r'''
     SELECT page_events.channel_id AS channel_id,
@@ -195,10 +251,7 @@ Map<String, int> _newestRows(Database db, Iterable<String> channelIds) => {
       AND json_extract(events.wire, '$.kind') IN (SELECT value FROM json_each(?))
     GROUP BY page_events.channel_id
   ''',
-    [
-      jsonEncode(channelIds.toList()),
-      jsonEncode(EventKind.channelTimelineContentKinds),
-    ],
+    [jsonEncode(channelIds), jsonEncode(EventKind.channelTimelineContentKinds)],
   ))
     row['channel_id'] as String: row['newest'] as int,
 };
@@ -234,41 +287,61 @@ _SavedPage? _loadPage(Database db, String channelId) {
   );
 }
 
-/// The write that merges [window] into [page], or null to leave the page as
-/// it is: nothing in the window is new, or the result cannot be saved.
+/// The write that adds [added] to [page], or null to leave the page as it
+/// is: none of it would be kept, or the result cannot be saved.
 ///
 /// The merged events go through the same candidate and verification rules as
 /// a page saved from the timeline, so edits, deletions and summaries are
 /// kept only with their target and only when verified, and a page whose
 /// payload is over its limit is not written at all.
-(_DiskRequest, Map<String, String>, int, int)? _mergePage(
+(_DiskRequest, Map<String, String>, int)? _mergePage(
   _CatchUpRequest request,
   String channelId,
   _SavedPage page,
-  List<NostrEvent> window,
+  List<NostrEvent> added,
   String? relayAuthor,
 ) {
   final address = (channelId: channelId, rootId: '');
-  final added = [
-    for (final event in _cacheCandidates(window, address))
-      if (!page.wires.containsKey(event.id) && _surfacesAtTopLevel(event))
-        event,
-  ];
-  if (added.isEmpty) return null;
-  final merged = _newestPageEvents([...page.events, ...added]);
-  final diskRequest = _DiskRequest(
+  final rowLimit = max(
+    SavedMessageStore.mergedPageRows,
+    page.events.where(_isTimelineRow).length,
+  );
+  diskRequestFor(List<NostrEvent> events) => _DiskRequest(
     path: request.path,
     action: _DiskAction.save,
     page: address,
     databasePageLimit: request.databasePageLimit,
-    events: merged,
+    events: events,
     relayAuthor: relayAuthor,
     payloadBudget: request.payloadBudget,
   );
+  // Only the newest rows can be kept, so only those are verified, before the
+  // limit applies so that one that fails cannot take a kept row's place.
+  final candidates = [
+    for (final event in _cacheCandidates(added, address))
+      if (_surfacesAtTopLevel(event)) event,
+  ]..sort(compareChannelTimelineEventsChronologically);
+  final newest = candidates.length > rowLimit
+      ? candidates.sublist(candidates.length - rowLimit)
+      : candidates;
+  final checked = _verifiedWires(
+    diskRequestFor(newest),
+    newest,
+    const {},
+    const {},
+  );
+  if (checked == null || checked.$1.isEmpty) return null;
+  final newWires = checked.$1;
+  final merged = _newestPageEvents([
+    ...page.events,
+    for (final event in newest)
+      if (newWires.containsKey(event.id)) event,
+  ], rowLimit: rowLimit);
+  final diskRequest = diskRequestFor(merged);
   final verified = _verifiedWires(
     diskRequest,
     _cacheCandidates(merged, address),
-    page.wires,
+    {...page.wires, ...newWires},
     const {},
   );
   if (verified == null) return null;
@@ -278,12 +351,14 @@ _SavedPage? _loadPage(Database db, String channelId) {
   if (wires.isEmpty ||
       wires.length > SavedMessageStore.maxPageEvents ||
       byteSize > request.payloadBudget ||
-      (wires.length == page.wires.length &&
-          wires.keys.every(page.wires.containsKey))) {
+      !newWires.keys.any(wires.containsKey)) {
     return null;
   }
-  return (diskRequest, wires, byteSize, page.openedAt);
+  return (diskRequest, wires, byteSize);
 }
+
+bool _isTimelineRow(NostrEvent event) =>
+    EventKind.channelTimelineContentKinds.contains(event.kind);
 
 /// Whether the channel timeline shows [event] itself: the relay's top-level
 /// window omits a thread reply unless it is also sent to the channel.
@@ -293,18 +368,22 @@ bool _surfacesAtTopLevel(NostrEvent event) =>
     isBroadcastReply(event.tags);
 
 /// [events] without their oldest messages, and the summaries and aux events
-/// that only referred to those, until at most
-/// [SavedMessageStore.maxPageEvents] remain.
-List<NostrEvent> _newestPageEvents(List<NostrEvent> events) {
-  if (events.length <= SavedMessageStore.maxPageEvents) return events;
-  bool isRow(NostrEvent event) =>
-      EventKind.channelTimelineContentKinds.contains(event.kind);
-  final rows = events.where(isRow).toList()
+/// that only referred to those, until at most [rowLimit] messages and
+/// [SavedMessageStore.maxPageEvents] events remain.
+List<NostrEvent> _newestPageEvents(
+  List<NostrEvent> events, {
+  required int rowLimit,
+}) {
+  final rows = events.where(_isTimelineRow).toList()
     ..sort(compareChannelTimelineEventsChronologically);
+  if (rows.length <= rowLimit &&
+      events.length <= SavedMessageStore.maxPageEvents) {
+    return events;
+  }
   final rowIds = {for (final row in rows) row.id};
   final attached = <String, int>{};
   for (final event in events) {
-    if (isRow(event)) continue;
+    if (_isTimelineRow(event)) continue;
     for (final tag in event.tags) {
       if (tag.length > 1 && tag[0] == 'e' && rowIds.contains(tag[1])) {
         attached.update(tag[1], (count) => count + 1, ifAbsent: () => 1);
@@ -313,10 +392,15 @@ List<NostrEvent> _newestPageEvents(List<NostrEvent> events) {
     }
   }
   var remaining = events.length;
+  var remainingRows = rows.length;
   final dropped = <String>{};
   for (final row in rows) {
-    if (remaining <= SavedMessageStore.maxPageEvents) break;
+    if (remainingRows <= rowLimit &&
+        remaining <= SavedMessageStore.maxPageEvents) {
+      break;
+    }
     dropped.add(row.id);
+    remainingRows--;
     remaining -= 1 + (attached[row.id] ?? 0);
   }
   return [
