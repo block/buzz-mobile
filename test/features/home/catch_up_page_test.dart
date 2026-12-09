@@ -1231,7 +1231,10 @@ void main() {
         originals.singleWhere((card) => card.section == 'Solo'),
       ]),
     );
-    expect(jsonDecode(revisedFile.readAsStringSync())['invalidated'], isNull);
+    expect(jsonDecode(revisedFile.readAsStringSync())['invalidated'], [
+      'mention',
+      'reply',
+    ]);
 
     const opener = NostrEvent(
       id: root,

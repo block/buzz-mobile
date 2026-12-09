@@ -86,11 +86,20 @@ void pruneHomeFeedTargets(Ref ref, Set<String> targets) {
 
 class _Snapshot {
   Future<void>? loaded;
-  List<HomeFeedSnapshotCard>? cards;
+  List<HomeFeedSnapshotCard>? _cards;
+  Set<String> _ids = const {};
   final invalidated = <String>{};
   final recentTargets = <String>{};
   String? digest;
   Object? pending;
+
+  List<HomeFeedSnapshotCard>? get cards => _cards;
+  set cards(List<HomeFeedSnapshotCard>? value) {
+    _cards = value;
+    _ids = value == null ? const {} : _eventIds(value).toSet();
+  }
+
+  bool holdsAny(Set<String> targets) => targets.any(_ids.contains);
 
   List<HomeFeedSnapshotCard> pruneCards(
     List<HomeFeedSnapshotCard> cards,
@@ -98,6 +107,10 @@ class _Snapshot {
   ) {
     if (targets.isNotEmpty) {
       invalidated.addAll(_eventIds(cards).where(targets.contains));
+      // Insertion order is age order; drop the oldest past the cap.
+      while (invalidated.length > _maxInvalidated) {
+        invalidated.remove(invalidated.first);
+      }
     }
     return _pruneCards(cards, invalidated);
   }
@@ -171,9 +184,6 @@ class HomeFeedSnapshotStorage extends ChangeNotifier {
     if (snapshot == null) return;
     await load(token);
     if (_epochs[token.key] != token.epoch) return;
-    if (snapshot.invalidated.isNotEmpty) {
-      snapshot.invalidated.retainAll(_eventIds(cards));
-    }
     snapshot.cards = snapshot.pruneCards(cards, snapshot.recentTargets);
     await _persist(token, snapshot);
   }
@@ -196,7 +206,7 @@ class HomeFeedSnapshotStorage extends ChangeNotifier {
     await load(token);
     if (_epochs[token.key] != token.epoch) return;
     final previous = snapshot.cards;
-    if (previous == null) return;
+    if (previous == null || !snapshot.holdsAny(targets)) return;
     final cards = snapshot.pruneCards(previous, targets);
     if (cards.length == previous.length) return;
     snapshot.cards = cards;
@@ -361,7 +371,7 @@ Future<({List<int> bytes, String digest})?> _encodeSnapshot(
       'version': _version,
       'count': cards.length,
       'cards': cards.map(_encodeHomeCard).toList(),
-      if (invalidated.isNotEmpty) 'invalidated': invalidated.toList()..sort(),
+      if (invalidated.isNotEmpty) 'invalidated': invalidated.toList(),
     }),
   );
   if (bytes.length > maxHomeFeedSnapshotBytes) return null;
