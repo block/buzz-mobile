@@ -5248,6 +5248,64 @@ void main() {
       semantics.dispose();
     });
 
+    testWidgets('the thread header keeps slack under its two lines', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      final title = find.byKey(const ValueKey('thread-app-bar-title'));
+      final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
+      var slackHidSubtitle = false;
+      // The band where both lines only just fit.
+      for (var scale = 1.30; scale <= 1.46; scale += 0.01) {
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [root],
+            threadReplies: const {threadIdRoot: []},
+            textScaler: TextScaler.linear(scale),
+            home: ThreadDetailPage(
+              threadHead: formatTimeline([root]).single,
+              allMessages: formatTimeline([root]),
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final room = tester
+            .renderObject<RenderBox>(
+              find
+                  .ancestor(of: title, matching: find.byType(LayoutBuilder))
+                  .first,
+            )
+            .constraints
+            .maxHeight;
+        final context = tester.element(title);
+        final scaler = MediaQuery.textScalerOf(context);
+        double lineHeight(TextStyle? style) =>
+            scaler.scale(style!.fontSize!) * (style.height ?? 1.2);
+        final lines =
+            lineHeight(context.textTheme.titleSmall) +
+            lineHeight(context.textTheme.bodySmall);
+        if (channelName.evaluate().isNotEmpty) {
+          expect(lines + Grid.half, lessThanOrEqualTo(room));
+        } else if (lines <= room) {
+          slackHidSubtitle = true;
+        }
+      }
+      expect(slackHidSubtitle, isTrue);
+    });
+
     testWidgets('a tall linked thread reply is read when the jump leaves it '
         'cut off', (tester) async {
       final readState = _SynchronousReadStateNotifier(

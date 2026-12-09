@@ -213,17 +213,18 @@ class _PresencePill extends StatelessWidget {
               borderRadius: BorderRadius.circular(Radii.full),
               onTap: () async {
                 unawaited(HapticFeedback.selectionClick());
-                final selected = await showAnchoredPopover<String>(
+                final selected = await showAnchoredPopoverContent<String>(
                   context: buttonContext,
                   width: 176,
                   alignment: AnchoredPopoverAlignment.center,
                   offset: const Offset(0, Grid.half),
                   surfaceKey: const ValueKey('settings-presence-popover'),
+                  menuPadding: const EdgeInsets.all(appMenuInset),
                   items: [
                     for (final option in const ['online', 'away', 'offline'])
-                      appMenuItem(
+                      AppMenuRow(
                         key: ValueKey('settings-presence-$option'),
-                        value: option,
+                        onTap: () => Navigator.pop(buttonContext, option),
                         label: _presenceLabel(option),
                         selected: option == effectivePresence,
                         leading: Container(

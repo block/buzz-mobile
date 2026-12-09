@@ -34,14 +34,14 @@ const double appMenuInset = Grid.half;
 
 /// One menu row: an optional leading mark, a label, and a fill when
 /// [selected], never a checkmark. Its corners follow the menu's, inset by
-/// [appMenuInset]. Wrap a column of rows in that inset; [appMenuItem] does
-/// this for [showAnchoredPopover].
+/// [appMenuInset]. Show rows with [showAnchoredPopoverContent] and a
+/// `menuPadding` of that inset.
 class AppMenuRow extends StatelessWidget {
   const AppMenuRow({
     required this.label,
+    required this.onTap,
     this.leading,
     this.selected = false,
-    this.onTap,
     super.key,
   });
 
@@ -49,8 +49,7 @@ class AppMenuRow extends StatelessWidget {
   final Widget? leading;
   final bool selected;
 
-  /// Null when a surrounding [PopupMenuItem] handles the tap.
-  final VoidCallback? onTap;
+  final VoidCallback onTap;
 
   static const _radius = BorderRadius.all(
     Radius.circular(Radii.popover - appMenuInset),
@@ -58,103 +57,65 @@ class AppMenuRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final row = Container(
-      height: Grid.xl,
-      padding: const EdgeInsets.symmetric(horizontal: Grid.twelve),
+    // Ink paints the selected fill beneath the press and focus highlight.
+    final row = Ink(
       decoration: BoxDecoration(
         color: selected ? context.buzz.affordanceFloatingSelected : null,
         borderRadius: _radius,
       ),
-      child: Row(
-        children: [
-          if (leading != null) ...[
-            IconTheme.merge(
-              data: IconThemeData(
-                size: Grid.inventoryIconSize,
-                color: context.colors.onSurface,
-              ),
-              child: leading!,
-            ),
-            const SizedBox(width: Grid.twelve),
-          ],
-          Expanded(
-            child: Text(
-              label,
-              overflow: TextOverflow.ellipsis,
-              style: context.textTheme.labelLarge?.copyWith(
-                color: context.colors.onSurface,
-              ),
-            ),
+      // At least a touch target tall, growing with large text.
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: Grid.xl),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.twelve,
+            vertical: Grid.half,
           ),
-        ],
+          child: Row(
+            children: [
+              if (leading != null) ...[
+                IconTheme.merge(
+                  data: IconThemeData(
+                    size: Grid.inventoryIconSize,
+                    color: context.colors.onSurface,
+                  ),
+                  child: leading!,
+                ),
+                const SizedBox(width: Grid.twelve),
+              ],
+              // The label wraps rather than hiding text at large sizes.
+              Expanded(
+                child: Text(
+                  label,
+                  style: context.textTheme.labelLarge?.copyWith(
+                    color: context.colors.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
-    return Semantics(
-      selected: selected,
-      button: onTap != null,
-      child: onTap == null
-          ? row
-          : InkWell(
-              onTap: onTap,
-              borderRadius: _radius,
-              // A quiet rounded fill while pressed, no ripple.
-              splashFactory: NoSplash.splashFactory,
-              highlightColor: context.buzz.affordanceFloatingHover,
-              child: row,
-            ),
+    // Reads as a menu item, as Material's PopupMenuItem does, and says
+    // which row is current.
+    return MergeSemantics(
+      child: Semantics(
+        role: SemanticsRole.menuItem,
+        enabled: true,
+        button: true,
+        selected: selected,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: _radius,
+          // A quiet rounded fill while pressed, no ripple.
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: context.buzz.affordanceFloatingHover,
+          child: row,
+        ),
+      ),
     );
   }
-}
-
-/// An [AppMenuRow] as a [showAnchoredPopover] entry. It handles its own
-/// tap so the pressed state takes the row's inset, rounded shape rather
-/// than a full-width square.
-PopupMenuEntry<T> appMenuItem<T>({
-  required T value,
-  required String label,
-  Widget? leading,
-  bool selected = false,
-  Key? key,
-}) => _AppMenuEntry<T>(
-  key: key,
-  value: value,
-  label: label,
-  leading: leading,
-  selected: selected,
-);
-
-class _AppMenuEntry<T> extends PopupMenuEntry<T> {
-  const _AppMenuEntry({
-    required this.value,
-    required this.label,
-    required this.leading,
-    required this.selected,
-    super.key,
-  });
-
-  final T value;
-  final String label;
-  final Widget? leading;
-  final bool selected;
-
-  @override
-  double get height => Grid.xl;
-
-  @override
-  bool represents(T? value) => value == this.value;
-
-  @override
-  State<_AppMenuEntry<T>> createState() => _AppMenuEntryState<T>();
-}
-
-class _AppMenuEntryState<T> extends State<_AppMenuEntry<T>> {
-  @override
-  Widget build(BuildContext context) => AppMenuRow(
-    label: widget.label,
-    leading: widget.leading,
-    selected: widget.selected,
-    onTap: () => Navigator.of(context).pop(widget.value),
-  );
 }
 
 /// The horizontal edge a popover aligns to on its triggering control.

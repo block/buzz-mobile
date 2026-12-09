@@ -29,6 +29,17 @@ void main() {
     expect(side.width, 1);
   });
 
+  test('MenuAnchor menus take the popup surface in light and dark', () {
+    for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+      final style = theme.menuTheme.style!;
+      final tokens = theme.extension<BuzzTokens>()!;
+
+      expect(style.backgroundColor?.resolve({}), tokens.surfacePopover);
+      expect(style.shadowColor?.resolve({}), theme.popupMenuTheme.shadowColor);
+      expect(style.elevation?.resolve({}), theme.popupMenuTheme.elevation);
+    }
+  });
+
   test('keeps inactive Huddle controls distinct in dark mode', () {
     final colors = AppTheme.dark().extension<AppColors>()!;
 

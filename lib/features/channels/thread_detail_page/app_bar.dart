@@ -83,9 +83,11 @@ class _ThreadHeaderTitle extends StatelessWidget {
           final scaler = MediaQuery.textScalerOf(context);
           double lineHeight(TextStyle? style) =>
               scaler.scale(style?.fontSize ?? 14) * (style?.height ?? 1.2);
+          // A little slack covers a fallback glyph, such as an emoji,
+          // standing taller than the font's own line.
           final showSubtitle =
               subtitle.isNotEmpty &&
-              lineHeight(titleStyle) + lineHeight(subtitleStyle) <=
+              lineHeight(titleStyle) + lineHeight(subtitleStyle) + Grid.half <=
                   constraints.maxHeight;
           return Column(
             mainAxisSize: MainAxisSize.min,

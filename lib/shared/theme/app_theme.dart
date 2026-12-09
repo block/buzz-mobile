@@ -330,12 +330,12 @@ class AppTheme {
       // MenuAnchor menus share the popup menu's desktop Menu look.
       menuTheme: MenuThemeData(
         style: MenuStyle(
-          backgroundColor: WidgetStatePropertyAll(
-            scheme.surfaceContainerLowest,
-          ),
+          backgroundColor: WidgetStatePropertyAll(tokens.surfacePopover),
           surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
           elevation: const WidgetStatePropertyAll(8),
-          shadowColor: WidgetStatePropertyAll(scheme.shadow),
+          shadowColor: WidgetStatePropertyAll(
+            scheme.shadow.withValues(alpha: 0.18),
+          ),
           padding: const WidgetStatePropertyAll(EdgeInsets.all(Grid.half)),
           shape: WidgetStatePropertyAll(
             RoundedRectangleBorder(
