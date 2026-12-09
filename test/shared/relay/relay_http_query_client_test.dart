@@ -179,23 +179,39 @@ void main() {
     },
   );
 
-  test('sendBounded keeps a single Uint8List chunk without copying', () async {
-    final chunk = Uint8List.fromList([11, 22, 33, 44, 55]);
-    final client = RelayHttpQueryClient(
-      client: MockClient.streaming((request, _) async {
-        return http.StreamedResponse(Stream<List<int>>.value(chunk), 200);
-      }),
-    );
+  test(
+    'sendBounded copies each chunk as it arrives and returns an exact buffer',
+    () async {
+      // One read buffer the transport reuses for every chunk, as a transport
+      // is free to do: each chunk is a short view over it.
+      final readBuffer = Uint8List(64 * 1024);
+      Stream<List<int>> body() async* {
+        for (var chunk = 0; chunk < 4; chunk++) {
+          readBuffer.fillRange(0, 3, chunk + 1);
+          yield Uint8List.sublistView(readBuffer, 0, 3);
+        }
+        // Whatever arrives next overwrites the buffer.
+        readBuffer.fillRange(0, 3, 0xff);
+      }
 
-    final response = await client.sendBounded(
-      http.Request('GET', Uri.parse('https://relay.example/query')),
-      maxBytes: 64,
-      timeout: const Duration(seconds: 5),
-      call: null,
-    );
+      final client = RelayHttpQueryClient(
+        client: MockClient.streaming(
+          (request, _) async => http.StreamedResponse(body(), 200),
+        ),
+      );
 
-    expect(identical(response.bodyBytes, chunk), isTrue);
-  });
+      final response = await client.sendBounded(
+        http.Request('GET', Uri.parse('https://relay.example/query')),
+        maxBytes: 12,
+        timeout: const Duration(seconds: 5),
+        call: null,
+      );
+
+      expect(response.bodyBytes, [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]);
+      // Nothing but the body is kept alive or copied to another isolate.
+      expect(response.bodyBytes.buffer.lengthInBytes, 12);
+    },
+  );
 }
 
 /// Never responds; reports when the request's abort trigger fires.
