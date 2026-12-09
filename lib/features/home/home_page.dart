@@ -316,16 +316,17 @@ class HomePage extends HookConsumerWidget {
     bool changeTab(MobileTab tab) {
       if (tab == currentTab) return true;
       if (!mayLeaveFor(tab)) return false;
+      // Without a tab of its own, Agents opens as a page over this one.
+      if (tab == MobileTab.agents && agentsTabBuilder == null) {
+        onAgents(context);
+        return true;
+      }
       if (currentTab == MobileTab.activity) {
         activityConversations
           ..clear()
           ..detailCovered.value = false;
       }
-      if (tab == MobileTab.agents && agentsTabBuilder == null) {
-        onAgents(context);
-      } else {
-        selectedTab.value = tab;
-      }
+      selectedTab.value = tab;
       return true;
     }
 

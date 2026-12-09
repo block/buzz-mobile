@@ -18,6 +18,7 @@ import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
+import 'package:buzz/features/channels/bestie_conversation.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
@@ -115,6 +116,7 @@ void main() {
     String? bestie,
     Stream<String?>? bestieUpdates,
     ValueChanged<String>? onOpenBestie,
+    Channel? bestieChannel,
     VoidCallback? onSoloRead,
     bool agentsTab = false,
     bool hiddenDm = false,
@@ -162,8 +164,13 @@ void main() {
               ? (_, {required leading, required actions}) =>
                     const Text('Agents tab')
               : null,
-          openBestieConversation: (_, _, pubkey) async =>
-              onOpenBestie?.call(pubkey),
+          openBestieConversation: (context, _, pubkey) async {
+            onOpenBestie?.call(pubkey);
+            // The app's own last step once the conversation is found.
+            if (bestieChannel != null) {
+              await openBestieDestination(context, bestieChannel);
+            }
+          },
           mePageBuilder: (_, action, workspace) {
             onNewChatAction?.call(action);
             return SliverToBoxAdapter(
@@ -579,6 +586,19 @@ void main() {
   ) async {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    addTearDown(() => pendingHomeScreenShortcut.value = null);
+    final bestie = 'b' * 64;
+    final bestieChat = Channel(
+      id: 'bestie-dm',
+      name: 'Bestie',
+      description: '',
+      createdBy: bestie,
+      createdAt: DateTime(2026),
+      memberCount: 2,
+      visibility: 'private',
+      channelType: 'dm',
+      isMember: true,
+    );
     // Option+Arrow steps on a wide Android layout; the open Duo's rail
     // reveals Messages for any chat opened into it.
     for (final scenario in [
@@ -591,7 +611,10 @@ void main() {
       tester.view.physicalSize = scenario.size;
       tester.view.viewPadding = FakeViewPadding(right: scenario.rail);
       tester.view.padding = tester.view.viewPadding;
-      await pumpMessages(tester, await buildHome());
+      await pumpMessages(
+        tester,
+        await buildHome(bestie: bestie, bestieChannel: bestieChat),
+      );
       MessagesNavigationBar bar() =>
           tester.widget(find.byType(MessagesNavigationBar));
       Future<void> stepDown() async {
@@ -601,10 +624,20 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      void openFromElsewhere() => messagesPane(tester).open(
-        'elsewhere',
-        (_) => const Scaffold(body: Text('Opened elsewhere')),
-      );
+      // The Bestie app shortcut opens its chat into Messages.
+      Future<void> messageBestie() async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          'buzz/home_screen_shortcuts',
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('open', 'message-bestie'),
+          ),
+          (_) {},
+        );
+      }
+
       bar().selectTab(MobileTab.activity);
       await tester.pumpAndSettle();
       var staged = true;
@@ -617,7 +650,7 @@ void main() {
       await tester.pumpAndSettle();
       final attempts = <(String, Future<void> Function())>[
         ('step', stepDown),
-        if (scenario.ios) ('open', () async => openFromElsewhere()),
+        if (scenario.ios) ('open', messageBestie),
       ];
       for (final (name, attempt) in attempts) {
         await attempt();
@@ -645,6 +678,36 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       debugDefaultTargetPlatformOverride = null;
     }
+  });
+
+  testWidgets('Agents opened as a page keeps Activity\'s chat', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    // Without a tab of its own, Agents pushes over the current tab.
+    await pumpMessages(tester, await buildHome());
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    bar().selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    openWorkingChat(
+      tester,
+      activityPane(tester),
+      staged: () => false,
+      label: 'Activity chat',
+    );
+    await tester.pumpAndSettle();
+    bar().selectTab(MobileTab.agents);
+    await tester.pumpAndSettle();
+    final home = Navigator.of(
+      tester.element(find.byType(HomePage, skipOffstage: false)),
+    );
+    expect(home.canPop(), isTrue);
+    home.pop();
+    await tester.pumpAndSettle();
+    expect(bar().selectedTab, MobileTab.activity);
+    expect(find.text('Activity chat'), findsOneWidget);
+    expect(activityPane(tester).selectedId, 'Activity chat');
   });
 
   testWidgets('a phone chat with attachments waits behind Activity', (
