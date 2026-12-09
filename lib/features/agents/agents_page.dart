@@ -128,8 +128,8 @@ Future<void> showAgents(
 }
 
 /// Agents as a top-level tab: the list with the shared top-level header.
-/// A chosen agent's conversation opens like any other from a tab, in the
-/// workspace's conversation pane.
+/// A chosen agent's conversation opens over everything, as it did from the
+/// full-page Agents screen, never in Messages' conversation pane.
 class AgentsTab extends HookConsumerWidget {
   const AgentsTab({this.leading, this.actions = const [], super.key});
 
@@ -145,15 +145,13 @@ class AgentsTab extends HookConsumerWidget {
     }, [controller]);
     return _AgentsNavigation(
       controller: controller,
-      onOpenChannel: (channel) {
-        final route = ModalRoute.of(context);
-        if (route != null && replacingConversationPaneLosesWork(route)) return;
-        openConversationPane(
-          context,
-          channel.id,
-          (_) => ChannelDetailPage(channel: channel),
-        );
-      },
+      onOpenChannel: (channel) => Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          // Native glass and video layers must track the live route.
+          allowSnapshotting: false,
+          builder: (_) => ChannelDetailPage(channel: channel),
+        ),
+      ),
       leading: leading,
       actions: actions,
     );
@@ -279,15 +277,11 @@ class _AgentsNavigation extends HookConsumerWidget {
                     },
                     onSelect: (pubkey) async {
                       final strip = DuoToolbarScope.maybeOf(listContext)?.strip;
+                      // Decided from the room Agents has, as its workspace
+                      // is, not the window: a tab may get less than all of it.
                       final wide =
                           defaultTargetPlatform == TargetPlatform.iOS &&
-                          usesConversationPanes(
-                            listContext,
-                            strip: strip,
-                            windowSize:
-                                View.of(listContext).physicalSize /
-                                View.of(listContext).devicePixelRatio,
-                          );
+                          usesConversationPanes(context, strip: strip);
                       Widget profile({
                         ValueChanged<Channel>? onOpenChannel,
                         EdgeInsets contentPadding = EdgeInsets.zero,

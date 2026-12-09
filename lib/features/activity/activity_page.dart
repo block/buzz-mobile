@@ -389,14 +389,6 @@ class ActivityPage extends HookConsumerWidget {
           );
     }
 
-    // Opening replaces the conversation in the pane, which as a tab is the
-    // workspace's own, even while this tab hides it. Keep one whose work,
-    // like a voice note being recorded, would be lost, as the tab bar does.
-    bool replacingLosesWork() {
-      final route = ModalRoute.of(context);
-      return route != null && replacingConversationPaneLosesWork(route);
-    }
-
     Future<void> openItem(InboxItem item) async {
       final channelId = item.item.channelId;
       if (channelId == null) {
@@ -470,7 +462,6 @@ class ActivityPage extends HookConsumerWidget {
           : thread.parentId;
 
       if (!context.mounted) return;
-      if (replacingLosesWork()) return;
       openConversationPane(
         context,
         target.id,
@@ -496,7 +487,6 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      if (replacingLosesWork()) return;
       openConversationPane(
         context,
         'draft:${draft.channelId}:${draft.threadHeadId}',
@@ -529,7 +519,6 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      if (replacingLosesWork()) return;
       openConversationPane(
         context,
         target.eventId,

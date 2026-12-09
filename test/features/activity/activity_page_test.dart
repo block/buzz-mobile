@@ -38,7 +38,6 @@ import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
@@ -225,57 +224,6 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     },
   );
-
-  testWidgets('opening keeps a pane conversation that is recording', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1024, 768);
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      await buildTestable(
-        withPane: true,
-        feed: HomeFeedResponse(
-          mentions: [testMention],
-          needsAction: const [],
-          activity: const [],
-          agentActivity: const [],
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    // Stands in for a voice note recording in the conversation beside the
-    // list, which replacing it would discard.
-    var recording = true;
-    ConversationPaneScope.maybeOf(
-      tester.element(find.byType(ActivityPage)),
-    )!.open(
-      'recording',
-      (_) => HookBuilder(
-        builder: (context) {
-          usePinPopGuard(
-            context,
-            () => false,
-            lostWhenCovered: () => recording,
-          );
-          return const Scaffold(body: Text('Recording conversation'));
-        },
-      ),
-    );
-    await tester.pumpAndSettle();
-    final row = find.byKey(const ValueKey('inbox-row-m1'));
-    await tester.tap(row);
-    await tester.pumpAndSettle();
-    expect(find.text('Recording conversation'), findsOneWidget);
-    expect(find.byType(ChannelDetailPage), findsNothing);
-    recording = false;
-    await tester.tap(row);
-    await tester.pumpAndSettle();
-    expect(find.text('Recording conversation'), findsNothing);
-    expect(find.byType(ChannelDetailPage), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
-  });
 
   for (final hasRail in [true, false]) {
     testWidgets(
