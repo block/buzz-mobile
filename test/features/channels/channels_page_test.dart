@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:buzz/features/home/catch_up_page.dart';
 import '../../helpers/widget_helpers.dart';
 
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
@@ -2576,7 +2577,9 @@ void main() {
           .getSize(
             find.descendant(
               of: find.byType(FrostedAppBar).last,
-              matching: find.byType(ClipRect),
+              matching: find.byKey(
+                const ValueKey('frosted-app-bar-background'),
+              ),
             ),
           )
           .height,
@@ -2754,7 +2757,7 @@ void main() {
     expect(appBar.frosted, isTrue);
   });
 
-  testWidgets('Home keeps header blur after returning from search', (
+  testWidgets('Home keeps its header fade after returning from search', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(320, 320);
@@ -2787,20 +2790,18 @@ void main() {
     position.jumpTo(24);
     await tester.pumpAndSettle();
     final header = find.byType(FrostedAppBar).first;
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
+    // Content scrolled under the header fades out toward the top.
+    final headerFade = find.byWidgetPredicate(
+      (w) => w is NavigationBackdrop && w.fade && w.active,
     );
+    expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
     final offset = position.pixels;
     await tester.tap(find.bySemanticsLabel('Open search').hitTestable());
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('search-close')));
     await tester.pumpAndSettle();
     expect(position.pixels, offset);
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
-    );
+    expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
   });
 
   for (final routeKind in ['material', 'custom']) {
