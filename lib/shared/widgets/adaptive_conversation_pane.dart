@@ -133,10 +133,13 @@ bool _popToFirst(NavigatorState? navigator) {
   return cleared;
 }
 
-bool _holdsWork(NavigatorState navigator) => _pinPopGuards.entries.any(
-  (entry) =>
-      entry.key.navigator == navigator && entry.value.any((guard) => guard()),
-);
+bool _holdsWork(NavigatorState navigator, {bool inSheet = false}) =>
+    _pinPopGuards.entries.any(
+      (entry) =>
+          entry.key.navigator == navigator &&
+          (!inSheet || entry.key is PopupRoute) &&
+          entry.value.any((guard) => guard()),
+    );
 
 bool _losesWorkWhenHidden(NavigatorState navigator) => _coverGuards.entries.any(
   (entry) =>
@@ -221,22 +224,17 @@ class ConversationPaneController extends ChangeNotifier {
       _detailActive ? _navigator?.currentState : null;
 
   /// Whether closing this pane's conversation would lose work: staged
-  /// attachments, an upload, a voice note being recorded, or a sheet or
-  /// dialog open over it, such as a message being edited.
+  /// attachments, an upload, a voice note being recorded, or a sheet over it
+  /// that holds work, such as a message being edited.
   bool get holdsWork {
     final navigator = _navigator?.currentState;
-    return navigator != null && (_holdsWork(navigator) || hasOpenPopup);
+    return navigator != null && _holdsWork(navigator);
   }
 
-  /// Whether a sheet or dialog is open over this pane's conversation.
-  bool get hasOpenPopup {
-    Route<dynamic>? top;
-    // A predicate that accepts the first route it sees pops nothing.
-    _navigator?.currentState?.popUntil((route) {
-      top = route;
-      return true;
-    });
-    return top is PopupRoute;
+  /// Whether a sheet or dialog over this pane's conversation holds work.
+  bool get holdsWorkInSheet {
+    final navigator = _navigator?.currentState;
+    return navigator != null && _holdsWork(navigator, inSheet: true);
   }
 
   /// Whether hiding or covering this pane's conversation would lose work,

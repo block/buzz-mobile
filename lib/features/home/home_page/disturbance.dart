@@ -39,8 +39,8 @@ enum _Loss { none, hidden, closed }
 /// shown or hidden: leaving a tab, covering the workspace, showing another
 /// conversation in a pane and switching community. Hiding or covering a chat
 /// ends a voice note being recorded; closing it, as leaving Activity or
-/// replacing its conversation does, also drops staged attachments and any
-/// sheet or dialog open over it, such as a message edit. Returns
+/// replacing its conversation does, also drops staged attachments and a
+/// sheet holding work over it, such as a message edit. Returns
 /// whether [intent] may go ahead, and otherwise says why.
 bool _mayDisturb(
   BuildContext context,
@@ -73,7 +73,7 @@ bool _mayDisturb(
         content: Text(
           pane.losesWorkWhenHidden
               ? 'Finish or discard your voice note first'
-              : pane.hasOpenPopup
+              : pane.holdsWorkInSheet
               ? 'Finish or close what’s open first'
               : 'Send or remove your attachments first',
         ),

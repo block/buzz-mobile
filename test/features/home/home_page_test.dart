@@ -970,55 +970,85 @@ void main() {
     },
   );
 
-  testWidgets('an edit open over a tablet Activity chat keeps the tab', (
+  testWidgets('only a sheet holding work keeps a tablet Activity chat', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1024, 768);
     addTearDown(tester.view.reset);
-    await pumpMessages(tester, await buildHome());
-    MessagesNavigationBar bar() =>
-        tester.widget(find.byType(MessagesNavigationBar));
-    bar().selectTab(MobileTab.activity);
-    await tester.pumpAndSettle();
-    final chat = openWorkingChat(
-      tester,
-      activityPane(tester),
-      staged: () => false,
-      label: 'Activity chat',
-    );
-    await tester.pumpAndSettle();
-    // Android opens the message edit sheet on the chat's own navigator, so
-    // the tab bar beside it stays tappable.
     final edit = TextEditingController(text: 'Edited text');
     addTearDown(edit.dispose);
-    unawaited(
-      showBuzzModalBottomSheet<void>(
-        context: chat.context(),
-        isScrollControlled: true,
-        builder: (_) => Material(child: TextField(controller: edit)),
-      ),
-    );
-    await tester.pumpAndSettle();
-    for (final tab in [MobileTab.home, MobileTab.messages]) {
-      // A real tap on the bar's tab, which the sheet's barrier doesn't
-      // reach.
+    // Android opens message sheets on the chat's own navigator, so the tab
+    // bar beside it stays tappable. The edit sheet reports its edit as work;
+    // an action menu holds none.
+    for (final holdsWork in [false, true]) {
+      await pumpMessages(tester, await buildHome());
+      MessagesNavigationBar bar() =>
+          tester.widget(find.byType(MessagesNavigationBar));
+      Future<void> openSheet() async {
+        unawaited(
+          showBuzzModalBottomSheet<void>(
+            context: tester.element(find.text('Activity chat')),
+            isScrollControlled: true,
+            builder: (_) => HookBuilder(
+              builder: (context) {
+                if (holdsWork) usePinPopGuard(context, () => true);
+                return Material(
+                  child: holdsWork
+                      ? TextField(controller: edit)
+                      : const Text('Message actions'),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      bar().selectTab(MobileTab.activity);
+      await tester.pumpAndSettle();
+      openWorkingChat(
+        tester,
+        activityPane(tester),
+        staged: () => false,
+        label: 'Activity chat',
+      );
+      await tester.pumpAndSettle();
+      await openSheet();
+      final sheet = holdsWork ? 'Edited text' : 'Message actions';
+      // Another chat in Activity, then another tab, by a real tap on the bar
+      // the sheet's barrier doesn't reach.
+      activityPane(
+        tester,
+      ).open('Other', (_) => const Scaffold(body: Text('Other chat')));
+      await tester.pumpAndSettle();
+      if (holdsWork) {
+        expect(find.text('Other chat'), findsNothing);
+        expect(find.text(sheet), findsOneWidget);
+        expect(find.text('Finish or close what’s open first'), findsOneWidget);
+        ScaffoldMessenger.of(
+          tester.element(find.byType(HomePage)),
+        ).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+      } else {
+        expect(find.text('Other chat'), findsOneWidget);
+        expect(find.text(sheet), findsNothing);
+      }
       await tester.tap(
         find.descendant(
           of: find.byType(MessagesNavigationBar),
-          matching: find.bySemanticsLabel(
-            tab == MobileTab.home ? 'Home' : 'Messages',
-          ),
+          matching: find.bySemanticsLabel('Home'),
         ),
       );
       await tester.pumpAndSettle();
-      expect(bar().selectedTab, MobileTab.activity, reason: tab.name);
-      expect(find.text('Edited text'), findsOneWidget, reason: tab.name);
-      expect(find.text('Finish or close what’s open first'), findsOneWidget);
-      ScaffoldMessenger.of(
-        tester.element(find.byType(HomePage)),
-      ).removeCurrentSnackBar();
-      await tester.pumpAndSettle();
+      if (holdsWork) {
+        expect(bar().selectedTab, MobileTab.activity);
+        expect(find.text(sheet), findsOneWidget);
+        expect(find.text('Finish or close what’s open first'), findsOneWidget);
+      } else {
+        expect(bar().selectedTab, MobileTab.home);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
     }
   });
 

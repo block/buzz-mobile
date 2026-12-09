@@ -40,6 +40,8 @@ class _MessageEditSheet extends HookConsumerWidget {
     );
     useEffect(() => controller.dispose, [controller]);
     final focusNode = useFocusNode();
+    // The edit is work its pane keeps, so leaving the chat waits for it.
+    usePinPopGuard(context, () => true);
     final stylusHandwriting = useMemoized(
       () => StylusHandwritingCutoff(controller, focusNode),
       [controller, focusNode],
