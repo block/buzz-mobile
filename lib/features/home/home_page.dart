@@ -27,7 +27,7 @@ import '../../shared/shortcuts/keyboard_shortcuts.dart';
 import '../../shared/community/community_icon_provider.dart';
 import '../../shared/community/community_avatar.dart';
 import '../../shared/extensions/extension_destination_button.dart';
-import '../../shared/extensions/extension_registry.dart';
+import '../../shared/extensions/extension_visibility.dart';
 import '../../shared/widgets/ios_message_create_button.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/bottom_up_page_route.dart';
@@ -159,7 +159,8 @@ class HomePage extends HookConsumerWidget {
     final homeShown = useRef(homeSelected)..value = homeSelected;
     final communitySwitcher = useValueNotifier<VoidCallback?>(null);
     final hasUnreadInbox = ref.watch(inboxHasUnreadProvider);
-    final extensionDestinations = ref.watch(extensionDestinationsProvider);
+    // Only those the user hasn't hidden in Settings.
+    final extensionDestinations = ref.watch(shownExtensionDestinationsProvider);
     final inboxLabel = hasUnreadInbox ? 'Activity, unread items' : 'Activity';
     final newChat = useValueNotifier<VoidCallback?>(null);
     final newWorkspace = useValueNotifier<VoidCallback?>(null);

@@ -5,6 +5,14 @@ preview: a minor version (0.1 to 0.2) may break extensions, and a patch
 version won't. Each entry says what changed in meaning, not just in shape.
 The compiler catches renames and removals; read the entry for the rest.
 
+## 0.1.1
+
+- `ExtensionDestination.visibleByDefault`, `true` unless set, says whether
+  a destination's navigation entry shows before the user chooses. Settings
+  lists every destination with a switch to show or hide it on that device,
+  and hiding an open destination closes its page. Existing destinations are
+  unchanged.
+
 ## 0.1.0
 
 First preview.

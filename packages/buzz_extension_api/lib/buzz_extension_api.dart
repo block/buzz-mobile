@@ -57,9 +57,12 @@ final class ExtensionDestination {
     required this.label,
     required this.icon,
     required this.builder,
+    this.visibleByDefault = true,
   });
 
-  /// Identifier unique within its extension, for example `'home'`.
+  /// Identifier unique within its extension, for example `'home'`. The app
+  /// also keys the user's choice to show or hide the destination by it, so
+  /// keep it stable across releases.
   final String id;
 
   /// Short, user-visible label for the navigation entry.
@@ -70,6 +73,14 @@ final class ExtensionDestination {
 
   /// Builds the destination's page when the entry is selected.
   final WidgetBuilder builder;
+
+  /// Whether the navigation entry shows before the user has chosen.
+  ///
+  /// Settings lists every destination with a switch to show or hide it on
+  /// that device, which starts at this value and overrides it once changed.
+  /// A hidden destination has no navigation entry, and its page closes if it
+  /// is open. Pass `false` for a destination people opt in to.
+  final bool visibleByDefault;
 }
 
 /// What the app offers an extension.
