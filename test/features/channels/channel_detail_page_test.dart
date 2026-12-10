@@ -25776,6 +25776,97 @@ void main() {
       expect(latest, findsOneWidget);
     });
 
+    testWidgets('a thread resting in the bottom gap is read to its end', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {},
+          version: 0,
+        ),
+      );
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          readStateNotifier: readState,
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 40; i++)
+                _textMsg(
+                  id: indexedThreadId('gap-reply-$i'),
+                  pubkey: 'alice',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      // Opened at an older reply, so the thread is not read on arrival.
+      final linkedId = indexedThreadId('gap-reply-15');
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+            initialMessageId: linkedId,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
+      final latest = find.byKey(const ValueKey('thread-jump-to-latest'));
+      final threadMark = threadContextKey(threadIdThreadDashRoot);
+      final newestId = indexedThreadId('gap-reply-39');
+      expect(latest, findsOneWidget);
+      expect(readState.markedContexts[threadMark], isNull);
+
+      // The reader scrolls down and rests 12 px short of the end. Only the
+      // gap above the composer is left to scroll, so Latest is hidden.
+      final position = Scrollable.of(
+        tester.element(find.byKey(ValueKey('thread-message-group-$linkedId'))),
+      ).position;
+      position.jumpTo(position.maxScrollExtent - 12);
+      await tester.pumpAndSettle();
+      expect(position.extentAfter, closeTo(12, 0.1));
+      expect(
+        tester
+            .getBottomLeft(
+              find.byKey(ValueKey('thread-message-group-$newestId')),
+            )
+            .dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('composer-surface'))).dy,
+        ),
+      );
+      expect(latest, findsNothing);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // With no Latest to tap, resting here has to read the thread.
+      expect(readState.markedContexts[msgContextKey(newestId)], 1139);
+      expect(readState.markedContexts[threadMark], 1139);
+    });
+
     testWidgets('thread Latest settles across expanding lazy scroll extents', (
       tester,
     ) async {
