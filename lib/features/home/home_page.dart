@@ -44,6 +44,7 @@ import '../../shared/widgets/covered_route_keyboard_insets.dart';
 part 'home_page/disturbance.dart';
 part 'home_page/bar_leaves.dart';
 part 'home_page/community_shortcuts.dart';
+part 'home_page/tab_memory.dart';
 
 class HomePage extends HookConsumerWidget {
   const HomePage({
@@ -61,12 +62,14 @@ class HomePage extends HookConsumerWidget {
   final WidgetBuilder settingsPageBuilder;
   final ValueChanged<BuildContext> onAgents;
 
-  /// Builds the Agents tab with the shared header's [leading] and [actions].
+  /// Builds the Agents tab with the shared header's [leading] and [actions],
+  /// scrolling to its top when [reselected] fires.
   /// Without it, the Agents tab opens the full-page Agents screen.
   final Widget Function(
     BuildContext context, {
     required Widget leading,
     required List<Widget> actions,
+    required ValueListenable<int> reselected,
   })?
   agentsTabBuilder;
 
@@ -285,6 +288,7 @@ class HomePage extends HookConsumerWidget {
         : homeSelected
         ? MobileTab.home
         : MobileTab.messages;
+    final (:visited, :reselections) = _useTabMemory(currentTab);
     // Messages' conversation on screen, beside the list or over it.
     final messagesChatShown = conversations.selectedId != null && !expandHome;
     final chatShown = messagesChatShown && !wide;
@@ -357,6 +361,9 @@ class HomePage extends HookConsumerWidget {
           activityConversations.popCompactConversation();
         }
         return;
+      } else if (tab == currentTab) {
+        reselections[tab]!.value++;
+        return;
       }
       changeTab(tab);
     }
@@ -419,10 +426,9 @@ class HomePage extends HookConsumerWidget {
       ),
     ];
     // The community avatar menu that leads every top-level page header.
-    Widget communityMenuButton(VoidCallback openSwitcher) =>
-        defaultTargetPlatform == TargetPlatform.iOS
+    Widget communityMenuButton() => defaultTargetPlatform == TargetPlatform.iOS
         ? IosMessageCreateButton(
-            actions: communityActions(openSwitcher),
+            actions: communityActions(() => communitySwitcher.value?.call()),
             dividerBefore: OrganizationEnvironment.enabled
                 ? const {}
                 : const {1},
@@ -438,7 +444,7 @@ class HomePage extends HookConsumerWidget {
         : AndroidExpandingMenuButton(
             label: 'Community menu',
             mayOpen: mayCover,
-            actions: communityActions(openSwitcher),
+            actions: communityActions(() => communitySwitcher.value?.call()),
             dividerBefore: OrganizationEnvironment.enabled
                 ? const {}
                 : const {1},
@@ -551,6 +557,7 @@ class HomePage extends HookConsumerWidget {
       creationActions: tabless ? creationActions : const [],
       headerActions: [searchButton()],
       mayOpenMenu: mayCover,
+      tabReselection: reselections[MobileTab.home],
       communityName: communityName,
       communityIcon: communityIcon,
       communityRelay: community?.relayUrl,
@@ -566,6 +573,7 @@ class HomePage extends HookConsumerWidget {
     Widget buildMessages() {
       final solo = mePageBuilder?.call(context, newChat, newWorkspace);
       return ChannelsPage(
+        tabReselection: reselections[MobileTab.messages],
         unreadsPageBuilder: ChannelUnreadsPage.new,
         onSearch: openSearch,
         settingsPageBuilder: settingsPageBuilder,
@@ -777,11 +785,9 @@ class HomePage extends HookConsumerWidget {
               ),
             ),
           ),
-        // Agents is open only while selected, as when it was a page over the
-        // workspace. Activity stays open behind another tab while it holds a
-        // chat, as Messages does, and keeps its own conversation pane at
-        // every width, so resizing keeps its list and chat.
-        if (activitySelected || activityConversations.selectedId != null)
+        // Activity keeps its own conversation pane at every width, so
+        // resizing keeps its list and chat.
+        if (visited.contains(MobileTab.activity))
           _HiddenTab(
             hidden: !activitySelected,
             // Its chat and sheets get a Messages chat's room, the list the bar's.
@@ -812,10 +818,9 @@ class HomePage extends HookConsumerWidget {
                   },
                   child: ActivityPage(
                     showClose: false,
-                    leading: communityMenuButton(
-                      () => communitySwitcher.value?.call(),
-                    ),
+                    leading: communityMenuButton(),
                     actions: [searchButton()],
+                    tabReselection: reselections[MobileTab.activity],
                   ),
                 ),
               ),
@@ -823,18 +828,18 @@ class HomePage extends HookConsumerWidget {
           )
         else
           const SizedBox.shrink(),
-        if (agentsTabBuilder case final build? when agentsSelected)
-          PauseWhenCovered(
-            enabled: true,
+        if (agentsTabBuilder case final build?
+            when visited.contains(MobileTab.agents))
+          _HiddenTab(
+            hidden: !agentsSelected,
             child: MediaQueryOverride(
               transform: overviewTabMedia,
               child: Builder(
                 builder: (context) => build(
                   context,
-                  leading: communityMenuButton(
-                    () => communitySwitcher.value?.call(),
-                  ),
+                  leading: communityMenuButton(),
                   actions: [searchButton()],
+                  reselected: reselections[MobileTab.agents]!,
                 ),
               ),
             ),
@@ -904,9 +909,7 @@ class HomePage extends HookConsumerWidget {
                         if (homeSelected)
                           SizedBox(
                             key: homeCommunityAvatar,
-                            child: communityMenuButton(
-                              () => communitySwitcher.value?.call(),
-                            ),
+                            child: communityMenuButton(),
                           )
                         else
                           const SizedBox.square(

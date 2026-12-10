@@ -36,6 +36,7 @@ import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/use_clock.dart';
+import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
 import '../channels/channel_identity_names_provider.dart';
@@ -126,31 +127,7 @@ class ActivityPage extends HookConsumerWidget {
     final agents = ref.watch(knownAgentPubkeysProvider);
     final profiles = ref.watch(userCacheProvider);
     final scrollController = useScrollController();
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    useEffect(() {
-      final tabReselection = this.tabReselection;
-      if (tabReselection == null) return null;
-
-      void scrollToTop() {
-        if (!scrollController.hasClients) return;
-        final position = scrollController.position;
-        if (position.pixels <= position.minScrollExtent + 0.5) return;
-        if (reducedMotion) {
-          scrollController.jumpTo(position.minScrollExtent);
-          return;
-        }
-        unawaited(
-          scrollController.animateTo(
-            position.minScrollExtent,
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutCubic,
-          ),
-        );
-      }
-
-      tabReselection.addListener(scrollToTop);
-      return () => tabReselection.removeListener(scrollToTop);
-    }, [tabReselection, scrollController, reducedMotion]);
+    useScrollToTopOn(tabReselection, scrollController);
     final headerTitleStyle = context.textTheme.titleMedium?.copyWith(
       fontSize: 22,
       fontWeight: FontWeight.w600,

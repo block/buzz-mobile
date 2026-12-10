@@ -1,3 +1,4 @@
+import '../../shared/widgets/use_scroll_to_top_on.dart';
 import 'dart:async';
 
 import 'package:duo_kit/duo_kit.dart';
@@ -125,7 +126,11 @@ class CatchUpPage extends HookConsumerWidget {
     this.creationActions = const [],
     this.headerActions = const [],
     this.mayOpenMenu,
+    this.tabReselection,
   });
+
+  /// Fires when the tab already showing this page is tapped again.
+  final ValueListenable<int>? tabReselection;
   final bool visible;
   final bool fullWidth;
   final double? tabBarTopInset;
@@ -295,6 +300,7 @@ class CatchUpPage extends HookConsumerWidget {
     final dark = theme.brightness == Brightness.dark;
     final colors = _catchUpColors(theme);
     final controller = useScrollController(keepScrollOffset: false);
+    useScrollToTopOn(tabReselection, controller);
     final feedKey = useMemoized(GlobalKey.new);
     final fold = FoldGeometry.of(context);
     final strip = DuoToolbarScope.maybeStripOf(context) ?? fold.strip;

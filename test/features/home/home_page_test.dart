@@ -120,6 +120,7 @@ void main() {
     Channel? bestieChannel,
     VoidCallback? onSoloRead,
     bool agentsTab = false,
+    ValueChanged<ValueListenable<int>>? onAgentsReselected,
     bool hiddenDm = false,
     List<Override> overrides = const [],
   }) async {
@@ -162,8 +163,10 @@ void main() {
         home: HomePage(
           onAgents: showAgents,
           agentsTabBuilder: agentsTab
-              ? (_, {required leading, required actions}) =>
-                    const Text('Agents tab')
+              ? (_, {required leading, required actions, required reselected}) {
+                  onAgentsReselected?.call(reselected);
+                  return const Text('Agents tab');
+                }
               : null,
           openBestieConversation: (context, _, pubkey) async {
             onOpenBestie?.call(pubkey);
@@ -1128,6 +1131,121 @@ void main() {
     bar().selectTab(MobileTab.messages);
     await tester.pumpAndSettle();
     expect(messagesTicks(), isTrue);
+  });
+
+  testWidgets('every tab keeps its place, paused, while another shows', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome(agentsTab: true));
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    final pages = {
+      MobileTab.activity: find.byType(ActivityPage, skipOffstage: false),
+      MobileTab.agents: find.text('Agents tab', skipOffstage: false),
+    };
+    final opened = <MobileTab, Element>{};
+    for (final MapEntry(key: tab, value: page) in pages.entries) {
+      expect(page, findsNothing, reason: '${tab.name} opens on first visit');
+      bar().selectTab(tab);
+      await tester.pumpAndSettle();
+      opened[tab] = tester.element(page);
+    }
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    for (final MapEntry(key: tab, value: page) in pages.entries) {
+      expect(tester.element(page), same(opened[tab]), reason: tab.name);
+      expect(
+        TickerMode.valuesOf(tester.element(page)).enabled,
+        isFalse,
+        reason: tab.name,
+      );
+      bar().selectTab(tab);
+      await tester.pumpAndSettle();
+      expect(tester.element(page), same(opened[tab]), reason: tab.name);
+      expect(TickerMode.valuesOf(tester.element(page)).enabled, isTrue);
+    }
+  });
+
+  testWidgets('tapping the tab already showing signals its page', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    ValueListenable<int>? agents;
+    await pumpMessages(
+      tester,
+      await buildHome(
+        agentsTab: true,
+        onAgentsReselected: (signal) => agents = signal,
+      ),
+    );
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    // A tab not yet visited has no page to read.
+    ValueListenable<int>? signalOf<T extends Widget>(
+      ValueListenable<int>? Function(T) read,
+    ) {
+      final found = find.byType(T, skipOffstage: false).evaluate();
+      return found.isEmpty ? null : read(found.single.widget as T);
+    }
+
+    final signals = <MobileTab, ValueListenable<int>? Function()>{
+      MobileTab.messages: () =>
+          signalOf<ChannelsPage>((page) => page.tabReselection),
+      MobileTab.home: () =>
+          signalOf<CatchUpPage>((page) => page.tabReselection),
+      MobileTab.activity: () =>
+          signalOf<ActivityPage>((page) => page.tabReselection),
+      MobileTab.agents: () => agents,
+    };
+    for (final MapEntry(key: tab, value: signal) in signals.entries) {
+      bar().selectTab(tab);
+      await tester.pumpAndSettle();
+      final before = {
+        for (final MapEntry(:key, :value) in signals.entries)
+          key: value()?.value,
+      };
+      expect(signal(), isNotNull, reason: tab.name);
+      bar().selectTab(tab);
+      await tester.pump();
+      for (final other in signals.keys) {
+        expect(
+          signals[other]!()?.value,
+          other == tab ? before[other]! + 1 : before[other],
+          reason: '${tab.name} tapped, ${other.name} read',
+        );
+      }
+    }
+  });
+
+  testWidgets('tapping Messages under an open chat closes it, not scrolls', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    unawaited(
+      openConversationPane(
+        tester.element(find.byType(ChannelsPage)),
+        'open',
+        (_) => const Scaffold(body: Text('Open chat')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final signal = tester
+        .widget<ChannelsPage>(find.byType(ChannelsPage, skipOffstage: false))
+        .tabReselection!;
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    expect(find.text('Open chat'), findsNothing);
+    expect(signal.value, 0);
   });
 
   testWidgets('a tablet keeps its tab bar to the list on every tab', (
@@ -3191,14 +3309,15 @@ void main() {
         // The phone's Activity lives in the tab bar, not in the header.
         expect(find.byTooltip('Activity'), findsNothing);
       }
-      // Activity is open only while selected, as a page over Messages was.
+      // Activity opens on first visit, then stays open, hidden, as Messages.
       expect(find.byType(ActivityPage, skipOffstage: false), findsNothing);
       await selectNativeTab('activity');
       await tester.pumpAndSettle();
       expect(find.byType(ActivityPage), findsOneWidget);
       await selectNativeTab('messages');
       await tester.pumpAndSettle();
-      expect(find.byType(ActivityPage, skipOffstage: false), findsNothing);
+      expect(find.byType(ActivityPage), findsNothing);
+      expect(find.byType(ActivityPage, skipOffstage: false), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       debugDefaultTargetPlatformOverride = null;
     },

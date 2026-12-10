@@ -1,3 +1,4 @@
+import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../../shared/widgets/navigation_icon_button.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/android_page_header.dart';
@@ -131,18 +132,29 @@ Future<void> showAgents(
 /// A chosen agent's conversation opens over everything, as it did from the
 /// full-page Agents screen, never in Messages' conversation pane.
 class AgentsTab extends HookConsumerWidget {
-  const AgentsTab({this.leading, this.actions = const [], super.key});
+  const AgentsTab({
+    this.leading,
+    this.actions = const [],
+    this.tabReselection,
+    super.key,
+  });
 
   final Widget? leading;
   final List<Widget> actions;
 
+  /// Fires when the tab already showing this page is tapped again.
+  final ValueListenable<int>? tabReselection;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.watch(remoteAgentControllerProvider);
+    // Home keeps the tab open while hidden, so it refreshes each time it
+    // shows, as when every visit opened it anew.
+    final shown = TickerMode.valuesOf(context).enabled;
     useEffect(() {
-      unawaited(controller.run(controller.refresh));
+      if (shown) unawaited(controller.run(controller.refresh));
       return null;
-    }, [controller]);
+    }, [controller, shown]);
     return _AgentsNavigation(
       controller: controller,
       onOpenChannel: (channel) => Navigator.of(context).push<void>(
@@ -154,6 +166,7 @@ class AgentsTab extends HookConsumerWidget {
       ),
       leading: leading,
       actions: actions,
+      tabReselection: tabReselection,
     );
   }
 }
@@ -166,9 +179,11 @@ class _AgentsNavigation extends HookConsumerWidget {
     this.onOpenChannel,
     this.leading,
     this.actions = const [],
+    this.tabReselection,
   });
 
   final bool createOnOpen;
+  final ValueListenable<int>? tabReselection;
 
   /// Set when hosted as a tab: opens a conversation instead of closing.
   final ValueChanged<Channel>? onOpenChannel;
@@ -226,6 +241,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                         : () => Navigator.of(context).pop(),
                     leading: leading,
                     headerActions: actions,
+                    tabReselection: tabReselection,
                     onCreated: (pubkey) async {
                       // Only a first agent becomes Bestie; continue into its chat.
                       final scope = ref.read(meSyncProvider);
@@ -386,8 +402,12 @@ class AgentsPage extends HookConsumerWidget {
     this.onCreated,
     this.draft,
     this.createOnOpen = false,
+    this.tabReselection,
     super.key,
   });
+
+  /// Fires when the tab already showing this page is tapped again.
+  final ValueListenable<int>? tabReselection;
 
   /// Link-supplied draft to open in [CreateAgentPage] when permitted.
   final AgentCreationDeepLink? draft;
@@ -413,6 +433,8 @@ class AgentsPage extends HookConsumerWidget {
     final tab = leading != null || headerActions.isNotEmpty;
     useListenable(controller);
     useListenable(controller.account.subjectChanges);
+    final scrollController = useScrollController();
+    useScrollToTopOn(tabReselection, scrollController);
     final flow = ref.watch(hostedFlowProvider);
     useListenable(flow);
     final signingIn =
@@ -745,6 +767,7 @@ class AgentsPage extends HookConsumerWidget {
           edgeOffset: topHeight,
           onRefresh: refresh,
           child: CustomScrollView(
+            controller: scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
               SliverToBoxAdapter(child: SizedBox(height: topHeight)),

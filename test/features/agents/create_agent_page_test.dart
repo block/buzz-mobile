@@ -49,8 +49,13 @@ void main() {
         settingsPageBuilder: (_) => const SizedBox(),
         onAgents: (_) => fail('the tab hosts Agents'),
         openBestieConversation: (_, _, _) async {},
-        agentsTabBuilder: (_, {required leading, required actions}) =>
-            AgentsTab(leading: leading, actions: actions),
+        agentsTabBuilder:
+            (_, {required leading, required actions, required reselected}) =>
+                AgentsTab(
+                  leading: leading,
+                  actions: actions,
+                  tabReselection: reselected,
+                ),
       ),
     );
     tester
