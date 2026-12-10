@@ -439,6 +439,57 @@ void main() {
     await tester.sendKeyUpEvent(mod);
   }
 
+  const voiceNoteNotice = 'Finish or discard your voice note first';
+  const attachmentsNotice = 'Send or remove your attachments first';
+
+  /// An 11-inch iPad in landscape: the sidebar and conversation side by side.
+  void useTablet(WidgetTester tester) {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1194, 834);
+    addTearDown(tester.view.reset);
+  }
+
+  testWidgets('the shortcuts list asks before it covers a recording chat', (
+    tester,
+  ) async {
+    useTablet(tester);
+    await pumpMessages(tester, await buildHome());
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    const help = ValueKey('keyboard-shortcuts-help');
+    // Messages' chat beside its list, then Activity's chat sharing Home's
+    // route: each ends its voice note when a root sheet covers Home.
+    for (final inActivity in [false, true]) {
+      if (inActivity) {
+        bar().selectTab(MobileTab.activity);
+        await tester.pumpAndSettle();
+      }
+      final chat = openWorkingChat(
+        tester,
+        inActivity ? activityPane(tester) : messagesPane(tester),
+        staged: () => false,
+        label: inActivity ? 'Activity chat' : 'Conversation',
+      );
+      await tester.pumpAndSettle();
+      chat.record(true);
+      await pressModShortcut(tester, LogicalKeyboardKey.slash);
+      await tester.pumpAndSettle();
+      expect(chat.recording(), isTrue, reason: 'activity: $inActivity');
+      expect(find.byKey(help), findsNothing, reason: 'activity: $inActivity');
+      expect(find.text(voiceNoteNotice), findsOneWidget);
+      ScaffoldMessenger.of(
+        tester.element(find.byType(HomePage)),
+      ).removeCurrentSnackBar();
+      // With nothing to lose, the list opens.
+      chat.record(false);
+      await pressModShortcut(tester, LogicalKeyboardKey.slash);
+      await tester.pumpAndSettle();
+      expect(find.byKey(help), findsOneWidget, reason: 'activity: $inActivity');
+      Navigator.of(tester.element(find.byKey(help))).pop();
+      await tester.pumpAndSettle();
+    }
+  });
+
   /// Runs the action labeled [label] in the New menu beside the tabs.
   void runNewAction(WidgetTester tester, String label) {
     final button = tester.widget(
@@ -453,9 +504,6 @@ void main() {
         : (button as AndroidExpandingMenuButton).actions;
     actions.firstWhere((action) => action.label == label).onPressed!();
   }
-
-  const voiceNoteNotice = 'Finish or discard your voice note first';
-  const attachmentsNotice = 'Send or remove your attachments first';
 
   testWidgets('a tab that would hide a recording chat stays put', (
     tester,

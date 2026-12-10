@@ -42,6 +42,7 @@ import 'messages_navigation_bar.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
 
 part 'home_page/disturbance.dart';
+part 'home_page/bar_leaves.dart';
 
 class HomePage extends HookConsumerWidget {
   const HomePage({
@@ -1135,7 +1136,10 @@ class HomePage extends HookConsumerWidget {
         AppShortcut.back when activityChatOpen => handles(
           activityConversations.maybePopConversation,
         ),
-        AppShortcut.help || AppShortcut.back => null,
+        AppShortcut.help => handles(
+          covering(() => showKeyboardShortcutsHelp(context)),
+        ),
+        AppShortcut.back => null,
       },
       onCommunity: (index) {
         if (OrganizationEnvironment.enabled) return false;
@@ -1159,39 +1163,5 @@ class HomePage extends HookConsumerWidget {
     return defaultTargetPlatform == TargetPlatform.android
         ? MenuSnapshotBoundary(child: shortcuts)
         : shortcuts;
-  }
-}
-
-/// Builds [builder] with whether Home's native controls may show: Home is the
-/// current route and nothing is covering it.
-///
-/// Only this leaf depends on Home's route, so a route or sheet opening above
-/// Home rebuilds these controls and not the channel inventory.
-class _NativeControlsGate extends HookWidget {
-  const _NativeControlsGate({required this.builder});
-
-  final Widget Function(BuildContext context, bool nativeControlsVisible)
-  builder;
-
-  @override
-  Widget build(BuildContext context) {
-    return builder(context, useNativeRouteControlsVisible(context));
-  }
-}
-
-/// Keeps a bar the keyboard covers out of screen reader and keyboard focus
-/// traversal. Only this leaf rebuilds as the keyboard moves.
-class _HiddenUnderKeyboard extends StatelessWidget {
-  const _HiddenUnderKeyboard({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final covered = MediaQuery.viewInsetsOf(context).bottom > 0;
-    return ExcludeSemantics(
-      excluding: covered,
-      child: ExcludeFocus(excluding: covered, child: child),
-    );
   }
 }

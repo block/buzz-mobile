@@ -339,10 +339,13 @@ class AppKeyboardShortcuts extends HookWidget {
           _inFieldOutsideComposer(editable)) {
         return KeyEventResult.ignored;
       }
-      final action = switch (shortcut) {
-        AppShortcut.help => handles(() => showKeyboardShortcutsHelp(context)),
-        _ => actionFor(shortcut),
-      };
+      // A screen may supply its own help, such as Home's, which asks before
+      // covering a conversation; the rest get the default sheet.
+      final action =
+          actionFor(shortcut) ??
+          (shortcut == AppShortcut.help
+              ? handles(() => showKeyboardShortcutsHelp(context))
+              : null);
       return action?.call() ?? false
           ? KeyEventResult.handled
           : KeyEventResult.ignored;
