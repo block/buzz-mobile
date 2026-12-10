@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/semantics.dart' show OrdinalSortKey;
 import 'ios_navigation_bar.dart';
 import 'duo_toolbar.dart';
 import 'ios_scroll_to_top.dart';
@@ -353,22 +354,34 @@ class FrostedScaffold extends HookWidget {
           ),
         ),
     ];
+    // The body fills the screen behind the header, so screen readers would
+    // sort it first by position on wide screens. Read the header first.
     return [
       ...backdrop,
-      Padding(
-        padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
-        child: bodyMotion,
+      Semantics(
+        sortKey: const OrdinalSortKey(1),
+        container: true,
+        explicitChildNodes: true,
+        child: Padding(
+          padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
+          child: bodyMotion,
+        ),
       ),
       Positioned.fill(
-        child: Builder(
-          builder: (context) {
-            final visibility = context
-                .dependOnInheritedWidgetOfExactType<_HeaderVisibility>()!;
-            return Offstage(
-              offstage: visibility.hidden,
-              child: Stack(children: overlays),
-            );
-          },
+        child: Semantics(
+          sortKey: const OrdinalSortKey(0),
+          container: true,
+          explicitChildNodes: true,
+          child: Builder(
+            builder: (context) {
+              final visibility = context
+                  .dependOnInheritedWidgetOfExactType<_HeaderVisibility>()!;
+              return Offstage(
+                offstage: visibility.hidden,
+                child: Stack(children: overlays),
+              );
+            },
+          ),
         ),
       ),
     ];

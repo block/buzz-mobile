@@ -806,21 +806,42 @@ void main() {
         null,
       ),
     );
+    final suppressed = ValueNotifier(false);
+    addTearDown(suppressed.dispose);
+    final scrollOffset = ValueNotifier(0.0);
+    addTearDown(scrollOffset.dispose);
+    var bodyTaps = 0;
     await tester.pumpWidget(
       _testApp(
         home: Builder(
           builder: (context) => FrostedScaffold(
-            appBar: const FrostedAppBar(
-              title: Text('Home'),
+            navigationScrollOffset: scrollOffset,
+            appBar: FrostedAppBar(
+              title: const Text('Home'),
               nativeLargeTitle: true,
+              nativeViewSuppressed: suppressed,
+              seeThrough: true,
+              bottom: const Align(
+                key: Key('chips'),
+                alignment: AlignmentDirectional.centerStart,
+                child: SizedBox(width: 80, height: 32),
+              ),
+              bottomHeight: 48,
             ),
-            body: ListView(
-              children: [
-                SizedBox(
-                  key: const ValueKey('body-inset'),
-                  height: frostedAppBarHeight(context, nativeLargeTitle: true),
-                ),
-              ],
+            body: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => bodyTaps++,
+              child: ListView(
+                children: [
+                  SizedBox(
+                    key: const ValueKey('body-inset'),
+                    height: frostedAppBarHeight(
+                      context,
+                      nativeLargeTitle: true,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -845,6 +866,23 @@ void main() {
       tester.getSize(find.byKey(const ValueKey('body-inset'))).height,
       112,
     );
+    // While a route covers the page, Flutter's stand-in keeps the chips
+    // where the native bar put them, expanded or scrolled. Either way, a tap
+    // beside the chips stays in the header instead of reaching the list.
+    for (final offset in [0.0, 100.0]) {
+      scrollOffset.value = offset;
+      suppressed.value = false;
+      await tester.pump();
+      final chips = tester.getRect(find.byKey(const Key('chips')));
+      await tester.tapAt(chips.centerRight - const Offset(Grid.xs, 0));
+      suppressed.value = true;
+      await tester.pump();
+      expect(find.byType(UiKitView), findsNothing);
+      expect(tester.getRect(find.byKey(const Key('chips'))), chips);
+      await tester.tapAt(chips.centerRight - const Offset(Grid.xs, 0));
+      await tester.pump();
+      expect(bodyTaps, 0);
+    }
     await tester.pumpWidget(const SizedBox());
     debugDefaultTargetPlatformOverride = null;
   });

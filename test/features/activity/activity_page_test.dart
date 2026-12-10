@@ -458,10 +458,44 @@ void main() {
     final tabReselection = ValueNotifier(0);
     addTearDown(tabReselection.dispose);
     await tester.pumpWidget(
-      await buildTestable(tabReselection: tabReselection),
+      await buildTestable(
+        tabReselection: tabReselection,
+        drafts: [
+          for (var i = 0; i < 12; i++)
+            ComposeDraft(
+              key: 'ch1:draft-$i',
+              channelId: 'ch1',
+              threadHeadId: 'draft-$i',
+              text: 'Draft $i',
+              updatedAt: 1700000000 - i,
+            ),
+        ],
+        reminders: [
+          for (var i = 0; i < 12; i++)
+            Reminder(
+              id: 'reminder-$i',
+              notBefore: 1700000000 + i,
+              status: 'pending',
+              target: null,
+              note: 'Reminder $i',
+              createdAt: 1690000000,
+              eventId: 'reminder-event-$i',
+            ),
+        ],
+      ),
     );
     await tester.pumpAndSettle();
 
+    ScrollPosition position() => tester
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byType(CustomScrollView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position;
     final scrollable = tester.state<ScrollableState>(
       find
           .descendant(
@@ -482,6 +516,17 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(scrollable.position.pixels, scrollable.position.minScrollExtent);
+    // Drafts and Reminders are separate lists, so each opens at its top
+    // instead of at the last list's offset.
+    tester.view.physicalSize = const Size(320, 360);
+    await tester.pumpAndSettle();
+    expect(position().maxScrollExtent, greaterThan(0));
+    position().jumpTo(position().maxScrollExtent);
+    await tester.pump();
+    await _chooseActivityType(tester, 'Drafts');
+    expect(find.text('Draft 0'), findsOneWidget);
+    expect(position().maxScrollExtent, greaterThan(0));
+    expect(position().pixels, position().minScrollExtent);
   });
 
   testWidgets('shows error view with retry button', (tester) async {

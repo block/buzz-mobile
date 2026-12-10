@@ -106,6 +106,7 @@ import 'package:buzz/shared/widgets/swipe_read_action.dart';
 import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/frosted_scroll_under_scope.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
@@ -2812,14 +2813,27 @@ void main() {
               .first,
         )
         .position;
+    final header = find.byType(FrostedAppBar).first;
+    // Messages is always frosted, so check the scrolled-under state itself.
+    bool scrolledUnder() => tester
+        .widget<FrostedScrollUnderScope>(
+          find
+              .ancestor(
+                of: header,
+                matching: find.byType(FrostedScrollUnderScope),
+              )
+              .first,
+        )
+        .isScrolledUnder;
+    final headerFade = find.byWidgetPredicate(
+      (w) => w is NavigationBackdrop && w.fade,
+    );
+    expect(scrolledUnder(), isFalse);
     // Keep the inline search field reachable with the header scrolled.
     position.jumpTo(24);
     await tester.pumpAndSettle();
-    final header = find.byType(FrostedAppBar).first;
     // Content scrolled under the header fades out toward the top.
-    final headerFade = find.byWidgetPredicate(
-      (w) => w is NavigationBackdrop && w.fade && w.active,
-    );
+    expect(scrolledUnder(), isTrue);
     expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
     final offset = position.pixels;
     await tester.tap(find.bySemanticsLabel('Open search').hitTestable());
@@ -2827,7 +2841,20 @@ void main() {
     await tester.tap(find.byKey(const Key('search-close')));
     await tester.pumpAndSettle();
     expect(position.pixels, offset);
+    expect(scrolledUnder(), isTrue);
     expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
+    // On a tablet the list fills the screen behind the header, and screen
+    // readers still reach the title and chips before the channels.
+    tester.view.physicalSize = const Size(1024, 600);
+    await tester.pumpAndSettle();
+    final order = [
+      for (final node in tester.semantics.simulatedAccessibilityTraversal())
+        node.label,
+    ];
+    final firstChannel = order.indexOf('general');
+    expect(firstChannel, isNot(-1));
+    expect(order.indexOf('Messages'), inInclusiveRange(0, firstChannel - 1));
+    expect(order.indexOf('Favorites'), inInclusiveRange(0, firstChannel - 1));
   });
 
   for (final routeKind in ['material', 'custom']) {

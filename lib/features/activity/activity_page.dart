@@ -580,6 +580,12 @@ class ActivityPage extends HookConsumerWidget {
       edgeOffset: edgeOffset,
       onRefresh: refresh,
       child: CustomScrollView(
+        // Reminders, Drafts and the feed are different lists, so each opens
+        // at its top instead of at the last list's offset.
+        key: ValueKey(switch (filter.value) {
+          InboxFilter.reminders || InboxFilter.drafts => filter.value,
+          _ => InboxFilter.all,
+        }),
         controller: scrollController,
         slivers: [...header, bodySliver],
       ),
