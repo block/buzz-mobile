@@ -604,13 +604,18 @@ class FrostedAppBar extends StatelessWidget {
                   left: 0,
                   right: 0,
                   height: barHeight + bottomLift + bottomHeight,
+                  // Fade the edge in over the first stretch of scroll so it
+                  // never pops on or off at the top.
                   child: seeThrough && scrollOffset > 0
                       ? IgnorePointer(
-                          child: NavigationBackdrop(
-                            fade: true,
-                            fadeFrom: barHeight + bottomLift,
-                            suppressNativeView: true,
-                            child: const SizedBox.expand(),
+                          child: Opacity(
+                            opacity: (scrollOffset / Grid.xs).clamp(0.0, 1.0),
+                            child: NavigationBackdrop(
+                              fade: true,
+                              fadeFrom: barHeight + bottomLift,
+                              suppressNativeView: true,
+                              child: const SizedBox.expand(),
+                            ),
                           ),
                         )
                       : const SizedBox.shrink(),

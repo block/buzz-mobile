@@ -871,7 +871,6 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     let compactHeight = (metrics?["compactHeight"] as? CGFloat) ?? navigation.navigationBar.frame.height
     let collapseRange = max(1, expandedBarHeight - compactHeight)
     let collapsed = offset >= collapseRange
-    let wasCollapsed = titleIsCollapsed
     titleIsCollapsed = collapsed
     UIView.performWithoutAnimation {
       if navigation.navigationBar.prefersLargeTitles {
@@ -911,19 +910,13 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       compactTitleMask.frame = compactTitle.bounds
-      compactTitleMask.opacity = collapsed ? 1 : 0
+      // Crossfade with the large title, both driven by the finger, so a fast
+      // flick back up never pops the small title away while the large one
+      // is still fading in. The small title owns the last 40% of the range.
+      compactTitleMask.removeAllAnimations()
+      let compactProgress = min(1, max(0, (offset - collapseRange * 0.6) / (collapseRange * 0.4)))
+      compactTitleMask.opacity = Float(collapsed ? 1 : compactProgress)
       CATransaction.commit()
-      if wasCollapsed != collapsed {
-        compactTitleMask.removeAllAnimations()
-        if collapsed && wasCollapsed != nil && !UIAccessibility.isReduceMotionEnabled {
-          let fade = CABasicAnimation(keyPath: "opacity")
-          fade.fromValue = 0
-          fade.toValue = 1
-          fade.duration = 0.18
-          fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-          compactTitleMask.add(fade, forKey: "titleFade")
-        }
-      }
     }
   }
 
