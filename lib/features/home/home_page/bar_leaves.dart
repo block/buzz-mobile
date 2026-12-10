@@ -64,3 +64,37 @@ class _HiddenTab extends StatelessWidget {
     );
   }
 }
+
+/// The fade under the tab bar. It steps aside with the bar while a sheet
+/// covers [activityChat], which shares the bar's stack, unlike Messages' chat.
+class _TabBarFade extends StatelessWidget {
+  const _TabBarFade({
+    required this.width,
+    required this.activityChat,
+    required this.tint,
+  });
+
+  /// The list pane's width beside a tablet's chat, or null for full width.
+  final double? width;
+  final ValueListenable<bool>? activityChat;
+  final Color tint;
+
+  @override
+  Widget build(BuildContext context) => Positioned(
+    left: 0,
+    right: width == null ? 0 : null,
+    width: width,
+    bottom: 0,
+    child: ValueListenableBuilder(
+      valueListenable: activityChat ?? const AlwaysStoppedAnimation(false),
+      builder: (context, covered, _) => covered
+          ? const SizedBox.shrink()
+          : IgnorePointer(
+              child: MobileTabFooterBackdrop(
+                height: mobileTabFooterBackdropHeight(context),
+                tint: tint,
+              ),
+            ),
+    ),
+  );
+}

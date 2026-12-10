@@ -1026,11 +1026,13 @@ void main() {
     expect(messagesPane(tester).selectedId, 'Conversation');
   });
 
-  testWidgets('a sheet in an Activity chat sits on the keyboard', (
+  testWidgets('a sheet in an Activity chat sits as one in Messages does', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(402, 874);
+    tester.view.padding = const FakeViewPadding(bottom: 34);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 34);
     addTearDown(tester.view.reset);
     await pumpMessages(tester, await buildHome());
     tester
@@ -1044,8 +1046,8 @@ void main() {
       label: 'Activity chat',
     );
     await tester.pumpAndSettle();
-    // A sheet over the chat sees the tab bar's room only while the keyboard
-    // is down; it covers that room once it is up.
+    // A sheet over the chat sees only the home indicator's room while the
+    // keyboard is down, and none once it is up. The bar's fade steps aside.
     late BuildContext sheet;
     unawaited(
       showModalBottomSheet<void>(
@@ -1057,13 +1059,17 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final room = MediaQuery.paddingOf(sheet).bottom;
-    expect(room, greaterThan(0));
+    expect(MediaQuery.paddingOf(sheet).bottom, 34);
+    expect(find.byType(MobileTabFooterBackdrop), findsNothing);
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
     await tester.pumpAndSettle();
     expect(MediaQuery.viewInsetsOf(sheet).bottom, 300);
     expect(MediaQuery.paddingOf(sheet).bottom, 0);
-    expect(MediaQuery.viewPaddingOf(sheet).bottom, room);
+    expect(MediaQuery.viewPaddingOf(sheet).bottom, 34);
+    tester.view.resetViewInsets();
+    Navigator.of(sheet).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(MobileTabFooterBackdrop), findsOneWidget);
   });
 
   testWidgets('a chat opened from Activity or Agents shows in Messages', (
@@ -1527,11 +1533,18 @@ void main() {
     );
     await tester.pumpAndSettle();
     messagesChatBuilds = 0;
+    // Anything inside hidden Messages, including the list's Scaffold.
+    final messagesList = tester.element(
+      find.byType(ChannelsPage, skipOffstage: false),
+    );
     var hiddenListBuilds = 0;
     debugOnRebuildDirtyWidget = (element, _) {
-      if (element.widget.runtimeType.toString() == '_SliverChannelsList') {
-        hiddenListBuilds++;
-      }
+      var inside = false;
+      element.visitAncestorElements((ancestor) {
+        inside = ancestor == messagesList;
+        return !inside;
+      });
+      if (inside) hiddenListBuilds++;
     };
     addTearDown(() => debugOnRebuildDirtyWidget = null);
     for (var frame = 1; frame <= 20; frame++) {

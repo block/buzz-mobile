@@ -675,15 +675,15 @@ class HomePage extends HookConsumerWidget {
     // with the system's bottom inset, not above a fixed reserve.
     // As on the platform, padding is what the keyboard leaves of that inset,
     // so a sheet over a chat sits on the keyboard, not above the bar's room.
-    MediaQueryData overviewTabMedia(MediaQueryData media) {
-      final bottom = phoneNavigation ? barTop : media.viewPadding.bottom;
-      return media.copyWith(
-        padding: media.viewPadding.copyWith(
-          bottom: math.max(0, bottom - media.viewInsets.bottom),
-        ),
-        viewPadding: media.viewPadding.copyWith(bottom: bottom),
-      );
-    }
+    MediaQueryData bottomRoom(MediaQueryData media, double bottom) =>
+        media.copyWith(
+          padding: media.viewPadding.copyWith(
+            bottom: math.max(0, bottom - media.viewInsets.bottom),
+          ),
+          viewPadding: media.viewPadding.copyWith(bottom: bottom),
+        );
+    MediaQueryData overviewTabMedia(MediaQueryData media) =>
+        bottomRoom(media, phoneNavigation ? barTop : media.viewPadding.bottom);
 
     // The tab bar beside a tablet's list, which the list's content clears.
     final footer = wide && !hasRail
@@ -704,43 +704,51 @@ class HomePage extends HookConsumerWidget {
           enabled: !activitySelected && !agentsSelected,
           child: PauseWhenCovered(
             enabled: true,
-            // Hidden behind expanded Home, Messages keeps its split width and
-            // rail insets instead of laying out again at the window's.
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final media = MediaQuery.sizeOf(context).width;
-                final pane = DuoToolbarScope.maybeOf(context);
-                final insets = pane?.contentInsets ?? EdgeInsets.zero;
-                if (!expandHome) {
-                  messagesLayout.value = (constraints.maxWidth, media, insets);
-                }
-                final (width, mediaWidth, heldInsets) =
-                    messagesLayout.value ??
-                    (constraints.maxWidth, media, insets);
-                return OverflowBox(
-                  alignment: Alignment.centerLeft,
-                  minWidth: width,
-                  maxWidth: width,
-                  child: MediaQueryOverride(
-                    transform: (media) => media.copyWith(
-                      size: Size(mediaWidth, media.size.height),
+            // Hidden, it also holds the keyboard insets it last had.
+            child: CoveredRouteKeyboardInsets(
+              isCovered: activitySelected || agentsSelected,
+              // Hidden behind expanded Home, Messages keeps its split width
+              // and rail insets instead of laying out again at the window's.
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final media = MediaQuery.sizeOf(context).width;
+                  final pane = DuoToolbarScope.maybeOf(context);
+                  final insets = pane?.contentInsets ?? EdgeInsets.zero;
+                  if (!expandHome) {
+                    messagesLayout.value = (
+                      constraints.maxWidth,
+                      media,
+                      insets,
+                    );
+                  }
+                  final (width, mediaWidth, heldInsets) =
+                      messagesLayout.value ??
+                      (constraints.maxWidth, media, insets);
+                  return OverflowBox(
+                    alignment: Alignment.centerLeft,
+                    minWidth: width,
+                    maxWidth: width,
+                    child: MediaQueryOverride(
+                      transform: (media) => media.copyWith(
+                        size: Size(mediaWidth, media.size.height),
+                      ),
+                      child: pane == null
+                          ? messages
+                          : DuoToolbarScope(
+                              strip: pane.strip,
+                              // Hidden behind another tab, Messages owns no
+                              // controls or Back.
+                              active: pane.active && !overviewSelected,
+                              showsAdjacentConversation:
+                                  pane.showsAdjacentConversation,
+                              contentInsets: heldInsets,
+                              leadingSlots: pane.leadingSlots,
+                              child: messages,
+                            ),
                     ),
-                    child: pane == null
-                        ? messages
-                        : DuoToolbarScope(
-                            strip: pane.strip,
-                            // Hidden behind another tab, Messages owns no
-                            // controls or Back.
-                            active: pane.active && !overviewSelected,
-                            showsAdjacentConversation:
-                                pane.showsAdjacentConversation,
-                            contentInsets: heldInsets,
-                            leadingSlots: pane.leadingSlots,
-                            child: messages,
-                          ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
         ),
@@ -776,8 +784,12 @@ class HomePage extends HookConsumerWidget {
         if (activitySelected || activityConversations.selectedId != null)
           _HiddenTab(
             hidden: !activitySelected,
+            // Its chat and sheets get a Messages chat's room, the list the bar's.
             child: MediaQueryOverride(
-              transform: overviewTabMedia,
+              transform: (media) => bottomRoom(
+                media,
+                phoneNavigation ? safeBottom : media.viewPadding.bottom,
+              ),
               child: AdaptiveConversationDestination(
                 controller: activityConversations,
                 preferredListWidth: sidebarWidth,
@@ -786,16 +798,18 @@ class HomePage extends HookConsumerWidget {
                 detailBottomClearance: phoneNavigation
                     ? conversationClearance
                     : 0,
-                // Its list clears the tab bar; its chat takes the full height.
                 child: MediaQueryOverride(
-                  transform: (media) => media.copyWith(
-                    padding: media.padding.copyWith(
-                      bottom: media.padding.bottom + footer,
-                    ),
-                    viewPadding: media.viewPadding.copyWith(
-                      bottom: media.viewPadding.bottom + footer,
-                    ),
-                  ),
+                  transform: (screen) {
+                    final media = overviewTabMedia(screen);
+                    return media.copyWith(
+                      padding: media.padding.copyWith(
+                        bottom: media.padding.bottom + footer,
+                      ),
+                      viewPadding: media.viewPadding.copyWith(
+                        bottom: media.viewPadding.bottom + footer,
+                      ),
+                    );
+                  },
                   child: ActivityPage(
                     showClose: false,
                     leading: communityMenuButton(
@@ -1055,19 +1069,12 @@ class HomePage extends HookConsumerWidget {
                             child: destinations,
                           ),
                           if ((wide && !hasRail) || phoneNavigation)
-                            Positioned(
-                              left: 0,
-                              right: barWidth == null ? 0 : null,
+                            _TabBarFade(
                               width: barWidth,
-                              bottom: 0,
-                              child: IgnorePointer(
-                                child: MobileTabFooterBackdrop(
-                                  height: mobileTabFooterBackdropHeight(
-                                    context,
-                                  ),
-                                  tint: paneContext.controlSurface,
-                                ),
-                              ),
+                              activityChat: activityChatShown
+                                  ? activityConversations.detailCovered
+                                  : null,
+                              tint: paneContext.controlSurface,
                             ),
                           if (voiceScope.config.nsec?.isNotEmpty == true)
                             Positioned(
