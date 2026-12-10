@@ -102,10 +102,37 @@ void main() {
             const {},
             diagnostics,
           ),
-          throwsA(isA<StateError>()),
+          throwsA(
+            isA<RelayEntryRefused>().having(
+              (error) => (error.failure, error.closeCode),
+              'how the connection ended',
+              (null, 1005),
+            ),
+          ),
         );
 
         expect(diagnostics.operations, [DiagnosticOperation.relayFrame]);
+      },
+    );
+
+    test(
+      'a relay error answering AUTH refuses entry as a relay error',
+      () async {
+        final server = await loopbackRelay(
+          authRefusal: 'error: internal error checking relay membership',
+        );
+        final keys = nostr.Keys.generate();
+
+        await expectLater(
+          SelfHostedEntry.probeRelay(community(server, keys)),
+          throwsA(
+            isA<RelayEntryRefused>().having(
+              (error) => error.failure,
+              'failure',
+              NetworkFailure.relayError,
+            ),
+          ),
+        );
       },
     );
   });
@@ -243,6 +270,7 @@ Future<HttpServer> loopbackRelay({
   void Function(WebSocket socket, List<dynamic> frame)? onFrame,
   bool challenge = true,
   bool closeAfterFirst = false,
+  String? authRefusal,
 }) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   addTearDown(() => server.close(force: true));
@@ -259,7 +287,7 @@ Future<HttpServer> loopbackRelay({
       final frame = jsonDecode(raw as String) as List<dynamic>;
       if (frame.first == 'AUTH') {
         final id = (frame[1] as Map<String, dynamic>)['id'];
-        ws.add(jsonEncode(['OK', id, true, '']));
+        ws.add(jsonEncode(['OK', id, authRefusal == null, authRefusal ?? '']));
       } else {
         onFrame?.call(ws, frame);
       }

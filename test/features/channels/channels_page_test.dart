@@ -405,7 +405,7 @@ void main() {
           find.ancestor(of: field, matching: find.byType(DecoratedBox)).first,
         );
         final decoration = box.decoration as BoxDecoration;
-        expect(decoration.color, const Color(0xFFF5F5F6));
+        expect(decoration.color, BuzzTokens.light.surfaceApp);
         expect(decoration.border, isNotNull);
         return;
       }

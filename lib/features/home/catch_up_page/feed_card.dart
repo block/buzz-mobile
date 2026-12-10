@@ -239,6 +239,7 @@ class _FeedCard extends HookConsumerWidget {
       NostrEvent event,
       Widget Function(double, TimelineMessage) child, {
       Widget Function(Widget)? wrapMessage,
+      Widget Function(Widget?)? layout,
       Widget? trailing,
       double avatarGutter = 0,
     }) => _VisibleHomeValue<List<NostrEvent>>(
@@ -269,9 +270,11 @@ class _FeedCard extends HookConsumerWidget {
                   relayPubkey: authority.relayKey,
                 ).where((m) => m.id == event.id).firstOrNull
               : null;
-          if (openOnStack && formatted == null) return const SizedBox.shrink();
+          if (openOnStack && formatted == null) {
+            return layout?.call(null) ?? const SizedBox.shrink();
+          }
           final message = formatted ?? _originalMessage(event);
-          return _ReactionBubble(
+          final bubble = _ReactionBubble(
             live: catchUpMessageReactions(aux, event.id, viewer),
             wrapMessage: wrapMessage,
             trailing: trailing,
@@ -361,6 +364,7 @@ class _FeedCard extends HookConsumerWidget {
             entrance: entrance.value?.id == message.id ? entrance.value : null,
             child: (inset) => child(inset, message),
           );
+          return layout?.call(bubble) ?? bubble;
         },
       ),
     );
