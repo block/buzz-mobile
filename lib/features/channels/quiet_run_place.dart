@@ -25,7 +25,10 @@ typedef _Edges = ({double top, double bottom});
 /// from its leading edge when [reverse], and otherwise after
 /// [leadingItems] other items. [enabled] says whether to hold the reader's
 /// place now, as when no link is being placed.
-void useQuietRunPlace<T>(
+///
+/// Returns whether a hold has moved the list since its last layout, when its
+/// positions are stale.
+bool Function() useQuietRunPlace<T>(
   WidgetRef ref,
   String channelId,
   List<List<T>> rows, {
@@ -38,6 +41,8 @@ void useQuietRunPlace<T>(
 }) {
   final runs = ref.read(quietRunsOpenProvider(channelId).notifier);
   final latest = useRef(rows)..value = rows;
+  final enabledNow = useRef(enabled)..value = enabled;
+  final moved = useRef(false);
   final placed = useRef(const <String, _Edges>{});
   final groups = useRef(const <String, (String, int)>{});
   // The row to hold after a regroup, by its first message, and where its top
@@ -49,8 +54,13 @@ void useQuietRunPlace<T>(
     // sees the regrouped rows.
     void hold(({String id, double top, int passes}) target) {
       pending.value = null;
-      // Jumping would stop the reader's drag or fling; they lead instead.
-      if (!controller.isAttached || controller.isScrolling) return;
+      // Jumping would stop the reader's drag or fling, or a jump that now
+      // owns the place; they lead instead.
+      if (!controller.isAttached ||
+          controller.isScrolling ||
+          !enabledNow.value()) {
+        return;
+      }
       final current = latest.value;
       final row = current.indexWhere(
         (r) => r.any((item) => idOf(item) == target.id),
@@ -63,6 +73,7 @@ void useQuietRunPlace<T>(
       if (now == null) {
         // Bring the row into layout first; the next pass places its top.
         debugQuietRunPlaceMoves++;
+        moved.value = true;
         controller.jumpTo(index: index, alignment: reverse ? 0.5 : target.top);
         if (target.passes > 1) {
           pending.value = (
@@ -78,6 +89,7 @@ void useQuietRunPlace<T>(
       // A reversed list aligns a row's bottom, so its top needs its height.
       final height = now.itemTrailingEdge - now.itemLeadingEdge;
       debugQuietRunPlaceMoves++;
+      moved.value = true;
       controller.jumpTo(
         index: index,
         alignment: reverse ? 1 - target.top - height : target.top,
@@ -86,6 +98,7 @@ void useQuietRunPlace<T>(
 
     // Where each laid-out row sits, by the id of its first message.
     void record() {
+      moved.value = false;
       if (pending.value case final target?) hold(target);
       final current = latest.value;
       placed.value = {
@@ -138,6 +151,7 @@ void useQuietRunPlace<T>(
     pending.value = (id: anchor, top: seen[anchor]!.top, passes: 2);
     return null;
   }, [rows]);
+  return () => moved.value;
 }
 
 int? _rowAt(int index, int count, bool reverse, int leadingItems) {

@@ -123,7 +123,7 @@ class _MessageList extends HookConsumerWidget {
     // The target's last placed index. Releasing also ends a pending jump.
     final initialMessageAnchor = useRef<int?>(null);
     final initialMessagePlacement = useRef(0);
-    useQuietRunPlace(
+    final placeMoved = useQuietRunPlace(
       ref,
       channelId,
       displayEntries,
@@ -431,12 +431,14 @@ class _MessageList extends HookConsumerWidget {
         return;
       }
       isUnreadNavigationDismissed.value = true;
-      // Opening the run is part of the jump, so no place hold cancels it.
+      // The jump owns its place, waiting out a run opening or a hold's jump.
       isAutoScrolling.value = true;
       try {
-        if (_foldsRun(displayEntries, targetIndex)) {
-          final runs = ref.read(quietRuns.notifier);
-          final kept = await _openRun(runs, itemScrollController, targetId!);
+        final folded = _foldsRun(displayEntries, targetIndex);
+        if (folded || placeMoved()) {
+          final kept = await _nextLayout(itemScrollController, () {
+            if (folded) ref.read(quietRuns.notifier).open(targetId!);
+          });
           targetIndex = _reversedIndexOf(latestRows.value, targetId);
           if (targetIndex == null || !context.mounted || !kept) return;
         }
@@ -769,8 +771,7 @@ class _MessageList extends HookConsumerWidget {
           return;
         }
         var index = initialTargetIndex;
-        // The link's run opens in the frame that lands on its row, so no
-        // frame shows other rows at the old index.
+        // Open the link's run in the landing frame: no frame shows stale rows.
         if (!didJumpToInitialMessage.value &&
             _foldsRun(displayEntries, index)) {
           final id = initialMessageId!;
@@ -1098,8 +1099,7 @@ class _MessageList extends HookConsumerWidget {
                                 authorPubkey: message.pubkey,
                                 currentPubkey: currentPubkey,
                               ),
-                            // A folded run, which has no replies, shows as
-                            // the line of its latest update.
+                            // A folded run (no replies) shows its last update.
                             _MessageBubble(
                               message: entryGroup is QuietRun
                                   ? entryGroup.last.message

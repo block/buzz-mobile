@@ -653,13 +653,16 @@ void quietAgentMessageTests() {
 
   // A touch while the run opens or after the merge stops the jump. A reader
   // who had dragged lands from anywhere: below the folded run, with it on
-  // screen, or above it.
+  // screen, or above it, and also when runs regrouped a frame before the
+  // tap.
   for (final (:touch, :drag) in [
     (touch: 'none', drag: 0.0),
     (touch: 'opening', drag: 0.0),
     (touch: 'merged', drag: 0.0),
     for (final drag in [120.0, 1300.0, 1500.0, 1900.0])
       (touch: 'none', drag: drag),
+    for (final drag in [300.0, 900.0, 1500.0, 1900.0])
+      (touch: 'regrouped', drag: drag),
   ]) {
     testWidgets('Jump to unread lands on a run\'s update as runs merge, '
         'touch=$touch, drag=$drag', (tester) async {
@@ -738,7 +741,18 @@ void quietAgentMessageTests() {
         await gesture.up();
       }
 
-      if (drag > 0) {
+      if (touch == 'regrouped') {
+        // With the newer run open, the work ending merges both runs into it
+        // and the place hold moves the list a frame before the tap.
+        await tester.drag(list, const Offset(0, 1200));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey('quiet-agent-run-${id(59)}')));
+        await tester.pumpAndSettle();
+        await tester.drag(list, Offset(0, drag));
+        await tester.pumpAndSettle();
+        typing.setEntries(const []);
+        await tester.pump();
+      } else if (drag > 0) {
         await tester.drag(list, Offset(0, drag));
         await tester.pumpAndSettle();
       }
@@ -760,7 +774,7 @@ void quietAgentMessageTests() {
           row.evaluate().isNotEmpty &&
           tester.getRect(row).top >= screen.top &&
           tester.getRect(row).bottom <= screen.bottom;
-      expect(onScreen(), touch == 'none');
+      expect(onScreen(), touch == 'none' || touch == 'regrouped');
     });
   }
 

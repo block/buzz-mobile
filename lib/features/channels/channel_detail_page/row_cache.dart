@@ -110,16 +110,14 @@ int? _reversedIndexOf(List<List<MainTimelineEntry>> rows, String? messageId) {
   return chronologicalIndex < 0 ? null : rows.length - 1 - chronologicalIndex;
 }
 
-/// Opens the run holding the message [id] and waits for the frame that
-/// builds it. Says whether no touch or newer jump or scroll overtook the
-/// list meanwhile.
-Future<bool> _openRun(
-  QuietRunsOpenNotifier runs,
+/// Makes [change] and waits for the next frame's layout. Says whether no
+/// touch or newer jump or scroll overtook the list meanwhile.
+Future<bool> _nextLayout(
   ItemScrollController controller,
-  String id,
+  VoidCallback change,
 ) async {
   final request = controller.generation;
-  runs.open(id);
+  change();
   await WidgetsBinding.instance.endOfFrame;
   return controller.generation == request;
 }
