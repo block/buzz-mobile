@@ -96,45 +96,6 @@ part 'thread_detail_page/landing_highlight.dart';
 part 'thread_detail_page/geometry.dart';
 part 'thread_detail_page/page_route.dart';
 
-/// Full-screen thread detail page.
-///
-/// Shows the thread head message, direct replies, typing indicators scoped to
-/// the thread, and a compose bar for replying.
-class ThreadDetailPage extends StatelessWidget {
-  final TimelineMessage threadHead;
-  final bool headFromSavedPage;
-  final List<TimelineMessage> allMessages;
-  final String channelId;
-  final String? currentPubkey;
-  final bool isMember;
-  final bool isArchived;
-  final String? initialMessageId;
-  final bool focusComposer;
-
-  /// Overrides the tail jump only in deterministic lazy-layout tests.
-  @visibleForTesting
-  final bool Function()? jumpThreadTailForTesting;
-
-  const ThreadDetailPage({
-    super.key,
-    required this.threadHead,
-    this.headFromSavedPage = false,
-    required this.allMessages,
-    required this.channelId,
-    required this.currentPubkey,
-    required this.isMember,
-    required this.isArchived,
-    this.initialMessageId,
-    this.focusComposer = false,
-    this.jumpThreadTailForTesting,
-  });
-
-  // A keyboard raised by a thread pushed above must not rebuild this one.
-  @override
-  Widget build(BuildContext context) =>
-      CoveredRouteKeyboardInsets(child: _ThreadDetailView(this));
-}
-
 class _ThreadDetailView extends HookConsumerWidget {
   const _ThreadDetailView(this.page);
 

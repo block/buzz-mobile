@@ -1642,7 +1642,19 @@ void main() {
       relay: relay,
       page: ChannelUnreadsPage(
         channelId: 'mobile',
-        channelPageBuilder: (_) => const SizedBox(),
+        conversation: ConversationTarget(
+          channel: Channel(
+            id: 'mobile',
+            name: 'mobile',
+            channelType: 'stream',
+            visibility: 'private',
+            description: '',
+            createdBy: author,
+            createdAt: DateTime(2026),
+            memberCount: 2,
+            isMember: true,
+          ),
+        ),
       ),
       inbox: buildInboxItems([
         FeedItem(
