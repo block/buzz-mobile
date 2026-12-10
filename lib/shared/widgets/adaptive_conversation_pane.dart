@@ -222,10 +222,12 @@ class ConversationPaneController extends ChangeNotifier {
   WidgetBuilder? detailBuilder;
   bool animateSelection = true;
   int _request = 0;
-  // Deep-link requests may target the same item after its nested route popped.
-  // A fresh page identity reruns initialization without clearing the selection
-  // when Navigator removes the previous page.
-  LocalKey get selectionKey => ValueKey((selectedId, _request));
+  // Every open is a fresh page identity, so a deep-link request may target the
+  // same item after its nested route popped and rerun initialization without
+  // clearing the selection when Navigator removes the previous page. Renaming
+  // the selection keeps it, and so keeps its page.
+  LocalKey _selectionKey = const ValueKey(0);
+  LocalKey get selectionKey => _selectionKey;
 
   // Kept by the one pane hosting this controller.
   GlobalKey<NavigatorState>? _navigator;
@@ -277,11 +279,21 @@ class ConversationPaneController extends ChangeNotifier {
   }) {
     if (onOpen?.call(id, reopen) == false) return;
     if (id == selectedId && !reopen) return;
-    if (reopen) _request++;
+    _selectionKey = ValueKey((id, ++_request));
     selectedId = id;
     lastOpenedId = id;
     detailBuilder = builder;
     animateSelection = animate;
+    notifyListeners();
+  }
+
+  /// Names the selection [id] without replacing its page, for an open that
+  /// lands on the page already showing it, so the list highlights the row
+  /// that was tapped.
+  void reselect(String id) {
+    if (selectedId == null || selectedId == id) return;
+    selectedId = id;
+    lastOpenedId = id;
     notifyListeners();
   }
 
@@ -320,6 +332,11 @@ class ConversationPaneScope
         settings is Page &&
         settings.key == controller!.selectionKey;
   }
+
+  /// Whether a header on this page offers Back. The selected page of a split
+  /// view is the pane's content, so Back there would only empty it.
+  static bool showsBackOf(BuildContext context) =>
+      !isBaseRouteOf(context) || !_isWide(context);
 
   /// Keeps the native header surface alive across immediate sidebar selections.
   /// Conversation state still belongs to its separately keyed route.

@@ -60,16 +60,26 @@ void threadTitleCapsuleTests() {
       expect(params()['title'], 'Thread');
       expect(params()['subtitle'], dm ? 'Alice' : 'engineering');
       expect(params()['titleEnabled'], true);
+      // VoiceOver names the conversation the title opens, not "settings".
+      expect(
+        params()['titleAccessibilityLabel'],
+        'Thread, open ${dm ? 'Alice' : 'engineering'}',
+      );
       channels.setChannels([channel.copyWith(name: 'Renamed conversation')]);
       await tester.pumpAndSettle();
       expect(params()['subtitle'], 'Renamed conversation');
       expect(params()['titleEnabled'], true);
+      expect(
+        params()['titleAccessibilityLabel'],
+        'Thread, open Renamed conversation',
+      );
       channels.setChannels([]);
       await tester.pumpAndSettle();
       // An empty subtitle keeps the shared capsule while metadata is absent,
       // and with nothing to open the title is no action.
       expect(params()['subtitle'], '');
       expect(params()['titleEnabled'], false);
+      expect(params()['titleAccessibilityLabel'], isNull);
       expect(tester.takeException(), isNull);
       debugDefaultTargetPlatformOverride = null;
     });
@@ -118,8 +128,7 @@ void threadTitleCapsuleTests() {
     channels.setChannels([channel]);
     await tester.pumpAndSettle();
     final data = tester.getSemantics(button).getSemanticsData();
-    expect(data.label, 'Thread');
-    expect(data.hint, 'Open channel');
+    expect(data.label, 'Thread, open ${channel.name}');
     expect(data.flagsCollection.isButton, isTrue);
     expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
 

@@ -57,7 +57,8 @@ class ConversationTarget {
 ///
 /// - A plain open, with no message or thread, of a pane's selected chat keeps
 ///   it, opened at a message or not. Pass [returnToChat] for a pin, which also
-///   closes the pages over it unless one holds work.
+///   closes the pages over it unless one holds work. A thread shown in place of
+///   its channel is not the chat, so the open returns to the channel.
 /// - A plain open elsewhere keeps a page already showing the channel's
 ///   timeline where the open would land. A thread shown in place of its
 ///   channel never counts.
@@ -91,24 +92,38 @@ Future<void> openConversation(
       ? pane.detailNavigator
       : navigator ?? Navigator.of(context);
   final plain = !replacing && !target.isAnchored;
-  if (plain && pane != null && pane.selectedId == id) {
+  final routes = plain
+      ? ProviderScope.containerOf(
+          context,
+          listen: false,
+        ).read(openChannelRoutesProvider)
+      : null;
+  // The selected page may be this channel's thread, shown in place of it.
+  final threadInPlace =
+      routes != null &&
+      pane != null &&
+      pane.selectedId == id &&
+      routes.showsThreadInPlace(target.channel.id, pane.selectionKey);
+  if (plain && pane != null && pane.selectedId == id && !threadInPlace) {
     returnToChat
         ? openPinnedConversation(context, id, builder)
         : pane.onOpen?.call();
     return;
   }
-  if (plain && stack != null) {
-    final shown = ProviderScope.containerOf(
-      context,
-      listen: false,
-    ).read(openChannelRoutesProvider).latest(target.channel.id, shownOn: stack);
+  if (routes != null && stack != null) {
+    final shown = routes.latest(target.channel.id, shownOn: stack);
     if (shown != null) {
+      // Selected by a message, as from a Home card, it is now selected by
+      // the channel, so its row highlights and leaving it clears the pane.
+      if (pane != null && shown.isSelectedPage(pane.selectionKey)) {
+        pane.reselect(id);
+      }
       pane?.onOpen?.call();
       return;
     }
   }
   if (pane != null) {
-    pane.open(id, builder, reopen: !plain);
+    pane.open(id, builder, reopen: !plain || threadInPlace);
     return;
   }
   final route =
