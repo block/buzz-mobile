@@ -845,6 +845,30 @@ void main() {
       action.values.single();
       await tester.pumpAndSettle();
       expect(read.markedContexts[team.id], now - 10);
+
+      // The row that swipes keeps its long-press actions and still opens
+      // its conversation.
+      for (final channel in [team, solo]) {
+        final row = find.byKey(ValueKey(channel.id)).first;
+        await tester.longPress(row);
+        await tester.pumpAndSettle();
+        expect(find.byType(AppMenuRow), findsWidgets, reason: channel.name);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(AppMenuRow), findsNothing, reason: channel.name);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+              .channel
+              .id,
+          channel.id,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(ChannelDetailPage), findsNothing);
+      }
     });
   }
 
