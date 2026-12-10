@@ -748,15 +748,23 @@ void main() {
     expect(hasWritingGap(), isFalse);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  testWidgets('an open edit is work its conversation pane keeps', (
+  testWidgets('a changed edit is work its conversation pane keeps', (
     tester,
   ) async {
     final pane = ConversationPaneController();
     addTearDown(pane.dispose);
     await _openEditSheet(tester, message: _message('Draft'), pane: pane);
     expect(field, findsOneWidget);
+    // Opened and untouched, the edit holds nothing to lose.
+    expect(pane.holdsWork, isFalse);
+    expect(pane.holdsWorkInSheet, isFalse);
+    await tester.enterText(field, 'Draft changed');
     expect(pane.holdsWork, isTrue);
     expect(pane.holdsWorkInSheet, isTrue);
+    // Typing back to the original is untouched again.
+    await tester.enterText(field, 'Draft');
+    expect(pane.holdsWork, isFalse);
+    await tester.enterText(field, 'Draft changed');
     Navigator.of(tester.element(field)).pop();
     await tester.pumpAndSettle();
     expect(pane.holdsWork, isFalse);
