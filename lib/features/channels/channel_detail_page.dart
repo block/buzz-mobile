@@ -199,8 +199,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final ChannelMessageTarget? messageTarget;
   final ChannelMessageTarget? pendingTarget;
 
-  /// Cleared when a thread takes over this page in place.
-  final ValueNotifier<bool> timelineHosted;
+  /// Hands this page over to a thread that takes it over in place.
+  final ValueChanged<Widget> showThreadInPlace;
   final bool focusComposer;
   final bool targetsAwaitWindow;
 
@@ -219,7 +219,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     this.initialThreadRootId,
     this.messageTarget,
     this.pendingTarget,
-    required this.timelineHosted,
+    required this.showThreadInPlace,
     this.targetsAwaitWindow = false,
     this.initialThreadRouteBehavior = InitialThreadRouteBehavior.push,
   });
@@ -240,7 +240,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       [channel.id],
     );
     final composerDockHeight = useValueNotifier(0.0);
-    final inPlaceThread = useState<Widget?>(null);
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
     // Stable, so the message list can keep reusing its rows.
@@ -579,9 +578,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     );
 
     // A page covered by another route is paused, so it isn't shown.
-    // The thread that took over this page registers the channel itself.
-    final shown =
-        TickerMode.valuesOf(context).enabled && inPlaceThread.value == null;
+    final shown = TickerMode.valuesOf(context).enabled;
     useEffect(() {
       if (!shown) return null;
       final session = ref.read(relaySessionProvider.notifier);
@@ -620,8 +617,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final openReadActive =
         isAppInUse(useAppLifecycleState()) &&
         (ModalRoute.of(context)?.isCurrent ?? true) &&
-        ConversationPaneScope.isActiveOf(context) &&
-        inPlaceThread.value == null;
+        ConversationPaneScope.isActiveOf(context);
     useEffect(() {
       if (!readStateReady || !openReadActive || openReadTimestamp == null) {
         return null;
@@ -811,9 +807,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       dateScrollActivity: dateScrollActivity,
     );
 
-    // The resolved initial thread takes over this page, keeping its route.
-    final inPlace = inPlaceThread.value;
-    if (inPlace != null) return inPlace;
     return FrostedScaffold(
       yieldHeaderToLandscapeKeyboard: showsComposer || resolvedChannel.isForum,
       extendHeaderUnderRail: true,
@@ -931,10 +924,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               initialThreadRouteBehavior: messageTarget == null
                                   ? initialThreadRouteBehavior
                                   : InitialThreadRouteBehavior.push,
-                              showThreadInPlace: (thread) {
-                                timelineHosted.value = false;
-                                inPlaceThread.value = thread;
-                              },
+                              showThreadInPlace: showThreadInPlace,
                               initialOrdinaryUnreadMessageIds:
                                   initialOrdinaryUnreadMessageIds,
                               initialOldestOrdinaryUnreadMessageId:

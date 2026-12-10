@@ -51,6 +51,11 @@ class ChannelDetailPage extends HookConsumerWidget {
       initialMessageId: initialMessageId,
       initialThreadRootId: initialThreadRootId,
     );
+    // A resolved initial thread takes over this page, keeping its route. The
+    // channel is unmounted, so it stops following and formatting its timeline.
+    final inPlaceThread = useState<Widget?>(null);
+    final thread = inPlaceThread.value;
+    if (thread != null) return CoveredRouteKeyboardInsets(child: thread);
     if (forumThread) {
       return CoveredRouteKeyboardInsets(
         child: ForumThreadPage(
@@ -100,7 +105,10 @@ class ChannelDetailPage extends HookConsumerWidget {
         initialThreadRootId: initialThreadRootId,
         messageTarget: messageTarget,
         pendingTarget: pendingTarget,
-        timelineHosted: timelineHosted,
+        showThreadInPlace: (thread) {
+          timelineHosted.value = false;
+          inPlaceThread.value = thread;
+        },
         targetsAwaitWindow: targetsAwaitWindow,
         initialThreadRouteBehavior: initialThreadRouteBehavior,
         focusComposer: focusComposer,

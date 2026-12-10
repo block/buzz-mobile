@@ -37,6 +37,12 @@ class OpenChannelRoute {
   /// The newest target this page was asked to place.
   ChannelMessageTarget? get pendingTarget =>
       messageTarget.value ?? initialTarget;
+
+  /// Whether [route] is the page [key] selects in a pane.
+  bool isSelectedPage(LocalKey key) {
+    final settings = route.settings;
+    return settings is Page && settings.key == key;
+  }
 }
 
 /// The routes currently showing each channel's page, newest last.
@@ -66,6 +72,14 @@ class OpenChannelRoutes {
   bool showsTimeline(String channelId, Route<Object?>? route) =>
       _routes[channelId]?.any(
         (open) => open.route == route && open.timelineHosted.value,
+      ) ??
+      false;
+
+  /// Whether the page [pageKey] selects shows [channelId]'s thread in place of
+  /// its timeline.
+  bool showsThreadInPlace(String channelId, LocalKey pageKey) =>
+      _routes[channelId]?.any(
+        (open) => open.isSelectedPage(pageKey) && !open.timelineHosted.value,
       ) ??
       false;
 

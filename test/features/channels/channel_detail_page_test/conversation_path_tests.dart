@@ -211,6 +211,141 @@ void _conversationPathTests() {
       expect(recording, findsOneWidget);
     });
 
+    // A Messages unread row with one thread target: the pane highlights the
+    // channel, and a member's thread is the page itself.
+    final threadRow = ConversationTarget(
+      channel: _testChannel,
+      threadRootId: threadIdRoot,
+    );
+    Future<ConversationPaneController> pumpPane(
+      WidgetTester tester, {
+      required Size size,
+      _FakeMessagesNotifier? messages,
+    }) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+      final pane = ConversationPaneController();
+      addTearDown(pane.dispose);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root],
+          messagesNotifier: messages,
+          threadReplies: const {threadIdRoot: []},
+          users: users,
+          home: AdaptiveConversationPane(
+            controller: pane,
+            list: Builder(
+              builder: (context) => Column(
+                children: [
+                  for (final (label, target, selection, pin) in [
+                    (
+                      'Home card',
+                      ConversationTarget(
+                        channel: _testChannel,
+                        messageId: threadIdRoot,
+                      ),
+                      threadIdRoot,
+                      false,
+                    ),
+                    ('Thread row', threadRow, _testChannel.id, false),
+                    (
+                      'Row',
+                      ConversationTarget(channel: _testChannel),
+                      null,
+                      false,
+                    ),
+                    (
+                      'Pin',
+                      ConversationTarget(channel: _testChannel),
+                      null,
+                      true,
+                    ),
+                  ])
+                    TextButton(
+                      onPressed: () => openConversation(
+                        context,
+                        target,
+                        selectionId: selection,
+                        returnToChat: pin,
+                      ),
+                      child: Text(label),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      return pane;
+    }
+
+    testWidgets('a thread shown in place has no Back in a split view, keeps '
+        'a phone Back, and gives its channel up', (tester) async {
+      final messages = _FakeMessagesNotifier([root]);
+      final pane = await pumpPane(
+        tester,
+        size: const Size(1024, 768),
+        messages: messages,
+      );
+      await tester.tap(find.text('Thread row'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      // Back would only empty the pane.
+      expect(find.byTooltip('Back'), findsNothing);
+
+      // The channel behind it stops formatting its timeline.
+      var rebuilds = 0;
+      debugOnBuildMainTimelineEntries = () => rebuilds++;
+      addTearDown(() => debugOnBuildMainTimelineEntries = null);
+      messages.setMessages([
+        root,
+        _textMsg(
+          id: 'later',
+          pubkey: 'alice',
+          content: 'Later',
+          createdAt: 2000,
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(rebuilds, 0);
+      expect(pane.selectedId, _testChannel.id);
+
+      // A row or a pin brings the channel back in its place.
+      for (final tap in ['Row', 'Pin']) {
+        await tester.tap(find.text(tap));
+        await tester.pumpAndSettle();
+        expect(find.byType(ThreadDetailPage), findsNothing, reason: tap);
+        expect(find.byType(ChannelDetailPage), findsOneWidget, reason: tap);
+        expect(pane.selectedId, _testChannel.id, reason: tap);
+        await tester.tap(find.text('Thread row'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ThreadDetailPage), findsOneWidget);
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpPane(tester, size: const Size(400, 800));
+      await tester.tap(find.text('Thread row'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      expect(find.byTooltip('Back'), findsOneWidget);
+    });
+
+    testWidgets('a plain open of a chat selected by a message selects it '
+        'by the channel, on the same page', (tester) async {
+      final pane = await pumpPane(tester, size: const Size(1024, 768));
+      await tester.tap(find.text('Home card'));
+      await tester.pumpAndSettle();
+      final chat = tester.element(find.byType(ChannelDetailPage));
+      expect(pane.selectedId, threadIdRoot);
+
+      await tester.tap(find.text('Row'));
+      await tester.pumpAndSettle();
+
+      expect(pane.selectedId, _testChannel.id);
+      expect(tester.element(find.byType(ChannelDetailPage)), same(chat));
+    });
+
     testWidgets('in a pane, a row or pin keeps a selected chat holding '
         'staged work', (tester) async {
       tester.view.devicePixelRatio = 1;

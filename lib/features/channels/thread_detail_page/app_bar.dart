@@ -19,7 +19,11 @@ FrostedAppBar _threadAppBar(
           ),
         )
       : channel.name;
+  // A thread that is the selected page of a split view has no Back: it
+  // would only empty the pane.
+  final implyLeading = ConversationPaneScope.showsBackOf(context);
   final usesNativeIosGlassBackButton =
+      implyLeading &&
       Navigator.canPop(context) &&
       Theme.of(context).platform == TargetPlatform.iOS;
 
@@ -47,6 +51,11 @@ FrostedAppBar _threadAppBar(
   final onTitlePressed = channel == null
       ? null
       : () => openConversationFromTitle(channel);
+  // Names the conversation the title opens, as Unreads does; the visible
+  // subtitle alone would leave a screen reader saying only "Thread".
+  final titleLabel = channelDisplayName.isEmpty
+      ? null
+      : 'Thread, open $channelDisplayName';
 
   return FrostedAppBar(
     horizontalInset: Theme.of(context).platform == TargetPlatform.android
@@ -55,11 +64,13 @@ FrostedAppBar _threadAppBar(
     bottomHeight: conversationNavigationBottomPadding(context),
     nativePaneSoftEdge: true,
     alignWithStatusRegion: true,
+    automaticallyImplyLeading: implyLeading,
     alwaysFrosted: true,
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: 'Thread',
     nativeSubtitle: channelDisplayName,
     onNativeTitlePressed: onTitlePressed,
+    nativeTitleAccessibilityLabel: titleLabel,
     leading: usesNativeIosGlassBackButton
         ? IosGlassNavigationButton(
             key: const ValueKey('thread-ios-glass-back'),
@@ -82,24 +93,27 @@ FrostedAppBar _threadAppBar(
       ),
       child: _ThreadHeaderTitle(
         subtitle: channelDisplayName,
-        hint: channel?.isDm ?? false ? 'Open conversation' : 'Open channel',
+        label: titleLabel,
         onTap: onTitlePressed,
       ),
     ),
   );
 }
 
-/// The thread header's title. It reads as "Thread", as before; the
-/// conversation name beneath it is visual only.
+/// The thread header's title. Once a conversation loads it is a button that
+/// reads "Thread, open" and the name; the name beneath it is visual only.
 class _ThreadHeaderTitle extends StatelessWidget {
   const _ThreadHeaderTitle({
     required this.subtitle,
-    required this.hint,
+    required this.label,
     required this.onTap,
   });
 
   final String subtitle;
-  final String hint;
+
+  /// What a screen reader says for the button, naming the conversation it
+  /// opens. Null leaves just "Thread".
+  final String? label;
 
   /// Opens the thread's conversation. Without a loaded conversation the
   /// heading stays static rather than reading as a disabled button.
@@ -161,7 +175,9 @@ class _ThreadHeaderTitle extends StatelessWidget {
     if (tap == null) return heading;
     return Semantics(
       button: true,
-      hint: hint,
+      label: label ?? 'Thread',
+      excludeSemantics: true,
+      onTap: tap,
       child: InkWell(
         key: const ValueKey('thread-app-bar-title-button'),
         borderRadius: BorderRadius.circular(Radii.md),

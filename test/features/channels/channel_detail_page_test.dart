@@ -5249,13 +5249,12 @@ void main() {
         greaterThan(tester.getTopLeft(title).dy),
       );
 
-      // The title reads "Thread" and opens the conversation; the channel name
+      // The title opens the conversation and says which; the channel name
       // under it stays visual only.
       final button = find.byKey(const ValueKey('thread-app-bar-title-button'));
       final semantics = tester.ensureSemantics();
       final node = tester.getSemantics(button);
-      expect(node.label, 'Thread');
-      expect(node.hint, 'Open channel');
+      expect(node.label, 'Thread, open general');
       final data = node.getSemanticsData();
       expect(data.flagsCollection.isButton, isTrue);
       expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
