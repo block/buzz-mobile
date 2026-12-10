@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/shared/deeplink/deep_link.dart';
 
+import 'package:buzz/features/onboarding/hosted_connect_page.dart';
 import 'package:buzz/features/onboarding/hosted_connect_sheet.dart';
+import 'package:buzz/shared/widgets/onboarding_route.dart';
 import 'package:buzz/shared/hosted/account_identity_store.dart';
 import 'package:buzz/shared/hosted/browser_auth.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
@@ -51,6 +54,9 @@ class _Fixture {
   String eligibilityState = 'eligible';
   Map<String, dynamic> startOverrides = {};
   Map<String, dynamic> statusOverrides = {};
+  Future<void> Function()? beforeEligibility;
+  Future<void> Function()? beforeList;
+  List<Map<String, dynamic>> knownCommunities = [];
   Future<void> Function()? beforeStart;
   Future<void> Function()? beforeStatus;
   String? replacementBackupKey;
@@ -103,6 +109,7 @@ class _Fixture {
             });
           }
           if (path.endsWith('/repair-eligibility')) {
+            await beforeEligibility?.call();
             expectSync(body, {'pubkey_hex': keys.public});
             if (eligibilityStatus == 429) {
               return http.Response(
@@ -196,7 +203,8 @@ class _Fixture {
             });
           }
           if (path.endsWith('/known-communities/list')) {
-            return response({'communities': []}, listHttp);
+            await beforeList?.call();
+            return response({'communities': knownCommunities}, listHttp);
           }
           fail('Unexpected route $path');
         } catch (error) {
@@ -724,15 +732,70 @@ void main() {
       final f = _Fixture();
       await f.initialize();
       addTearDown(f.dispose);
+      final steps = GlobalKey<NavigatorState>();
+      var closes = 0;
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
-            home: Scaffold(body: HostedConnectSheet(flow: f.flow)),
+            theme: ThemeData(platform: TargetPlatform.iOS),
+            home: HostedSetupSteps(
+              navigatorKey: steps,
+              flow: f.flow,
+              onClose: () => closes++,
+              profileBuilder: (_) => const Text('Profile'),
+            ),
           ),
         ),
       );
+      OnboardingPage<void> page() =>
+          tester.widget<Navigator>(find.byKey(steps)).pages.single
+              as OnboardingPage<void>;
+      ModalRoute<dynamic> route() =>
+          ModalRoute.of(tester.element(find.byType(HostedConnectSheet).last))!;
+
+      Future<void> tapWithPendingRequest(
+        String label, {
+        bool waitForList = false,
+        HostedFlowStage destination = HostedFlowStage.blocked,
+      }) async {
+        final before = page();
+        final beforeRoute = route();
+        expect(before.key, const ValueKey(HostedFlowStage.blocked));
+        final response = Completer<void>();
+        if (waitForList) {
+          f.beforeList = () => response.future;
+        } else {
+          f.beforeEligibility = () => response.future;
+        }
+        await tester.tap(find.text(label));
+        await tester.pump();
+        expect(f.flow.stage, HostedFlowStage.working);
+        // Observe an actual intermediate loading frame, not two state updates
+        // coalesced before a frame. It must not push an iOS replacement route.
+        expect(page().key, before.key);
+        expect(route(), same(beforeRoute));
+        expect((beforeRoute as TransitionRoute).animation!.isCompleted, isTrue);
+        response.complete();
+        f.beforeEligibility = null;
+        f.beforeList = null;
+        await tester.pumpAndSettle();
+        expect(f.flow.stage, destination);
+        if (destination == HostedFlowStage.blocked) {
+          expect(page().key, before.key);
+          expect(route(), same(beforeRoute));
+        } else {
+          expect(page().key, ValueKey(destination));
+          expect(route(), isNot(same(beforeRoute)));
+        }
+      }
+
+      // Ordinary retry and repair both load in place on their blocked page.
+      f.eligibilityStatus = 503;
       await f.flow.signInAccount();
       await tester.pumpAndSettle();
+      expect(f.flow.problem, HostedFlowProblem.retry);
+      f.eligibilityStatus = 429;
+      await tapWithPendingRequest('Try again');
       expect(f.boundaryFailures, isEmpty);
       expect(f.flow.problem, HostedFlowProblem.repairWaiting);
       expect(find.text('Choose a different identity'), findsNothing);
@@ -743,15 +806,13 @@ void main() {
       );
       expect(f.login, isNull);
       f.retryCode = 'identity_repair_pending';
-      await tester.tap(find.text('Check again'));
-      await tester.pumpAndSettle();
+      await tapWithPendingRequest('Check again');
       expect(
         f.account.lastIdentityActionFailure?.code,
         'identity_repair_pending',
       );
       f.eligibilityStatus = 200;
-      await tester.tap(find.text('Check again'));
-      await tester.pumpAndSettle();
+      await tapWithPendingRequest('Check again');
       expect(
         find.textContaining('re-approved in Buzz desktop'),
         findsOneWidget,
@@ -760,8 +821,7 @@ void main() {
       f.startHttp = 429;
       f.retryCode = 'too_many_attempts';
       f.retrySeconds = 3600;
-      await tester.tap(find.text('Re-pair identity'));
-      await tester.pumpAndSettle();
+      await tapWithPendingRequest('Re-pair identity');
       expect(
         find.textContaining('Too many identity repair attempts.'),
         findsOneWidget,
@@ -771,27 +831,44 @@ void main() {
       f.eligibilityStatus = 429;
       f.retryCode = 'identity_repair_cooldown';
       f.retrySeconds = 61;
-      await tester.tap(find.text('Check again'));
-      await tester.pumpAndSettle();
+      await tapWithPendingRequest('Check again');
       expect(find.text('Try again in 2 minutes.'), findsOneWidget);
       f.eligibilityStatus = 200;
-      await tester.tap(find.text('Check again'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Re-pair identity'));
-      await tester.pumpAndSettle();
+      await tapWithPendingRequest('Check again');
+      // A genuine forward step still replaces the page once loading finishes.
+      await tapWithPendingRequest(
+        'Re-pair identity',
+        destination: HostedFlowStage.signIn,
+      );
       f.expireRepair = true;
       await f.returnFromLogin(tester);
       expect(find.text('Restart repair'), findsOneWidget);
       expect(await f.store.refusedKeys(), isEmpty);
       expect((await f.store.read())!.pubkey, f.keys.public);
       f.expireRepair = false;
-      await tester.tap(find.text('Restart repair'));
-      await tester.pumpAndSettle();
+      await tapWithPendingRequest(
+        'Restart repair',
+        destination: HostedFlowStage.signIn,
+      );
+      f.listHttp = 503;
       await f.returnFromLogin(tester);
       expect(f.repairedVerifications, 1);
       expect(f.bound, f.keys.public);
       expect(await f.store.refusedKeys(), isEmpty);
       expect((await f.store.read())!.pubkey, f.keys.public);
+      expect(f.flow.problem, HostedFlowProblem.retry);
+      f.listHttp = 200;
+      f.knownCommunities = [
+        {'community_url': 'wss://community.example.org'},
+      ];
+      await tapWithPendingRequest(
+        'Try again',
+        waitForList: true,
+        destination: HostedFlowStage.chooseCommunities,
+      );
+      await steps.currentState!.maybePop();
+      await tester.pumpAndSettle();
+      expect(closes, 1);
       expect(
         f.requests.any((r) => r.path.endsWith('/agent-consents')),
         isFalse,

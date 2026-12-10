@@ -95,9 +95,15 @@ class HostedSetupSteps extends HookWidget {
     final presentedStage = flow.stage;
     final presentation = Object();
     final activePresentation = useRef<Object?>(null)..value = presentation;
-    // Native profile owns its entry animation; keep its underlying page stable.
+    // Native profile owns its entry animation. A retry also stays on its
+    // blocked page while loading; only a new logical step replaces the route.
     final pageStage = useRef(flow.stage);
-    if (flow.stage != HostedFlowStage.profile) pageStage.value = flow.stage;
+    final retrying =
+        pageStage.value == HostedFlowStage.blocked &&
+        flow.stage == HostedFlowStage.working;
+    if (flow.stage != HostedFlowStage.profile && !retrying) {
+      pageStage.value = flow.stage;
+    }
     void goBack() {
       if (activePresentation.value != presentation ||
           flow.stage != presentedStage) {
