@@ -1,5 +1,4 @@
 import 'message_reply_drag_target.dart';
-import 'open_channel_routes.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
@@ -816,8 +815,7 @@ class MessageContent extends HookConsumerWidget {
       );
     }
 
-    // [fromTap] is a tap on the link itself rather than Open in its sheet.
-    Future<void> openLink({bool fromTap = false}) async {
+    Future<void> openLink() async {
       final uri = Uri.tryParse(url);
       if (uri == null) return;
 
@@ -846,19 +844,6 @@ class MessageContent extends HookConsumerWidget {
           opened = false;
         }
         if (opened || !context.mounted) return;
-        // A tapped link no app takes (tel: with no phone, localhost:3000)
-        // still offers its destination, Copy and Share, without Open, unless
-        // something else is on screen by now: another page, or the sheet of
-        // an earlier failed tap. The sheet goes on the root navigator, above
-        // any nested conversation navigator.
-        if (fromTap && !isWebLink) {
-          final route = ModalRoute.of(context);
-          final root = Navigator.of(context, rootNavigator: true);
-          if (route == null || isOpenChannelShown(route, root)) {
-            _showLinkActions(context, url: url, onOpen: null);
-          }
-          return;
-        }
         ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
           const SnackBar(content: Text('Could not open link')),
           kind: ToastKind.error,
@@ -881,24 +866,13 @@ class MessageContent extends HookConsumerWidget {
       }
     }
 
-    // Every link with a scheme can be opened; the OS decides which app.
+    // Every link with a scheme can be opened from its sheet; the OS decides
+    // which app. Only buzz and web links open on a tap: any other link shows
+    // its destination first, since a label can hide where it leads.
     final scheme = Uri.tryParse(url)?.scheme ?? '';
     final canOpen = scheme.isNotEmpty;
-    // A screen reader can only activate a text link, never hold it, so a
-    // link only another app can open (mailto:, tel:) shows its actions on
-    // activation: Open is there, and so are its destination, Copy and Share.
-    // The flag is read at activation, since the built spans can outlive a
-    // change to it.
-    bool opensOnTap() =>
-        canOpen &&
-        (scheme == 'buzz' ||
-            scheme == 'http' ||
-            scheme == 'https' ||
-            !(context
-                    .getInheritedWidgetOfExactType<MediaQuery>()
-                    ?.data
-                    .accessibleNavigation ??
-                false));
+    final opensOnTap =
+        scheme == 'buzz' || scheme == 'http' || scheme == 'https';
     void showActions() => _showLinkActions(
       context,
       url: url,
@@ -924,10 +898,7 @@ class MessageContent extends HookConsumerWidget {
           url: url,
           onOpen: canOpen ? () => unawaited(openLink()) : null,
           highlightColor: highlightColor,
-          child: GestureDetector(
-            onTap: () => unawaited(openLink(fromTap: true)),
-            child: chip,
-          ),
+          child: GestureDetector(onTap: openLink, child: chip),
         ),
       );
     }
@@ -941,7 +912,7 @@ class MessageContent extends HookConsumerWidget {
     final recognizer = recognizers.forLink(url, text)
       ..onTap = (() {
         if (!context.mounted) return;
-        opensOnTap() ? unawaited(openLink(fromTap: true)) : showActions();
+        opensOnTap ? unawaited(openLink()) : showActions();
       })
       ..onHold = () {
         if (context.mounted) showActions();
