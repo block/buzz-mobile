@@ -36,6 +36,7 @@ import '../activity/activity_page.dart';
 import '../activity/inbox_unread_provider.dart';
 import '../channels/channels_page.dart';
 import '../search/search_page.dart';
+import 'catch_up_feed.dart';
 import 'catch_up_page.dart';
 import 'home_screen_shortcut_host.dart';
 import 'messages_navigation_bar.dart';
@@ -93,6 +94,7 @@ class HomePage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    useHomeFeedSnapshotCheckpoint(ref);
     final communityId = ref.watch(
       activeCommunityProvider.select((value) => value.value?.id),
     );
