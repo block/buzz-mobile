@@ -2449,6 +2449,70 @@ void main() {
     });
   }
 
+  testWidgets('New chat and New DM taps ask before covering a recording chat', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    addTearDown(() => pendingHomeScreenShortcut.value = null);
+    const channel = MethodChannel('buzz/home_screen_shortcuts');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    Future<void> tap(String type) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(MethodCall('open', type)),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    ValueNotifier<VoidCallback?>? chat;
+    await pumpMessages(
+      tester,
+      await buildHome(onNewChatAction: (value) => chat = value),
+    );
+    var created = 0;
+    chat!.value = () => created++;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    final working = openWorkingChat(
+      tester,
+      activityPane(tester),
+      staged: () => false,
+      label: 'Activity chat',
+    );
+    await tester.pumpAndSettle();
+    working.record(true);
+    await tap('new-chat');
+    expect(created, 0);
+    expect(working.recording(), isTrue);
+    expect(find.text(voiceNoteNotice), findsOneWidget);
+    ScaffoldMessenger.of(
+      tester.element(find.byType(HomePage)),
+    ).removeCurrentSnackBar();
+    working.record(false);
+    await tap('new-chat');
+    expect(created, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets('app icon shortcuts name the Bestie and open each destination', (
     tester,
   ) async {

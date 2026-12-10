@@ -937,6 +937,7 @@ class HomePage extends HookConsumerWidget {
                 child: HomeScreenShortcutHost(
                   newChat: newChat,
                   newDm: newDm,
+                  covering: covering,
                   onAgents: onAgents,
                   openBestieConversation: openBestieConversation,
                 ),

@@ -20,12 +20,17 @@ class HomeScreenShortcutHost extends HookConsumerWidget {
     required this.newDm,
     required this.onAgents,
     required this.openBestieConversation,
+    required this.covering,
     super.key,
   });
 
   final ValueListenable<VoidCallback?> newChat;
   final ValueListenable<VoidCallback?> newDm;
   final ValueChanged<BuildContext> onAgents;
+
+  /// Wraps an action that opens over Home with Home's cover check, so it
+  /// can't end a voice note recorded in a chat Home keeps beneath it.
+  final VoidCallback? Function(VoidCallback?) covering;
   final Future<void> Function(BuildContext, WidgetRef, String pubkey)
   openBestieConversation;
 
@@ -93,8 +98,8 @@ class HomeScreenShortcutHost extends HookConsumerWidget {
       () {
         if (pendingShortcut == null || !resumed) return null;
         final VoidCallback? run = switch (pendingShortcut) {
-          HomeScreenShortcut.newChat => startChat,
-          HomeScreenShortcut.newDm => startDm,
+          HomeScreenShortcut.newChat => covering(startChat),
+          HomeScreenShortcut.newDm => covering(startDm),
           // Wait for this community's Bestie before choosing a destination.
           HomeScreenShortcut.messageBestie
               when bestie.isLoading || bestie.hasError =>
