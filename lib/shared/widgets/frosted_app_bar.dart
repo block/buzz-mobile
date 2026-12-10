@@ -376,8 +376,11 @@ class FrostedAppBar extends StatelessWidget {
               _nativeCompactHeight(context, titleContentHeight) +
               extra
         : max(MediaQuery.paddingOf(context).top, portraitHeader.bottom) + extra;
-    final barTop =
-        _expandedNativeBarTop(centerExpandedTitle) * (extra / largeTitleHeight);
+    // Without a large title (iPhone landscape) both are 0; 0 / 0 is NaN.
+    final barTop = extra > 0
+        ? _expandedNativeBarTop(centerExpandedTitle) *
+              (extra / largeTitleHeight)
+        : 0.0;
     // A large title raised into the actions row takes [bottom] with it, so
     // the content below it doesn't open a gap or slide under it.
     final bottomLift = alignLargeTitleWithActions ? min(0.0, barTop) : 0.0;

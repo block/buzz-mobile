@@ -679,6 +679,63 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  testWidgets('a screen without large titles keeps the header in place', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const channel = MethodChannel('buzz/ios_navigation_bar/844');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      _testApp(
+        home: FrostedScaffold(
+          appBar: const FrostedAppBar(
+            title: Text('Home'),
+            nativeLargeTitle: true,
+          ),
+          body: ListView(
+            children: [
+              for (var i = 0; i < 40; i++)
+                SizedBox(height: 60, child: Text('Row $i')),
+            ],
+          ),
+        ),
+      ),
+    );
+    tester.widget<UiKitView>(find.byType(UiKitView)).onPlatformViewCreated!(
+      844,
+    );
+    await tester.pump();
+    // iPhone landscape: UIKit shows no large title, so both heights match.
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        const MethodCall('metrics', {
+          'compactHeight': 32.0,
+          'expandedHeight': 32.0,
+        }),
+      ),
+      (_) {},
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final header = tester.getRect(find.byType(UiKitView));
+    expect(header.top.isFinite && header.height.isFinite, isTrue);
+    expect(tester.getTopLeft(find.byType(ListView)).dy.isFinite, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets(
     'iOS routes use UIKit and route native menus to current callbacks',
     (tester) async {

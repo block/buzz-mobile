@@ -541,6 +541,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     paneTitle = nil
     leadingTitleRowTop = args["leadingTitleRowTop"] as? CGFloat
     leadingTitleRowLift = CGFloat((args["leadingTitleRowLift"] as? NSNumber)?.doubleValue ?? 0)
+    leadingTitleShift = 0
     compactTitleClearance = args["compactTitleClearance"] as? CGFloat
     leadingTitleTopPadding = (args["leadingTitleTopPadding"] as? NSNumber)?.doubleValue ?? 24
     alignCollapsedTitleToLeading = args["alignCollapsedTitleToLeading"] as? Bool == true
