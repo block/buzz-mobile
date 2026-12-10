@@ -114,7 +114,9 @@ void quietAgentMessageTests() {
       Finder full(String id) => find.byKey(
         ValueKey('${thread ? 'thread-message-row' : 'message-row'}-$id'),
       );
-      Finder entry(String id) => find.byKey(ValueKey('quiet-agent-entry-$id'));
+      Finder author(String id) => find.byKey(
+        ValueKey('${thread ? 'thread-message-author' : 'message-author'}-$id'),
+      );
       final collapse = find.byKey(
         const ValueKey('quiet-agent-collapse-$firstId'),
       );
@@ -140,14 +142,7 @@ void quietAgentMessageTests() {
       expect(full(quietId), findsNothing);
       expect(full(doneId), findsOneWidget);
       // The reply after the run names its author again.
-      expect(
-        find.byKey(
-          ValueKey(
-            '${thread ? 'thread-message-author' : 'message-author'}-$doneId',
-          ),
-        ),
-        findsOneWidget,
-      );
+      expect(author(doneId), findsOneWidget);
       // A full tap target.
       expect(tester.getSize(line).height, greaterThanOrEqualTo(44));
       if (!thread) {
@@ -179,49 +174,16 @@ void quietAgentMessageTests() {
         ),
       );
 
-      // Opening the run lists each update under Collapse; tapping an update
-      // shows it in full, as its ordinary row with its reactions.
+      // Opening the run shows each update's ordinary row under Collapse,
+      // grouped by author as anywhere else, with its reactions.
       await tester.tap(line);
       await tester.pumpAndSettle();
       expect(line, findsNothing);
       expect(collapse, findsOneWidget);
-      expect(entry(firstId), findsOneWidget);
-      expect(entry(quietId), findsOneWidget);
-      expect(
-        find.text('Progress: started', findRichText: true),
-        findsOneWidget,
-      );
-      // One stop per update: the author, the preview and its time.
-      expect(
-        tester.getSemantics(entry(firstId)),
-        isSemantics(
-          label: 'Alice\nProgress: started\n${formatMessageTime(998)}',
-          isButton: true,
-          hasExpandedState: true,
-          isExpanded: false,
-        ),
-      );
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('quiet-agent-update-$firstId')),
-          matching: find.byType(ReactionRow),
-        ),
-        findsNothing,
-      );
-      await tester.tap(entry(firstId));
-      await tester.pumpAndSettle();
-      // The row keeps its own semantics, so a screen reader reaches each of
-      // its parts rather than one merged label.
-      expect(
-        tester.getSemantics(entry(firstId)),
-        isSemantics(
-          label: 'Alice\n${formatMessageTime(998)}',
-          isButton: true,
-          hasExpandedState: true,
-          isExpanded: true,
-        ),
-      );
       expect(full(firstId), findsOneWidget);
+      expect(full(quietId), findsOneWidget);
+      expect(author(firstId), findsOneWidget);
+      expect(author(quietId), findsNothing);
       expect(
         find.descendant(of: full(firstId), matching: find.byType(ReactionRow)),
         findsOneWidget,
@@ -229,7 +191,7 @@ void quietAgentMessageTests() {
       expect(tester.getSize(collapse).height, greaterThanOrEqualTo(44));
       await tester.tap(collapse);
       await tester.pumpAndSettle();
-      expect(entry(firstId), findsNothing);
+      expect(full(firstId), findsNothing);
       expect(line, findsOneWidget);
 
       // A long press offers the latest update's actions, as its bubble does.
@@ -266,10 +228,8 @@ void quietAgentMessageTests() {
       await pumpPage(landOn: firstId);
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pumpAndSettle();
-      expect(
-        tester.getSemantics(entry(firstId)),
-        isSemantics(isButton: true, hasExpandedState: true, isExpanded: true),
-      );
+      expect(collapse, findsOneWidget);
+      expect(full(firstId), findsOneWidget);
       semantics.dispose();
     });
   }
@@ -442,7 +402,7 @@ void quietAgentMessageTests() {
       ),
     );
     await tester.pumpAndSettle();
-    final entry = find.byKey(const ValueKey('quiet-agent-entry-$quietId'));
+    final entry = find.byKey(const ValueKey('message-row-$quietId'));
     expect(entry, findsOneWidget);
     // Links to the shown channel reuse its page, as the deep link
     // dispatcher does.
@@ -526,9 +486,6 @@ void quietAgentMessageTests() {
       find.byKey(const ValueKey('quiet-agent-collapse-$olderId')),
       findsOneWidget,
     );
-    expect(
-      find.byKey(const ValueKey('quiet-agent-entry-$olderId')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const ValueKey('message-row-$olderId')), findsOneWidget);
   });
 }

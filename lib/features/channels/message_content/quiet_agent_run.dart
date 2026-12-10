@@ -10,18 +10,15 @@ const _quietLineTextStyle = TextStyle(
 
 /// A [QuietRun] of quiet agent messages (`audience: agents`) as one timeline
 /// row, as desktop shows it. Folded, the run is one outlined line showing its
-/// latest update. Tapping the line opens a panel that lists every update under
-/// a Collapse row.
-///
-/// [row] builds each message's own row as a [QuietRunPart]; see
-/// [QuietAgentMessage].
+/// latest update. Tapping the line opens the run: a Collapse row above the
+/// ordinary row of every update, so each behaves as it does anywhere else.
 class QuietAgentRun extends HookConsumerWidget {
   final String channelId;
   final List<TimelineMessage> messages;
   final String? currentPubkey;
 
-  /// Builds the row of [message] as [part].
-  final Widget Function(TimelineMessage message, QuietRunPart part) row;
+  /// Builds the row of [message] as [how].
+  final Widget Function(TimelineMessage message, QuietRunRow how) row;
 
   const QuietAgentRun({
     super.key,
@@ -41,32 +38,30 @@ class QuietAgentRun extends HookConsumerWidget {
     final author = latest.pubkey.toLowerCase();
     final Widget child;
     if (!open) {
-      child = row(
-        latest,
-        messages.any((message) => message.pubkey.toLowerCase() != author)
+      child = row(latest, (
+        line: messages.any((message) => message.pubkey.toLowerCase() != author)
             ? QuietRunPart.namedLine
             : QuietRunPart.line,
-      );
+        showAuthor: false,
+        showAvatar: false,
+      ));
     } else {
-      // A two-person conversation shows no avatars, so neither does the run.
+      // Line Collapse up with the text of the bubbles below it. A two-person
+      // conversation shows no avatars, so it leaves no room for one.
       final besideAvatars =
           currentPubkey?.toLowerCase() != author &&
           showMessageAuthorName(ref, channelId, latest.pubkey, currentPubkey);
       final color = context.tertiaryTextColor;
+      String authorOf(int i) => messages[i].pubkey.toLowerCase();
       child = Padding(
-        padding: EdgeInsets.only(
-          left: besideAvatars ? messageAvatarSize + messageAvatarContentGap : 0,
-          right: Grid.xs,
-          top: Grid.quarter,
-          bottom: Grid.half,
-        ),
+        padding: const EdgeInsets.only(top: Grid.quarter, bottom: Grid.half),
         child: DecoratedBox(
           decoration: BoxDecoration(
             border: Border.all(color: context.colors.outlineVariant),
             borderRadius: BorderRadius.circular(Radii.lg),
           ),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: Grid.xxs),
+            padding: const EdgeInsets.only(bottom: Grid.xxs),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -78,12 +73,17 @@ class QuietAgentRun extends HookConsumerWidget {
                     onTap: () => ref
                         .read(runs.notifier)
                         .collapse(messages.map((message) => message.id)),
-                    borderRadius: BorderRadius.circular(Radii.md),
+                    borderRadius: BorderRadius.circular(Radii.lg),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: 44),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: messageBubbleHorizontalInset,
+                        padding: EdgeInsets.only(
+                          left:
+                              messageBubbleHorizontalInset +
+                              (besideAvatars
+                                  ? messageAvatarSize + messageAvatarContentGap
+                                  : 0),
+                          right: messageBubbleHorizontalInset,
                         ),
                         child: Row(
                           children: [
@@ -99,10 +99,16 @@ class QuietAgentRun extends HookConsumerWidget {
                     ),
                   ),
                 ),
-                for (final message in messages)
+                for (var i = 0; i < messages.length; i++)
                   KeyedSubtree(
-                    key: ValueKey('quiet-agent-update-${message.id}'),
-                    child: row(message, QuietRunPart.update),
+                    key: ValueKey('quiet-agent-update-${messages[i].id}'),
+                    child: row(messages[i], (
+                      line: null,
+                      showAuthor: i == 0 || authorOf(i) != authorOf(i - 1),
+                      showAvatar:
+                          i == messages.length - 1 ||
+                          authorOf(i) != authorOf(i + 1),
+                    )),
                   ),
               ],
             ),

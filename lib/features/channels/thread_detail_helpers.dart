@@ -219,7 +219,7 @@ List<TimelineMessage> _threadVisibleMessages(
   Iterable<ItemPosition> positions, {
   required TimelineMessage? head,
   required List<List<TimelineMessage>> rows,
-  required QuietRunsOpen open,
+  required Set<String> open,
   required Set<String> savedOnlyIds,
   required double start,
   required double end,

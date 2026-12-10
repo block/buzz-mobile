@@ -434,7 +434,7 @@ class _MessageList extends HookConsumerWidget {
         return;
       }
       isUnreadNavigationDismissed.value = true;
-      ref.read(quietRuns.notifier).reveal(oldestUnreadMessageId.value!);
+      ref.read(quietRuns.notifier).open(oldestUnreadMessageId.value!);
       releaseInitialMessage();
       followsLatest.value = false;
       hasUserScrolled.value = false;
@@ -655,7 +655,6 @@ class _MessageList extends HookConsumerWidget {
             );
       final topEdge = 1 - top / viewportHeight + 0.01;
       final visible = <TimelineMessage>[];
-      final runsOpen = ref.read(quietRuns);
       for (final position in itemPositionsListener.itemPositions.value) {
         if (position.index >= displayEntries.length) continue;
         final group = displayEntries.reversed.elementAt(position.index);
@@ -668,7 +667,7 @@ class _MessageList extends HookConsumerWidget {
           final messages = group.map((entry) => entry.message);
           // A folded run shows only its latest update.
           visible.addAll(
-            group is QuietRun && !quietRunIsOpen(runsOpen, messages)
+            group is QuietRun && !quietRunIsOpen(ref.read(quietRuns), messages)
                 ? [messages.last]
                 : messages,
           );
@@ -775,7 +774,7 @@ class _MessageList extends HookConsumerWidget {
           return;
         }
         if (!didJumpToInitialMessage.value) {
-          ref.read(quietRuns.notifier).reveal(initialMessageId!);
+          ref.read(quietRuns.notifier).open(initialMessageId!);
         }
         didJumpToInitialMessage.value = true;
         initialMessageAnchor.value = initialTargetIndex;
@@ -1091,10 +1090,11 @@ class _MessageList extends HookConsumerWidget {
                               channelId: channelId,
                               messages: [for (final e in entryGroup) e.message],
                               currentPubkey: currentPubkey,
-                              row: (message, part) => _MessageBubble(
+                              row: (message, how) => _MessageBubble(
                                 message: message,
-                                quietPart: part,
-                                showAuthor: false,
+                                quietPart: how.line,
+                                showAvatar: how.showAvatar,
+                                showAuthor: how.showAuthor,
                                 hasReplies: false,
                                 channelNames: channelNamesMap,
                                 currentChannelId: channelId,

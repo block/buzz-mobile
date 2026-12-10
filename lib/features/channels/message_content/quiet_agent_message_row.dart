@@ -1,19 +1,11 @@
 part of '../message_content.dart';
 
-/// The size of each update's avatar in an open run.
-const _quietUpdateAvatarSize = 20.0;
-
-/// One message of a [QuietAgentRun], shown as [part].
+/// The folded line of a [QuietAgentRun], showing [message], its latest
+/// update, as [part]: an outlined line beside the author's avatar that opens
+/// the run when tapped.
 ///
-/// As a line, it is the folded run: an outlined line beside the author's
-/// avatar that shows the message, and opens the run when tapped. As an update
-/// of the open run, it shows the author's avatar, a preview and the time;
-/// tapping it shows [body], the conversation's ordinary row for the message,
-/// with its reactions, media and links.
-///
-/// Long-pressing the line or an update offers the message's actions, and
-/// either starts a reply drag when a [MessageSwipeReply] around this row
-/// tests [contentKey].
+/// Long-pressing the line offers the message's actions, and it starts a reply
+/// drag when a [MessageSwipeReply] around this row tests [contentKey].
 class QuietAgentMessage extends HookConsumerWidget {
   final TimelineMessage message;
   final String channelId;
@@ -31,11 +23,7 @@ class QuietAgentMessage extends HookConsumerWidget {
   /// conversation shows none, so the line shows none either.
   final bool besideAvatars;
 
-  /// The conversation's ordinary row for the message, shown when its update
-  /// is open.
-  final Widget body;
-
-  /// Marks the line or update, for a reply drag to test.
+  /// Marks the line, for a reply drag to test.
   final GlobalKey contentKey;
 
   const QuietAgentMessage({
@@ -50,7 +38,6 @@ class QuietAgentMessage extends HookConsumerWidget {
     required this.agentMentionPubkeys,
     required this.onLongPressDetails,
     required this.besideAvatars,
-    required this.body,
     required this.contentKey,
   });
 
@@ -59,21 +46,6 @@ class QuietAgentMessage extends HookConsumerWidget {
     final snapshotKey = useMemoized(GlobalKey.new, const []);
     final runs = quietRunsOpenProvider(channelId);
     final style = _quietLineTextStyle.copyWith(color: context.colors.onSurface);
-    Widget preview(int maxLines) => MessagePreview(
-      content: message.content,
-      tags: message.tags,
-      mentionNames: mentionNames,
-      mentionLabels: mentionLabels,
-      agentMentionPubkeys: agentMentionPubkeys,
-      maxLines: maxLines,
-      baseStyle: style,
-    );
-    if (part == QuietRunPart.update) {
-      final open = ref.watch(
-        runs.select((state) => state.updates.contains(message.id)),
-      );
-      return _update(context, ref, open, snapshotKey, preview(3));
-    }
     final radius = BorderRadius.circular(Radii.lg);
     return Padding(
       key: ValueKey('quiet-agent-run-${message.id}'),
@@ -140,7 +112,18 @@ class QuietAgentMessage extends HookConsumerWidget {
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                              Flexible(flex: 2, child: preview(1)),
+                              Flexible(
+                                flex: 2,
+                                child: MessagePreview(
+                                  content: message.content,
+                                  tags: message.tags,
+                                  mentionNames: mentionNames,
+                                  mentionLabels: mentionLabels,
+                                  agentMentionPubkeys: agentMentionPubkeys,
+                                  maxLines: 1,
+                                  baseStyle: style,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -153,83 +136,6 @@ class QuietAgentMessage extends HookConsumerWidget {
           ),
         ],
       ),
-    );
-  }
-
-  /// One update of the open run: tapping it shows or hides [body].
-  Widget _update(
-    BuildContext context,
-    WidgetRef ref,
-    bool open,
-    GlobalKey snapshotKey,
-    Widget preview,
-  ) {
-    final time = Text(
-      formatMessageTime(message.createdAt),
-      style: _quietLineTextStyle.copyWith(
-        fontSize: 12,
-        color: context.tertiaryTextColor,
-      ),
-    );
-    final header = MessageLongPressInkWell(
-      onTap: () => ref
-          .read(quietRunsOpenProvider(channelId).notifier)
-          .toggleUpdate(message.id),
-      onLongPressDetails: onLongPressDetails,
-      borderRadius: BorderRadius.circular(Radii.md),
-      highlightColor: context.colors.primary.withValues(alpha: 0.1),
-      snapshotKey: snapshotKey,
-      child: RepaintBoundary(
-        key: snapshotKey,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 44),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: messageBubbleHorizontalInset,
-              vertical: Grid.xxs,
-            ),
-            child: Row(
-              crossAxisAlignment: open
-                  ? CrossAxisAlignment.center
-                  : CrossAxisAlignment.start,
-              children: [
-                ExcludeSemantics(child: avatar(_quietUpdateAvatarSize)),
-                const SizedBox(width: Grid.xs),
-                if (open)
-                  time
-                else ...[
-                  Expanded(child: MessageReplyDragTarget(child: preview)),
-                  const SizedBox(width: Grid.xs),
-                  time,
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    final control = MergeSemantics(
-      key: ValueKey('quiet-agent-entry-${message.id}'),
-      child: Semantics(
-        button: true,
-        expanded: open,
-        label: authorName,
-        child: header,
-      ),
-    );
-    return Column(
-      key: contentKey,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        control,
-        // The ordinary row, with its own semantics, so a screen reader reaches
-        // each of its links.
-        if (open)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Grid.xxs),
-            child: body,
-          ),
-      ],
     );
   }
 }

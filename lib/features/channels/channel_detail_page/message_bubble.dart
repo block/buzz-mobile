@@ -6,8 +6,8 @@ class _MessageBubble extends HookConsumerWidget {
   final bool typingHandoff;
   final bool showAvatar;
 
-  /// How the message shows in its run of quiet agent messages, or null when
-  /// it is an ordinary row; see [QuietAgentMessage].
+  /// How the message shows as the folded line of its run of quiet agent
+  /// messages, or null when it is an ordinary row; see [QuietAgentMessage].
   final QuietRunPart? quietPart;
   final bool startsDay;
   final bool endsDay;
@@ -536,7 +536,6 @@ class _MessageBubble extends HookConsumerWidget {
               agentMentionPubkeys: agentMentionPubkeys,
               onLongPressDetails: openMessageActions,
               besideAvatars: !ownMessage && showSenderIdentity,
-              body: content,
               contentKey: quietContentKey,
             ),
     );

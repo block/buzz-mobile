@@ -459,13 +459,14 @@ class _ThreadMessageList extends HookWidget {
                                         channelId: channelId,
                                         messages: row,
                                         currentPubkey: currentPubkey,
-                                        row: (message, part) => _ThreadMessage(
+                                        row: (message, how) => _ThreadMessage(
                                           message: message,
-                                          quietPart: part,
+                                          quietPart: how.line,
+                                          showAvatar: how.showAvatar,
                                           channelNames: channelNames,
                                           channelId: channelId,
                                           currentPubkey: currentPubkey,
-                                          showAuthor: false,
+                                          showAuthor: how.showAuthor,
                                           isHighlighted:
                                               message.id ==
                                               highlightedMessageId,

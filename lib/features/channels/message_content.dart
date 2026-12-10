@@ -52,7 +52,6 @@ import 'message_content/markdown_tables.dart';
 import 'message_content/preview_text.dart';
 import 'message_media.dart';
 import 'timeline_message.dart';
-import 'date_formatters.dart';
 import 'quiet_agent_runs.dart';
 import 'message_author_visibility.dart';
 import 'message_content/bubble_segments.dart';

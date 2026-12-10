@@ -562,9 +562,7 @@ class _ThreadDetailView extends HookConsumerWidget {
             tailIntent.detach();
             followsThreadTail.value = false;
             isAtThreadTail.value = false;
-            ref
-                .read(quietRunsOpenProvider(channelId).notifier)
-                .reveal(messageId);
+            ref.read(quietRunsOpenProvider(channelId).notifier).open(messageId);
             itemScrollController.jumpTo(index: targetIndex, alignment: 0.35);
             initialHighlightTargetIndex.value = targetIndex;
           },
