@@ -806,7 +806,8 @@ class _ThreadDetailView extends HookConsumerWidget {
           itemPositionsListener.itemPositions.value.any(
             (position) =>
                 position.index == tailIndex &&
-                position.itemTrailingEdge <= bottomEdge,
+                position.itemTrailingEdge <=
+                    _tailBoundary(bottomObstruction(), viewportHeight()),
           );
       final isDm =
           ref.read(channelsProvider.notifier).channelById(channelId)?.isDm ??
