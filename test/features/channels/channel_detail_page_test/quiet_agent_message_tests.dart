@@ -669,4 +669,112 @@ void quietAgentMessageTests() {
       findsNothing,
     );
   });
+
+  for (final thread in [false, true]) {
+    testWidgets('a quiet run keeps the reader\'s place as it regroups, '
+        'thread=$thread', (tester) async {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      String id(int i) => i.toRadixString(16).padLeft(64, 'c');
+      final reply = [
+        if (thread) ['e', threadIdRoot, '', 'reply'],
+      ];
+      final head = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'bob',
+        content: 'Can you look into it?',
+        createdAt: now - 500,
+      );
+      final replies = [
+        for (var i = 0; i < 40; i++)
+          _textMsg(
+            id: id(i),
+            pubkey: 'alice',
+            content: 'Progress: step $i',
+            createdAt: now - 400 + i,
+            extraTags: [
+              ...reply,
+              ['audience', 'agents'],
+            ],
+          ),
+        for (var i = 0; i < 30; i++)
+          _textMsg(
+            id: id(100 + i),
+            pubkey: 'bob',
+            content: 'Ordinary post $i',
+            createdAt: now - 300 + i,
+            extraTags: reply,
+          ),
+      ];
+      final events = [if (thread) head, ...replies];
+      final typing = _FakeTypingNotifier(const []);
+      await tester.pumpWidget(
+        _buildTestable(
+          signingPubkey: 'carol',
+          messages: events,
+          typingNotifier: typing,
+          disableAnimations: true,
+          knownAgentPubkeys: const {'alice'},
+          inventoryAgents: const {'alice'},
+          threadReplies: thread ? {threadIdRoot: replies} : const {},
+          home: thread
+              ? ThreadDetailPage(
+                  threadHead: formatTimeline(
+                    events,
+                  ).firstWhere((m) => m.id == threadIdRoot),
+                  allMessages: formatTimeline(events),
+                  channelId: _channelId,
+                  currentPubkey: 'carol',
+                  isMember: true,
+                  isArchived: false,
+                )
+              : null,
+        ),
+      );
+      await tester.pumpAndSettle();
+      double top(Finder finder) => tester.getRect(finder).top;
+      final rowKey = thread ? 'thread-message-row' : 'message-row';
+      final line = find.byKey(ValueKey('quiet-agent-run-${id(39)}'));
+      final list = find.byKey(
+        ValueKey(thread ? 'thread-message-list' : 'channel-message-list'),
+      );
+      await tester.dragUntilVisible(line, list, const Offset(0, 200));
+      // Clear of the header, so the reader can tap it.
+      await tester.drag(list, const Offset(0, 150));
+      await tester.pumpAndSettle();
+
+      // Opening the run starts it where its line was.
+      final lineTop = top(line);
+      await tester.tap(line);
+      await tester.pumpAndSettle();
+      final collapse = find.byKey(ValueKey('quiet-agent-collapse-${id(0)}'));
+      expect(top(collapse), moreOrLessEquals(lineTop, epsilon: 1));
+
+      if (!thread) {
+        // Agent work under an update above the reader splits the run; the
+        // reader's update stays put.
+        final reading = find.byKey(ValueKey('$rowKey-${id(3)}'));
+        final readingTop = top(reading);
+        typing.setEntries([
+          TypingEntry(
+            pubkey: 'alice',
+            threadHeadId: id(1),
+            expiresAtMs: (now + 8) * 1000,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.byKey(ValueKey('quiet-agent-collapse-${id(2)}')), findsOne);
+        expect(top(reading), moreOrLessEquals(readingTop, epsilon: 1));
+        typing.setEntries(const []);
+        await tester.pumpAndSettle();
+        expect(top(reading), moreOrLessEquals(readingTop, epsilon: 1));
+      }
+
+      // Collapse leaves the folded line where the Collapse row was, rather
+      // than jumping elsewhere in the conversation.
+      final collapseTop = top(collapse);
+      await tester.tap(collapse);
+      await tester.pumpAndSettle();
+      expect(top(line), moreOrLessEquals(collapseTop, epsilon: 1));
+    });
+  }
 }

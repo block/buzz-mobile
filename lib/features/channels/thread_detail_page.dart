@@ -79,6 +79,7 @@ import 'reading_marks.dart';
 import 'saved_channel_page.dart';
 import 'timeline_message.dart';
 import 'quiet_agent_runs.dart';
+import 'quiet_run_place.dart';
 
 part 'thread_detail_page/nested_thread_summary_row.dart';
 part 'thread_detail_page/message_list.dart';
@@ -229,13 +230,19 @@ class _ThreadDetailView extends HookConsumerWidget {
     }, [allMsgs]);
 
     final replies = childrenByParent[threadHead.id] ?? const [];
-    final quietRuns = quietRunsOpenProvider(channelId);
-    final openRuns = ref.watch(quietRuns);
-    final (:rows, :rowOf) = useMemoized(
-      () => _threadRows(replies, childrenByParent, savedOnlyIds, openRuns),
-      [replies, childrenByParent, savedOnlyIds, openRuns],
+    final itemScrollController = useMemoized(ItemScrollController.new);
+    final itemPositionsListener = useMemoized(ItemPositionsListener.create);
+    final initialViewportReady = useState(false);
+    final (:rows, :rowOf) = _useThreadRows(
+      ref,
+      channelId,
+      replies,
+      childrenByParent,
+      savedOnlyIds,
+      controller: itemScrollController,
+      positions: itemPositionsListener,
+      ready: initialViewportReady,
     );
-    useOpenRunMembers(ref, channelId, rows);
     final showingSavedReplies = replies.any(
       (reply) => savedOnlyIds.contains(reply.id),
     );
@@ -245,8 +252,6 @@ class _ThreadDetailView extends HookConsumerWidget {
         allMsgs.where((m) => m.id == threadHead.id).firstOrNull ??
         savedHead ??
         (headFromSavedPage ? null : threadHead);
-    final itemScrollController = useMemoized(ItemScrollController.new);
-    final itemPositionsListener = useMemoized(ItemPositionsListener.create);
     final listViewport = useMemoized(LaidOutViewport.new);
     useEffect(() => listViewport.dispose, [listViewport]);
     final dateScrollActivity = useDateHeaderScrollActivity(threadHead.id);
@@ -256,7 +261,6 @@ class _ThreadDetailView extends HookConsumerWidget {
     final stickyDayTimestamp = useValueNotifier<int?>(null);
     final didJumpToInitialMessage = useRef(false);
     final initialHighlightTargetIndex = useState<int?>(null);
-    final initialViewportReady = useState(false);
     final headHeight = useState<double?>(null);
     final followsThreadTail = useRef(false);
     final userOptedOutOfTailFollow = useRef(false);
@@ -351,18 +355,13 @@ class _ThreadDetailView extends HookConsumerWidget {
       if (!viewportHeight().isFinite || viewportHeight() <= 0) return false;
       final boundary = _tailBoundary(bottomObstruction(), viewportHeight());
       final lastMessageIndex = _threadTailIndex(rows.length);
-      var tailItemIsLaidOut = false;
-      var tailItemIsVisible = false;
-      for (final item in itemPositionsListener.itemPositions.value) {
-        if (item.index != lastMessageIndex) continue;
-        tailItemIsLaidOut = true;
-        tailItemIsVisible = item.itemTrailingEdge <= boundary;
-        break;
-      }
+      final tail = itemPositionsListener.itemPositions.value
+          .where((item) => item.index == lastMessageIndex)
+          .firstOrNull;
       final position = activeThreadScrollPosition.value;
       return threadTailIsAtEffectiveEnd(
-        tailIsLaidOut: tailItemIsLaidOut,
-        tailIsVisible: tailItemIsVisible,
+        tailIsLaidOut: tail != null,
+        tailIsVisible: tail != null && tail.itemTrailingEdge <= boundary,
         extentAfter: position != null && position.hasContentDimensions
             ? position.extentAfter
             : null,
@@ -544,7 +543,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         }
         if (didJumpToInitialMessage.value) return null;
         if (targetIndex != headIndex && rows[targetIndex - 1] is QuietRun) {
-          final runs = ref.read(quietRuns.notifier);
+          final runs = ref.read(quietRunsOpenProvider(channelId).notifier);
           Future.microtask(() => runs.open(messageId));
           return null;
         }

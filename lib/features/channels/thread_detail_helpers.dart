@@ -182,6 +182,36 @@ bool threadTailIsAtEffectiveEnd({
 
 int _threadTailIndex(int rowCount) => rowCount;
 
+/// The thread's rows from [_threadRows], with [channelId]'s open runs, kept
+/// steady as they regroup once [ready]; see [useQuietRunPlace].
+({List<List<TimelineMessage>> rows, List<int> rowOf}) _useThreadRows(
+  WidgetRef ref,
+  String channelId,
+  List<TimelineMessage> replies,
+  Map<String, List<TimelineMessage>> childrenByParent,
+  Set<String> savedOnlyIds, {
+  required ItemScrollController controller,
+  required ItemPositionsListener positions,
+  required ValueNotifier<bool> ready,
+}) {
+  final open = ref.watch(quietRunsOpenProvider(channelId));
+  final threadRows = useMemoized(
+    () => _threadRows(replies, childrenByParent, savedOnlyIds, open),
+    [replies, childrenByParent, savedOnlyIds, open],
+  );
+  useQuietRunPlace(
+    ref,
+    channelId,
+    threadRows.rows,
+    idOf: (message) => message.id,
+    controller: controller,
+    positions: positions,
+    leadingItems: 1,
+    enabled: () => ready.value,
+  );
+  return threadRows;
+}
+
 /// A thread's list rows below its head: each reply on its own, except that a
 /// folded run of quiet agent replies shares one [QuietRun], and an open one,
 /// whose message [open] holds, is led by a [QuietRunHead]. [rowOf] is each

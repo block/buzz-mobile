@@ -89,7 +89,6 @@ class _MessageList extends HookConsumerWidget {
       // A new map each build; its roots are what the rows depend on.
       [entries, threadWorking.keys.join(' '), openRuns],
     );
-    useOpenRunMembers(ref, channelId, displayEntries);
     final slotIndexById = useMemoized(
       () => <String, int>{
         for (var i = 0; i < displayEntries.length; i++)
@@ -128,6 +127,19 @@ class _MessageList extends HookConsumerWidget {
     // The target's last placed index. Releasing also ends a pending jump.
     final initialMessageAnchor = useRef<int?>(null);
     final initialMessagePlacement = useRef(0);
+    useQuietRunPlace(
+      ref,
+      channelId,
+      displayEntries,
+      idOf: (entry) => entry.message.id,
+      controller: itemScrollController,
+      positions: itemPositionsListener,
+      reverse: true,
+      // A placed link holds its own place, and the latest follows new posts.
+      enabled: () =>
+          initialMessageAnchor.value == null &&
+          (hasUserScrolled.value || !followsLatest.value),
+    );
     useEffect(() {
       didJumpToInitialMessage.value = false;
       initialMessageAnchor.value = null;
@@ -328,10 +340,8 @@ class _MessageList extends HookConsumerWidget {
         return;
       }
 
-      final activeDayTimestamp =
-          days.dayTimestampByReversedIndex[positionAtStickyTop.index];
-      final activeDayStartIndex =
-          days.dayStartByReversedIndex[positionAtStickyTop.index];
+      final activeDayTimestamp = days.timestamp[positionAtStickyTop.index];
+      final activeDayStartIndex = days.start[positionAtStickyTop.index];
       if (activeDayTimestamp == null || activeDayStartIndex == null) {
         setStickyDateHeader(StickyDateHeaderState.hidden);
         return;
@@ -353,9 +363,7 @@ class _MessageList extends HookConsumerWidget {
 
       double? nextHeaderTop;
       for (final position in positions) {
-        if (!days.dayHeaderTimestampByReversedIndex.containsKey(
-              position.index,
-            ) ||
+        if (!days.header.containsKey(position.index) ||
             position.index >= activeDayStartIndex) {
           continue;
         }
@@ -1082,23 +1090,6 @@ class _MessageList extends HookConsumerWidget {
                               isMember: isMember,
                               isArchived: isArchived,
                             )
-                          else if (entryGroup is QuietRun)
-                            _MessageBubble(
-                              message: entryGroup.last.message,
-                              quietPart: quietRunPart([
-                                for (final e in entryGroup) e.message,
-                              ]),
-                              showAuthor: false,
-                              hasReplies: false,
-                              channelNames: channelNamesMap,
-                              currentChannelId: channelId,
-                              currentPubkey: currentPubkey,
-                              readAllMessages: readAllMessages,
-                              isMember: isMember,
-                              isArchived: isArchived,
-                              composerFocusNode: composerFocusNode,
-                              restoreComposerFocus: restoreComposerFocus,
-                            )
                           else ...[
                             if (entryGroup case QuietRunHead(:final runIds))
                               QuietRunCollapse(
@@ -1107,8 +1098,17 @@ class _MessageList extends HookConsumerWidget {
                                 authorPubkey: message.pubkey,
                                 currentPubkey: currentPubkey,
                               ),
+                            // A folded run, which has no replies, shows as
+                            // the line of its latest update.
                             _MessageBubble(
-                              message: message,
+                              message: entryGroup is QuietRun
+                                  ? entryGroup.last.message
+                                  : message,
+                              quietPart: entryGroup is QuietRun
+                                  ? quietRunPart([
+                                      for (final e in entryGroup) e.message,
+                                    ])
+                                  : null,
                               startsDay: flags.showDayDivider,
                               endsDay: flags.endsDay,
                               showAuthor: flags.showAuthor || isHandoff,

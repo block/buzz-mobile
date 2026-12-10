@@ -1,6 +1,6 @@
 import 'dart:collection';
 
-import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'date_formatters.dart';
@@ -102,10 +102,22 @@ class QuietRunsOpenNotifier extends Notifier<Set<String>> {
   @override
   Set<String> build() => const {};
 
+  /// The message whose row keeps its place on screen as the next change
+  /// regroups the runs, for that frame only.
+  String? get placeHint => _placeHint;
+  String? _placeHint;
+
+  void _holdPlace(String id) {
+    _placeHint = id;
+    SchedulerBinding.instance.addPostFrameCallback((_) => _placeHint = null);
+  }
+
   /// Opens the run holding the message [id], as when its line is tapped or a
-  /// link or Jump to unread lands on it.
-  void open(String id) {
+  /// link or Jump to unread lands on it. A tapped line passes [keepPlace], so
+  /// the open run starts where the line was.
+  void open(String id, {bool keepPlace = false}) {
     if (state.contains(id)) return;
+    if (keepPlace) _holdPlace(id);
     state = {...state, id};
   }
 
@@ -115,10 +127,12 @@ class QuietRunsOpenNotifier extends Notifier<Set<String>> {
     state = {...state, ...ids};
   }
 
-  /// Folds the run of [ids].
-  void collapse(Iterable<String> ids) {
+  /// Folds the run of [ids]. The folded line takes the place of the run's
+  /// first row, where its Collapse row was.
+  void collapse(List<String> ids) {
     final folded = ids.toSet();
     if (!folded.any(state.contains)) return;
+    _holdPlace(ids.first);
     state = state.difference(folded);
   }
 }
@@ -129,24 +143,3 @@ final quietRunsOpenProvider =
     NotifierProvider.family<QuietRunsOpenNotifier, Set<String>, String>(
       QuietRunsOpenNotifier.new,
     );
-
-/// Holds every message of each open run among [rows] in [channelId]'s open
-/// runs. A run that grows and then splits, as when a reply or an agent's work
-/// lands under one of its updates, so stays open in every part rather than
-/// folding under the reader.
-void useOpenRunMembers(
-  WidgetRef ref,
-  String channelId,
-  List<List<Object?>> rows,
-) {
-  final notifier = ref.read(quietRunsOpenProvider(channelId).notifier);
-  useEffect(() {
-    final ids = [
-      for (final row in rows)
-        if (row case QuietRunHead(:final runIds)) ...runIds,
-    ];
-    // Not while building: the notifier's listeners rebuild.
-    if (ids.isNotEmpty) Future.microtask(() => notifier.include(ids));
-    return null;
-  }, [rows]);
-}

@@ -116,9 +116,9 @@ bool _inLayout() =>
     SchedulerPhase.persistentCallbacks;
 
 typedef _DayIndex = ({
-  Map<int, int> dayTimestampByReversedIndex,
-  Map<int, int> dayStartByReversedIndex,
-  Map<int, int> dayHeaderTimestampByReversedIndex,
+  Map<int, int> timestamp,
+  Map<int, int> start,
+  Map<int, int> header,
 });
 
 /// Each row's local day, by reversed index: the day's timestamp, the
@@ -158,9 +158,9 @@ _DayIndex _dayIndex(List<List<MainTimelineEntry>> displayEntries) {
     }
   }
   return (
-    dayTimestampByReversedIndex: dayTimestampByReversedIndex,
-    dayStartByReversedIndex: dayStartByReversedIndex,
-    dayHeaderTimestampByReversedIndex: dayHeaderTimestampByReversedIndex,
+    timestamp: dayTimestampByReversedIndex,
+    start: dayStartByReversedIndex,
+    header: dayHeaderTimestampByReversedIndex,
   );
 }
 

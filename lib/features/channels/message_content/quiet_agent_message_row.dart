@@ -70,7 +70,9 @@ class QuietAgentMessage extends HookConsumerWidget {
                   expanded: false,
                   label: '$authorName, agent updates',
                   child: MessageLongPressInkWell(
-                    onTap: () => ref.read(runs.notifier).open(message.id),
+                    onTap: () => ref
+                        .read(runs.notifier)
+                        .open(message.id, keepPlace: true),
                     onLongPressDetails: onLongPressDetails,
                     borderRadius: radius,
                     highlightColor: context.colors.primary.withValues(
