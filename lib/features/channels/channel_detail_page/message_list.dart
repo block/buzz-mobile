@@ -431,10 +431,10 @@ class _MessageList extends HookConsumerWidget {
       }
       isUnreadNavigationDismissed.value = true;
       if (_foldsRun(displayEntries, targetIndex)) {
-        ref.read(quietRuns.notifier).open(targetId!);
-        await WidgetsBinding.instance.endOfFrame;
+        final runs = ref.read(quietRuns.notifier);
+        final kept = await _openRun(runs, itemScrollController, targetId!);
         targetIndex = _reversedIndexOf(latestRows.value, targetId);
-        if (targetIndex == null || !context.mounted) return;
+        if (targetIndex == null || !context.mounted || !kept) return;
       }
       releaseInitialMessage();
       followsLatest.value = false;

@@ -651,7 +651,9 @@ void quietAgentMessageTests() {
     });
   }
 
-  for (final touch in [false, true]) {
+  // A touch while the run opens or after the merge stops the jump; a reader
+  // who had scrolled up still lands.
+  for (final touch in ['none', 'opening', 'merged', 'scrolled']) {
     testWidgets('Jump to unread lands on a run\'s update as runs merge, '
         'touch=$touch', (tester) async {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -716,21 +718,27 @@ void quietAgentMessageTests() {
         ),
       );
       await tester.pumpAndSettle();
+      final list = find.byKey(const ValueKey('channel-message-list'));
+      Future<void> touchList() async {
+        final gesture = await tester.startGesture(tester.getCenter(list));
+        await gesture.up();
+      }
+
+      if (touch == 'scrolled') {
+        await tester.drag(list, const Offset(0, 120));
+        await tester.pumpAndSettle();
+      }
       await tester.tap(
         find.byKey(const ValueKey('channel-jump-to-oldest-unread')),
       );
+      if (touch == 'opening') await touchList();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       // The work ends mid-animation, so the runs merge and the newer one's
       // updates become rows below the target.
       typing.setEntries(const []);
       await tester.pump(const Duration(milliseconds: 16));
-      if (touch) {
-        // A touch stops the animation where it is, and the jump with it.
-        final list = find.byKey(const ValueKey('channel-message-list'));
-        final gesture = await tester.startGesture(tester.getCenter(list));
-        await gesture.up();
-      }
+      if (touch == 'merged') await touchList();
       await tester.pumpAndSettle();
       final row = find.byKey(ValueKey('message-row-${id(5)}'));
       final screen = tester.getRect(find.byType(Scaffold).first);
@@ -738,7 +746,7 @@ void quietAgentMessageTests() {
           row.evaluate().isNotEmpty &&
           tester.getRect(row).top >= screen.top &&
           tester.getRect(row).bottom <= screen.bottom;
-      expect(onScreen(), !touch);
+      expect(onScreen(), touch == 'none' || touch == 'scrolled');
     });
   }
 

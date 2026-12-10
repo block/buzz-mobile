@@ -110,6 +110,20 @@ int? _reversedIndexOf(List<List<MainTimelineEntry>> rows, String? messageId) {
   return chronologicalIndex < 0 ? null : rows.length - 1 - chronologicalIndex;
 }
 
+/// Opens the run holding the message [id] and waits for the frame that
+/// builds it. Says whether no touch or newer jump or scroll overtook the
+/// list meanwhile.
+Future<bool> _openRun(
+  QuietRunsOpenNotifier runs,
+  ItemScrollController controller,
+  String id,
+) async {
+  final request = controller.generation;
+  runs.open(id);
+  await WidgetsBinding.instance.endOfFrame;
+  return controller.generation == request;
+}
+
 /// Animates to the row at [index] that holds the message [id]. If live work
 /// regrouped the runs meanwhile, lands on its row again, unless a touch or a
 /// newer jump or scroll overtook the request or [stillWanted] says no.
