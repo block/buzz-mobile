@@ -504,6 +504,111 @@ void main() {
     );
   });
 
+  group('a centered title between uneven controls', () {
+    const leadingKey = ValueKey('uneven-leading');
+    const actionsKey = ValueKey('uneven-actions');
+    const titleKey = ValueKey('uneven-title');
+
+    Future<void> pumpUnevenBar(
+      WidgetTester tester, {
+      required double width,
+      double textScale = 1,
+      // Test glyphs are square, so each letter is as wide as the font size.
+      String title = 'Chats',
+    }) async {
+      tester.view.physicalSize =
+          Size(width, 800) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: Size(width, 800),
+              textScaler: TextScaler.linear(textScale),
+            ),
+            child: Stack(
+              children: [
+                FrostedAppBar(
+                  centerTitle: true,
+                  leading: const SizedBox(
+                    key: leadingKey,
+                    width: 48,
+                    height: 48,
+                  ),
+                  title: Text(title, key: titleKey),
+                  actions: const [
+                    SizedBox(key: actionsKey, width: 104, height: 48),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    bool clipped(WidgetTester tester) => tester
+        .renderObject<RenderParagraph>(
+          find.descendant(
+            of: find.byKey(titleKey),
+            matching: find.byType(RichText),
+          ),
+        )
+        .didExceedMaxLines;
+
+    void expectClearOfControls(WidgetTester tester) {
+      final title = tester.getRect(find.byKey(titleKey));
+      expect(
+        title.left,
+        greaterThanOrEqualTo(
+          tester.getRect(find.byKey(leadingKey)).right + Grid.xs - 0.01,
+        ),
+      );
+      expect(
+        title.right,
+        lessThanOrEqualTo(
+          tester.getRect(find.byKey(actionsKey)).left - Grid.xs + 0.01,
+        ),
+      );
+    }
+
+    testWidgets('stays exactly centered when it fits', (tester) async {
+      await pumpUnevenBar(tester, width: 402, title: 'Chat');
+
+      expect(
+        tester.getRect(find.byKey(titleKey)).center.dx,
+        closeTo(201, 0.01),
+      );
+      expect(clipped(tester), isFalse);
+    });
+
+    testWidgets('shows in full on a narrow phone', (tester) async {
+      await pumpUnevenBar(tester, width: 320);
+
+      expect(clipped(tester), isFalse);
+      expectClearOfControls(tester);
+    });
+
+    testWidgets('shows in full at large text', (tester) async {
+      await pumpUnevenBar(tester, width: 402, textScale: 1.6);
+
+      expect(clipped(tester), isFalse);
+      expectClearOfControls(tester);
+    });
+
+    testWidgets('truncates but never disappears when space runs out', (
+      tester,
+    ) async {
+      await pumpUnevenBar(tester, width: 320, textScale: 3, title: 'Messages');
+
+      expect(clipped(tester), isTrue);
+      expect(tester.getSize(find.byKey(titleKey)).width, greaterThan(40));
+      expectClearOfControls(tester);
+    });
+  });
+
   testWidgets('uses the UIKit navigation bar back action on iOS', (
     tester,
   ) async {

@@ -1076,30 +1076,33 @@ class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
     }
 
     if (hasChild(_NavigationSlot.title)) {
-      final occupiedSideWidth = leadingSize.width > actionsSize.width
-          ? leadingSize.width
-          : actionsSize.width;
-      final sideWidth = occupiedSideWidth == 0
-          ? 0.0
-          : occupiedSideWidth + Grid.xs;
-      final titleWidth = (size.width - sideWidth * 2).clamp(0.0, size.width);
+      // The title may use whatever room the leading and actions leave free.
+      // It stays centered whenever it fits between equal side margins, and
+      // slides toward the narrower side only when centering would clip it,
+      // so a long or large-text title isn't cut short by an uneven header.
+      final left = leadingSize.width == 0 ? 0.0 : leadingSize.width + Grid.xs;
+      final right = actionsSize.width == 0 ? 0.0 : actionsSize.width + Grid.xs;
       final titleSize = layoutChild(
         _NavigationSlot.title,
-        BoxConstraints(maxWidth: titleWidth, maxHeight: size.height),
+        BoxConstraints(
+          maxWidth: (size.width - left - right).clamp(0.0, size.width),
+          maxHeight: size.height,
+        ),
       );
+      final centeredX =
+          (size.width - titleSize.width) / 2 +
+          min(
+            centerOffset,
+            max(
+              0.0,
+              (size.width - titleSize.width) / 2 - actionsSize.width - Grid.xs,
+            ),
+          );
+      final maxX = max(left, size.width - right - titleSize.width);
       positionChild(
         _NavigationSlot.title,
         Offset(
-          (size.width - titleSize.width) / 2 +
-              min(
-                centerOffset,
-                max(
-                  0.0,
-                  (size.width - titleSize.width) / 2 -
-                      actionsSize.width -
-                      Grid.xs,
-                ),
-              ),
+          centeredX.clamp(left, maxX),
           (size.height - titleSize.height) / 2,
         ),
       );

@@ -53,6 +53,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -3451,8 +3452,24 @@ void main() {
       );
     }
     final compactCenter = tester.getCenter(title);
-    expect(compactCenter.dx, closeTo(195, 1));
     expect(compactCenter.dy, lessThan(expandedCenter.dy));
+    // Test glyphs are square, so "Messages" is too wide to center between
+    // the avatar and the two header buttons; it slides clear of them in full
+    // instead. Centering when it fits is pinned in frosted_app_bar_test.
+    expect(
+      tester
+          .renderObject<RenderParagraph>(
+            find.descendant(of: title, matching: find.byType(RichText)),
+          )
+          .didExceedMaxLines,
+      isFalse,
+    );
+    expect(
+      tester.getRect(title).right,
+      lessThan(
+        tester.getRect(find.byTooltip('Messages options').hitTestable()).left,
+      ),
+    );
     for (final width in [360.0, 390.0, 411.0]) {
       tester.view.physicalSize = Size(width, 844);
       await tester.pumpAndSettle();
