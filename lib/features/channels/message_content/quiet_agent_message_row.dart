@@ -101,15 +101,18 @@ class QuietAgentMessage extends HookConsumerWidget {
                             children: [
                               // Several agents share the run: name the
                               // latest, as desktop does.
+                              // The line's label already names the author.
                               if (part == QuietRunPart.namedLine)
                                 Flexible(
-                                  child: Text(
-                                    '$authorName: ',
-                                    style: style.copyWith(
-                                      fontWeight: FontWeight.w600,
+                                  child: ExcludeSemantics(
+                                    child: Text(
+                                      '$authorName: ',
+                                      style: style.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                               Flexible(

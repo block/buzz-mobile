@@ -89,6 +89,7 @@ class _MessageList extends HookConsumerWidget {
       // A new map each build; its roots are what the rows depend on.
       [entries, threadWorking.keys.join(' '), openRuns],
     );
+    useOpenRunMembers(ref, channelId, displayEntries);
     final slotIndexById = useMemoized(
       () => <String, int>{
         for (var i = 0; i < displayEntries.length; i++)
@@ -768,7 +769,6 @@ class _MessageList extends HookConsumerWidget {
         if (!didJumpToInitialMessage.value &&
             _foldsRun(displayEntries, initialTargetIndex)) {
           ref.read(quietRuns.notifier).open(initialMessageId!);
-          return;
         }
         didJumpToInitialMessage.value = true;
         initialMessageAnchor.value = initialTargetIndex;

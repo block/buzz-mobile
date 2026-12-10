@@ -571,4 +571,102 @@ void quietAgentMessageTests() {
     );
     expect(find.byKey(const ValueKey('message-row-$olderId')), findsOneWidget);
   });
+
+  for (final size in [1, 3]) {
+    testWidgets('a channel link to a run\'s newest update lands, '
+        'size=$size', (tester) async {
+      String id(int i) => i.toRadixString(16).padLeft(64, 'b');
+      final events = [
+        for (var i = 0; i < size; i++)
+          _textMsg(
+            id: id(i),
+            pubkey: 'alice',
+            content: 'Progress: step $i',
+            createdAt: 1000 + i,
+            extraTags: const [
+              ['audience', 'agents'],
+            ],
+          ),
+        for (var i = 0; i < 30; i++)
+          _textMsg(
+            id: id(100 + i),
+            pubkey: 'bob',
+            content: 'Ordinary post $i',
+            createdAt: 2000 + i,
+          ),
+      ];
+      final target = id(size - 1);
+      await tester.pumpWidget(
+        _buildTestable(
+          signingPubkey: 'bob',
+          knownAgentPubkeys: const {'alice'},
+          messages: events,
+          initialMessageId: target,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      // Opening the run leaves the target's index unchanged, so the jump
+      // must not wait for it to move.
+      final row = find.byKey(ValueKey('message-row-$target'));
+      expect(row, findsOneWidget);
+      final screen = tester.getRect(find.byType(Scaffold).first);
+      final rect = tester.getRect(row);
+      expect(rect.top, greaterThanOrEqualTo(screen.top));
+      expect(rect.bottom, lessThanOrEqualTo(screen.bottom));
+      expect(find.byKey(ValueKey('message-row-${id(129)}')), findsNothing);
+    });
+  }
+
+  testWidgets('an open run stays open when it splits', (tester) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    NostrEvent quiet(String id, String content, int createdAt) => _textMsg(
+      id: id,
+      pubkey: 'alice',
+      content: content,
+      createdAt: createdAt,
+      extraTags: const [
+        ['audience', 'agents'],
+      ],
+    );
+    final first = quiet(threadIdReplyZero, 'Progress: queued', now - 60);
+    final middle = quiet(threadIdRoot, 'Progress: started', now - 50);
+    final last = quiet(threadIdMid, 'Progress: halfway', now - 40);
+    final typing = _FakeTypingNotifier(const []);
+    await tester.pumpWidget(
+      _buildTestable(
+        messages: [first, middle, last],
+        typingNotifier: typing,
+        disableAnimations: true,
+        knownAgentPubkeys: const {'alice'},
+        inventoryAgents: const {'alice'},
+        users: const {
+          'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('quiet-agent-run-$threadIdMid')),
+    );
+    await tester.pumpAndSettle();
+
+    // Work under the middle update splits the run in two; both halves stay
+    // open rather than folding under the reader.
+    typing.setEntries([
+      TypingEntry(
+        pubkey: 'alice',
+        threadHeadId: threadIdRoot,
+        expiresAtMs: (now + 8) * 1000,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    for (final id in [threadIdReplyZero, threadIdRoot, threadIdMid]) {
+      expect(find.byKey(ValueKey('message-row-$id')), findsOneWidget);
+    }
+    expect(
+      find.byWidgetPredicate((w) => '${w.key}'.contains('quiet-agent-run-')),
+      findsNothing,
+    );
+  });
 }

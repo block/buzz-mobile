@@ -1,5 +1,6 @@
 import 'dart:collection';
 
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'date_formatters.dart';
@@ -108,6 +109,12 @@ class QuietRunsOpenNotifier extends Notifier<Set<String>> {
     state = {...state, id};
   }
 
+  /// Holds [ids] too, so every part of a run they share stays open.
+  void include(Iterable<String> ids) {
+    if (ids.every(state.contains)) return;
+    state = {...state, ...ids};
+  }
+
   /// Folds the run of [ids].
   void collapse(Iterable<String> ids) {
     final folded = ids.toSet();
@@ -122,3 +129,24 @@ final quietRunsOpenProvider =
     NotifierProvider.family<QuietRunsOpenNotifier, Set<String>, String>(
       QuietRunsOpenNotifier.new,
     );
+
+/// Holds every message of each open run among [rows] in [channelId]'s open
+/// runs. A run that grows and then splits, as when a reply or an agent's work
+/// lands under one of its updates, so stays open in every part rather than
+/// folding under the reader.
+void useOpenRunMembers(
+  WidgetRef ref,
+  String channelId,
+  List<List<Object?>> rows,
+) {
+  final notifier = ref.read(quietRunsOpenProvider(channelId).notifier);
+  useEffect(() {
+    final ids = [
+      for (final row in rows)
+        if (row case QuietRunHead(:final runIds)) ...runIds,
+    ];
+    // Not while building: the notifier's listeners rebuild.
+    if (ids.isNotEmpty) Future.microtask(() => notifier.include(ids));
+    return null;
+  }, [rows]);
+}

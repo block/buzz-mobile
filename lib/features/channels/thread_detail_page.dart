@@ -235,6 +235,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       () => _threadRows(replies, childrenByParent, savedOnlyIds, openRuns),
       [replies, childrenByParent, savedOnlyIds, openRuns],
     );
+    useOpenRunMembers(ref, channelId, rows);
     final showingSavedReplies = replies.any(
       (reply) => savedOnlyIds.contains(reply.id),
     );
@@ -543,9 +544,8 @@ class _ThreadDetailView extends HookConsumerWidget {
         }
         if (didJumpToInitialMessage.value) return null;
         if (targetIndex != headIndex && rows[targetIndex - 1] is QuietRun) {
-          Future.microtask(() {
-            if (context.mounted) ref.read(quietRuns.notifier).open(messageId);
-          });
+          final runs = ref.read(quietRuns.notifier);
+          Future.microtask(() => runs.open(messageId));
           return null;
         }
         didJumpToInitialMessage.value = true;
