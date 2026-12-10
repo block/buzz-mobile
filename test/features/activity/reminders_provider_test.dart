@@ -1,8 +1,11 @@
 import 'dart:convert';
 
 import 'package:buzz/features/activity/reminders_provider.dart';
+import 'package:buzz/shared/crypto/nip44.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
 
 NostrEvent reminderEvent({
   List<List<String>> tags = const [],
@@ -154,4 +157,117 @@ void main() {
       );
     });
   });
+
+  group('RemindersNotifier.currentLabel', () {
+    final keys = nostr.Keys.generate();
+    final conversationKey = getConversationKey(keys.secret, keys.public);
+
+    NostrEvent head(
+      Map<String, Object?> content, {
+      String dTag = 'reminder-d1',
+      String? pubkey,
+    }) => NostrEvent(
+      id: 'head-event',
+      pubkey: pubkey ?? keys.public,
+      createdAt: 200,
+      kind: kindEventReminder,
+      tags: [
+        ['d', dTag],
+      ],
+      content: nip44Encrypt(conversationKey, jsonEncode(content)),
+      sig: '',
+    );
+
+    ({ProviderContainer container, _QuerySession session}) setUp(
+      List<NostrEvent> events,
+    ) {
+      final session = _QuerySession(events);
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(() => _Config(keys.nsec)),
+          myPubkeyProvider.overrideWithValue(keys.public),
+          relaySessionProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+      return (container: container, session: session);
+    }
+
+    Future<String?> currentLabel(ProviderContainer container) =>
+        container.read(remindersProvider.notifier).currentLabel('reminder-d1');
+
+    test('reads only that record from the writer', () async {
+      final (:container, :session) = setUp(const []);
+      await currentLabel(container);
+      final filter = session.queries.single.single.toJson();
+      expect(filter, {
+        'kinds': [kindEventReminder],
+        'limit': 1,
+        'authors': [keys.public],
+        '#d': ['reminder-d1'],
+        'consistency': 'strong',
+      });
+    });
+
+    test('returns null when the record no longer exists', () async {
+      final (:container, session: _) = setUp(const []);
+      expect(await currentLabel(container), isNull);
+    });
+
+    test('returns the head label whatever its status', () async {
+      for (final status in ['pending', 'done', 'cancelled']) {
+        final (:container, session: _) = setUp([
+          head({'status': status, 'note': 'hi', 'label': 'read-later'}),
+        ]);
+        expect(await currentLabel(container), 'read-later');
+      }
+      final (:container, session: _) = setUp([
+        head({'status': 'pending', 'note': 'hi'}),
+      ]);
+      expect(await currentLabel(container), isNull);
+    });
+
+    test('throws when the head cannot be trusted', () async {
+      for (final event in [
+        head({'status': 'pending', 'note': 'hi', 'label': 'Not A Label'}),
+        head({'status': 'pending', 'note': 'hi'}, dTag: 'other-d'),
+        head({
+          'status': 'pending',
+          'note': 'hi',
+        }, pubkey: nostr.Keys.generate().public),
+      ]) {
+        final (:container, session: _) = setUp([event]);
+        await expectLater(currentLabel(container), throwsStateError);
+      }
+    });
+  });
+}
+
+class _Config extends RelayConfigNotifier {
+  _Config(this.nsec);
+
+  final String nsec;
+
+  @override
+  RelayConfig build() =>
+      RelayConfig(baseUrl: 'https://relay.example', nsec: nsec);
+}
+
+class _QuerySession extends RelaySessionNotifier {
+  _QuerySession(this.events);
+
+  final List<NostrEvent> events;
+  final queries = <List<NostrFilter>>[];
+
+  @override
+  SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    queries.add(filters);
+    return events;
+  }
 }

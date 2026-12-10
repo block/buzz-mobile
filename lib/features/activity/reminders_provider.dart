@@ -174,20 +174,27 @@ class RemindersNotifier extends AsyncNotifier<List<Reminder>> {
     return _fetch();
   }
 
-  Future<List<Reminder>> _fetch() async {
+  /// The user's pubkey and NIP-44 self-conversation key; null when signed out.
+  ({String myPk, Uint8List conversationKey})? _selfKeys() {
     final config = ref.read(relayConfigProvider);
     final myPk = ref.read(myPubkeyProvider);
     final nsec = config.nsec?.trim();
-    if (myPk == null || nsec == null || nsec.isEmpty) return const [];
+    if (myPk == null || nsec == null || nsec.isEmpty) return null;
 
     final String privkeyHex;
     try {
       privkeyHex = nostr.Nip19.decode(payload: nsec).data;
     } catch (_) {
-      return const [];
+      return null;
     }
-    if (privkeyHex.isEmpty) return const [];
-    final conversationKey = getConversationKey(privkeyHex, myPk);
+    if (privkeyHex.isEmpty) return null;
+    return (myPk: myPk, conversationKey: getConversationKey(privkeyHex, myPk));
+  }
+
+  Future<List<Reminder>> _fetch() async {
+    final keys = _selfKeys();
+    if (keys == null) return const [];
+    final (:myPk, :conversationKey) = keys;
 
     final session = ref.read(relaySessionProvider.notifier);
     final events = await session.fetchHistory(
@@ -222,6 +229,43 @@ class RemindersNotifier extends AsyncNotifier<List<Reminder>> {
           (a.notBefore ?? a.createdAt).compareTo(b.notBefore ?? b.createdAt),
     );
     return reminders;
+  }
+
+  /// The label on the relay's current head of reminder [dTag], whatever its
+  /// status; null when it has no label or the record no longer exists.
+  ///
+  /// Reads the writer (strong consistency), not this cached list, so a label
+  /// another client removed or changed since the list loaded isn't written
+  /// back. Throws when signed out, when the read fails, or when the head
+  /// can't be decoded, so a caller never falls back to a stale label.
+  Future<String?> currentLabel(String dTag) async {
+    final keys = _selfKeys();
+    if (keys == null) throw StateError('signed out');
+    final (:myPk, :conversationKey) = keys;
+
+    final events = await ref.read(relaySessionProvider.notifier).queryRelay([
+      NostrFilter(
+        kinds: const [kindEventReminder],
+        authors: [myPk],
+        tags: {
+          '#d': [dTag],
+        },
+        limit: 1,
+        extensions: const {'consistency': 'strong'},
+      ),
+    ]);
+    if (events.isEmpty) return null;
+    final event = events.first;
+    final head = event.pubkey == myPk
+        ? decodeReminderEvent(
+            event,
+            decrypt: (ciphertext) => nip44Decrypt(conversationKey, ciphertext),
+          )
+        : null;
+    if (head == null || head.id != dTag) {
+      throw StateError('reminder $dTag head ${event.id} is not decodable');
+    }
+    return head.label;
   }
 
   Future<void> refresh() async {

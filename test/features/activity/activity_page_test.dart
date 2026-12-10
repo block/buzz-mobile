@@ -1587,9 +1587,13 @@ void main() {
       createdAt: now - 60,
       eventId: 'reminder-event-2',
     );
+    final remindersNotifier = _FakeRemindersNotifier(
+      [bookmark, unlabeled],
+      heads: {'reminder-d1': 'bookmark'},
+    );
     await tester.pumpWidget(
       await buildTestable(
-        reminders: [bookmark, unlabeled],
+        remindersNotifier: () => remindersNotifier,
         overrides: [
           reminder.reminderServiceProvider.overrideWithValue(reminders),
         ],
@@ -1620,6 +1624,76 @@ void main() {
     expect(second.dTag, 'reminder-d2');
     expect(second.content['note'], 'Check the dashboards');
     expect(second.content.containsKey('label'), isFalse);
+    expect(remindersNotifier.currentLabelCalls, ['reminder-d1']);
+  });
+
+  group('rescheduling a labeled reminder keeps the relay head label', () {
+    Reminder bookmarked() => Reminder(
+      id: 'reminder-d1',
+      notBefore: null,
+      status: 'pending',
+      target: const ReminderTarget(
+        eventId: 'm1',
+        channelId: 'ch1',
+        preview: 'Hey check this out',
+        authorPubkey:
+            'a11ce00000000000000000000000000000000000000000000000000000000000',
+      ),
+      note: 'Reply after standup',
+      label: 'bookmark',
+      createdAt: now - 60,
+      eventId: 'reminder-event-1',
+    );
+
+    Future<_CapturingReminderService> rescheduleWithHead(
+      WidgetTester tester,
+      Object? head,
+    ) async {
+      final reminders = _CapturingReminderService();
+      await tester.pumpWidget(
+        await buildTestable(
+          remindersNotifier: () => _FakeRemindersNotifier(
+            [bookmarked()],
+            heads: {'reminder-d1': head},
+          ),
+          overrides: [
+            reminder.reminderServiceProvider.overrideWithValue(reminders),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.longPress(find.byKey(const ValueKey('inbox-row-m1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remind me'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('In 1 hour'));
+      await tester.pumpAndSettle();
+      return reminders;
+    }
+
+    testWidgets('a label removed elsewhere stays removed', (tester) async {
+      final reminders = await rescheduleWithHead(tester, null);
+      final saved = reminders.saved.single;
+      expect(saved.dTag, 'reminder-d1');
+      expect(saved.content['note'], 'Reply after standup');
+      expect(saved.content.containsKey('label'), isFalse);
+    });
+
+    testWidgets('a label changed elsewhere keeps the new label', (
+      tester,
+    ) async {
+      final reminders = await rescheduleWithHead(tester, 'read-later');
+      expect(reminders.saved.single.content['label'], 'read-later');
+    });
+
+    testWidgets('a failed head read publishes nothing', (tester) async {
+      final reminders = await rescheduleWithHead(
+        tester,
+        Exception('relay unavailable'),
+      );
+      expect(reminders.saved, isEmpty);
+      expect(find.text('Couldn’t set reminder. Try again.'), findsOneWidget);
+    });
   });
 
   testWidgets('long-press omits Follow in a Solo chat', (tester) async {
@@ -2104,9 +2178,22 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
 
 class _FakeRemindersNotifier extends RemindersNotifier {
   final List<Reminder> _reminders;
-  _FakeRemindersNotifier(this._reminders);
+  _FakeRemindersNotifier(this._reminders, {this.heads = const {}});
 
   int refreshes = 0;
+
+  /// The relay's current head label per `d` tag; an [Exception] value makes
+  /// [currentLabel] throw it. A missing key reads as no head.
+  final Map<String, Object?> heads;
+  final currentLabelCalls = <String>[];
+
+  @override
+  Future<String?> currentLabel(String dTag) async {
+    currentLabelCalls.add(dTag);
+    final head = heads[dTag];
+    if (head is Exception) throw head;
+    return head as String?;
+  }
 
   @override
   Future<List<Reminder>> build() async => _reminders;
