@@ -44,9 +44,9 @@ abstract base class BuzzExtension {
   /// Called by the app when it builds its navigation. Keep it cheap and free
   /// of side effects; do work in the destination's widgets instead.
   ///
-  /// On an open Duo, the rail fits two extension destinations, across all
-  /// extensions, before an open conversation's toolbar actions are squeezed.
-  /// An overflow menu for more is planned.
+  /// Every destination is listed in the app's community menu. Where there
+  /// is room, it also gets a navigation button; the order here sets which
+  /// get one first.
   List<ExtensionDestination> destinations(ExtensionHost host);
 }
 

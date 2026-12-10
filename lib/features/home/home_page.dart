@@ -28,6 +28,7 @@ import '../../shared/community/community_provider.dart';
 import '../../shared/shortcuts/keyboard_shortcuts.dart';
 import '../../shared/community/community_icon_provider.dart';
 import '../../shared/community/community_avatar.dart';
+import '../../shared/extensions/extension_destination_button.dart';
 import '../../shared/extensions/extension_destination_strip.dart';
 import '../../shared/extensions/extension_destination_tile.dart';
 import '../../shared/extensions/extension_registry.dart';
@@ -49,6 +50,7 @@ part 'home_page/bar_leaves.dart';
 part 'home_page/community_shortcuts.dart';
 part 'home_page/tab_memory.dart';
 part 'home_page/held_messages_layout.dart';
+part 'home_page/extension_room.dart';
 
 class HomePage extends HookConsumerWidget {
   const HomePage({
@@ -376,8 +378,12 @@ class HomePage extends HookConsumerWidget {
     // A folded Android Duo has no tab bar: Home and Activity push over
     // Messages, and Agents opens as its own page.
     final tabless = !ios && strip != null && !wide;
-    // The rail's community, New and extension buttons.
-    final railSlots = hasRail && wide ? 2 + extensionDestinations.length : 0;
+    // The rail's community and New buttons, and the extension buttons that
+    // leave a chat's toolbar room above the tabs.
+    final railDestinations = extensionDestinations
+        .take(hasRail ? _railExtensionRoom(context, window, strip) : 0)
+        .toList();
+    final railSlots = hasRail && wide ? 2 + railDestinations.length : 0;
     List<({String label, String symbol, VoidCallback onPressed})>
     communityActions(VoidCallback openSwitcher) => [
       // An internal build reaches only its organization's community.
@@ -401,6 +407,10 @@ class HomePage extends HookConsumerWidget {
         onPressed: () => tabless || agentsTabBuilder == null
             ? openAgentsPage()
             : trySelectTab(MobileTab.agents),
+      ),
+      ..._extensionMenuActions(
+        extensionDestinations,
+        (it) => cover(() => unawaited(openExtensionDestination(context, it))),
       ),
       if (communityAppearancePageBuilder != null)
         (
@@ -433,9 +443,12 @@ class HomePage extends HookConsumerWidget {
       ),
     ];
     // The community avatar menu that leads every top-level page header.
-    Widget communityMenuButton() => defaultTargetPlatform == TargetPlatform.iOS
+    Widget communityMenuButton([VoidCallback? openSwitcher]) =>
+        defaultTargetPlatform == TargetPlatform.iOS
         ? IosMessageCreateButton(
-            actions: communityActions(() => communitySwitcher.value?.call()),
+            actions: communityActions(
+              openSwitcher ?? () => communitySwitcher.value?.call(),
+            ),
             dividerBefore: OrganizationEnvironment.enabled
                 ? const {}
                 : const {1},
@@ -451,7 +464,9 @@ class HomePage extends HookConsumerWidget {
         : AndroidExpandingMenuButton(
             label: 'Community menu',
             mayOpen: mayCover,
-            actions: communityActions(() => communitySwitcher.value?.call()),
+            actions: communityActions(
+              openSwitcher ?? () => communitySwitcher.value?.call(),
+            ),
             dividerBefore: OrganizationEnvironment.enabled
                 ? const {}
                 : const {1},
@@ -600,24 +615,7 @@ class HomePage extends HookConsumerWidget {
             // the list fails to load, so keep Settings and community
             // switching in the header.
             const SizedBox(width: Grid.xs),
-            SizedBox(
-              key: avatarKey,
-              child: AndroidExpandingMenuButton(
-                label: 'Community menu',
-                mayOpen: mayCover,
-                actions: communityActions(openSwitcher),
-                dividerBefore: OrganizationEnvironment.enabled
-                    ? const {}
-                    : const {1},
-                width: androidNavigationActionSize,
-                height: androidNavigationActionSize,
-                trigger: CommunityAvatar(
-                  name: communityName,
-                  relayUrl: community?.relayUrl,
-                  size: buzzNavigationAvatarSize,
-                ),
-              ),
-            ),
+            SizedBox(key: avatarKey, child: communityMenuButton(openSwitcher)),
           ];
         },
         soloSliver: !ios && strip != null && !wide
@@ -686,6 +684,7 @@ class HomePage extends HookConsumerWidget {
       hasRail,
       tabless,
       hasUnreadInbox,
+      extensionDestinations,
       reducedMotion,
       Theme.of(context),
       mobileTabBarTop(context),
@@ -843,20 +842,24 @@ class HomePage extends HookConsumerWidget {
     // The tabs stretch beside New, on phones and on tablets' list pane.
     Widget tabBarWithNew(BuildContext gateContext) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
-      child: Row(
-        children: [
-          Expanded(
-            child: navigationBar(gateContext, Axis.horizontal, stretch: true),
-          ),
-          ExtensionDestinationStrip(
-            destinations: extensionDestinations,
-            size: mobileTabBarHeight,
-            floating: true,
-            canOpen: mayCover,
-          ),
-          const SizedBox(width: Grid.xs),
-          newMessageButton(),
-        ],
+      child: LayoutBuilder(
+        builder: (_, constraints) => Row(
+          children: [
+            Expanded(
+              child: navigationBar(gateContext, Axis.horizontal, stretch: true),
+            ),
+            ExtensionDestinationStrip(
+              destinations: extensionDestinations
+                  .take(_barExtensionRoom(constraints.maxWidth))
+                  .toList(),
+              size: mobileTabBarHeight,
+              floating: true,
+              canOpen: mayCover,
+            ),
+            const SizedBox(width: Grid.xs),
+            newMessageButton(),
+          ],
+        ),
       ),
     );
     final workspace = DuoWorkspaceScaffold(
@@ -913,7 +916,7 @@ class HomePage extends HookConsumerWidget {
                           plain: false,
                         ),
                         ExtensionDestinationStrip(
-                          destinations: extensionDestinations,
+                          destinations: railDestinations,
                           axis: Axis.vertical,
                           size: buzzNavigationActionSize,
                           canOpen: mayCover,
