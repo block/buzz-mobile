@@ -64,6 +64,7 @@ class PushWakeRunner {
     var interrupted = false;
     var lastInterrupted = false;
     var unreported = false;
+    var relayBusy = false;
     do {
       _rerun = false;
       final PushWakeResult result;
@@ -98,6 +99,7 @@ class PushWakeRunner {
       // that failed once may have been read by the next, and a pass that ran
       // out of time may have been followed by one that finished.
       lastInterrupted = result.interrupted;
+      relayBusy = result.relayBusy;
       failed
         ..clear()
         ..addAll(result.failedCommunityIds);
@@ -109,6 +111,7 @@ class PushWakeRunner {
       // budget was never looked up, so the caller must fall back for it.
       interrupted: interrupted || lastInterrupted || _rerun,
       unreported: unreported,
+      relayBusy: relayBusy,
     );
   }
 }

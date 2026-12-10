@@ -8,6 +8,7 @@ import 'package:buzz/shared/push/push_avatar_cache.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/push_wake_runner.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import '../../helpers/push_wake_fixture.dart';
@@ -121,6 +122,8 @@ void main() {
       expect(payload['notifications'], isEmpty);
       expect(payload['incomplete'], isTrue);
       expect(payload['unreported'], isFalse);
+      // Only a busy relay keeps the generic beside named notifications.
+      expect(payload['relayBusy'], isFalse);
 
       // A message the wake lost track of is reported too, so the handler
       // shows its generic notification beside any named ones.
@@ -131,6 +134,27 @@ void main() {
         ),
       ).wake();
       expect(lost['unreported'], isTrue);
+    });
+
+    test('reports a relay too busy to answer beside named ones', () async {
+      final busy = fixture.addCommunity();
+      busy.message(busy.dmChannel(), busy.person('Friend'), 'hello');
+      busy.hostileResponse = () =>
+          http.Response('{"error":"database unavailable"}', 503);
+      final reachable = fixture.addCommunity();
+      reachable.message(reachable.dmChannel(), reachable.person('Other'), 'hi');
+      final handler = PushWakeChannelHandler(
+        PushWakeRunner((_) => fixture.wake()),
+      );
+
+      final payload = await handler.wake();
+
+      expect(
+        [for (final n in payload['notifications']! as List) (n as Map)['body']],
+        ['hi'],
+      );
+      expect(payload['incomplete'], isTrue);
+      expect(payload['relayBusy'], isTrue);
     });
 
     test(
