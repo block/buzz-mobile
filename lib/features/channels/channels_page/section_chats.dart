@@ -69,6 +69,7 @@ SectionChatContent _watchSectionChats(
               unread: highlights.unread.contains(c.id),
               rowUnread: highlights.rowUnread.contains(c.id),
               attention: highlights.attention.contains(c.id),
+              muted: mutes[c.id]?.muted == true,
               confirmedMuted:
                   mutes[c.id]?.muted == true && confirmedMutes.contains(c.id),
               target: targets[c.id],

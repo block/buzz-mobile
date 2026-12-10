@@ -450,6 +450,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         unread: solo ? soloUnread : unreadChannelIds.contains(channel.id),
         rowUnread: solo ? soloUnread : rowUnreadChannelIds.contains(channel.id),
         attention: attentionChannelIds.contains(channel.id),
+        muted: mutedChannelIds.contains(channel.id),
         confirmedMuted:
             mutedChannelIds.contains(channel.id) &&
             confirmedMutedIds.contains(channel.id),
@@ -926,6 +927,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       // Unread as the row shows it.
       bool eligible(Channel channel) =>
           !unreadOnly || unreadOf(channel).looksUnread;
+
       for (var offset = 1; offset <= rows.length; offset++) {
         final start = selected < 0 ? (forward ? -1 : rows.length) : selected;
         final index = (start + (forward ? offset : -offset)) % rows.length;

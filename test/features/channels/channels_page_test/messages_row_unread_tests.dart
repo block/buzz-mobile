@@ -154,6 +154,7 @@ void _messagesRowUnreadTests(
     List<Channel> more = const [],
     Set<String> soloUnread = const {},
     Set<String> pinned = const {},
+    Set<String> starred = const {},
     Set<String> muted = const {},
     ConversationStepperSlot? stepper,
   }) async {
@@ -190,6 +191,8 @@ void _messagesRowUnreadTests(
         prefs: prefs(),
         overrides: [
           mobileSectionOrderKeyProvider.overrideWithValue('rows'),
+          if (starred.isNotEmpty)
+            channelStarsProvider.overrideWith(() => _ChipStars(starred)),
           if (active)
             for (final c in every)
               cachedChannelFilterActivityProvider(c.id).overrideWithValue(
@@ -397,6 +400,48 @@ void _messagesRowUnreadTests(
     expect(rowOf(quiet), findsNothing);
     expect(rowOf(mutedBacklog), findsNothing);
   });
+
+  testWidgets(
+    'Favorites lists muted chats quiet, and Next Unread passes them by',
+    (tester) async {
+      final stepper = ConversationStepperSlot();
+      final pane = await pumpMessages(
+        tester,
+        active: true,
+        more: [soloPlain],
+        soloUnread: {soloPlain.id},
+        starred: {mutedBacklog.id, mutedMention.id, backlog.id, soloPlain.id},
+        muted: {soloPlain.id},
+        stepper: stepper,
+      );
+      final chipBar = find.byWidgetPredicate((w) => w is FilterChipBar);
+      await tester.tap(
+        find.descendant(of: chipBar, matching: find.text('Favorites')),
+      );
+      await tester.pumpAndSettle();
+      // A muted chat or Solo chat with only ordinary news is listed, dimmed
+      // with the bell-off mark and not unread; a mention still gets through.
+      for (final channel in [mutedBacklog, soloPlain]) {
+        expect(rowOf(channel), findsOneWidget, reason: channel.name);
+        expect(looksUnread(tester, channel), isFalse, reason: channel.name);
+        expect(
+          find.descendant(
+            of: rowOf(channel),
+            matching: find.byIcon(BuzzIcons.bellOff),
+          ),
+          findsOneWidget,
+          reason: channel.name,
+        );
+      }
+      expect(looksUnread(tester, mutedMention), isTrue);
+      final stepped = <String>{};
+      for (var i = 0; i < 6; i++) {
+        expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
+        stepped.add(pane.selectedId!);
+      }
+      expect(stepped, {mutedMention.id, backlog.id});
+    },
+  );
 
   Future<void> openUnreads(WidgetTester tester) async {
     final chipBar = find.byWidgetPredicate((w) => w is FilterChipBar);

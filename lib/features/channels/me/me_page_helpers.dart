@@ -76,11 +76,17 @@ class SoloChatTile extends ConsumerWidget {
     final unread = ref.watch(
       meUnreadChannelIdsProvider.select((ids) => ids.contains(channel.id)),
     );
+    final muted = ref.watch(
+      channelMutesProvider.select(
+        (m) => m.store.channels[channel.id]?.muted == true,
+      ),
+    );
     final state = messagesRowUnread(
       channel,
       unread: unread,
       rowUnread: unread,
       attention: false,
+      muted: muted,
       confirmedMuted: false,
       target: target,
       solo: true,
@@ -124,6 +130,7 @@ class SoloChatTile extends ConsumerWidget {
                   channelId: channel.id,
                   name: channel.name,
                   isUnread: state.bold,
+                  isMuted: muted,
                   unreadCount: state.count,
                   onLongPress: () => openConversationListDetails(
                     context,
@@ -184,11 +191,15 @@ class _MeChatRow extends ConsumerWidget {
     required this.onTap,
     required this.onLongPress,
     required this.isUnread,
+    this.isMuted = false,
     this.unreadCount = 0,
   });
   final String channelId;
   final String name;
   final bool isUnread;
+
+  /// Dims the row and shows the bell-off mark, as a muted channel row does.
+  final bool isMuted;
   final int unreadCount;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
@@ -202,7 +213,9 @@ class _MeChatRow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final color = channelNavigationForeground(context, unread: isUnread);
+    final color = isMuted
+        ? navigationMetadataForeground(context)
+        : channelNavigationForeground(context, unread: isUnread);
     final messages = MessagesSectionOptions.active(context);
     final working = ref.watch(meWorkingAgentsProvider(channelId));
     final status = working.isEmpty ? '' : ', ${working.join(', ')} working';
@@ -256,6 +269,19 @@ class _MeChatRow extends ConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
+                    if (isMuted) ...[
+                      const SizedBox(width: Grid.xxs),
+                      SizedBox(
+                        width: Grid.inventoryIconSize,
+                        child: Center(
+                          child: Icon(
+                            BuzzIcons.bellOff,
+                            size: 12,
+                            color: navigationMetadataForeground(context),
+                          ),
+                        ),
+                      ),
+                    ],
                     if (unreadCount > 1 && working.isNotEmpty)
                       SoloWorkingDots(color: color),
                     InventoryStatusSlot(

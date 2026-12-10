@@ -510,6 +510,7 @@ class _SoloFilterSection extends HookConsumerWidget {
           unread: unread.contains(chat.id),
           rowUnread: unread.contains(chat.id),
           attention: false,
+          muted: mutes?[chat.id]?.muted == true,
           confirmedMuted: false,
           target: targets[chat.id],
           solo: true,
