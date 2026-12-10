@@ -86,6 +86,20 @@ class AndroidExpandingMenuButton extends HookWidget {
   @override
   Widget build(BuildContext context) {
     final open = useState(false);
+    // The menu sits on the root navigator, so it would outlive this button,
+    // say when a community switch rebuilds the page under it. Close it along
+    // with the button, after the frame, as a tab's own navigator once did.
+    final openRoute = useRef<_CreateMenuRoute?>(null);
+    useEffect(
+      () => () {
+        final route = openRoute.value;
+        if (route == null) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (route.isActive) route.navigator?.removeRoute(route);
+        });
+      },
+      const [],
+    );
     return IgnorePointer(
       ignoring: open.value,
       child: Opacity(
@@ -142,6 +156,7 @@ class AndroidExpandingMenuButton extends HookWidget {
                   );
                   unawaited(HapticFeedback.lightImpact());
                   open.value = true;
+                  openRoute.value = route;
                   try {
                     final pushed = navigator.push<int>(route);
                     if (blurBackground) {
@@ -161,6 +176,7 @@ class AndroidExpandingMenuButton extends HookWidget {
                     if (index != null) captured[index].onPressed?.call();
                   } finally {
                     if (context.mounted) open.value = false;
+                    if (openRoute.value == route) openRoute.value = null;
                   }
                 },
                 child: SizedBox(
