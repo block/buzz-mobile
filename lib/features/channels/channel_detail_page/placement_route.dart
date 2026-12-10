@@ -55,6 +55,9 @@ class ChannelDetailPage extends HookConsumerWidget {
     // channel is unmounted, so it stops following and formatting its timeline.
     final inPlaceThread = useState<Widget?>(null);
     final thread = inPlaceThread.value;
+    // Keeps the channel's huddle stream while a thread shows in place, so
+    // opening the channel from the thread's title reads no history again.
+    ref.listen(huddleLifecycleProvider(channel.id), (_, _) {});
     if (thread != null) return CoveredRouteKeyboardInsets(child: thread);
     if (forumThread) {
       return CoveredRouteKeyboardInsets(

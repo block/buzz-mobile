@@ -220,6 +220,130 @@ void _conversationPathWorkTests() {
       expect(find.byType(ChannelDetailPage), findsOneWidget);
     });
 
+    testWidgets('a thread that loads while a share is copied in keeps the '
+        'share', (tester) async {
+      final shares = Directory.systemTemp.createTempSync('pending-shares-');
+      addTearDown(() => shares.deleteSync(recursive: true));
+      const bridge = MethodChannel('buzz/app_group');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(bridge, (_) async => shares.path);
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+      final shareDirectory = Directory('${shares.path}/share-1')..createSync();
+      final photo = File('${shareDirectory.path}/photo.png')
+        ..writeAsBytesSync(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          ),
+        );
+      final messages = _FakeMessagesNotifier(const []);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          messagesNotifier: messages,
+          threadReplies: const {threadIdRoot: []},
+          users: users,
+          extraOverrides: overrides(),
+          initialThreadRootId: threadIdRoot,
+          initialThreadRouteBehavior: InitialThreadRouteBehavior.inPlace,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+        listen: false,
+      );
+      container
+          .read(composerShareInboxProvider.notifier)
+          .deliver(
+            _channelId,
+            PendingShare(
+              id: 'share-1',
+              target: (channelId: _channelId, communityId: 'community-1'),
+              text: const ['Text from iOS share'],
+              files: [photo.path],
+            ),
+          );
+      await tester.pump();
+      // The composer has taken the share, but its copy hasn't finished.
+      expect(container.read(composerShareInboxProvider), isEmpty);
+      expect(shareDirectory.existsSync(), isTrue);
+
+      messages.setMessages([root]);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 100 && shareDirectory.existsSync(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+
+      expect(shareDirectory.existsSync(), isFalse);
+      expect(find.byType(ThreadDetailPage, skipOffstage: false), findsNothing);
+      expect(
+        container.read(composeDraftsProvider.notifier).textFor(_channelId),
+        'Text from iOS share',
+      );
+      expect(staged, findsOneWidget);
+    });
+
+    testWidgets('opening the channel from a linked thread reads huddle '
+        'history once', (tester) async {
+      final relay = _CountHuddleHistory();
+      final messages = _FakeMessagesNotifier(const []);
+      await tester.pumpWidget(
+        _buildTestable(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ChannelDetailPage(
+                      channel: _testChannel,
+                      initialThreadRootId: threadIdRoot,
+                      initialThreadRouteBehavior:
+                          InitialThreadRouteBehavior.inPlace,
+                    ),
+                  ),
+                ),
+                child: const Text('Open linked thread'),
+              ),
+            ),
+          ),
+          messages: const [],
+          messagesNotifier: messages,
+          huddleLifecycle: null,
+          relaySessionNotifier: relay,
+          threadReplies: const {threadIdRoot: []},
+          users: users,
+        ),
+      );
+      await tester.tap(find.text('Open linked thread'));
+      await tester.pumpAndSettle();
+      expect(relay.history, hasLength(2));
+      messages.setMessages([root]);
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(
+          find.byKey(const ValueKey('thread-app-bar-title-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('channel-message-list')),
+          findsOneWidget,
+        );
+        expect(relay.history, hasLength(2));
+        Navigator.of(
+          tester.element(find.byKey(const ValueKey('channel-message-list'))),
+        ).pop();
+        await tester.pumpAndSettle();
+        expect(find.byType(ThreadDetailPage), findsOneWidget);
+      }
+    });
+
     testWidgets('a channel link in a chat that is recording keeps the '
         'recording, and otherwise opens', (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -427,4 +551,21 @@ class _PinnedChannel extends ChannelStarsNotifier {
       },
     ),
   );
+}
+
+/// Counts this channel's huddle history reads.
+class _CountHuddleHistory extends _IdentityUpdateRelaySession {
+  final history = <NostrFilter>[];
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    if (filter.tags['#h']?.contains(_channelId) == true &&
+        filter.kinds.any((kind) => kind >= 48100 && kind <= 48103)) {
+      history.add(filter);
+    }
+    return super.fetchHistory(filter, timeout: timeout);
+  }
 }
