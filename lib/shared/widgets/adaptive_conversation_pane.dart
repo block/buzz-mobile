@@ -612,7 +612,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                     }
                                   },
                                   child: ExcludeFocus(
-                                    excluding: expandList || selected == null,
+                                    excluding:
+                                        expandList ||
+                                        selected == null ||
+                                        !active,
                                     child: _BottomControlsClearance(
                                       clearance: detailBottomClearance,
                                       child: NavigatorPopHandler<Object?>(

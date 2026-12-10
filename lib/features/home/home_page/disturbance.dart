@@ -40,8 +40,8 @@ enum _Loss { none, hidden, closed }
 /// The one gate for anything that would disturb a pane holding unsent work,
 /// shown or hidden: leaving a tab, covering the workspace, showing another
 /// conversation in a pane and switching community. Hiding or covering a chat
-/// ends a voice note being recorded; closing it, as leaving Activity or
-/// replacing its conversation does, also drops staged attachments and a
+/// ends a voice note being recorded; closing it, as replacing its
+/// conversation does, also drops staged attachments and a
 /// sheet holding work over it, such as a message edit. Returns
 /// whether [intent] may go ahead, and otherwise says why.
 bool _mayDisturb(
@@ -62,8 +62,8 @@ bool _mayDisturb(
     _LeaveFor(:final tab) when tab == currentTab => _Loss.none,
     _LeaveFor(:final tab) when pane == messages =>
       hidesMessagesChat(tab) ? _Loss.hidden : _Loss.none,
-    // Leaving Activity closes it with its chat.
-    _LeaveFor() => currentTab == MobileTab.activity ? _Loss.closed : _Loss.none,
+    // Activity keeps its chat as Messages does, so leaving only hides it.
+    _LeaveFor() => currentTab == MobileTab.activity ? _Loss.hidden : _Loss.none,
   };
   for (final pane in [messages, activity]) {
     final lost = switch (lossIn(pane)) {

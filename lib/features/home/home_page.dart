@@ -97,8 +97,8 @@ class HomePage extends HookConsumerWidget {
     ]);
     useEffect(() => conversations.dispose, [conversations]);
     useListenable(conversations);
-    // Activity's own conversation, beside its list or over it. Cleared when
-    // the tab is left, so each visit starts fresh.
+    // Activity's own conversation, beside its list or over it. Like
+    // Messages', it stays open while another tab is shown.
     final activityConversations = useMemoized(ConversationPaneController.new, [
       communityId,
     ]);
@@ -318,11 +318,6 @@ class HomePage extends HookConsumerWidget {
         return true;
       }
       if (!mayDisturb(_LeaveFor(tab))) return false;
-      if (currentTab == MobileTab.activity) {
-        activityConversations
-          ..clear()
-          ..detailCovered.value = false;
-      }
       selectedTab.value = tab;
       return true;
     }
@@ -336,6 +331,10 @@ class HomePage extends HookConsumerWidget {
           (revealMessagesOnOpen.value ||
               currentTab == MobileTab.activity ||
               currentTab == MobileTab.agents);
+      // A chat still opening after Activity was left goes nowhere.
+      if (pane == activityConversations && currentTab != MobileTab.activity) {
+        return false;
+      }
       if (!mayDisturb(_Show(pane, id, replace: reopen))) return false;
       if (reveal && !changeTab(MobileTab.messages)) return false;
       if (pane == conversations) {
@@ -770,13 +769,13 @@ class HomePage extends HookConsumerWidget {
               ),
             ),
           ),
-        // Activity and Agents are open only while selected, as when they
-        // were pages over the workspace: leaving closes them, and each visit
-        // starts fresh. Activity keeps its own conversation pane at every
-        // width, so resizing keeps its list and chat.
-        if (activitySelected)
-          PauseWhenCovered(
-            enabled: true,
+        // Agents is open only while selected, as when it was a page over the
+        // workspace. Activity stays open behind another tab while it holds a
+        // chat, as Messages does, and keeps its own conversation pane at
+        // every width, so resizing keeps its list and chat.
+        if (activitySelected || activityConversations.selectedId != null)
+          _HiddenTab(
+            hidden: !activitySelected,
             child: MediaQueryOverride(
               transform: overviewTabMedia,
               child: AdaptiveConversationDestination(

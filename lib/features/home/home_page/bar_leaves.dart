@@ -33,3 +33,34 @@ class _HiddenUnderKeyboard extends StatelessWidget {
     );
   }
 }
+
+/// A tab that keeps its conversation while another tab is shown. Hidden, it
+/// pauses and owns no toolbar controls or Back. Its pane holds the keyboard
+/// insets, so what happens in the shown tab costs it nothing.
+class _HiddenTab extends StatelessWidget {
+  const _HiddenTab({required this.hidden, required this.child});
+
+  final bool hidden;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final pane = DuoToolbarScope.maybeOf(context);
+    return TickerMode(
+      enabled: !hidden,
+      child: PauseWhenCovered(
+        enabled: true,
+        child: pane == null
+            ? child
+            : DuoToolbarScope(
+                strip: pane.strip,
+                active: pane.active && !hidden,
+                showsAdjacentConversation: pane.showsAdjacentConversation,
+                contentInsets: pane.contentInsets,
+                leadingSlots: pane.leadingSlots,
+                child: child,
+              ),
+      ),
+    );
+  }
+}
