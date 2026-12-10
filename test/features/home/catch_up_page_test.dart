@@ -1267,9 +1267,15 @@ void main() {
         ),
       ]),
     );
-    final overflowed = jsonDecode(revisedFile.readAsStringSync());
+    var overflowed = jsonDecode(revisedFile.readAsStringSync());
     expect(overflowed['cards'], isEmpty);
     expect(overflowed['invalidated'], ['mention', 'reply']);
+    // An edit to a dropped card is still recorded.
+    await tester.runAsync(
+      () => overflowStore.prune(overflowStore.capture(root, a), {'huge'}),
+    );
+    overflowed = jsonDecode(revisedFile.readAsStringSync());
+    expect(overflowed['invalidated'], ['mention', 'reply', 'huge']);
     final refilled = HomeFeedSnapshotStorage(revisedRoot);
     await tester.runAsync(
       () => refilled.write(refilled.capture(root, a), originals),

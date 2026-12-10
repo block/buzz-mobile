@@ -5,7 +5,6 @@ import 'package:flutter/scheduler.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/saved_message_store.dart';
-import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/relay_author_provider.dart';
 import '../../shared/relay/channel_event_order.dart';
@@ -61,9 +60,6 @@ void pruneSavedMessageTargets(
   bool edited = false,
 }) {
   if (targets.isEmpty) return;
-  if (scope == ref.read(savedMessageScopeProvider)) {
-    pruneHomeFeedTargets(ref, targets);
-  }
   ref
       .read(savedMessageStoreProvider)
       .removeChannelEvents(scope, channelId, targets, edited: edited);

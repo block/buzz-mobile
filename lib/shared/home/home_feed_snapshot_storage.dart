@@ -99,7 +99,18 @@ class _Snapshot {
     _ids = value == null ? const {} : _eventIds(value).toSet();
   }
 
-  bool holdsAny(Set<String> targets) => targets.any(_ids.contains);
+  /// Keeps the dropped cards' ids, so an edit to one still persists.
+  void dropCards() => _cards = const [];
+
+  /// Records the targets a saved or dropped card holds; true if any is new.
+  bool invalidate(Set<String> targets) {
+    var added = false;
+    for (final id in targets) {
+      if (_ids.contains(id) && invalidated.add(id)) added = true;
+    }
+    _trim();
+    return added;
+  }
 
   List<HomeFeedSnapshotCard> pruneCards(
     List<HomeFeedSnapshotCard> cards,
@@ -107,12 +118,16 @@ class _Snapshot {
   ) {
     if (targets.isNotEmpty) {
       invalidated.addAll(_eventIds(cards).where(targets.contains));
-      // Insertion order is age order; drop the oldest past the cap.
-      while (invalidated.length > _maxInvalidated) {
-        invalidated.remove(invalidated.first);
-      }
+      _trim();
     }
     return _pruneCards(cards, invalidated);
+  }
+
+  // Insertion order is age order; drop the oldest past the cap.
+  void _trim() {
+    while (invalidated.length > _maxInvalidated) {
+      invalidated.remove(invalidated.first);
+    }
   }
 }
 
@@ -206,11 +221,12 @@ class HomeFeedSnapshotStorage extends ChangeNotifier {
     await load(token);
     if (_epochs[token.key] != token.epoch) return;
     final previous = snapshot.cards;
-    if (previous == null || !snapshot.holdsAny(targets)) return;
-    final cards = snapshot.pruneCards(previous, targets);
-    if (cards.length == previous.length) return;
-    snapshot.cards = cards;
-    notifyListeners();
+    if (previous == null || !snapshot.invalidate(targets)) return;
+    final cards = _pruneCards(previous, snapshot.invalidated);
+    if (cards.length != previous.length) {
+      snapshot.cards = cards;
+      notifyListeners();
+    }
     await _persist(token, snapshot);
   }
 
@@ -241,7 +257,7 @@ class HomeFeedSnapshotStorage extends ChangeNotifier {
         return;
       }
       if (saved.droppedCards) {
-        snapshot.cards = const [];
+        snapshot.dropCards();
         notifyListeners();
       }
       if (saved.digest == snapshot.digest) return;
