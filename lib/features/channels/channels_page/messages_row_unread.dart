@@ -37,8 +37,8 @@ extension MessagesRowUnreadLook on MessagesRowUnread {
 /// and even when muted: muting quiets a channel, never a mention of you.
 /// Attention alone (a live reply or mention not yet in Activity) only dots,
 /// unless the channel is muted. A [muted] chat is never bold for its own
-/// backlog, as the relay never counts it unread; only [target], a mention,
-/// lights it.
+/// backlog, as the relay never counts it unread; only [target], a mention
+/// or a reply to the reader, lights it.
 /// Direct messages and Solo chats show no dot.
 MessagesRowUnread messagesRowUnread(
   Channel channel, {

@@ -465,20 +465,30 @@ void _messagesActivityJourney(
     read.markContextRead(msgContextKey(latestMention.id), now);
     read.markContextRead(msgContextKey(olderMention.id), now);
     await tester.pumpAndSettle();
-    // Muted, with only a thread reply left: the reply stays in Activity and
-    // the chat leaves the list, as the relay never counts it unread.
-    expect(find.text('general'), findsNothing);
-    expect(read.markedContexts[general.id], isNull);
+    // Muted, with a thread reply to the reader left: its Unreads page lists
+    // the reply, as the row does.
     Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => groupedPage));
     await tester.pumpAndSettle();
-    // Its Unreads page agrees: the unread reply isn't listed there either.
     expect(
       find.byKey(ValueKey(('unread-reply', generalReply.id))),
-      findsNothing,
+      findsOneWidget,
     );
-    read.markContextRead(general.id, generalReply.createdAt);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('general'));
+    expectDestination(general, generalReply.id, threadIdParent);
+
+    await tester.longPress(find.text('general'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark read'));
+    await tester.pumpAndSettle();
+    expect(read.markedContexts[general.id], generalReply.createdAt);
+    expect(find.text('general'), findsNothing);
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => groupedPage));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Go to channel'));
     await tester.pumpAndSettle();

@@ -219,6 +219,22 @@ void main() {
     });
   }
 
+  test('a mention marked unread in a muted channel gives unread', () async {
+    // Read by the channel marker, but flagged: Messages still shows the
+    // muted chat for it, so the icon agrees.
+    final fixture = _Fixture(
+      items: [_item(id: 'abc')],
+      contexts: {'ch-a': 100},
+      forced: {'msg:abc': 'ch-a'},
+    );
+    await fixture.load();
+    expect(
+      fixture.container.read(channelMutesProvider).confirmedMutedChannelIds,
+      contains('ch-a'),
+    );
+    expect(fixture.badge, UnreadBadge.unread);
+  });
+
   test('an Activity row marked unread after reading gives unread', () async {
     final fixture = _Fixture(items: [_item()], contexts: {'ch-a': 100});
     await fixture.load();

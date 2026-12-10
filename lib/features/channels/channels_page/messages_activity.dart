@@ -9,7 +9,6 @@ import '../../../shared/activity/feed_item.dart';
 import '../../activity/inbox_item.dart';
 import '../../activity/inbox_local_state_provider.dart';
 import '../../activity/inbox_read_state.dart';
-import '../channel_mutes/channel_mutes_provider.dart';
 
 /// The message and (when applicable) thread head that a promoted row opens.
 typedef MessagesActivityTarget = ({
@@ -68,7 +67,6 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
       if (!read.isReady) return const <String, List<List<FeedItem>>>{};
       final local = ref.watch(inboxLocalStateProvider);
       final items = ref.watch(messagesActivityItemsProvider);
-      final mutes = ref.watch(channelMutesProvider.select((m) => m.store));
       final groups = <String, Map<String, Map<String, FeedItem>>>{};
       for (final row in items) {
         late final rawReadAt = inboxItemReadAt(
@@ -88,13 +86,6 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
               !(event.category == 'activity' &&
                   (isThreadReply(event.tags) ||
                       isChannelSentReply(event.tags)))) {
-            continue;
-          }
-          // A mention gets through a mute; replies in a muted chat's threads
-          // stay in Activity, as the relay counts a muted conversation never
-          // unread. The row's count and its Unreads page both read this.
-          if (event.category != 'mention' &&
-              mutes.channels[channelId]?.muted == true) {
             continue;
           }
           final baseline = local.unreadBaselines[event.id];

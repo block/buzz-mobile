@@ -6281,16 +6281,22 @@ void main() {
           alignment: 0.5,
         );
         await tester.pumpAndSettle();
+        final muteRect = tester.getRect(muteAction);
         await tester.tap(muteAction);
         await tester.pump();
 
         expect(find.text('Unmute'), findsOneWidget);
-        // Muted with nothing for you, the read action goes, and Star stays
-        // in its one place on the page rather than taking that slot.
-        expect(
+        // Muted with nothing for you, the read tile stays in its slot but is
+        // disabled, so Unmute lands where Mute was. Star stays in its one
+        // place on the page rather than taking that slot.
+        final readSemantics = tester.getSemantics(
           find.byKey(const ValueKey('channel-details-read-action')),
-          findsNothing,
         );
+        expect(
+          readSemantics.flagsCollection.isEnabled.toString(),
+          'Tristate.isFalse',
+        );
+        expect(tester.getRect(muteAction), muteRect);
         expect(find.text('Unstar'), findsOneWidget);
         final activeBell = tester.widget<Icon>(find.byIcon(BuzzIcons.bell));
         expect(activeBell.color, AppTheme.light().colorScheme.primary);

@@ -721,8 +721,8 @@ class ChannelDetailsPage extends HookConsumerWidget {
     );
     // Channels and Solo chats offer Mark read/unread up front. A DM, which
     // has no other Star on this page, gets Star there instead. A muted
-    // channel or Solo chat with no mention gets neither: its Star is already
-    // on the page.
+    // channel or Solo chat with no mention offers no read action: the native
+    // sheet drops the row, and the page shows the tile disabled.
     final readAction =
         (solo || regularChannel) &&
         offersReadToggle(needsYou: isUnread, muted: isMuted);
@@ -879,30 +879,31 @@ class ChannelDetailsPage extends HookConsumerWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (readAction || starAction) ...[
-                  Expanded(
-                    child: readAction
-                        ? BuzzActionTile(
-                            icon: BuzzIcons.mail,
-                            key: const ValueKey('channel-details-read-action'),
-                            label: readLabel,
-                            onTap: markUnread,
-                          )
-                        : BuzzActionTile(
-                            key: const ValueKey('channel-details-star-action'),
-                            icon: null,
-                            iconWidget: TablerStarIcon(
-                              filled: isStarred,
-                              color: isStarred
-                                  ? context.colors.primary
-                                  : context.colors.onSurface,
-                            ),
-                            label: isStarred ? 'Unstar' : 'Star',
-                            onTap: toggleStar,
+                // The read tile keeps its slot while disabled, so Mute and
+                // Unmute stay under the finger across the toggle.
+                Expanded(
+                  child: starAction
+                      ? BuzzActionTile(
+                          key: const ValueKey('channel-details-star-action'),
+                          icon: null,
+                          iconWidget: TablerStarIcon(
+                            filled: isStarred,
+                            color: isStarred
+                                ? context.colors.primary
+                                : context.colors.onSurface,
                           ),
-                  ),
-                  const SizedBox(width: Grid.xxs),
-                ],
+                          label: isStarred ? 'Unstar' : 'Star',
+                          onTap: toggleStar,
+                        )
+                      : BuzzActionTile(
+                          icon: BuzzIcons.mail,
+                          key: const ValueKey('channel-details-read-action'),
+                          label: readLabel,
+                          isEnabled: readAction,
+                          onTap: markUnread,
+                        ),
+                ),
+                const SizedBox(width: Grid.xxs),
                 Expanded(
                   child: BuzzActionTile(
                     key: const ValueKey('channel-details-mute-action'),

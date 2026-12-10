@@ -9,6 +9,7 @@ import '../channel.dart';
 import '../channel_mutes/channel_mutes_provider.dart';
 import '../channel_mutes/channel_mutes_storage.dart';
 import '../channels_provider.dart';
+import '../channels_page/messages_activity.dart';
 
 /// What the app icon should show. Pending leaves the existing icon alone.
 enum UnreadBadge {
@@ -45,7 +46,15 @@ final unreadBadgeProvider = Provider<UnreadBadge>((ref) {
   }
   // Known unread sets the icon even when an Activity source failed. Missing
   // data only holds back a clear.
-  if (hasForcedUnreadChannel(channels, readState, mutes)) {
+  if (hasForcedUnreadChannel(
+    channels,
+    readState,
+    mutes,
+    // Only a muted channel's flag starts the Messages scan behind this.
+    shownWhileMuted: (id) => ref.watch(
+      messagesActivityTargetsProvider.select((t) => t.containsKey(id)),
+    ),
+  )) {
     return UnreadBadge.unread;
   }
   // A loading feed can still hold the previous community's rows, so only
@@ -68,13 +77,16 @@ _FeedState _feedState(AsyncValue<HomeFeedResponse> feed) {
   return value.complete ? _FeedState.complete : _FeedState.partial;
 }
 
-/// Whether a member, non-archived, unmuted channel has a channel or message
-/// unread flag. The relay holds a muted channel's flag until it is unmuted.
+/// Whether a member, non-archived channel has a channel or message unread
+/// flag. The relay holds a muted channel's flag until it is unmuted, so a
+/// muted channel's flag counts only while Messages still shows the chat
+/// ([shownWhileMuted]: a mention or reply to you, such as a flagged mention).
 bool hasForcedUnreadChannel(
   Iterable<Channel> channels,
   ReadStateState readState,
-  ChannelMuteStore mutes,
-) {
+  ChannelMuteStore mutes, {
+  required bool Function(String channelId) shownWhileMuted,
+}) {
   final forced = readState.locallyForcedChannelIds;
   if (forced.isEmpty) return false;
   return channels.any(
@@ -82,6 +94,7 @@ bool hasForcedUnreadChannel(
         channel.isMember &&
         !channel.isArchived &&
         forced.contains(channel.id) &&
-        mutes.channels[channel.id]?.muted != true,
+        (mutes.channels[channel.id]?.muted != true ||
+            shownWhileMuted(channel.id)),
   );
 }
