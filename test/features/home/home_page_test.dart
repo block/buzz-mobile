@@ -2615,7 +2615,7 @@ void main() {
     });
   }
 
-  testWidgets('New chat and New DM taps ask before covering a recording chat', (
+  testWidgets('quick actions ask before covering a recording chat', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -2672,6 +2672,22 @@ void main() {
     ScaffoldMessenger.of(
       tester.element(find.byType(HomePage)),
     ).removeCurrentSnackBar();
+    // New DM and, with no Bestie for this community, Message Bestie (which
+    // opens Agents) ask the same way.
+    for (final type in ['new-dm', 'message-bestie']) {
+      await tap(type);
+      expect(working.recording(), isTrue, reason: type);
+      expect(find.text(voiceNoteNotice), findsOneWidget, reason: type);
+      expect(
+        Navigator.of(tester.element(find.byType(HomePage))).canPop(),
+        isFalse,
+        reason: type,
+      );
+      ScaffoldMessenger.of(
+        tester.element(find.byType(HomePage)),
+      ).removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+    }
     working.record(false);
     await tap('new-chat');
     expect(created, 1);

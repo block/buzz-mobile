@@ -106,7 +106,7 @@ class HomeScreenShortcutHost extends HookConsumerWidget {
             null,
           HomeScreenShortcut.messageBestie => switch (bestiePubkey) {
             // A shortcut published for another community's Bestie.
-            null => () => onAgents(context),
+            null => covering(() => onAgents(context)),
             final pubkey => () => unawaited(
               openBestieConversation(context, ref, pubkey),
             ),
