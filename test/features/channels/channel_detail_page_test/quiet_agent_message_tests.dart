@@ -651,14 +651,28 @@ void quietAgentMessageTests() {
     });
   }
 
-  // A touch while the run opens or after the merge stops the jump; a reader
-  // who had scrolled up still lands.
-  for (final touch in ['none', 'opening', 'merged', 'scrolled']) {
+  // A touch while the run opens or after the merge stops the jump. A reader
+  // who had dragged lands from anywhere: below the folded run, with it on
+  // screen, or above it.
+  for (final (:touch, :drag) in [
+    (touch: 'none', drag: 0.0),
+    (touch: 'opening', drag: 0.0),
+    (touch: 'merged', drag: 0.0),
+    for (final drag in [120.0, 1300.0, 1500.0, 1900.0])
+      (touch: 'none', drag: drag),
+  ]) {
     testWidgets('Jump to unread lands on a run\'s update as runs merge, '
-        'touch=$touch', (tester) async {
+        'touch=$touch, drag=$drag', (tester) async {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       String id(int i) => i.toRadixString(16).padLeft(64, 'd');
       final events = [
+        for (var i = 0; i < 30; i++)
+          _textMsg(
+            id: id(300 + i),
+            pubkey: 'bob',
+            content: 'Earlier post $i',
+            createdAt: now - 900 + i,
+          ),
         for (var i = 0; i < 60; i++)
           _textMsg(
             id: id(i),
@@ -724,8 +738,8 @@ void quietAgentMessageTests() {
         await gesture.up();
       }
 
-      if (touch == 'scrolled') {
-        await tester.drag(list, const Offset(0, 120));
+      if (drag > 0) {
+        await tester.drag(list, Offset(0, drag));
         await tester.pumpAndSettle();
       }
       await tester.tap(
@@ -734,9 +748,9 @@ void quietAgentMessageTests() {
       if (touch == 'opening') await touchList();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      // The work ends mid-animation, so the runs merge and the newer one's
-      // updates become rows below the target.
-      typing.setEntries(const []);
+      // Unless the reader dragged, the work ends mid-animation, so the runs
+      // merge and the newer one's updates become rows below the target.
+      if (drag == 0) typing.setEntries(const []);
       await tester.pump(const Duration(milliseconds: 16));
       if (touch == 'merged') await touchList();
       await tester.pumpAndSettle();
@@ -746,7 +760,7 @@ void quietAgentMessageTests() {
           row.evaluate().isNotEmpty &&
           tester.getRect(row).top >= screen.top &&
           tester.getRect(row).bottom <= screen.bottom;
-      expect(onScreen(), touch == 'none' || touch == 'scrolled');
+      expect(onScreen(), touch == 'none');
     });
   }
 

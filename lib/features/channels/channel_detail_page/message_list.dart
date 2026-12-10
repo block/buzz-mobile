@@ -131,9 +131,10 @@ class _MessageList extends HookConsumerWidget {
       controller: itemScrollController,
       positions: itemPositionsListener,
       reverse: true,
-      // A placed link holds its own place, and the latest follows new posts.
+      // A placed link or a jump owns its place; the latest follows new posts.
       enabled: () =>
           initialMessageAnchor.value == null &&
+          !isAutoScrolling.value &&
           (hasUserScrolled.value || !followsLatest.value),
     );
     useEffect(() {
@@ -430,18 +431,19 @@ class _MessageList extends HookConsumerWidget {
         return;
       }
       isUnreadNavigationDismissed.value = true;
-      if (_foldsRun(displayEntries, targetIndex)) {
-        final runs = ref.read(quietRuns.notifier);
-        final kept = await _openRun(runs, itemScrollController, targetId!);
-        targetIndex = _reversedIndexOf(latestRows.value, targetId);
-        if (targetIndex == null || !context.mounted || !kept) return;
-      }
-      releaseInitialMessage();
-      followsLatest.value = false;
-      hasUserScrolled.value = false;
-      isAtLatest.value = false;
+      // Opening the run is part of the jump, so no place hold cancels it.
       isAutoScrolling.value = true;
       try {
+        if (_foldsRun(displayEntries, targetIndex)) {
+          final runs = ref.read(quietRuns.notifier);
+          final kept = await _openRun(runs, itemScrollController, targetId!);
+          targetIndex = _reversedIndexOf(latestRows.value, targetId);
+          if (targetIndex == null || !context.mounted || !kept) return;
+        }
+        releaseInitialMessage();
+        followsLatest.value = false;
+        hasUserScrolled.value = false;
+        isAtLatest.value = false;
         await _scrollToMessage(
           itemScrollController,
           targetIndex,
