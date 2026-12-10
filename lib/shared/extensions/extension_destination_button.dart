@@ -13,6 +13,7 @@ class ExtensionDestinationButton extends StatelessWidget {
   const ExtensionDestinationButton({
     required this.destination,
     this.size = 56,
+    this.floating = false,
     this.canOpen,
     super.key,
   });
@@ -22,9 +23,12 @@ class ExtensionDestinationButton extends StatelessWidget {
   /// Diameter, matching the navigation it sits beside.
   final double size;
 
-  /// Checked on each tap; when it returns false the tap does nothing, for
+  /// Lifts the button off the content under it, as a bottom bar does.
+  final bool floating;
+
+  /// Checked on each tap; when it returns false the tap opens nothing, for
   /// example while the page underneath holds work that covering it would
-  /// discard.
+  /// discard. It is responsible for telling the person why.
   final bool Function()? canOpen;
 
   @override
@@ -42,6 +46,7 @@ class ExtensionDestinationButton extends StatelessWidget {
       onTap: open,
       child: NavigationButtonSurface(
         capsule: true,
+        floating: floating,
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(

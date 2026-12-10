@@ -23,18 +23,26 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     final avatarSize = _cardMessageAvatarSize(context);
     final openerAvatar = useMemoized(GlobalKey.new);
     final nextAvatar = useMemoized(GlobalKey.new);
+    final nextBubble = useMemoized(GlobalKey.new);
+    final nextByline = useMemoized(GlobalKey.new);
     final countRow = useMemoized(GlobalKey.new);
     final me = ref.watch(myPubkeyProvider);
     final palette = ChatColors.of(context);
     Color bubbleFill(String author) =>
-        author == me ? palette.outgoing : context.colors.surface;
-    Widget message(NostrEvent event, {bool opener = false, Key? avatarKey}) {
+        author == me ? palette.outgoing : _homeMessageSurface(context);
+    Widget message(
+      NostrEvent event, {
+      bool opener = false,
+      Key? avatarKey,
+      Key? bubbleKey,
+      Widget Function(Widget?)? layout,
+    }) {
       final author = event.pubkey;
       final at = event.createdAt;
       final own = author == me;
       final fill = bubbleFill(author);
       final ink = own ? palette.foreground : context.colors.onSurface;
-      final card = reactionBubble(
+      return reactionBubble(
         item.channel.id,
         event,
         (bottomInset, effective) => Container(
@@ -48,25 +56,29 @@ class _UnreadThreadExchange extends HookConsumerWidget {
             color: fill,
             borderRadius: _messageBubbleCorners,
           ),
-          child: _ExpandableHomeCard(
-            color: fill,
-            previewHeight: opener
-                ? 2 *
-                      MediaQuery.textScalerOf(
-                        context,
-                      ).scale(messageBodyTextStyle.fontSize!) *
-                      messageBodyTextStyle.height!
-                : null,
-            controlColor: own ? ink : null,
-            child: _CardMessage(
-              effective.content,
-              channelId: item.channel.id,
-              tags: effective.tags,
-              own: own,
-              style: messageBodyTextStyle.copyWith(color: ink),
-            ),
+          child: _CardMessage(
+            effective.content,
+            channelId: item.channel.id,
+            tags: effective.tags,
+            own: own,
+            style: messageBodyTextStyle.copyWith(color: ink),
           ),
         ),
+        layout: opener
+            ? (bubble) {
+                final aligned = bubble == null
+                    ? null
+                    : Align(
+                        alignment: own
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: bubble,
+                      );
+                return layout?.call(aligned) ??
+                    aligned ??
+                    const SizedBox.shrink();
+              }
+            : null,
         avatarGutter: avatarSize + Grid.xxs,
         wrapMessage: (bubble) => Row(
           mainAxisSize: opener ? MainAxisSize.min : MainAxisSize.max,
@@ -85,20 +97,27 @@ class _UnreadThreadExchange extends HookConsumerWidget {
                     ? CrossAxisAlignment.end
                     : CrossAxisAlignment.start,
                 children: [
-                  _CardByline(author: author, at: at),
-                  bubble,
+                  _CardByline(
+                    author: author,
+                    at: at,
+                    metaKey: bubbleKey == null ? null : nextByline,
+                  ),
+                  if (bubbleKey == null)
+                    bubble
+                  else
+                    Stack(
+                      children: [
+                        // Measure the bubble without reparenting its message on tab switches.
+                        Positioned.fill(child: SizedBox(key: bubbleKey)),
+                        bubble,
+                      ],
+                    ),
                 ],
               ),
             ),
           ],
         ),
       );
-      return opener
-          ? Align(
-              alignment: own ? Alignment.centerRight : Alignment.centerLeft,
-              child: card,
-            )
-          : card;
     }
 
     final replyWidgets = <Widget>[
@@ -108,67 +127,106 @@ class _UnreadThreadExchange extends HookConsumerWidget {
           key: ValueKey(('unread-reply', reply.id)),
           behavior: HitTestBehavior.opaque,
           onTap: () => openReply(reply),
-          child: message(reply, avatarKey: index == 0 ? nextAvatar : null),
+          child: message(
+            reply,
+            avatarKey: index == 0 ? nextAvatar : null,
+            bubbleKey: index == 0 ? nextBubble : null,
+          ),
         ),
       ],
     ];
-    return _VisibleHomeValue<NostrEvent?>(
-      key: ValueKey((item.channel.id, item.replyRootId)),
-      initial: null,
+    final target = (channelId: item.channel.id, messageId: item.replyRootId);
+    return _VisibleHomeValue<
+      ({NostrEvent? parent, bool loading, bool deleted})
+    >(
+      key: ValueKey(target),
+      initial: (parent: null, loading: false, deleted: false),
       requireCurrentRoute: true,
-      read: (ref) => cachedPreview
-          ? ref.watch(
-              channelThreadPreviewParentProvider((
-                channelId: item.channel.id,
-                messageId: item.replyRootId,
-              )),
-            )
-          : ref
-                .watch(
-                  catchUpParentProvider((
-                    channelId: item.channel.id,
-                    messageId: item.replyRootId,
-                  )),
-                )
-                .value,
-      builder: (loaded) {
-        final opener =
-            loaded ??
-            (item.section == 'Mentions' && item.messageId == item.replyRootId
-                ? _recapEvent(item)
-                : null);
+      read: (ref) {
+        final deleted = ref.watch(catchUpParentDeletedProvider(target));
+        if (cachedPreview || deleted) {
+          return (
+            parent: deleted
+                ? null
+                : ref.watch(channelThreadPreviewParentProvider(target)),
+            loading: false,
+            deleted: deleted,
+          );
+        }
+        final parent = ref.watch(catchUpParentProvider(target));
+        return (
+          parent: parent.value,
+          loading: parent.isLoading,
+          deleted: false,
+        );
+      },
+      builder: (state) {
+        final opener = state.deleted
+            ? null
+            : state.parent ??
+                  (item.section == 'Mentions' &&
+                          item.messageId == item.replyRootId
+                      ? _recapEvent(item)
+                      : null);
         if (opener != null) {
           ref.read(userCacheProvider.notifier).requestLinked([opener.pubkey]);
         }
-        final omittedUnread = item.channelMessages.length > replies.length;
+        Widget exchange(Widget? bubble) {
+          final placeholder = bubble == null;
+          return _UnreadReplyCount(
+            item: item,
+            visibleReplies: replies.length,
+            openerWidget:
+                bubble ??
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    key: openerAvatar,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: messageBubbleHorizontalInset,
+                      vertical: Grid.twelve,
+                    ),
+                    decoration: BoxDecoration(
+                      color: context.colors.surface,
+                      borderRadius: _messageBubbleCorners,
+                    ),
+                    child: Text(
+                      state.deleted
+                          ? 'Original message was deleted.'
+                          : state.loading
+                          ? 'Loading original message…'
+                          : 'Original message unavailable.',
+                      style: messageBodyTextStyle.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+            openerAvatar: openerAvatar,
+            next: replyWidgets.first,
+            cachedPreview: cachedPreview,
+            countRow: countRow,
+            nextAvatar: nextAvatar,
+            nextBubble: nextBubble,
+            nextByline: nextByline,
+            opener: opener,
+            own: !placeholder && opener?.pubkey == me,
+            onPressed: () => openThread(item.replyRootId),
+          );
+        }
+
         return Column(
           children: [
-            if (opener == null && omittedUnread)
-              TextButton(
-                onPressed: () => openThread(item.replyRootId),
-                child: const Text('See all replies'),
-              ),
-            if (opener != null && replies.isEmpty)
-              message(opener, opener: true),
-            if (opener != null && replies.isNotEmpty)
-              _UnreadReplyCount(
-                item: item,
-                omittedUnread: omittedUnread,
-                openerWidget: message(
-                  opener,
-                  opener: true,
-                  avatarKey: openerAvatar,
-                ),
-                openerAvatar: openerAvatar,
-                next: replyWidgets.first,
-                cachedPreview: cachedPreview,
-                countRow: countRow,
-                nextAvatar: nextAvatar,
-                opener: opener,
-                own: opener.pubkey == me,
-                onPressed: () => openThread(opener.id),
-              ),
-            ...replyWidgets.skip(opener == null ? 0 : 1),
+            if (opener != null)
+              message(
+                opener,
+                opener: true,
+                avatarKey: openerAvatar,
+                layout: replies.isEmpty ? null : exchange,
+              )
+            else if (replies.isNotEmpty)
+              exchange(null),
+            ...replyWidgets.skip(1),
           ],
         );
       },
@@ -183,19 +241,21 @@ class _ThreadLoopPainter extends CustomPainter {
     this.openerAvatar,
     this.countRow,
     this.nextAvatar,
+    this.nextBubble,
+    this.nextByline,
   );
   final GlobalKey openerAvatar;
   final GlobalKey countRow;
   final GlobalKey nextAvatar;
+  final GlobalKey nextBubble;
+  final GlobalKey nextByline;
   final Color color;
   final bool own;
 
   @override
   void paint(Canvas canvas, Size size) {
     RenderBox? anchor(GlobalKey key) {
-      final element = key.currentContext;
-      if (element is! RenderObjectElement) return null;
-      final box = element.renderObject;
+      final box = key.currentContext?.findRenderObject();
       return box is RenderBox && box.attached && box.hasSize ? box : null;
     }
 
@@ -212,17 +272,28 @@ class _ThreadLoopPainter extends CustomPainter {
       ancestor: painter,
     );
     final lowerEdge = avatar.localToGlobal(Offset.zero, ancestor: painter);
+    final bubble = anchor(nextBubble);
+    if (bubble == null) return;
+    final bubbleTop = bubble.localToGlobal(Offset.zero, ancestor: painter);
     final start = upperEdge.dy;
-    final end = (upperEdge.dx - lowerEdge.dx).abs() < 1
-        ? lowerEdge.dy
-        : rowTop + row.size.height;
+    final opposite = (upperEdge.dx - lowerEdge.dx).abs() >= 1;
+    final stemX = upperEdge.dx + avatar.size.width / 2;
+    const strokeWidth = 2.5;
+    var end = opposite ? bubbleTop.dy : lowerEdge.dy;
+    final byline = anchor(nextByline);
+    if (opposite && byline != null) {
+      final origin = byline.localToGlobal(Offset.zero, ancestor: painter);
+      if (stemX + strokeWidth / 2 >= origin.dx &&
+          stemX - strokeWidth / 2 <= origin.dx + byline.size.width) {
+        end = origin.dy;
+      }
+    }
     canvas.save();
     if (own) {
       canvas.translate(size.width, 0);
       canvas.scale(-1, 1);
     }
-    canvas.translate(upper.size.width / 2 - 4, 0);
-    const strokeWidth = 2.5;
+    canvas.translate((own ? size.width - stemX : stemX) - 4, 0);
     final inset = math.min(8 + strokeWidth / 2, (end - start) / 5);
     final radius = math.min(12.0, (end - start - 2 * inset) / 2);
     final loopCenter = rowTop + row.size.height / 2;
@@ -269,41 +340,53 @@ class _ThreadLoopPainter extends CustomPainter {
   bool shouldRepaint(_ThreadLoopPainter old) => true;
 }
 
-class _UnreadReplyCount extends StatelessWidget {
+class _UnreadReplyCount extends HookWidget {
   const _UnreadReplyCount({
     required this.item,
     required this.cachedPreview,
     required this.opener,
     required this.own,
     required this.onPressed,
-    required this.omittedUnread,
+    required this.visibleReplies,
     required this.openerWidget,
     required this.openerAvatar,
     required this.next,
     required this.countRow,
     required this.nextAvatar,
+    required this.nextBubble,
+    required this.nextByline,
   });
   final CatchUpEntry item;
   final bool cachedPreview;
-  final NostrEvent opener;
+  final NostrEvent? opener;
   final bool own;
   final VoidCallback onPressed;
-  final bool omittedUnread;
+  final int visibleReplies;
   final Widget openerWidget;
   final Widget next;
   final GlobalKey openerAvatar;
   final GlobalKey countRow;
   final GlobalKey nextAvatar;
+  final GlobalKey nextBubble;
+  final GlobalKey nextByline;
 
   @override
   Widget build(BuildContext context) {
-    return _VisibleHomeValue<ThreadSummary?>(
+    final lastConfirmedHidden = useRef<int?>(null);
+    return _VisibleHomeValue<AsyncValue<ThreadSummary?>?>(
       initial: null,
       requireCurrentRoute: true,
       // Channel windows serve stream messages only, so forum openers skip the
-      // lookup and show View thread.
+      // lookup and use the generic thread link. A card that already omits
+      // unread replies uses it too, so busy threads don't query the relay on
+      // every live reply.
       read: (ref) {
-        if (omittedUnread ||
+        final opener = this.opener;
+        if (opener == null) {
+          final watchCached = ref.watch(watchCachedThreadSummaryProvider);
+          return AsyncData(watchCached(ref, item.channel.id, item.replyRootId));
+        }
+        if (item.channelMessages.length > visibleReplies ||
             opener.id != item.replyRootId ||
             !EventKind.channelWindowPageKinds.contains(opener.kind)) {
           return null;
@@ -315,15 +398,21 @@ class _UnreadReplyCount extends StatelessWidget {
           newestReply: item.channelMessages.last.id,
         ));
         if (cachedPreview && !ref.exists(provider)) return null;
-        return ref.watch(provider).value;
+        return ref.watch(provider);
       },
-      builder: (summary) {
-        final count = (summary?.replyCount ?? 0) - item.channelMessages.length;
-        if (!omittedUnread &&
-            summary != null &&
-            !summary.isCountPending &&
-            !summary.isLowerBound &&
-            count <= 0) {
+      builder: (lookup) {
+        if (lookup?.isLoading != true) {
+          final summary = lookup?.value;
+          lastConfirmedHidden.value =
+              summary != null &&
+                  !summary.isCountPending &&
+                  !summary.isLowerBound &&
+                  summary.replyCount >= item.channelMessages.length
+              ? summary.replyCount - visibleReplies
+              : null;
+        }
+        final hidden = lastConfirmedHidden.value;
+        if (hidden == 0) {
           return Column(
             children: [
               openerWidget,
@@ -332,23 +421,23 @@ class _UnreadReplyCount extends StatelessWidget {
             ],
           );
         }
-        final showLoop =
-            omittedUnread || (count > 0 && summary?.isCountPending == false);
-        final label = showLoop ? 'See all replies' : 'View thread';
+        final label = hidden == null
+            ? 'See all replies'
+            : '$hidden more ${hidden == 1 ? 'reply' : 'replies'}';
         return CustomPaint(
-          painter: showLoop
-              ? _ThreadLoopPainter(
-                  Color.lerp(
-                    context.colors.surface,
-                    context.colors.onSurface,
-                    0.08,
-                  )!,
-                  own,
-                  openerAvatar,
-                  countRow,
-                  nextAvatar,
-                )
-              : null,
+          painter: _ThreadLoopPainter(
+            Color.lerp(
+              _homeMessageSurface(context),
+              context.colors.onSurface,
+              0.08,
+            )!,
+            own,
+            openerAvatar,
+            countRow,
+            nextAvatar,
+            nextBubble,
+            nextByline,
+          ),
           child: Column(
             children: [
               openerWidget,

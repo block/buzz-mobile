@@ -78,13 +78,11 @@ import '../../shared/widgets/keyboard_dismiss_on_drag.dart';
 import '../../shared/widgets/load_error_view.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/widgets/skeleton.dart';
-import '../../shared/widgets/use_clock.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
 import '../forum/forum_posts_view.dart';
 import '../forum/forum_thread_page.dart';
 import '../forum/forum_provider.dart';
-import 'android_ime_lift.dart';
 import 'channel.dart';
 import 'channel_actions_sheet.dart';
 import 'channel_identity_names_provider.dart';
@@ -139,6 +137,7 @@ import 'thread_detail_page.dart';
 import 'thread_replies_provider.dart';
 import 'open_channel_routes.dart';
 import 'reading_marks.dart';
+import 'message_row_cache.dart';
 import 'timeline_message.dart';
 import 'edit_authority.dart';
 
@@ -172,6 +171,7 @@ part 'channel_detail_page/app_bar.dart';
 part 'channel_detail_page/composer_dock.dart';
 part 'channel_detail_page/dm_identity.dart';
 part 'channel_detail_page/deep_link_targets.dart';
+part 'channel_detail_page/unread_coverage.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
@@ -244,7 +244,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       StickyDateHeaderState.hidden,
       [channel.id],
     );
-    final composerDockHeight = useState(0.0);
+    final composerDockHeight = useValueNotifier(0.0);
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
     // Stable, so the message list can keep reusing its rows.
@@ -816,8 +816,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       yieldHeaderToLandscapeKeyboard: showsComposer || resolvedChannel.isForum,
       extendHeaderUnderRail: true,
       foreground: stickyDateOverlay,
-      resizeToAvoidBottomInset:
-          !usesFixedAndroidImeViewport || resolvedChannel.isForum,
       appBar: appBar,
       body: Stack(
         fit: StackFit.expand,
@@ -869,6 +867,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               .map((entry) => entry.message)
                               .toList(),
                           appBarTitleContentHeight: appBarTitleContentHeight,
+                          clearsBottomSafeArea:
+                              showsComposer &&
+                              ComposerDockSizeReporter.timelineAddsSafeArea,
                         ),
                         loadingSemanticsKey: const Key(
                           'channel-detail-connection-skeleton',
@@ -878,9 +879,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                           SessionStatus.reconnecting => 'Reconnecting',
                           _ => 'Loading',
                         },
-                        skeletonPadding: EdgeInsets.only(
-                          bottom: showsComposer ? composerDockHeight.value : 0,
-                        ),
+                        skeletonBottomInset: showsComposer
+                            ? composerDockHeight
+                            : null,
                         content: messagesState.when(
                           skipLoadingOnReload:
                               messagesState.hasValue && !messagesState.hasError,
@@ -907,6 +908,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               pendingTarget: pendingTarget,
                               notifier: ref.watch(messagesProvider.notifier),
                               relayHistoryReady: timeline.relayHistoryReady,
+                              savedPage: timeline.savedPage,
                               inlineTyping:
                                   resolvedChannel.isMember &&
                                       !resolvedChannel.isArchived
@@ -948,13 +950,15 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               isArchived: resolvedChannel.isArchived,
                               appBarTitleContentHeight:
                                   appBarTitleContentHeight,
+                              composerDockHeight: showsComposer
+                                  ? composerDockHeight
+                                  : null,
                               // A read-only DM has no notice below to clear
                               // the bottom safe area, so its timeline does.
-                              composerBottomInset: showsComposer
-                                  ? composerDockHeight.value
-                                  : resolvedChannel.isDm
-                                  ? MediaQuery.viewPaddingOf(context).bottom
-                                  : 0,
+                              clearsBottomSafeArea: showsComposer
+                                  ? ComposerDockSizeReporter
+                                        .timelineAddsSafeArea
+                                  : resolvedChannel.isDm,
                               composerFocusNode: showsComposer
                                   ? composerFocusNode
                                   : null,

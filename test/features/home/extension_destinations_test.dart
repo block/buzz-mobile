@@ -43,23 +43,17 @@ void main() {
     tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
     addTearDown(tester.view.reset);
 
-    // With no extensions, the tab bar is exactly the Home and Messages tabs.
+    // With no extensions, the tab bar is exactly the tabs and New beside
+    // them.
     await tester.pumpWidget(await _home(const []));
     await tester.pumpAndSettle();
     expect(find.byType(ExtensionDestinationButton), findsNothing);
     expect(find.bySemanticsIdentifier(RegExp('^extension-')), findsNothing);
+    final newButton = find.byKey(const ValueKey('home-bottom-new'));
     expect(
-      tester
-          .widget<Center>(
-            find
-                .ancestor(
-                  of: find.byType(MessagesNavigationBar),
-                  matching: find.byType(Center),
-                )
-                .first,
-          )
-          .child,
-      isA<MessagesNavigationBar>(),
+      tester.getTopLeft(newButton).dx -
+          tester.getTopRight(find.byType(MessagesNavigationBar)).dx,
+      Grid.xs,
     );
     await tester.pumpWidget(const SizedBox.shrink());
 
@@ -68,13 +62,11 @@ void main() {
     final entry = find.bySemanticsIdentifier(_counterId);
     expect(entry, findsOneWidget);
     expect(tester.getSemantics(entry).label, 'Counter');
-    expect(
-      find.ancestor(
-        of: find.byType(ExtensionDestinationButton),
-        matching: find.byType(Row),
-      ),
-      findsWidgets,
-    );
+    // It sits between the tabs and New.
+    final tabs = tester.getRect(find.byType(MessagesNavigationBar));
+    final button = tester.getRect(find.byType(ExtensionDestinationButton));
+    expect(button.left - tabs.right, Grid.xs);
+    expect(tester.getTopLeft(newButton).dx - button.right, Grid.xs);
 
     // Signed out of every community, the host refuses to read for anyone.
     // The page's header already clears the status bar, so the extension's
@@ -136,8 +128,10 @@ void main() {
 
     // More destinations than fit beside the tabs scroll instead of
     // overflowing, and the last one still opens.
+    // The tabs keep the room they have beside one destination.
     await tester.pumpWidget(await _home(const [_ManyExtension()]));
     await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(MessagesNavigationBar)), tabs);
     await _openLast(tester);
     semantics.dispose();
   });

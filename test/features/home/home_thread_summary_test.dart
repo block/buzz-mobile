@@ -106,7 +106,7 @@ void main() {
     expect(relay.queries, hasLength(1));
   });
 
-  test('an unserved window settles on View thread without retrying', () async {
+  test('an unserved window returns no summary without retrying', () async {
     final relay = _WindowRelay(served: false);
     final container = ProviderContainer(
       overrides: [relaySessionProvider.overrideWith(() => relay)],
@@ -134,7 +134,7 @@ void main() {
     newestReply: 'reply',
   );
 
-  test('a refused lookup settles on View thread without retrying', () {
+  test('a refused lookup returns no summary without retrying', () {
     fakeAsync((time) {
       final relay = _WindowRelay(
         failure: RelayQueryException(

@@ -1,3 +1,4 @@
+import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../../shared/widgets/pin_shortcut_grid.dart' show usesPhonePinLayout;
 import '../../shared/widgets/unread_count_badge.dart';
 import '../../shared/widgets/inventory_status_slot.dart';
@@ -177,8 +178,12 @@ class ChannelsPage extends HookConsumerWidget {
     this.communitySwitcherAction,
     this.communityAvatarDestination,
     required this.onSettingsTransitionProgress,
+    this.tabReselection,
     super.key,
   });
+
+  /// Fires when the tab already showing this page is tapped again.
+  final ValueListenable<int>? tabReselection;
 
   final WidgetBuilder settingsPageBuilder;
   final ChannelUnreadsPageBuilder unreadsPageBuilder;
@@ -280,6 +285,7 @@ class ChannelsPage extends HookConsumerWidget {
     final bodyReady = useRef(false);
     final communityFlightActive = useState(false);
     final channelsScrollController = useScrollController();
+    useScrollToTopOn(tabReselection, channelsScrollController);
     // Scroll updates belong to the header, not the channel inventory below it.
     final listDepth = useValueNotifier(0.0);
     final headerFrost = useValueNotifier(0.0);
