@@ -1,3 +1,4 @@
+import 'dart:math' show min;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -19,12 +20,18 @@ class NavigationBackdrop extends StatelessWidget {
     this.active = true,
     this.suppressNativeView = false,
     this.fade = false,
+    this.fadeFrom,
   });
 
   /// Lets content scroll under the whole header with no surface: the page
   /// color is strongest behind the status bar and title and fades to clear
   /// at the bottom, so glass controls and chips sit over the content.
   final bool fade;
+
+  /// How far down a [fade] stays strong before clearing: the bottom of the
+  /// header's title row, so only the row below it (such as chips) fades.
+  /// Without it, the fade starts 60% of the way down.
+  final double? fadeFrom;
 
   final Widget child;
 
@@ -72,12 +79,21 @@ class NavigationBackdrop extends StatelessWidget {
                   final status = height > 0
                       ? (statusInset / height).clamp(0.0, 0.5)
                       : 0.0;
+                  // Always leave a short band to fade across, so a header
+                  // with nothing below its title doesn't end in a hard edge.
+                  final from = fadeFrom;
+                  final solid = from == null || height <= 0
+                      ? 0.6
+                      : (min(from, height - Grid.xs) / height).clamp(
+                          status,
+                          1.0,
+                        );
                   return DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        stops: [0, status, 0.6, 1],
+                        stops: [0, status, solid, 1],
                         colors: [
                           page,
                           page.withValues(alpha: 0.95),

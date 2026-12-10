@@ -95,7 +95,23 @@ void _messagesChipTests(
   ) async {
     final semantics = tester.ensureSemantics();
     final old = stream('old-favorite', 'old-favorite');
-    await pumpMessages(tester, oldOnly([old], starred: {old.id}));
+    final communities = _FakeCommunityListNotifier([
+      for (final id in ['alpha', 'bravo'])
+        Community(
+          id: id,
+          name: id,
+          relayUrl: 'wss://$id.example.com',
+          addedAt: DateTime(2025),
+        ),
+    ]);
+    await pumpMessages(tester, [
+      ...oldOnly([old], starred: {old.id}),
+      communityListProvider.overrideWith(() => communities),
+      activeCommunityProvider.overrideWith((ref) async {
+        final list = await ref.watch(communityListProvider.future);
+        return list.firstWhere((c) => c.id == communities.activeId);
+      }),
+    ]);
     await chip(tester, 'Favorites');
     expect(find.text('No favorites yet'), findsNothing);
     expect(find.text('Favorites'), findsWidgets);
@@ -104,6 +120,19 @@ void _messagesChipTests(
     await tester.tap(seeAll);
     await tester.pumpAndSettle();
     expect(find.text(old.name), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    // Another community's favorites aren't these, so it opens on All.
+    await communities.switchCommunity('bravo');
+    await tester.pumpAndSettle();
+    SemanticsNode chipNode(String label) => tester.getSemantics(
+      find.descendant(
+        of: find.byWidgetPredicate((w) => w is FilterChipBar),
+        matching: find.text(label),
+      ),
+    );
+    expect(chipNode('All'), isSemantics(isSelected: true));
+    expect(chipNode('Favorites'), isNot(isSemantics(isSelected: true)));
     semantics.dispose();
   });
 

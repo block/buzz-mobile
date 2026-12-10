@@ -526,13 +526,28 @@ class FrostedAppBar extends StatelessWidget {
                   extra
             : max(MediaQuery.paddingOf(context).top, portraitHeader.bottom) +
                   extra;
+        final expandedProgress = extra / largeTitleHeight;
+        final nativeBarTop =
+            nativeLargeTitleWithActions && !centerExpandedTitle && extra > 0
+            ? (centerLargeTitleBelowActions
+                      ? Grid.quarter
+                      : alignLargeTitleWithActions
+                      ? Grid.xxs - buzzNavigationActionSize
+                      : Grid.xxs) *
+                  expandedProgress
+            : 0.0;
+        // A large title raised into the actions row takes [bottom] with it,
+        // so the content below it doesn't open a gap or slide under it.
+        final bottomLift = alignLargeTitleWithActions
+            ? min(0.0, nativeBarTop)
+            : 0.0;
         return AnimatedPositioned(
           duration: layoutDuration,
           curve: Curves.easeInOutCubic,
           top: 0,
           left: 0,
           right: 0,
-          height: barHeight + bottomHeight,
+          height: barHeight + bottomLift + bottomHeight,
           child: DuoToolbarPortal(
             strip: strip,
             active: toolbarActive,
@@ -547,29 +562,20 @@ class FrostedAppBar extends StatelessWidget {
                   top: 0,
                   left: 0,
                   right: 0,
-                  height: barHeight + bottomHeight,
+                  height: barHeight + bottomLift + bottomHeight,
                   child: seeThrough && scrollOffset > 0
-                      ? const IgnorePointer(
+                      ? IgnorePointer(
                           child: NavigationBackdrop(
                             fade: true,
+                            fadeFrom: barHeight + bottomLift,
                             suppressNativeView: true,
-                            child: SizedBox.expand(),
+                            child: const SizedBox.expand(),
                           ),
                         )
                       : const SizedBox.shrink(),
                 ),
                 Positioned(
-                  top:
-                      nativeLargeTitleWithActions &&
-                          !centerExpandedTitle &&
-                          extra > 0
-                      ? (centerLargeTitleBelowActions
-                                ? Grid.quarter
-                                : alignLargeTitleWithActions
-                                ? Grid.xxs - buzzNavigationActionSize
-                                : Grid.xxs) *
-                            (extra / largeTitleHeight)
-                      : 0,
+                  top: nativeBarTop,
                   left: insetNativeBar ? railInsets.left : 0,
                   right: insetNativeBar ? railInsets.right : 0,
                   height: barHeight,
@@ -580,7 +586,8 @@ class FrostedAppBar extends StatelessWidget {
                     left: Grid.xs + (splitMessages ? railInsets.left : 0),
                     right: Grid.xs + (splitMessages ? railInsets.right : 0),
                     top: actionsTop + buzzNavigationActionSize,
-                    bottom: 0,
+                    // Centered in the title's own space, above [bottom].
+                    bottom: bottomHeight,
                     child: IgnorePointer(
                       child: Align(
                         alignment: AlignmentDirectional.centerStart,
@@ -640,7 +647,7 @@ class FrostedAppBar extends StatelessWidget {
                   AnimatedPositioned(
                     duration: layoutDuration,
                     curve: Curves.easeInOutCubic,
-                    top: barHeight,
+                    top: barHeight + bottomLift,
                     left: 0,
                     right: 0,
                     height: bottomHeight,
@@ -864,6 +871,7 @@ class FrostedAppBar extends StatelessWidget {
     final child = NavigationBackdrop(
       active: paintsFrost,
       fade: seeThrough,
+      fadeFrom: topPadding + barContentHeight,
       suppressNativeView: nativeSuppressed,
       child: background,
     );

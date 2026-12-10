@@ -257,6 +257,14 @@ class _SliverChannelsList extends HookConsumerWidget {
       if (!projectGone) return null;
       // The chips live in the header, so reset after this build.
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        // The page may have closed, or the project come back, by then.
+        if (!context.mounted || quick.value != _QuickFilter.project) return;
+        if (ref
+            .read(sidebarLayoutProvider)
+            .sectionKeys
+            .contains(project.value)) {
+          return;
+        }
         quick.value = _QuickFilter.all;
         project.value = null;
       });
