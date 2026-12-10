@@ -28,9 +28,15 @@ class _ChannelsBody extends StatelessWidget {
   final ChannelUnreadsPageBuilder unreadsPageBuilder;
   final ConversationStepperSlot? stepper;
 
+  /// Messages' quick filter, shown by the chips in the page header.
+  final ValueNotifier<_QuickFilter> quick;
+  final ValueNotifier<String?> quickProject;
+
   const _ChannelsBody({
     this.soloSliver,
     this.optionsKey,
+    required this.quick,
+    required this.quickProject,
     required this.onInbox,
     required this.onSearch,
     required this.channels,
@@ -118,6 +124,8 @@ class _ChannelsBody extends StatelessWidget {
                 _SliverChannelsList(
                   duoPins: duoPins,
                   optionsKey: optionsKey,
+                  quick: quick,
+                  quickProject: quickProject,
                   headerHeight: barHeight,
                   inbox: onInbox == null ? null : inbox,
                   onSearch: onSearch,
@@ -175,6 +183,8 @@ class _SliverChannelsList extends HookConsumerWidget {
   final GlobalKey? optionsKey;
   final Widget? soloSliver;
   final ConversationStepperSlot? stepper;
+  final ValueNotifier<_QuickFilter> quick;
+  final ValueNotifier<String?> quickProject;
 
   final bool duoPins;
   final bool usesPinnedGradient;
@@ -195,6 +205,8 @@ class _SliverChannelsList extends HookConsumerWidget {
     this.soloSliver,
     this.optionsKey,
     this.stepper,
+    required this.quick,
+    required this.quickProject,
   });
 
   @override
@@ -233,18 +245,29 @@ class _SliverChannelsList extends HookConsumerWidget {
         ? const MessagesDisplay(messages: false)
         : ref.watch(messagesDisplayProvider);
     // A quick filter narrows the list in place; rows stay in their sections.
-    final quick = useState(_QuickFilter.all);
-    final project = useState<String?>(null);
+    useValueListenable(quick);
+    final project = quickProject;
+    useValueListenable(project);
     // A project chip whose project is gone resets to All, so it doesn't
     // return on its own if the project comes back.
     final projectGone =
         quick.value == _QuickFilter.project &&
         !layout.sectionKeys.contains(project.value);
     useEffect(() {
-      if (projectGone) {
+      if (!projectGone) return null;
+      // The chips live in the header, so reset after this build.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        // The page may have closed, or the project come back, by then.
+        if (!context.mounted || quick.value != _QuickFilter.project) return;
+        if (ref
+            .read(sidebarLayoutProvider)
+            .sectionKeys
+            .contains(project.value)) {
+          return;
+        }
         quick.value = _QuickFilter.all;
         project.value = null;
-      }
+      });
       return null;
     }, [projectGone]);
     final quickFilter = !display.messages || projectGone
@@ -863,27 +886,6 @@ class _SliverChannelsList extends HookConsumerWidget {
       }
       if (sectionFor(key) case final section?) sections.add(section);
     }
-    // One bar instance across list updates, so they don't rebuild the chips.
-    final projects = {
-      for (final MapEntry(:key, :value) in labels.entries)
-        if (key.startsWith('group:')) key: value,
-    };
-    final chipBar = useMemoized(
-      () => _QuickFilterBar(
-        selected: quickFilter,
-        projects: projects,
-        project: project.value,
-        onSelected: (filter, projectKey) {
-          quick.value = filter;
-          if (projectKey != null) project.value = projectKey;
-        },
-      ),
-      [
-        quickFilter,
-        project.value,
-        ...projects.entries.expand((e) => [e.key, e.value]),
-      ],
-    );
     // Option+Arrow steps through the rows each section shows, in order, as
     // desktop's sidebar does, Solo's included.
     List<Channel> shownRows(String key) {
@@ -1025,9 +1027,6 @@ class _SliverChannelsList extends HookConsumerWidget {
           inset(
             SliverToBoxAdapter(child: _MessagesSearchButton(onPressed: search)),
           ),
-        // Chips sit below search so Search stays reachable wherever the
-        // list shows, including a folded Duo.
-        if (display.messages) inset(SliverToBoxAdapter(child: chipBar)),
         inset(const SliverToBoxAdapter(child: _ReadStateSyncNotice())),
         if (inbox != null)
           SliverPadding(

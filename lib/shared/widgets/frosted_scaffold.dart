@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/semantics.dart' show OrdinalSortKey;
 import 'ios_navigation_bar.dart';
 import 'duo_toolbar.dart';
 import 'ios_scroll_to_top.dart';
@@ -231,9 +233,53 @@ class FrostedScaffold extends HookWidget {
               : metrics.viewportDimension;
           final next = finiteDepth.clamp(0.0, double.infinity);
           if (next.isFinite && (scrollOffset.value - next).abs() > 0.1) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (context.mounted) scrollOffset.value = next;
-            });
+            // A drag or fling reports outside build and layout: move the
+            // header in the same frame as the list so the title tracks the
+            // finger. Layout-time metrics changes still wait a frame.
+            final phase = SchedulerBinding.instance.schedulerPhase;
+            if (phase == SchedulerPhase.persistentCallbacks) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) scrollOffset.value = next;
+              });
+            } else {
+              scrollOffset.value = next;
+            }
+          }
+          // Like UIKit, never leave a large title half collapsed: once the
+          // scroll settles inside the collapse range, finish it either way.
+          if (notification is ScrollEndNotification &&
+              appBar.nativeLargeTitle &&
+              defaultTargetPlatform == TargetPlatform.iOS &&
+              metrics.axisDirection == AxisDirection.down &&
+              sourceContext != null) {
+            final range = IosNavigationMetrics.of(context).largeTitleHeight;
+            final pixels = metrics.pixels;
+            // A list too short to scroll the whole range ends inside it, so a
+            // snap would fight the list's end. Leave short lists where they are.
+            if (metrics.maxScrollExtent >= range &&
+                pixels > 0.5 &&
+                pixels < range - 0.5) {
+              final position = Scrollable.maybeOf(sourceContext)?.position;
+              final target = pixels < range / 2 ? 0.0 : range;
+              if (position != null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!context.mounted ||
+                      position.isScrollingNotifier.value ||
+                      (position.pixels - pixels).abs() > 0.5) {
+                    return;
+                  }
+                  if (MediaQuery.disableAnimationsOf(context)) {
+                    position.jumpTo(target);
+                  } else {
+                    position.animateTo(
+                      target,
+                      duration: BuzzMotion.headerSettle,
+                      curve: BuzzMotion.headerSettleCurve,
+                    );
+                  }
+                });
+              }
+            }
           }
         }
         final next = topContentDepth > 0.5;
@@ -353,22 +399,34 @@ class FrostedScaffold extends HookWidget {
           ),
         ),
     ];
+    // The body fills the screen behind the header, so screen readers would
+    // sort it first by position on wide screens. Read the header first.
     return [
       ...backdrop,
-      Padding(
-        padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
-        child: bodyMotion,
+      Semantics(
+        sortKey: const OrdinalSortKey(1),
+        container: true,
+        explicitChildNodes: true,
+        child: Padding(
+          padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
+          child: bodyMotion,
+        ),
       ),
       Positioned.fill(
-        child: Builder(
-          builder: (context) {
-            final visibility = context
-                .dependOnInheritedWidgetOfExactType<_HeaderVisibility>()!;
-            return Offstage(
-              offstage: visibility.hidden,
-              child: Stack(children: overlays),
-            );
-          },
+        child: Semantics(
+          sortKey: const OrdinalSortKey(0),
+          container: true,
+          explicitChildNodes: true,
+          child: Builder(
+            builder: (context) {
+              final visibility = context
+                  .dependOnInheritedWidgetOfExactType<_HeaderVisibility>()!;
+              return Offstage(
+                offstage: visibility.hidden,
+                child: Stack(children: overlays),
+              );
+            },
+          ),
         ),
       ),
     ];

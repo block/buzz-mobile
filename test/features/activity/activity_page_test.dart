@@ -34,6 +34,7 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -45,8 +46,10 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/thread_ids.dart';
+import '../../helpers/top_level_header_expectations.dart';
 
 part 'activity_page_test/tabs_journey.dart';
+part 'activity_page_test/top_level_header_journey.dart';
 
 void main() {
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -151,6 +154,7 @@ void main() {
     List<Override> overrides = const [],
     UserCacheNotifier Function()? userCache,
     TextDirection textDirection = TextDirection.ltr,
+    bool tab = false,
   }) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -190,7 +194,25 @@ void main() {
             ? AdaptiveConversationDestination(
                 child: ActivityPage(tabReselection: tabReselection),
               )
-            : ActivityPage(tabReselection: tabReselection),
+            : ActivityPage(
+                tabReselection: tabReselection,
+                // As a top-level tab, Activity gets the shared header.
+                showClose: !tab,
+                leading: tab
+                    ? const SizedBox.square(
+                        key: ValueKey('tab-leading'),
+                        dimension: 44,
+                      )
+                    : null,
+                actions: tab
+                    ? const [
+                        SizedBox.square(
+                          key: ValueKey('tab-action'),
+                          dimension: 44,
+                        ),
+                      ]
+                    : const [],
+              ),
       ),
     );
   }
@@ -352,6 +374,11 @@ void main() {
         ),
   );
 
+  _activityTopLevelHeaderJourneys(
+    ({feed, mediaPadding = EdgeInsets.zero}) =>
+        buildTestable(tab: true, feed: feed, mediaPadding: mediaPadding),
+  );
+
   testWidgets('shows loading skeleton while feed loads', (tester) async {
     await tester.pumpWidget(
       await buildTestable(activityNotifier: _PendingActivityNotifier.new),
@@ -431,10 +458,44 @@ void main() {
     final tabReselection = ValueNotifier(0);
     addTearDown(tabReselection.dispose);
     await tester.pumpWidget(
-      await buildTestable(tabReselection: tabReselection),
+      await buildTestable(
+        tabReselection: tabReselection,
+        drafts: [
+          for (var i = 0; i < 12; i++)
+            ComposeDraft(
+              key: 'ch1:draft-$i',
+              channelId: 'ch1',
+              threadHeadId: 'draft-$i',
+              text: 'Draft $i',
+              updatedAt: 1700000000 - i,
+            ),
+        ],
+        reminders: [
+          for (var i = 0; i < 12; i++)
+            Reminder(
+              id: 'reminder-$i',
+              notBefore: 1700000000 + i,
+              status: 'pending',
+              target: null,
+              note: 'Reminder $i',
+              createdAt: 1690000000,
+              eventId: 'reminder-event-$i',
+            ),
+        ],
+      ),
     );
     await tester.pumpAndSettle();
 
+    ScrollPosition position() => tester
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byType(CustomScrollView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position;
     final scrollable = tester.state<ScrollableState>(
       find
           .descendant(
@@ -455,6 +516,17 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(scrollable.position.pixels, scrollable.position.minScrollExtent);
+    // Drafts and Reminders are separate lists, so each opens at its top
+    // instead of at the last list's offset.
+    tester.view.physicalSize = const Size(320, 360);
+    await tester.pumpAndSettle();
+    expect(position().maxScrollExtent, greaterThan(0));
+    position().jumpTo(position().maxScrollExtent);
+    await tester.pump();
+    await _chooseActivityType(tester, 'Drafts');
+    expect(find.text('Draft 0'), findsOneWidget);
+    expect(position().maxScrollExtent, greaterThan(0));
+    expect(position().pixels, position().minScrollExtent);
   });
 
   testWidgets('shows error view with retry button', (tester) async {

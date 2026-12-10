@@ -88,6 +88,7 @@ import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
+import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
 import '../../shared/widgets/skeleton.dart';
@@ -273,13 +274,17 @@ class ChannelsPage extends HookConsumerWidget {
                   (expandedTitleStyle?.height ?? 1.25) +
               Grid.xs
         : 0.0;
+    // Messages' chips are part of its header, so they stay as the list
+    // scrolls under it. The chip row's own slack is the gap under them.
+    final chipsHeight = messages ? topLevelFilterRowHeight(context) : 0.0;
     final headerBottomPadding =
-        _kTopSectionBottomPadding + (largeMessagesTitle ? 2 * Grid.quarter : 0);
+        (messages ? 0.0 : _kTopSectionBottomPadding) +
+        (largeMessagesTitle ? 2 * Grid.quarter : 0);
     final topSectionHeight = frostedAppBarHeight(
       context,
       titleStyle: headerTitleStyle,
 
-      bottomHeight: headerBottomPadding + expandedTitleHeight,
+      bottomHeight: headerBottomPadding + expandedTitleHeight + chipsHeight,
       useNativeNavigation: !messages || largeMessagesTitle,
       nativeLargeTitle: largeMessagesTitle,
       alignWithStatusRegion: messages,
@@ -331,6 +336,9 @@ class ChannelsPage extends HookConsumerWidget {
     final activeCommunityId = ref.watch(
       activeCommunityProvider.select((v) => v.unwrapPrevious().value?.id),
     );
+    // Each community starts on All: its projects and favorites are its own.
+    final quick = useValueNotifier(_QuickFilter.all, [activeCommunityId]);
+    final quickProject = useValueNotifier<String?>(null, [activeCommunityId]);
     final cachedChannels = useRef<List<Channel>?>(null);
     final lastCommunityId = useRef<String?>(null);
     if (lastCommunityId.value != activeCommunityId) {
@@ -691,6 +699,8 @@ class ChannelsPage extends HookConsumerWidget {
           return _ChannelsBody(
             duoPins: largeMessagesTitle && strip != null && soloSliver != null,
             optionsKey: messages ? optionsKey : null,
+            quick: quick,
+            quickProject: quickProject,
             soloSliver: soloSliver,
             onInbox: onInbox,
             onSearch: messages ? onSearch : null,
@@ -705,7 +715,8 @@ class ChannelsPage extends HookConsumerWidget {
             topSectionHeight:
                 topSectionHeight +
                 (largeMessagesTitle ? 11.0 : 0) -
-                (coverOptions ? buzzNavigationActionSize : 0),
+                // Rise with the header's own lift on the cover.
+                (coverOptions ? buzzNavigationActionSize - Grid.xxs : 0),
             usesPinnedGradient: usesPinnedGradient,
             scrollController: channelsScrollController,
             onRefresh: () async {
@@ -868,8 +879,24 @@ class ChannelsPage extends HookConsumerWidget {
                   ),
                 ],
           bottomHeight:
-              headerBottomPadding + expandedTitleHeight * (1 - frostProgress),
-          bottom: const SizedBox.expand(),
+              headerBottomPadding +
+              expandedTitleHeight * (1 - frostProgress) +
+              chipsHeight,
+          bottom: messages
+              ? Padding(
+                  padding: EdgeInsets.only(
+                    top: expandedTitleHeight * (1 - frostProgress),
+                  ),
+                  child: topLevelPageHeaderBottom(
+                    context,
+                    filters: _MessagesQuickFilters(
+                      quick: quick,
+                      project: quickProject,
+                    ),
+                  ),
+                )
+              : const SizedBox.expand(),
+          seeThrough: true,
         ),
         body: child!,
       ),

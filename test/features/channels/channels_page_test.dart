@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:buzz/features/home/catch_up_page.dart';
 import '../../helpers/widget_helpers.dart';
 
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
@@ -106,6 +107,7 @@ import 'package:buzz/shared/widgets/swipe_read_action.dart';
 import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/frosted_scroll_under_scope.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
@@ -701,7 +703,12 @@ void main() {
       final rowHeight = tester
           .getSize(find.byKey(const ValueKey('team-0')))
           .height;
-      await tester.ensureVisible(find.text('See all'));
+      // Mid-screen, clear of the header and its chips.
+      await Scrollable.ensureVisible(
+        tester.element(find.text('See all')),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('See all'));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(first).dx, left);
@@ -980,7 +987,7 @@ void main() {
 
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets(
-      'the chips sit as far above the first heading as below search on ${platform.name}',
+      'the chips sit evenly between the title and search on ${platform.name}',
       (tester) async {
         debugDefaultTargetPlatformOverride = platform;
         tester.view.devicePixelRatio = 1;
@@ -1040,18 +1047,34 @@ void main() {
               )
               .first,
         );
-        final bar = tester.getRect(
-          find.byWidgetPredicate((w) => w is FilterChipBar),
-        );
         final heading = tester.getRect(
           find.descendant(
             of: find.widgetWithText(SectionHeadingLabel, 'Team'),
             matching: find.text('Team'),
           ),
         );
-        // The label's line box carries Grid.half above its capitals, so
-        // its letters sit as far below the chips as the chips below search.
-        expect(heading.top + Grid.half - bar.bottom, bar.top - search.bottom);
+        final chip = tester.getRect(
+          find
+              .descendant(
+                of: find.byWidgetPredicate((w) => w is FilterChipBar),
+                matching: find.byType(
+                  platform == TargetPlatform.iOS
+                      ? IosGlassNavigationButton
+                      : FilterChip,
+                ),
+              )
+              .first,
+        );
+        // The chips are in the header, above search. The label's line box
+        // carries Grid.half above its capitals.
+        expect(heading.top + Grid.half - search.bottom, Grid.xs);
+        // Android draws the title in Flutter: the chips sit as far below it
+        // as search sits below them. iOS's native title and glass chips are
+        // checked by screenshot.
+        if (platform == TargetPlatform.android) {
+          final title = tester.getRect(find.text('Messages').first);
+          expect(chip.top - title.bottom, search.top - chip.bottom);
+        }
         debugDefaultTargetPlatformOverride = null;
       },
     );
@@ -1527,7 +1550,12 @@ void main() {
       tester.element(find.byType(HomePage)),
     );
     expect(container.read(channelSortProvider).store.groups, isEmpty);
-    await tester.ensureVisible(find.text('See all'));
+    // Mid-screen, clear of the header and its chips.
+    await Scrollable.ensureVisible(
+      tester.element(find.text('See all')),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
     double top(int i) => tester.getTopLeft(find.text('Team chat $i')).dy;
@@ -2666,7 +2694,9 @@ void main() {
           .getSize(
             find.descendant(
               of: find.byType(FrostedAppBar).last,
-              matching: find.byType(ClipRect),
+              matching: find.byKey(
+                const ValueKey('frosted-app-bar-background'),
+              ),
             ),
           )
           .height,
@@ -2844,7 +2874,7 @@ void main() {
     expect(appBar.frosted, isTrue);
   });
 
-  testWidgets('Home keeps header blur after returning from search', (
+  testWidgets('Home keeps its header fade after returning from search', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(320, 320);
@@ -2873,24 +2903,48 @@ void main() {
               .first,
         )
         .position;
+    final header = find.byType(FrostedAppBar).first;
+    // Messages is always frosted, so check the scrolled-under state itself.
+    bool scrolledUnder() => tester
+        .widget<FrostedScrollUnderScope>(
+          find
+              .ancestor(
+                of: header,
+                matching: find.byType(FrostedScrollUnderScope),
+              )
+              .first,
+        )
+        .isScrolledUnder;
+    final headerFade = find.byWidgetPredicate(
+      (w) => w is NavigationBackdrop && w.fade,
+    );
+    expect(scrolledUnder(), isFalse);
     // Keep the inline search field reachable with the header scrolled.
     position.jumpTo(24);
     await tester.pumpAndSettle();
-    final header = find.byType(FrostedAppBar).first;
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
-    );
+    // Content scrolled under the header fades out toward the top.
+    expect(scrolledUnder(), isTrue);
+    expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
     final offset = position.pixels;
     await tester.tap(find.bySemanticsLabel('Open search').hitTestable());
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('search-close')));
     await tester.pumpAndSettle();
     expect(position.pixels, offset);
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
-    );
+    expect(scrolledUnder(), isTrue);
+    expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
+    // On a tablet the list fills the screen behind the header, and screen
+    // readers still reach the title and chips before the channels.
+    tester.view.physicalSize = const Size(1024, 600);
+    await tester.pumpAndSettle();
+    final order = [
+      for (final node in tester.semantics.simulatedAccessibilityTraversal())
+        node.label,
+    ];
+    final firstChannel = order.indexOf('general');
+    expect(firstChannel, isNot(-1));
+    expect(order.indexOf('Messages'), inInclusiveRange(0, firstChannel - 1));
+    expect(order.indexOf('Favorites'), inInclusiveRange(0, firstChannel - 1));
   });
 
   for (final routeKind in ['material', 'custom']) {
