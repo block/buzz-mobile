@@ -142,6 +142,8 @@ void _messagesRowUnreadTests(
   );
   final soloEvent = event('solo-event', solo, 15, category: 'mention');
 
+  late _FakeReadStateNotifier readNotifier;
+
   // [active] keeps Messages' own default view (the last 7 days, five rows
   // per section) instead of listing everything; [old] chats were last active
   // a month ago.
@@ -174,6 +176,7 @@ void _messagesRowUnreadTests(
         forcedUnreadContexts: {dm.id: dm.id},
       ),
     );
+    readNotifier = read;
     await tester.pumpWidget(
       buildTestable(
         messages: true,
@@ -478,6 +481,59 @@ void _messagesRowUnreadTests(
       stepped.where(soloRows.map((c) => c.id).contains),
       unorderedEquals(listed),
     );
+  });
+
+  testWidgets('an open row past the fifth stays listed once it is read', (
+    tester,
+  ) async {
+    final stepper = ConversationStepperSlot();
+    final pane = await pumpMessages(
+      tester,
+      active: true,
+      more: teamFillers.take(5).toList(),
+      stepper: stepper,
+    );
+    // Backlog is the sixth Team row and the first one that looks unread.
+    expect(rowOf(teamFillers[4]), findsOneWidget);
+    expect(rowOf(backlog), findsOneWidget);
+    await tester.tap(rowOf(backlog));
+    await tester.pumpAndSettle();
+    expect(pane.selectedId, backlog.id);
+
+    // Read, it no longer looks unread, yet it stays beside its open chat.
+    readNotifier.markContextRead('row-backlog', now);
+    await tester.pumpAndSettle();
+    expect(rowOf(backlog), findsOneWidget);
+    expect(looksUnread(tester, backlog), isFalse);
+
+    // Option+Down continues from it to the next row, not from the top.
+    expect(stepper.step!(forward: true, unreadOnly: false), isTrue);
+    expect(pane.selectedId, mention.id);
+  });
+
+  testWidgets('Next Unread advances from an open old Solo chat', (
+    tester,
+  ) async {
+    final stepper = ConversationStepperSlot();
+    final oldSolo = soloChat('row-solo-old', 'Old solo');
+    final pane = await pumpMessages(
+      tester,
+      active: true,
+      more: [oldSolo],
+      old: {oldSolo.id},
+      stepper: stepper,
+    );
+    // Read and a month quiet: the 7-day view leaves it out until it is open.
+    expect(rowOf(oldSolo), findsNothing);
+    pane.open(oldSolo.id, (_) => const SizedBox());
+    await tester.pumpAndSettle();
+    expect(rowOf(oldSolo), findsOneWidget);
+
+    // It continues to the row after the open chat, not the first row.
+    expect(stepper.step!(forward: true, unreadOnly: false), isTrue);
+    expect(pane.selectedId, solo.id);
+    expect(stepper.step!(forward: false, unreadOnly: false), isTrue);
+    expect(pane.selectedId, oldSolo.id);
   });
 }
 

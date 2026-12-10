@@ -557,7 +557,13 @@ class _SoloFilterSection extends HookConsumerWidget {
         listed.add(chat);
       }
     }
-    rows.addAll(messagesPreview(listed, limit, looksUnread).map(row));
+    rows.addAll(
+      messagesPreview(
+        listed,
+        limit,
+        (chat) => selected == chat.id || looksUnread(chat),
+      ).map(row),
+    );
     useEffect(() {
       if (nextExpiry == null) return null;
       return Timer(

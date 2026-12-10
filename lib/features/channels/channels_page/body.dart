@@ -308,6 +308,10 @@ class _SliverChannelsList extends HookConsumerWidget {
     // settle and replaces the store with an equal one.
     useListenableSelector(filters, () => filters?.store.encoded);
     final selectedChannel = useState<String?>(null);
+    // The conversation open beside the list (tablet), or being opened.
+    final openId =
+        selectedChannel.value ??
+        ConversationPaneScope.maybeOf(context)?.selectedId;
     final clock = useState(0);
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final activity = <String, AsyncValue<int?>>{};
@@ -483,8 +487,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         // A row that looks unread stays listed however old the chat's last
         // message, as the Unread section it replaced listed it.
         selected:
-            selectedChannel.value == channel.id ||
-            (display.messages && unread.looksUnread),
+            openId == channel.id || (display.messages && unread.looksUnread),
       );
     }
 
@@ -715,8 +718,10 @@ class _SliverChannelsList extends HookConsumerWidget {
         filtered ? null : () => toggleSection(key);
     bool Function(Channel) visibleIn(String group) =>
         (c) => visible(group, c);
-    // A row that looks unread is never left behind See all.
-    bool previewKeeps(Channel c) => display.messages && unreadOf(c).looksUnread;
+    // The preview is its first rows plus every row that looks unread and the
+    // open one, so reading a row never makes it vanish while it is open.
+    bool previewKeeps(Channel c) =>
+        openId == c.id || (display.messages && unreadOf(c).looksUnread);
 
     Widget? sectionFor(String key) {
       final rows = buckets[key] ?? const <Channel>[];
