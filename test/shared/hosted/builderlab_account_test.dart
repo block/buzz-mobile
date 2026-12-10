@@ -820,8 +820,11 @@ void main() {
       });
       final listing = Completer<void>();
       final restoring = Completer<void>();
+      final deleted = Completer<void>();
+      final storage = _SessionStorage();
       var checks = 0;
       final client = BuilderlabAccountClient(
+        storage: storage,
         httpClient: MockClient((request) async {
           if (request.url.path.contains('/beekeeper/')) {
             await listing.future;
@@ -829,7 +832,7 @@ void main() {
           }
           final check = ++checks;
           // The second check (a later restore) reaches Builderlab before the
-          // session is revoked and answers only after the listing has cleared it.
+          // session is revoked and answers while the listing is clearing it.
           if (check == 2) await restoring.future;
           if (check == 3) return http.Response('{}', 401);
           return http.Response(
@@ -844,10 +847,16 @@ void main() {
       final restored = client.restore();
       await pumpEventQueue();
       expect(checks, 2);
+      // The rejection fences the restore as soon as it is known, not only
+      // once its session is deleted.
+      storage.holdDelete = deleted.future;
       listing.complete();
-      await expectLater(listed, throwsA(AccountFailure.signedOut));
-      expect(client.account, isNull);
+      await pumpEventQueue();
+      expect(checks, 3);
       restoring.complete();
+      await pumpEventQueue();
+      deleted.complete();
+      await expectLater(listed, throwsA(AccountFailure.signedOut));
       expect(await restored, isNull);
       expect(client.account, isNull);
       expect(await stored(), isNull);
