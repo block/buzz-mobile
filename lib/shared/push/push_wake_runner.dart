@@ -99,7 +99,10 @@ class PushWakeRunner {
       // that failed once may have been read by the next, and a pass that ran
       // out of time may have been followed by one that finished.
       lastInterrupted = result.interrupted;
-      relayBusy = result.relayBusy;
+      // A pass that read everything settles it; one that didn't may simply
+      // not have reached the busy community again, so an earlier pass's
+      // report stands.
+      relayBusy = result.relayBusy || (relayBusy && result.incomplete);
       failed
         ..clear()
         ..addAll(result.failedCommunityIds);

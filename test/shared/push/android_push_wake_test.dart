@@ -258,6 +258,48 @@ void main() {
     }
   });
 
+  test('a busy relay stays reported until a rerun reads everything', () async {
+    Future<bool> busyAfterRerun(PushWakeResult rerun) async {
+      final busy = Completer<PushWakeResult>();
+      final passes = [busy.future, Future.value(rerun)];
+      var pass = 0;
+      final runner = PushWakeRunner((_) => passes[pass++]);
+      final run = runner.wake();
+      // A wake that arrives during the first pass coalesces into a rerun.
+      unawaited(runner.wake());
+      busy.complete(
+        const PushWakeResult(
+          notifications: [],
+          failedCommunityIds: ['a'],
+          relayBusy: true,
+        ),
+      );
+      final result = await run;
+      expect(pass, 2);
+      return result.relayBusy;
+    }
+
+    // The rerun timed out on the busy community, or could not load the
+    // community list, so it never read it again.
+    expect(
+      await busyAfterRerun(
+        const PushWakeResult(notifications: [], failedCommunityIds: ['a']),
+      ),
+      isTrue,
+    );
+    expect(
+      await busyAfterRerun(
+        const PushWakeResult(notifications: [], interrupted: true),
+      ),
+      isTrue,
+    );
+    // The rerun read everything, so nothing is waiting.
+    expect(
+      await busyAfterRerun(const PushWakeResult(notifications: [])),
+      isFalse,
+    );
+  });
+
   test('a wake sends the relay the headers the community needs', () async {
     final relay = fixture.addCommunity();
     final dm = relay.dmChannel();
