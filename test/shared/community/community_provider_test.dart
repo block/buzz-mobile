@@ -12,6 +12,7 @@ import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/channels/open_channel_directory_storage.dart';
 import 'package:buzz/shared/channels/saved_message_store.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -920,6 +921,17 @@ void main() {
         await cache.write(oldToken, snapshot);
         await cache.write(restoredToken, snapshot);
         await prefs.setString('unrelated', 'keep');
+        // Saved relay unreads, under the provider's https form of the relay.
+        final oldActivity = activityStorageKey(
+          oldKeys.public,
+          RelayConfig(baseUrl: community.relayUrl).baseUrl,
+        );
+        final orphanActivity = activityStorageKey(
+          'restored',
+          'https://orphan.example',
+        );
+        await prefs.setString(oldActivity, '{}');
+        await prefs.setString(orphanActivity, '{}');
         final oldMedia = await seedMedia(
           MediaDiskCache.directoryFor(mediaRoot, community.id, oldKeys.public),
         );
@@ -940,6 +952,8 @@ void main() {
         expect(cache.read(oldKeys.public, community.relayUrl), isNotNull);
         expect(cache.read('restored', 'https://orphan.example'), isNull);
         expect(await cache.write(restoredToken, snapshot), isFalse);
+        expect(prefs.getString(oldActivity), isNotNull);
+        expect(prefs.getString(orphanActivity), isNull);
         expect(await eventuallyExists(orphanMedia), isFalse);
         expect(await oldMedia.exists(), isTrue);
         expect(await oldAvatars.exists(), isTrue);
@@ -968,6 +982,7 @@ void main() {
           ChannelListSnapshotStorage.key('restored', 'https://orphan.example'),
           '{"v":1,"channels":[],"hidden_dm_ids":[]}',
         );
+        await prefs.setString(orphanActivity, '{}');
         container = createContainer(
           overrides: [savedPrefsProvider.overrideWithValue(prefs)],
         );
