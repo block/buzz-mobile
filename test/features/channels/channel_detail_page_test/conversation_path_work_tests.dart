@@ -267,6 +267,43 @@ void _conversationPathWorkTests() {
       expect(observer.pushCount, pushes + 1);
     });
 
+    testWidgets('opening a thread over a chat that is recording keeps the '
+        'recording', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final observer = _TestNavigatorObserver();
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(id: threadIdRoot, pubkey: 'alice', content: 'Root'),
+            _textMsg(
+              id: threadIdR1,
+              pubkey: 'bob',
+              content: 'Reply',
+              extraTags: [
+                ['e', threadIdRoot, '', 'reply'],
+              ],
+            ),
+          ],
+          users: users,
+          extraOverrides: overrides(),
+          navigatorObservers: [observer],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _startRecording(tester);
+      final pushes = observer.pushCount;
+
+      await tester.tap(find.text('1 reply'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Finish or discard your voice note first'), findsOne);
+      expect(recording, findsOneWidget);
+      expect(observer.pushCount, pushes);
+      expect(find.byType(ThreadDetailPage), findsNothing);
+    });
+
     testWidgets('tapping the open reminder again keeps its staged work', (
       tester,
     ) async {
