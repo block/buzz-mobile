@@ -34,6 +34,7 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -45,8 +46,10 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/thread_ids.dart';
+import '../../helpers/top_level_header_expectations.dart';
 
 part 'activity_page_test/tabs_journey.dart';
+part 'activity_page_test/top_level_header_journey.dart';
 
 void main() {
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -150,6 +153,8 @@ void main() {
     Set<String> knownAgentPubkeys = const {},
     List<Override> overrides = const [],
     UserCacheNotifier Function()? userCache,
+    TextDirection textDirection = TextDirection.ltr,
+    bool tab = false,
   }) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -183,13 +188,31 @@ void main() {
           data: MediaQuery.of(
             context,
           ).copyWith(textScaler: textScaler, padding: mediaPadding),
-          child: child!,
+          child: Directionality(textDirection: textDirection, child: child!),
         ),
         home: withPane
             ? AdaptiveConversationDestination(
                 child: ActivityPage(tabReselection: tabReselection),
               )
-            : ActivityPage(tabReselection: tabReselection),
+            : ActivityPage(
+                tabReselection: tabReselection,
+                // As a top-level tab, Activity gets the shared header.
+                showClose: !tab,
+                leading: tab
+                    ? const SizedBox.square(
+                        key: ValueKey('tab-leading'),
+                        dimension: 44,
+                      )
+                    : null,
+                actions: tab
+                    ? const [
+                        SizedBox.square(
+                          key: ValueKey('tab-action'),
+                          dimension: 44,
+                        ),
+                      ]
+                    : const [],
+              ),
       ),
     );
   }
@@ -351,6 +374,11 @@ void main() {
         ),
   );
 
+  _activityTopLevelHeaderJourneys(
+    ({feed, mediaPadding = EdgeInsets.zero}) =>
+        buildTestable(tab: true, feed: feed, mediaPadding: mediaPadding),
+  );
+
   testWidgets('shows loading skeleton while feed loads', (tester) async {
     await tester.pumpWidget(
       await buildTestable(activityNotifier: _PendingActivityNotifier.new),
@@ -430,10 +458,44 @@ void main() {
     final tabReselection = ValueNotifier(0);
     addTearDown(tabReselection.dispose);
     await tester.pumpWidget(
-      await buildTestable(tabReselection: tabReselection),
+      await buildTestable(
+        tabReselection: tabReselection,
+        drafts: [
+          for (var i = 0; i < 12; i++)
+            ComposeDraft(
+              key: 'ch1:draft-$i',
+              channelId: 'ch1',
+              threadHeadId: 'draft-$i',
+              text: 'Draft $i',
+              updatedAt: 1700000000 - i,
+            ),
+        ],
+        reminders: [
+          for (var i = 0; i < 12; i++)
+            Reminder(
+              id: 'reminder-$i',
+              notBefore: 1700000000 + i,
+              status: 'pending',
+              target: null,
+              note: 'Reminder $i',
+              createdAt: 1690000000,
+              eventId: 'reminder-event-$i',
+            ),
+        ],
+      ),
     );
     await tester.pumpAndSettle();
 
+    ScrollPosition position() => tester
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byType(CustomScrollView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position;
     final scrollable = tester.state<ScrollableState>(
       find
           .descendant(
@@ -454,6 +516,17 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(scrollable.position.pixels, scrollable.position.minScrollExtent);
+    // Drafts and Reminders are separate lists, so each opens at its top
+    // instead of at the last list's offset.
+    tester.view.physicalSize = const Size(320, 360);
+    await tester.pumpAndSettle();
+    expect(position().maxScrollExtent, greaterThan(0));
+    position().jumpTo(position().maxScrollExtent);
+    await tester.pump();
+    await _chooseActivityType(tester, 'Drafts');
+    expect(find.text('Draft 0'), findsOneWidget);
+    expect(position().maxScrollExtent, greaterThan(0));
+    expect(position().pixels, position().minScrollExtent);
   });
 
   testWidgets('shows error view with retry button', (tester) async {
@@ -829,7 +902,7 @@ void main() {
 
     await tester.drag(
       find.byKey(const ValueKey('inbox-row-dm-r2')),
-      const Offset(-500, 0),
+      const Offset(500, 0),
     );
     await tester.pumpAndSettle();
 
@@ -1032,7 +1105,7 @@ void main() {
       await _chooseActivityType(tester, 'Threads');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-dm-reply')),
-        const Offset(-500, 0),
+        const Offset(500, 0),
       );
       await tester.pumpAndSettle();
       expect(
@@ -1092,7 +1165,7 @@ void main() {
       await chooseSender('People');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-p1')),
-        const Offset(-500, 0),
+        const Offset(500, 0),
       );
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('inbox-unread-dot-p1')), findsNothing);
@@ -1108,7 +1181,7 @@ void main() {
       await chooseSender('Agents');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-g1')),
-        const Offset(-500, 0),
+        const Offset(500, 0),
       );
       await tester.pumpAndSettle();
       // With the agent reply read too, the synced marker covers both.
@@ -1370,11 +1443,10 @@ void main() {
       expect(page.channel.id, channelId);
       expect(page.initialThreadRootId, threadIdParentDashReply);
       expect(page.initialMessageId, 'reply-event');
+      // The thread is the page itself, so one Back returns to Activity.
       expect(
         page.initialThreadRouteBehavior,
-        scenario.wide
-            ? InitialThreadRouteBehavior.push
-            : InitialThreadRouteBehavior.replaceCurrentRoute,
+        InitialThreadRouteBehavior.inPlace,
       );
       if (scenario.wide) {
         final controller = ConversationPaneScope.maybeOf(
@@ -1639,10 +1711,10 @@ void main() {
 
     final row = find.byKey(const ValueKey('inbox-row-m1'));
     final originalLeft = tester.getTopLeft(row).dx;
-    await tester.drag(row, const Offset(-200, 0));
+    await tester.drag(row, const Offset(200, 0));
     await tester.pumpAndSettle();
 
-    expect(tester.getTopLeft(row).dx, lessThan(originalLeft));
+    expect(tester.getTopLeft(row).dx, greaterThan(originalLeft));
     expect(find.byKey(const ValueKey('inbox-swipe-read-m1')), findsOneWidget);
     expect(find.byKey(const ValueKey('inbox-swipe-open-m1')), findsNothing);
     expect(
@@ -1667,7 +1739,7 @@ void main() {
 
     expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsOneWidget);
 
-    await tester.drag(row, const Offset(-200, 0));
+    await tester.drag(row, const Offset(200, 0));
     await tester.pumpAndSettle();
     final markReadAction = find.byKey(const ValueKey('inbox-swipe-read-m1'));
     final markReadMaterial = tester.widget<Material>(
@@ -1677,74 +1749,141 @@ void main() {
     expect(markReadMaterial.color, isNot(markUnreadMaterial.color));
   });
 
-  testWidgets('swipe action reveals its label with one threshold haptic', (
-    tester,
-  ) async {
-    final hapticCalls = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-          if (call.method == 'HapticFeedback.vibrate') {
-            hapticCalls.add(call);
-          }
-          return null;
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, null),
-    );
+  testWidgets(
+    'swipe action is icon-only and ticks when open and at the commit point',
+    (tester) async {
+      final hapticCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'HapticFeedback.vibrate') {
+              hapticCalls.add(call);
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
 
-    await tester.pumpWidget(
-      await buildTestable(
-        readContexts: {'ch1': now, 'ch2': now, 'thread:$threadIdRoot1': now},
-      ),
-    );
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        await buildTestable(
+          readContexts: {'ch1': now, 'ch2': now, 'thread:$threadIdRoot1': now},
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    final row = find.byKey(const ValueKey('inbox-row-m1'));
-    final gesture = await tester.startGesture(tester.getCenter(row));
-    for (var step = 1; step <= 7; step++) {
+      final row = find.byKey(const ValueKey('inbox-row-m1'));
+      final gesture = await tester.startGesture(tester.getCenter(row));
+      for (var step = 1; step <= 7; step++) {
+        await gesture.moveBy(
+          const Offset(10, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+
+      final action = find.byKey(const ValueKey('inbox-swipe-read-m1'));
+      expect(action, findsOneWidget);
+      expect(
+        find.descendant(of: action, matching: find.byIcon(BuzzIcons.mail)),
+        findsOneWidget,
+      );
+      expect(find.text('Mark unread'), findsNothing);
+      expect(hapticCalls, isEmpty);
+
+      for (var step = 8; step <= 9; step++) {
+        await gesture.moveBy(
+          const Offset(10, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+      expect(find.text('Mark unread'), findsNothing);
+      expect(
+        find.descendant(
+          of: action,
+          matching: find.bySemanticsLabel('Mark unread'),
+        ),
+        findsOneWidget,
+      );
+      expect(hapticCalls, hasLength(1));
+      expect(hapticCalls.single.arguments, 'HapticFeedbackType.selectionClick');
+
       await gesture.moveBy(
-        const Offset(-10, 0),
-        timeStamp: Duration(milliseconds: step * 50),
+        const Offset(-20, 0),
+        timeStamp: const Duration(milliseconds: 650),
       );
       await tester.pump();
-    }
-
-    final action = find.byKey(const ValueKey('inbox-swipe-read-m1'));
-    expect(action, findsOneWidget);
-    expect(
-      find.descendant(of: action, matching: find.byIcon(BuzzIcons.mail)),
-      findsOneWidget,
-    );
-    expect(find.text('Mark unread'), findsNothing);
-    expect(hapticCalls, isEmpty);
-
-    for (var step = 8; step <= 10; step++) {
       await gesture.moveBy(
-        const Offset(-10, 0),
-        timeStamp: Duration(milliseconds: step * 50),
+        const Offset(20, 0),
+        timeStamp: const Duration(milliseconds: 600),
       );
       await tester.pump();
-    }
-    expect(find.text('Mark unread'), findsOneWidget);
-    expect(hapticCalls, hasLength(1));
-    expect(hapticCalls.single.arguments, 'HapticFeedbackType.selectionClick');
+      expect(hapticCalls, hasLength(1));
 
-    await gesture.moveBy(
-      const Offset(20, 0),
-      timeStamp: const Duration(milliseconds: 550),
-    );
-    await tester.pump();
-    await gesture.moveBy(
-      const Offset(-20, 0),
-      timeStamp: const Duration(milliseconds: 600),
-    );
-    await tester.pump();
-    expect(hapticCalls, hasLength(1));
+      // Crossing the commit point ticks each time, out and back.
+      final commitAt = tester.getSize(row).width * .58;
+      final reveal =
+          Grid.gutter -
+          (Grid.xl - Grid.inventoryIconSize) / 2 +
+          tester.getSize(action).width +
+          Grid.half;
+      final pastCommit = commitAt - reveal + 10;
+      var at = 700;
+      for (final (dx, ticks) in [
+        (pastCommit, 2),
+        (-20.0, 3),
+        (20.0, 4),
+        (-20.0, 5),
+      ]) {
+        await gesture.moveBy(
+          Offset(dx, 0),
+          timeStamp: Duration(milliseconds: at += 50),
+        );
+        await tester.pump();
+        expect(hapticCalls, hasLength(ticks));
+      }
 
-    await gesture.up();
-    await tester.pumpAndSettle();
-  });
+      await gesture.up(timeStamp: Duration(milliseconds: at + 500));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsNothing);
+    },
+  );
+
+  for (final direction in TextDirection.values) {
+    testWidgets(
+      'the swipe icon lines up with the row avatar (${direction.name})',
+      (tester) async {
+        await tester.pumpWidget(
+          await buildTestable(
+            textDirection: direction,
+            readContexts: {
+              'ch1': now,
+              'ch2': now,
+              'thread:$threadIdRoot1': now,
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        final row = find.byKey(const ValueKey('inbox-row-m1'));
+        final avatar = tester.getRect(
+          find.descendant(of: row, matching: find.byType(AvatarImage)).first,
+        );
+        final toTrailing = direction == TextDirection.ltr ? 1.0 : -1.0;
+        await tester.drag(row, Offset(60 * toTrailing, 0));
+        await tester.pumpAndSettle();
+        final icon = tester.getRect(
+          find.descendant(
+            of: find.byKey(const ValueKey('inbox-swipe-read-m1')),
+            matching: find.byType(Icon),
+          ),
+        );
+        direction == TextDirection.ltr
+            ? expect(icon.left, closeTo(avatar.left, .01))
+            : expect(icon.right, closeTo(avatar.right, .01));
+      },
+    );
+  }
 
   testWidgets('commits the inbox read-state action past the swipe threshold', (
     tester,
@@ -1757,7 +1896,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final row = find.byKey(const ValueKey('inbox-row-m1'));
-    await tester.drag(row, const Offset(-500, 0));
+    await tester.drag(row, const Offset(500, 0));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsOneWidget);
@@ -1863,7 +2002,7 @@ void main() {
         }
 
         final row = find.byKey(ValueKey('inbox-row-${scenario.row}'));
-        await tester.drag(row, const Offset(-200, 0));
+        await tester.drag(row, const Offset(200, 0));
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('inbox-swipe-read-${scenario.row}')),
@@ -1971,6 +2110,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     state = state.copyWithContext(contextId, unixTimestamp);
   }

@@ -174,16 +174,15 @@ class _MessageBubble extends HookConsumerWidget {
             // MessageContent handles mention, channel-link, and media taps.
             onTap: (!hasReplies && !hasLocalReplies) || readAllMessages == null
                 ? null
-                : () => Navigator.of(context).push(
-                    ConversationPageRoute<void>(
-                      builder: (_) => ThreadDetailPage(
-                        threadHead: message,
-                        allMessages: readAllMessages!(),
-                        channelId: currentChannelId,
-                        currentPubkey: currentPubkey,
-                        isMember: isMember,
-                        isArchived: isArchived,
-                      ),
+                : () => pushThreadPage(
+                    context,
+                    ThreadDetailPage(
+                      threadHead: message,
+                      allMessages: readAllMessages!(),
+                      channelId: currentChannelId,
+                      currentPubkey: currentPubkey,
+                      isMember: isMember,
+                      isArchived: isArchived,
                     ),
                   ),
             child: Padding(
@@ -382,21 +381,17 @@ class _MessageBubble extends HookConsumerWidget {
                                             ? null
                                             : () {
                                                 if (!context.mounted) return;
-                                                Navigator.of(context).push(
-                                                  ConversationPageRoute<void>(
-                                                    builder: (_) =>
-                                                        ThreadDetailPage(
-                                                          threadHead: message,
-                                                          allMessages:
-                                                              readAllMessages!(),
-                                                          channelId:
-                                                              currentChannelId,
-                                                          currentPubkey:
-                                                              currentPubkey,
-                                                          isMember: isMember,
-                                                          isArchived:
-                                                              isArchived,
-                                                        ),
+                                                pushThreadPage(
+                                                  context,
+                                                  ThreadDetailPage(
+                                                    threadHead: message,
+                                                    allMessages:
+                                                        readAllMessages!(),
+                                                    channelId: currentChannelId,
+                                                    currentPubkey:
+                                                        currentPubkey,
+                                                    isMember: isMember,
+                                                    isArchived: isArchived,
                                                   ),
                                                 );
                                               },

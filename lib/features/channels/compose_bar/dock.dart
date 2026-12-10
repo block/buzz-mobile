@@ -100,7 +100,12 @@ class _ComposerDockFrame extends HookWidget {
     double fadeInset(double physicalInset) =>
         math.min(physicalInset / appView.devicePixelRatio, fadeTravel);
     final keyboardFadeInset = useState(fadeInset(appView.viewInsets.bottom));
+    // Hidden behind another tab, the dock stops following the keyboard and
+    // catches up when it shows again.
+    final shown = ConversationPaneScope.isShownOf(context);
     useEffect(() {
+      if (!shown) return null;
+      keyboardFadeInset.value = fadeInset(appView.viewInsets.bottom);
       final observer = _ComposerKeyboardMetricsObserver(
         view: appView,
         onKeyboardShown: () {},
@@ -114,7 +119,7 @@ class _ComposerDockFrame extends HookWidget {
         WidgetsBinding.instance.removeObserver(observer);
         observer.dispose();
       };
-    }, [appView, fadeTravel]);
+    }, [appView, fadeTravel, shown]);
     final backdropHeight = restingBackdropHeight - keyboardFadeInset.value;
     return Stack(
       clipBehavior: Clip.none,

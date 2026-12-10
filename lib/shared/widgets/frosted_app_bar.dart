@@ -181,6 +181,11 @@ class FrostedAppBar extends StatelessWidget {
   /// Height reserved for [bottom].
   final double bottomHeight;
 
+  /// Whether content scrolls under the whole header, [bottom] included,
+  /// with no surface. Once content is under it, it fades out toward the top
+  /// of the screen on both platforms, so the glass controls sit over it.
+  final bool seeThrough;
+
   /// Widgets displayed on the trailing (right) side.
   final List<Widget> actions;
 
@@ -297,6 +302,7 @@ class FrostedAppBar extends StatelessWidget {
     this.titleOverlay,
     this.bottom,
     this.bottomHeight = 0,
+    this.seeThrough = false,
     this.actions = const [],
     this.horizontalInset,
     this.iconColor,
@@ -316,6 +322,74 @@ class FrostedAppBar extends StatelessWidget {
       );
     }
     return _build(context, false);
+  }
+
+  /// The two-panel Messages list, whose expanded title centers in its pane.
+  bool _isSplitMessages(BuildContext context, FoldStrip? strip) {
+    final view = View.of(context);
+    return nativeLargeTitleWithActions &&
+        (nativeLargeTitle || nativeTitle == '') &&
+        strip != null &&
+        usesConversationPanes(
+          context,
+          strip: strip,
+          windowSize: view.physicalSize / view.devicePixelRatio,
+        );
+  }
+
+  bool _centersExpandedTitle({
+    required bool splitMessages,
+    required FoldStrip? strip,
+    required Rect? portraitHeader,
+  }) =>
+      splitMessages ||
+      (centerLargeTitleBelowActions && strip == null) ||
+      (nativeLargeTitleWithActions && portraitHeader != null);
+
+  /// The native bar's size and offset at [scrollOffset]. [bottom] hangs from
+  /// its end, and so does the Flutter stand-in's while a route covers the
+  /// page, so [bottom] holds still through a push or a back-swipe.
+  /// How far the native bar sits from its resting place while the large
+  /// title is fully expanded. It eases to zero as the title collapses.
+  double _expandedNativeBarTop(bool centerExpandedTitle) =>
+      nativeLargeTitleWithActions && !centerExpandedTitle
+      ? centerLargeTitleBelowActions
+            ? Grid.quarter
+            : alignLargeTitleWithActions
+            ? Grid.xxs - buzzNavigationActionSize
+            : Grid.xxs
+      : 0.0;
+
+  ({double extra, double barHeight, double barTop, double bottomLift})
+  _nativeBarGeometry(
+    BuildContext context,
+    double scrollOffset, {
+    required Rect? portraitHeader,
+    required bool centerExpandedTitle,
+  }) {
+    final largeTitleHeight = IosNavigationMetrics.of(context).largeTitleHeight;
+    final extra = nativeLargeTitle
+        ? (largeTitleHeight - scrollOffset).clamp(0.0, largeTitleHeight)
+        : 0.0;
+    final barHeight = portraitHeader == null
+        ? MediaQuery.paddingOf(context).top +
+              _nativeCompactHeight(context, titleContentHeight) +
+              extra
+        : max(MediaQuery.paddingOf(context).top, portraitHeader.bottom) + extra;
+    // Without a large title (iPhone landscape) both are 0; 0 / 0 is NaN.
+    final barTop = extra > 0
+        ? _expandedNativeBarTop(centerExpandedTitle) *
+              (extra / largeTitleHeight)
+        : 0.0;
+    // A large title raised into the actions row takes [bottom] with it, so
+    // the content below it doesn't open a gap or slide under it.
+    final bottomLift = alignLargeTitleWithActions ? min(0.0, barTop) : 0.0;
+    return (
+      extra: extra,
+      barHeight: barHeight,
+      barTop: barTop,
+      bottomLift: bottomLift,
+    );
   }
 
   Widget _build(BuildContext context, bool nativeSuppressed) {
@@ -389,23 +463,16 @@ class FrostedAppBar extends StatelessWidget {
       final portraitTitleRow = nativeLargeTitleWithActions
           ? portraitHeader
           : null;
-      final splitMessages =
-          nativeLargeTitleWithActions &&
-          (nativeLargeTitle || nativeTitle == '') &&
-          strip != null &&
-          usesConversationPanes(
-            context,
-            strip: strip,
-            windowSize: view.physicalSize / view.devicePixelRatio,
-          );
+      final splitMessages = _isSplitMessages(context, strip);
       final insetNativeBar =
           nativeLargeTitleWithActions &&
           portraitTitleRow == null &&
           !(strip != null && isCompactDuoWindow(context));
-      final centerExpandedTitle =
-          splitMessages ||
-          (centerLargeTitleBelowActions && strip == null) ||
-          (nativeLargeTitleWithActions && portraitHeader != null);
+      final centerExpandedTitle = _centersExpandedTitle(
+        splitMessages: splitMessages,
+        strip: strip,
+        portraitHeader: portraitHeader,
+      );
       var actionsTop =
           MediaQuery.paddingOf(context).top +
           (_barContentHeight(context, titleStyle, titleContentHeight) - 44) / 2;
@@ -465,6 +532,8 @@ class FrostedAppBar extends StatelessWidget {
             nativeLargeTitleWithActions ||
             (nativePaneSoftEdge && strip != null),
         leadingTitleRowTop: nativeLargeTitleWithActions ? actionsTop : null,
+        // The compact title cancels the bar's shift so it fades in place.
+        leadingTitleRowLift: _expandedNativeBarTop(centerExpandedTitle),
         // Flutter draws the leading button and the actions in the title row,
         // so keep a scaled compact title clear of both groups.
         compactTitleClearance:
@@ -511,22 +580,24 @@ class FrostedAppBar extends StatelessWidget {
         final largeTitleHeight = IosNavigationMetrics.of(
           context,
         ).largeTitleHeight;
-        final extra = nativeLargeTitle
-            ? (largeTitleHeight - scrollOffset).clamp(0.0, largeTitleHeight)
-            : 0.0;
-        final barHeight = portraitHeader == null
-            ? MediaQuery.paddingOf(context).top +
-                  _nativeCompactHeight(context, titleContentHeight) +
-                  extra
-            : max(MediaQuery.paddingOf(context).top, portraitHeader.bottom) +
-                  extra;
+        final (
+          :extra,
+          :barHeight,
+          barTop: nativeBarTop,
+          :bottomLift,
+        ) = _nativeBarGeometry(
+          context,
+          scrollOffset,
+          portraitHeader: portraitHeader,
+          centerExpandedTitle: centerExpandedTitle,
+        );
         return AnimatedPositioned(
           duration: layoutDuration,
           curve: Curves.easeInOutCubic,
           top: 0,
           left: 0,
           right: 0,
-          height: barHeight + bottomHeight,
+          height: barHeight + bottomLift + bottomHeight,
           child: DuoToolbarPortal(
             strip: strip,
             active: toolbarActive,
@@ -534,18 +605,32 @@ class FrostedAppBar extends StatelessWidget {
             child: Stack(
               clipBehavior: Clip.none,
               children: [
+                // Once content scrolls under, it fades out toward the top of
+                // the screen across the whole header, as on Android. The slot
+                // stays fixed so the native bar above is never rebuilt.
                 Positioned(
-                  top:
-                      nativeLargeTitleWithActions &&
-                          !centerExpandedTitle &&
-                          extra > 0
-                      ? (centerLargeTitleBelowActions
-                                ? Grid.quarter
-                                : alignLargeTitleWithActions
-                                ? Grid.xxs - buzzNavigationActionSize
-                                : Grid.xxs) *
-                            (extra / largeTitleHeight)
-                      : 0,
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: barHeight + bottomLift + bottomHeight,
+                  // Fade the edge in over the first stretch of scroll so it
+                  // never pops on or off at the top.
+                  child: seeThrough && scrollOffset > 0
+                      ? IgnorePointer(
+                          child: Opacity(
+                            opacity: (scrollOffset / Grid.xs).clamp(0.0, 1.0),
+                            child: NavigationBackdrop(
+                              fade: true,
+                              fadeFrom: barHeight + bottomLift,
+                              suppressNativeView: true,
+                              child: const SizedBox.expand(),
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                Positioned(
+                  top: nativeBarTop,
                   left: insetNativeBar ? railInsets.left : 0,
                   right: insetNativeBar ? railInsets.right : 0,
                   height: barHeight,
@@ -556,7 +641,8 @@ class FrostedAppBar extends StatelessWidget {
                     left: Grid.xs + (splitMessages ? railInsets.left : 0),
                     right: Grid.xs + (splitMessages ? railInsets.right : 0),
                     top: actionsTop + buzzNavigationActionSize,
-                    bottom: 0,
+                    // Centered in the title's own space, above [bottom].
+                    bottom: bottomHeight,
                     child: IgnorePointer(
                       child: Align(
                         alignment: AlignmentDirectional.centerStart,
@@ -616,7 +702,7 @@ class FrostedAppBar extends StatelessWidget {
                   AnimatedPositioned(
                     duration: layoutDuration,
                     curve: Curves.easeInOutCubic,
-                    top: barHeight,
+                    top: barHeight + bottomLift,
                     left: 0,
                     right: 0,
                     height: bottomHeight,
@@ -625,7 +711,11 @@ class FrostedAppBar extends StatelessWidget {
                       child: bottom is SizedBox
                           ? bottom!
                           : ColoredBox(
-                              color: context.colors.surface,
+                              // See-through, it still catches taps beside the
+                              // chips, as Android's bar does.
+                              color: seeThrough
+                                  ? Colors.transparent
+                                  : context.colors.surface,
                               child: bottom!,
                             ),
                     ),
@@ -643,6 +733,38 @@ class FrostedAppBar extends StatelessWidget {
               builder: (context, value, child) => buildNative(value),
             );
     }
+    // While a route covers the page, Flutter stands in for the native bar,
+    // so it follows the scroll offset the native bar would.
+    final offset = nativeSuppressed && useNativeNavigation
+        ? IosNavigationScrollScope.maybeOf(context)
+        : null;
+    if (offset == null) {
+      return _buildFlutter(
+        context,
+        nativeSuppressed: nativeSuppressed,
+        horizontalInset: horizontalInset,
+        railInsets: railInsets,
+      );
+    }
+    return ValueListenableBuilder<double>(
+      valueListenable: offset,
+      builder: (context, scrollOffset, _) => _buildFlutter(
+        context,
+        nativeSuppressed: nativeSuppressed,
+        horizontalInset: horizontalInset,
+        railInsets: railInsets,
+        scrollOffset: scrollOffset,
+      ),
+    );
+  }
+
+  Widget _buildFlutter(
+    BuildContext context, {
+    required bool nativeSuppressed,
+    required double horizontalInset,
+    required EdgeInsets railInsets,
+    double scrollOffset = 0,
+  }) {
     final portraitHeader =
         alignWithStatusRegion && defaultTargetPlatform == TargetPlatform.iOS
         ? IosNavigationMetrics.of(context).portraitHeaderFor(
@@ -661,6 +783,28 @@ class FrostedAppBar extends StatelessWidget {
       titleStyle,
       titleContentHeight,
     );
+    // Standing in for the native bar, [bottom] stays where the native bar
+    // put it, so it doesn't jump while a route covers the page.
+    final double bottomTop;
+    if (nativeSuppressed && useNativeNavigation) {
+      final toolbarScope = DuoToolbarScope.maybeOf(context);
+      final strip = toolbarScope == null
+          ? FoldGeometry.of(context).strip
+          : toolbarScope.strip;
+      final native = _nativeBarGeometry(
+        context,
+        scrollOffset,
+        portraitHeader: portraitHeader,
+        centerExpandedTitle: _centersExpandedTitle(
+          splitMessages: _isSplitMessages(context, strip),
+          strip: strip,
+          portraitHeader: portraitHeader,
+        ),
+      );
+      bottomTop = native.barHeight + native.bottomLift - topPadding;
+    } else {
+      bottomTop = barContentHeight;
+    }
     final usesAutomaticIosGlassBackButton =
         !nativeSuppressed &&
         leading == null &&
@@ -771,13 +915,13 @@ class FrostedAppBar extends StatelessWidget {
     );
     final contentBody = bottomHeight > 0
         ? SizedBox(
-            height: barContentHeight + bottomHeight,
+            height: max(barContentHeight, bottomTop) + bottomHeight,
             child: Stack(
               children: [
                 Positioned(top: 0, left: 0, right: 0, child: titleRow),
                 if (bottom != null)
                   Positioned(
-                    top: barContentHeight,
+                    top: bottomTop,
                     left: 0,
                     right: 0,
                     height: bottomHeight,
@@ -839,6 +983,8 @@ class FrostedAppBar extends StatelessWidget {
 
     final child = NavigationBackdrop(
       active: paintsFrost,
+      fade: seeThrough,
+      fadeFrom: topPadding + bottomTop,
       suppressNativeView: nativeSuppressed,
       child: background,
     );
@@ -984,6 +1130,7 @@ IosNavigationAction? _nativeAction(Widget? widget) {
       IosGlassNavigationIcon.microphone => 'mic',
       IosGlassNavigationIcon.more => 'ellipsis',
       IosGlassNavigationIcon.bell => 'bell',
+      IosGlassNavigationIcon.search => 'magnifyingglass',
       IosGlassNavigationIcon.trash => 'trash',
       IosGlassNavigationIcon.reply => 'arrowshape.turn.up.left',
       IosGlassNavigationIcon.back => 'chevron.backward',

@@ -56,10 +56,12 @@ class AndroidExpandingMenuButton extends HookWidget {
     this.trigger,
     this.backgroundColor,
     this.blurBackground = false,
+    this.floating = false,
     this.width = 112,
     this.height = 56,
     this.dividerBefore = const {},
     this.sectionTitles = const {},
+    this.mayOpen,
     super.key,
   });
 
@@ -70,21 +72,41 @@ class AndroidExpandingMenuButton extends HookWidget {
   final Color? backgroundColor;
   final bool blurBackground;
 
+  /// Lifts the trigger off the content it floats over.
+  final bool floating;
   final double width, height;
   final Set<int> dividerBefore;
   final Map<int, String> sectionTitles;
 
   final List<({String label, String symbol, VoidCallback? onPressed})> actions;
 
+  /// Asked before the menu opens, since its route covers the page beneath.
+  final bool Function()? mayOpen;
+
   @override
   Widget build(BuildContext context) {
     final open = useState(false);
+    // The menu sits on the root navigator, so it would outlive this button,
+    // say when a community switch rebuilds the page under it. Close it along
+    // with the button, after the frame, as a tab's own navigator once did.
+    final openRoute = useRef<_CreateMenuRoute?>(null);
+    useEffect(
+      () => () {
+        final route = openRoute.value;
+        if (route == null) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (route.isActive) route.navigator?.removeRoute(route);
+        });
+      },
+      const [],
+    );
     return IgnorePointer(
       ignoring: open.value,
       child: Opacity(
         opacity: open.value ? 0 : 1,
         child: NavigationButtonSurface(
           backgroundColor: backgroundColor,
+          floating: floating,
           child: Builder(
             builder: (buttonContext) => Tooltip(
               message: label,
@@ -96,7 +118,10 @@ class AndroidExpandingMenuButton extends HookWidget {
                   foregroundColor: context.colors.onSurface,
                 ),
                 onPressed: () async {
-                  final navigator = Navigator.of(context);
+                  if (mayOpen?.call() == false) return;
+                  // Over the whole app, so a tab's own navigator never keeps
+                  // it open under a tab bar that still takes taps.
+                  final navigator = Navigator.of(context, rootNavigator: true);
                   final box = buttonContext.findRenderObject() as RenderBox;
                   final overlay =
                       navigator.overlay!.context.findRenderObject()
@@ -131,6 +156,7 @@ class AndroidExpandingMenuButton extends HookWidget {
                   );
                   unawaited(HapticFeedback.lightImpact());
                   open.value = true;
+                  openRoute.value = route;
                   try {
                     final pushed = navigator.push<int>(route);
                     if (blurBackground) {
@@ -150,6 +176,7 @@ class AndroidExpandingMenuButton extends HookWidget {
                     if (index != null) captured[index].onPressed?.call();
                   } finally {
                     if (context.mounted) open.value = false;
+                    if (openRoute.value == route) openRoute.value = null;
                   }
                 },
                 child: SizedBox(
