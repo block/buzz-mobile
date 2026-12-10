@@ -44,29 +44,17 @@ class _MessagesActivityTargets
     final groups = ref.watch(
       messagesUnreadGroupsProvider(MessagesUnreadView.row),
     );
-    final mutes = ref.watch(channelMutesProvider.select((m) => m.store));
-    final targets = <String, MessagesActivityTarget>{};
-    for (final MapEntry(key: channelId, value: all) in groups.entries) {
-      // A mention gets through a mute; replies in a muted chat's threads stay
-      // in Activity, as the relay counts a muted conversation never unread.
-      final shown = mutes.channels[channelId]?.muted == true
-          ? [
-              for (final group in all)
-                if (group.where((e) => e.category == 'mention').toList()
-                    case final mentions when mentions.isNotEmpty)
-                  mentions,
-            ]
-          : all;
-      if (shown.isEmpty) continue;
-      final first = shown.first.first;
-      targets[channelId] = (
-        unreadCount: shown.length,
-        messageId: first.id,
-        threadHeadId: isThreadReply(first.tags) ? first.threadHeadId : null,
-        at: first.createdAt,
-      );
-    }
-    return targets;
+    return {
+      for (final channel in groups.entries)
+        channel.key: (
+          unreadCount: channel.value.length,
+          messageId: channel.value.first.first.id,
+          threadHeadId: isThreadReply(channel.value.first.first.tags)
+              ? channel.value.first.first.threadHeadId
+              : null,
+          at: channel.value.first.first.createdAt,
+        ),
+    };
   }
 }
 
@@ -80,6 +68,7 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
       if (!read.isReady) return const <String, List<List<FeedItem>>>{};
       final local = ref.watch(inboxLocalStateProvider);
       final items = ref.watch(messagesActivityItemsProvider);
+      final mutes = ref.watch(channelMutesProvider.select((m) => m.store));
       final groups = <String, Map<String, Map<String, FeedItem>>>{};
       for (final row in items) {
         late final rawReadAt = inboxItemReadAt(
@@ -99,6 +88,13 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
               !(event.category == 'activity' &&
                   (isThreadReply(event.tags) ||
                       isChannelSentReply(event.tags)))) {
+            continue;
+          }
+          // A mention gets through a mute; replies in a muted chat's threads
+          // stay in Activity, as the relay counts a muted conversation never
+          // unread. The row's count and its Unreads page both read this.
+          if (event.category != 'mention' &&
+              mutes.channels[channelId]?.muted == true) {
             continue;
           }
           final baseline = local.unreadBaselines[event.id];

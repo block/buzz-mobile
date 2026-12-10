@@ -17,6 +17,8 @@ import 'package:buzz/shared/emoji/emoji_data_provider.dart';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/message_actions.dart';
 import 'package:buzz/features/channels/message_long_press_region.dart';
@@ -848,6 +850,36 @@ void main() {
       expect(notifier.markedUnread, ['msg:msg-1']);
       expect(notifier.state.forcedUnreadContexts, {'msg:msg-1': _channelId});
       expect(notifier.state.locallyForcedChannelIds, {_channelId});
+    });
+
+    testWidgets('a muted chat offers no Mark unread', (tester) async {
+      final prefs = await _mockPrefs();
+      await _pumpSheet(
+        tester,
+        message: _message(createdAt: 900),
+        prefs: prefs,
+        muted: true,
+        readStateOverride: () =>
+            _FakeReadStateNotifier(_readState(const {_channelId: 2000})),
+      );
+      // The relay holds a muted chat's mark until unmute, so nothing would
+      // show it.
+      expect(find.text('Mark unread'), findsNothing);
+      expect(find.text('Copy text'), findsOneWidget);
+    });
+
+    testWidgets('a muted chat still offers Mark read on an unread message', (
+      tester,
+    ) async {
+      await _pumpSheet(
+        tester,
+        message: _message(createdAt: 900),
+        prefs: await _mockPrefs(),
+        muted: true,
+        readStateOverride: () =>
+            _FakeReadStateNotifier(_readState(const {_channelId: 500})),
+      );
+      expect(find.text('Mark read'), findsOneWidget);
     });
 
     testWidgets('Mark read after a forced unread clears the force flag so '

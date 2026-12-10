@@ -27,6 +27,7 @@ import '../../shared/widgets/modal_scroll_handoff.dart';
 import '../../shared/reminders/remind_me_later_sheet.dart';
 import '../../shared/reminders/reminder_service.dart';
 import 'channel_management_provider.dart';
+import 'channel_mutes/channel_mutes_provider.dart';
 import 'me/me_page.dart';
 import 'channels_provider.dart';
 import 'compose_bar.dart';
@@ -754,9 +755,26 @@ class _MessageQuickActionsRow extends ConsumerWidget {
     final canRemind = ref.watch(reminderServiceProvider) != null;
     final startsThreads = ref.watch(channelStartsThreadsProvider(channelId));
 
+    final muted = ref.watch(
+      channelMutesProvider.select(
+        (m) => m.store.channels[channelId]?.muted == true,
+      ),
+    );
+    // A muted chat offers Mark read on an unread message but never Mark
+    // unread: the relay holds that mark until unmute, so nothing would show.
+    final readToggle =
+        !ownMessage &&
+        ref.watch(readStateProvider.select((state) => state.isReady)) &&
+        (!muted ||
+            messageActionShowsUnread(
+              ref,
+              ref.watch(readStateProvider),
+              channelId: channelId,
+              message: message,
+            ));
+
     final tiles = <Widget>[
-      if (!ownMessage &&
-          ref.watch(readStateProvider.select((state) => state.isReady)))
+      if (readToggle)
         _MarkReadUnreadTile(message: message, channelId: channelId),
       if (messages != null && startsThreads)
         _MessageQuickActionTile(

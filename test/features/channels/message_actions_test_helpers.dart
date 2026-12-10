@@ -169,12 +169,14 @@ Future<void> _pumpSheet(
   bool nativePresentation = false,
   String? currentPubkey = 'self',
   bool listChannel = false,
+  bool muted = false,
 }) async {
   Future<void>? presentation;
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
+        if (muted) channelMutesProvider.overrideWith(_MutedChannel.new),
         myPubkeyProvider.overrideWithValue('self'),
         readStateProvider.overrideWith(
           readStateOverride ??
@@ -435,5 +437,16 @@ Future<_MessageActionsPopoverHarness> _pumpMessageActionsPopover(
     container: container,
     sourceHidden: sourceHidden,
     launcherMounted: launcherMounted,
+  );
+}
+
+class _MutedChannel extends ChannelMutesNotifier {
+  @override
+  ChannelMutesState build() => const ChannelMutesState(
+    isReady: true,
+    store: ChannelMuteStore(
+      channels: {_channelId: ChannelMuteEntry(muted: true, updatedAt: 1)},
+    ),
+    confirmedMutedChannelIds: {_channelId},
   );
 }

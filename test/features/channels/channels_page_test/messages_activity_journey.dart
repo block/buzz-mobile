@@ -469,11 +469,16 @@ void _messagesActivityJourney(
     // the chat leaves the list, as the relay never counts it unread.
     expect(find.text('general'), findsNothing);
     expect(read.markedContexts[general.id], isNull);
-    read.markContextRead(general.id, generalReply.createdAt);
-    await tester.pumpAndSettle();
     Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => groupedPage));
+    await tester.pumpAndSettle();
+    // Its Unreads page agrees: the unread reply isn't listed there either.
+    expect(
+      find.byKey(ValueKey(('unread-reply', generalReply.id))),
+      findsNothing,
+    );
+    read.markContextRead(general.id, generalReply.createdAt);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Go to channel'));
     await tester.pumpAndSettle();

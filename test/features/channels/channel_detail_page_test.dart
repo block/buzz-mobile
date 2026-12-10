@@ -6285,6 +6285,13 @@ void main() {
         await tester.pump();
 
         expect(find.text('Unmute'), findsOneWidget);
+        // Muted with nothing for you, the read action goes, and Star stays
+        // in its one place on the page rather than taking that slot.
+        expect(
+          find.byKey(const ValueKey('channel-details-read-action')),
+          findsNothing,
+        );
+        expect(find.text('Unstar'), findsOneWidget);
         final activeBell = tester.widget<Icon>(find.byIcon(BuzzIcons.bell));
         expect(activeBell.color, AppTheme.light().colorScheme.primary);
 
