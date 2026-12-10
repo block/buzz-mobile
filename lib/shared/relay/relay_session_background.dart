@@ -20,6 +20,14 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
         status == SessionStatus.connected) {
       return;
     }
+    // Keep a connect background work started that is still handshaking.
+    // Replacing it would cost a second handshake, and the session reconciles
+    // as usual when it connects.
+    if (_backgroundWorkHolds > 0 &&
+        _connectStartedAt != null &&
+        _backgroundWorkConnection == _connectionGeneration) {
+      return;
+    }
     // A return from a brief inactive spell (Control Center) keeps an attempt
     // a network change just started, or its spread-out wait.
     if (backgroundedAt == null &&
@@ -81,6 +89,7 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
       _reconnectTimer?.cancel();
       _reconnectDelayMs = RelaySessionNotifier._baseReconnectDelayMs;
       unawaited(_connect(ref.read(relayConfigProvider)));
+      _backgroundWorkConnection = _connectionGeneration;
     }
     var timedOut = false;
     await Future.doWhile(() async {

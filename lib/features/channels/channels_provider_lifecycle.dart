@@ -286,12 +286,15 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         SessionStatus.connected) {
       return;
     }
-    if (_backgroundRefreshInFlight) {
+    // A read an older connection started never makes this connection's read
+    // wait: this one retires it.
+    final connection = _connections;
+    if (_backgroundRefreshConnection == connection) {
       if (queueIfBusy) _backgroundRefreshQueued = true;
       return;
     }
     final generation = _buildGeneration;
-    _backgroundRefreshInFlight = true;
+    _backgroundRefreshConnection = connection;
     try {
       if (_needsSnapshotRevalidation) {
         await refresh();
@@ -299,8 +302,10 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         await _readListInBackground();
       }
     } finally {
-      if (generation == _buildGeneration) {
-        _backgroundRefreshInFlight = false;
+      // A retired read leaves the in-flight state to the newer connection's.
+      if (generation == _buildGeneration &&
+          _backgroundRefreshConnection == connection) {
+        _backgroundRefreshConnection = null;
         final queued = _backgroundRefreshQueued;
         _backgroundRefreshQueued = false;
         if (!_needsSnapshotRevalidation &&

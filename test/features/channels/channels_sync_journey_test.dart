@@ -1,7 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_unread.dart';
+import 'package:buzz/shared/background_refresh/background_refresh.dart';
+import 'package:buzz/shared/background_refresh/background_refresh_provider.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
@@ -18,9 +23,15 @@ const _added = '22222222-2222-4222-8222-222222222222';
 const _third = '33333333-3333-4333-8333-333333333333';
 const _fourth = '55555555-5555-4555-8555-555555555555';
 const _dm = '44444444-4444-4444-8444-444444444444';
+const _fifth = '66666666-6666-4666-8666-666666666666';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  // Tests here drive the binding's lifecycle, which the app's lifecycle
+  // provider starts from, so none may leave it in the background.
+  tearDown(
+    () => binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+  );
 
   test('while open, the channel list is read again soon after a live event '
       'says it changed, and only then', () async {
@@ -853,4 +864,366 @@ void main() {
       });
     },
   );
+
+  test(
+    'a background refresh reads the list once on its own connection, and '
+    'opening the app during one repeats neither handshake nor read',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      fakeAsync((async) {
+        var now = DateTime(2026, 10, 20, 12);
+        final relay = FakeRelay(now: () => now);
+        void addChannel(String id, String name) => relay.seed([
+          relay.sign(
+            kind: 39002,
+            tags: [
+              ['d', id],
+              ['p', relay.pubkey],
+            ],
+          ),
+          relay.sign(
+            kind: 39000,
+            tags: [
+              ['d', id],
+              ['name', name],
+              ['t', 'stream'],
+              ['public'],
+            ],
+          ),
+        ]);
+        addChannel(_channel, 'general');
+        final container = ProviderContainer(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+            ageSignalProvider.overrideWith(_AgeSignal.new),
+            // The stored community list lives in the keychain.
+            activeCommunityProvider.overrideWith((ref) async => null),
+          ],
+        );
+        addTearDown(container.dispose);
+        final channels = container.listen(channelsProvider, (_, _) {});
+        final background = container.read(backgroundRefreshRunProvider);
+        int membershipReads() => relay.queries
+            .expand((filters) => filters)
+            .where(
+              (f) =>
+                  f.containsKey('#p') &&
+                  f['kinds'].contains(39002) &&
+                  f['until'] == null,
+            )
+            .length;
+        // Requests for a membership page after the first.
+        int membershipPages() => relay.queries
+            .expand((filters) => filters)
+            .where(
+              (f) =>
+                  f.containsKey('#p') &&
+                  f['kinds'].contains(39002) &&
+                  f['until'] != null,
+            )
+            .length;
+        List<String> names() => [
+          for (final channel in channels.read().requireValue) channel.name,
+        ];
+        SessionStatus status() => container.read(relaySessionProvider).status;
+        void lifecycle(AppLifecycleState state) =>
+            binding.handleAppLifecycleStateChanged(state);
+        void leave() {
+          lifecycle(AppLifecycleState.inactive);
+          lifecycle(AppLifecycleState.hidden);
+          lifecycle(AppLifecycleState.paused);
+        }
+
+        void open() {
+          lifecycle(AppLifecycleState.hidden);
+          lifecycle(AppLifecycleState.inactive);
+          lifecycle(AppLifecycleState.resumed);
+        }
+
+        void settle() => async.elapse(const Duration(milliseconds: 50));
+        BackgroundRefreshOutcome? outcome;
+        // The connect waits in 100 ms steps for the session to be ready.
+        void runRefresh() {
+          outcome = null;
+          unawaited(background.run().then((value) => outcome = value));
+          settle();
+        }
+
+        void connectWait() => async.elapse(const Duration(milliseconds: 200));
+
+        settle();
+        expect(names(), ['general']);
+        expect(membershipReads(), 1);
+
+        // Away long enough for the session to disconnect. The refresh's own
+        // connect reads the list once, and reports success only after that.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        expect(status(), isNot(SessionStatus.connected));
+        addChannel(_added, 'added');
+        runRefresh();
+        connectWait();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(membershipReads(), 2);
+        expect(names(), unorderedEquals(['general', 'added']));
+        // The hold ends with the run, and the usual grace disconnect follows.
+        async.elapse(const Duration(seconds: 6));
+        expect(status(), isNot(SessionStatus.connected));
+        open();
+        settle();
+        expect(membershipReads(), 3);
+
+        // Back within the grace period, the socket is still open. The refresh
+        // reads anyway: what that connection settled may be out of date.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        addChannel(_third, 'third');
+        runRefresh();
+        expect(status(), SessionStatus.connected);
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(membershipReads(), 4);
+        expect(names(), unorderedEquals(['general', 'added', 'third']));
+        async.elapse(const Duration(seconds: 6));
+        open();
+        settle();
+        final readsAfterOpen = membershipReads();
+
+        // Opening Buzz while the refresh is handshaking keeps its socket, and
+        // the list is read once after AUTH.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        addChannel(_fourth, 'fourth');
+        final auth = relay.holdAuth();
+        runRefresh();
+        final sockets = relay.sockets.length;
+        open();
+        settle();
+        expect(relay.sockets, hasLength(sockets));
+        expect(membershipReads(), readsAfterOpen);
+        auth.complete();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(membershipReads(), readsAfterOpen + 1);
+        expect(
+          names(),
+          unorderedEquals(['general', 'added', 'third', 'fourth']),
+        );
+
+        // The socket drops while the refresh's read waits on its membership
+        // query. The next connection reads at once rather than queue behind
+        // that read, and the refresh follows the new read.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final firstAnswer = relay.holdQuery(
+          match: (f) => f.containsKey('#p') && f['kinds'].contains(39002),
+        );
+        runRefresh();
+        connectWait();
+        final readsBeforeDrop = membershipReads();
+        final reconnectAuth = relay.holdAuth();
+        relay.drop();
+        open();
+        settle();
+        expect(status(), isNot(SessionStatus.connected));
+        expect(membershipReads(), readsBeforeDrop);
+        reconnectAuth.complete();
+        settle();
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeDrop + 1);
+        firstAnswer.complete();
+        settle();
+        connectWait();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+
+        // iOS can end a refresh with its read still out and suspend the app
+        // before the grace disconnect. Opening Buzz later replaces that
+        // socket, and the list is read at once rather than after the old
+        // read's requests time out.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        final slowMetadata = relay.holdReq();
+        runRefresh();
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        // Suspended: the clock moves on, but no timer fires.
+        now = now.add(const Duration(minutes: 3));
+        final readsBeforeReplacedOpen = membershipReads();
+        open();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeReplacedOpen + 1);
+        slowMetadata.complete();
+        settle();
+
+        // The same holds when the read was waiting on its membership query,
+        // which goes over HTTP and ends with no socket.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        final slowMemberships = relay.holdQuery();
+        runRefresh();
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        now = now.add(const Duration(minutes: 3));
+        final readsBeforeHttpOpen = membershipReads();
+        open();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeHttpOpen + 1);
+        final pagesBeforeAnswer = membershipPages();
+        slowMemberships.complete();
+        settle();
+        expect(
+          membershipPages(),
+          pagesBeforeAnswer + 1,
+          reason:
+              'Only the new read asks for the next page; the retired one '
+              'stops',
+        );
+        expect(
+          names(),
+          unorderedEquals(['general', 'added', 'third', 'fourth']),
+        );
+
+        // Opening Buzz inside the grace period keeps the socket. A read the
+        // ended refresh left out no longer has anyone waiting on it, so the
+        // open reads the list at once rather than wait for that one.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        final stuckList = relay.holdQuery();
+        runRefresh();
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        final readsBeforeKeptOpen = membershipReads();
+        open();
+        settle();
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeKeptOpen + 1);
+        stuckList.complete();
+        settle();
+
+        // A reconnect retires a read waiting on its latest-message batch.
+        // When that batch then fails, the retired read sends no websocket
+        // fallback for it.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        addChannel(_fifth, 'fifth');
+        bool latestFor(Map<String, dynamic> f) =>
+            (f['#h'] as List?)?.contains(_fifth) == true &&
+            f['limit'] == 20 &&
+            f['since'] == null &&
+            f['until'] == null;
+        var batchHeld = false;
+        final heldBatch = relay.holdQuery(
+          match: (f) {
+            if (batchHeld || !latestFor(f)) return false;
+            return batchHeld = true;
+          },
+        );
+        runRefresh();
+        connectWait();
+        expect(batchHeld, isTrue);
+        relay.drop();
+        open();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(names(), contains('fifth'));
+        int latestReqs() => relay.reqs
+            .where(
+              (m) => m.skip(2).any((f) => latestFor(f as Map<String, dynamic>)),
+            )
+            .length;
+        final latestReqsBefore = latestReqs();
+        relay.failQuery(latestFor);
+        heldBatch.complete();
+        settle();
+        expect(
+          latestReqs(),
+          latestReqsBefore,
+          reason: 'The retired read sent a fallback after its batch failed',
+        );
+
+        // An age-restricted device never connects, so there is nothing to
+        // refresh, and the run ends at once rather than at its deadline.
+        (container.read(ageSignalProvider.notifier) as _AgeSignal).restrict();
+        leave();
+        settle();
+        runRefresh();
+        expect(outcome, BackgroundRefreshOutcome.signedOut);
+      });
+    },
+  );
+
+  test('a background refresh with no list loaded or saved skips at once, '
+      'and the first open loads the list', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    fakeAsync((async) {
+      final relay = FakeRelay();
+      relay.seed([
+        relay.sign(
+          kind: 39002,
+          tags: [
+            ['d', _channel],
+            ['p', relay.pubkey],
+          ],
+        ),
+        relay.sign(
+          kind: 39000,
+          tags: [
+            ['d', _channel],
+            ['name', 'general'],
+            ['t', 'stream'],
+            ['public'],
+          ],
+        ),
+      ]);
+      void lifecycle(AppLifecycleState state) =>
+          binding.handleAppLifecycleStateChanged(state);
+      // Signed in, then sent to the background before any list loaded.
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.paused);
+      final container = ProviderContainer(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+          ageSignalProvider.overrideWith(_AgeSignal.new),
+          activeCommunityProvider.overrideWith((ref) async => null),
+        ],
+      );
+      addTearDown(container.dispose);
+      final background = container.read(backgroundRefreshRunProvider);
+      BackgroundRefreshOutcome? outcome;
+      unawaited(background.run().then((value) => outcome = value));
+      async.elapse(const Duration(milliseconds: 50));
+      expect(outcome, BackgroundRefreshOutcome.signedOut);
+
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.resumed);
+      final channels = container.listen(channelsProvider, (_, _) {});
+      async.elapse(const Duration(milliseconds: 300));
+      expect(channels.read().value?.map((c) => c.name), ['general']);
+    });
+  });
+}
+
+class _AgeSignal extends AgeSignalNotifier {
+  @override
+  AgeSignalState build() => AgeSignalState.allowed;
+
+  void restrict() => state = AgeSignalState.restricted;
+
+  @override
+  Future<void> request() async {}
 }

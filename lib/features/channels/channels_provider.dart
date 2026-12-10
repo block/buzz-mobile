@@ -140,8 +140,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _hasLoaded = false;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
-  bool _backgroundRefreshInFlight = false;
+  // The connection the background list read in flight started on, if any.
+  int? _backgroundRefreshConnection;
   bool _backgroundRefreshQueued = false;
+  // Counts the session's connections. The newest list read notes the one it
+  // started on, so background work can wait for its own connection's read.
+  int _connections = 0;
+  Future<bool> _listRead = Future.value(false);
+  int _listReadConnection = 0;
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -225,6 +231,44 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// Whether a Home swipe can advance a timestamp for this channel.
   bool hasCompleteUnreadWindow(String id) => _windowStillCovers(id);
 
+  /// Whether there is a list to refresh: one loaded or saved.
+  bool get hasList => _hasLoaded || _hasCachedSnapshot;
+
+  /// How many times the session has connected. Background work notes it
+  /// before connecting, for [readListForBackgroundWork].
+  int get connections => _connections;
+
+  /// Waits for the newest list read started on a connection made after
+  /// [connectionsBefore] connections, and returns whether it read the whole
+  /// list. Over a socket that stayed open since then, reads the list once
+  /// first: what that connection settled may be out of date. A newer read,
+  /// as opening the app starts, is followed until one installs the list or
+  /// [stopped] is true.
+  ///
+  /// Once this returns true, [waitForUnreadCatchUp] waits for the catch-up
+  /// that read started.
+  Future<bool> readListForBackgroundWork(
+    int connectionsBefore, {
+    required bool Function() stopped,
+  }) async {
+    if (stopped() ||
+        ref.read(relaySessionProvider).status != SessionStatus.connected) {
+      return false;
+    }
+    if (_listReadConnection <= connectionsBefore) await refresh();
+    var read = _listRead;
+    while (true) {
+      final installed = await read;
+      if (installed ||
+          stopped() ||
+          !ref.mounted ||
+          identical(read, _listRead)) {
+        return installed;
+      }
+      read = _listRead;
+    }
+  }
+
   Map<String, Map<String, ObservedUnreadEvent>>
   get observedUnreadEventsByChannel => ObservedUnreadSnapshot({
     for (final entry in _observedUnreadEventsByChannel.entries)
@@ -236,7 +280,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final buildGeneration = ++_buildGeneration;
     _huddleReceiptsReading = false;
     _pendingHuddleReceiptMetadata = null;
-    _backgroundRefreshInFlight = false;
+    _backgroundRefreshConnection = null;
     _backgroundRefreshQueued = false;
     _refreshCoordinator.retireInFlight();
     final relayBaseUrl = ref.watch(relayConfigProvider).baseUrl;
@@ -276,14 +320,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         ? null
         : _captureSnapshotWriter(pubkey, relayBaseUrl);
     final connected = Completer<void>();
-    var connectionVersion = 0;
     final sessionState = ref.read(relaySessionProvider);
     final waitingForInitialConnection =
         sessionState.status != SessionStatus.connected;
     ref.listen(relaySessionProvider, (previous, next) {
       if (next.status != SessionStatus.connected) return;
       if (previous?.status != SessionStatus.connected) {
-        connectionVersion++;
+        _connections++;
         _checkSavedDirectoryOnConnect();
       }
       if (waitingForInitialConnection && !connected.isCompleted) {
@@ -314,11 +357,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // Resume is published before the session hears it. Let the session
       // decide first: one that reconnects reconciles when it connects, so
       // refreshing here too would fetch the same list twice.
-      final versionBeforeResume = connectionVersion;
+      final versionBeforeResume = _connections;
       scheduleMicrotask(() {
         if (!ref.mounted) return;
         // A fast reconnect may already have reconciled before this callback.
-        if (connectionVersion == versionBeforeResume &&
+        if (_connections == versionBeforeResume &&
             ref.read(relaySessionProvider).status == SessionStatus.connected) {
           // As for a reconnect, a failed read is retried.
           final changes = ++_channelListChanges;
@@ -540,6 +583,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       latestRequested,
       failedChannelIds: latestFailedIds,
+      ensureCurrent: fence.ensureCurrent,
     );
     final (displayNames, latestEvents) = await _fenced(fence, () async {
       await Future.wait(eagerError: true, [
@@ -722,13 +766,16 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// The relay rejects a request whose filters name more than
   /// [kMaxExplicitChannelValues] channels in aggregate, so larger batches are
   /// split into requests within that cap. An [optional] batch has no
-  /// fallback: any failed request makes it unavailable.
+  /// fallback: any failed request makes it unavailable. [ensureCurrent] is
+  /// checked before each wave, the fallback's included, so a retired read
+  /// sends nothing further.
   Future<List<NostrEvent>?> _fetchChannelHistoryBatch(
     RelaySessionNotifier session,
     List<NostrFilter> filters, {
     required String operation,
     Set<String>? failedChannelIds,
     bool optional = false,
+    void Function()? ensureCurrent,
   }) async {
     final requests = <List<NostrFilter>>[];
     var channelValues = 0;
@@ -750,6 +797,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       start < requests.length;
       start += _historyRequestConcurrency
     ) {
+      ensureCurrent?.call();
       final wave = requests.sublist(
         start,
         min(start + _historyRequestConcurrency, requests.length),
@@ -790,6 +838,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       fallback,
       failedChannelIds,
+      ensureCurrent,
     );
     return fallbackEvents == null ? null : [...events, ...fallbackEvents];
   }
@@ -798,6 +847,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     RelaySessionNotifier session,
     List<NostrFilter> filters,
     Set<String>? failedChannelIds,
+    void Function()? ensureCurrent,
   ) async {
     final events = <NostrEvent>[];
     var deadline = false;
@@ -809,6 +859,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // Stop sending once a filter hit the deadline; partial events are not
       // a result.
       if (deadline) return null;
+      ensureCurrent?.call();
       final end = min(start + _historyRequestConcurrency, filters.length);
       final results = await Future.wait(
         filters.sublist(start, end).map((filter) async {
@@ -1013,8 +1064,28 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }
   }
 
+  /// Notes a list read starting now, the newest on this connection, and
+  /// returns the call that reports whether it installed the whole list.
+  void Function(bool installed) _startListRead() {
+    final generation = _buildGeneration;
+    final read = Completer<bool>();
+    _listRead = read.future;
+    _listReadConnection = _connections;
+    return (installed) {
+      if (read.isCompleted) return;
+      read.complete(
+        installed &&
+            ref.mounted &&
+            generation == _buildGeneration &&
+            !_needsSnapshotRevalidation &&
+            _channelListChangesRead >= _channelListChanges,
+      );
+    };
+  }
+
   /// Reads the list again, keeping existing state on transient failure.
   Future<void> _readListInBackground() async {
+    final done = _startListRead();
     try {
       final sessionState = ref.read(relaySessionProvider);
       final channels = await _fetch(
@@ -1023,6 +1094,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         fetchDirectory: false,
       );
       state = AsyncData(channels);
+      done(true);
     } on StaleChannelRefresh {
       return;
     } catch (error) {
@@ -1030,6 +1102,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // The list may have changed since the last good read, so count this one
       // as unread to have it retried.
       _channelListChanges++;
+    } finally {
+      done(false);
     }
   }
 
@@ -1056,13 +1130,19 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
       throw StateError('Connect to the community before refreshing channels.');
     }
-    final channels = await _fetch(
-      subscribeLive: true,
-      fetchLastMessage: fetchLastMessage,
-      fetchDirectory: fetchDirectory,
-    );
-    state = AsyncData(channels);
-    return channels;
+    final done = _startListRead();
+    try {
+      final channels = await _fetch(
+        subscribeLive: true,
+        fetchLastMessage: fetchLastMessage,
+        fetchDirectory: fetchDirectory,
+      );
+      state = AsyncData(channels);
+      done(true);
+      return channels;
+    } finally {
+      done(false);
+    }
   }
 
   /// Best-effort refresh of memberships and, optionally, the open directory.

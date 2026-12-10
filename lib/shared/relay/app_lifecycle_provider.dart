@@ -33,7 +33,11 @@ class AppLifecycleNotifier extends Notifier<AppLifecycleState> {
       _connectivitySub?.cancel();
     });
 
-    return AppLifecycleState.resumed;
+    // A launch in the background (iOS wakes the app for a background refresh)
+    // starts in a background state, and no later event reports it. The
+    // platform tells the binding its initial state; it is null only before
+    // the platform has reported one, as in tests.
+    return WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed;
   }
 
   void _onStateChange(AppLifecycleState newState) {

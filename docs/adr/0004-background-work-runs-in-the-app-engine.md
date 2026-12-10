@@ -6,6 +6,8 @@ status: proposed
 
 When iOS wakes the mobile app in the background, for example for a [quick send](../../CONTEXT.md#quick-send), the work runs in the app's normal Dart code, in the same Flutter engine the window uses. The app's existing engine setup already supports this: a cold background launch by an App Intent starts the engine and runs `main()` before the intent's `perform()` asks Dart for anything, with no window and no change to how the engine starts. On an iPhone SE running a release build, Dart answered the intent 19 ms after `perform()` began.
 
+That holds for App Intent launches only. A cold launch for a `BGAppRefreshTask` does not reach Dart yet: the refresh task expires before Dart attaches, so background refresh covers only an app iOS resumes from suspension.
+
 ## Considered options
 
 - **Starting the engine earlier, before any window.** Unnecessary: the engine already starts on a background launch.
