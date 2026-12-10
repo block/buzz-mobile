@@ -215,6 +215,15 @@ class _ThreadMessageList extends HookWidget {
               .where((message) => !savedOnlyIds.contains(message.id))
               .toList();
     final readLiveMessages = useLatestMessagesReader(liveMessages);
+    // A reply with its own replies keeps its bubble, so their count stays in
+    // view; other quiet agent replies fold into runs.
+    bool foldsQuietly(TimelineMessage reply) =>
+        reply.isQuietAgent &&
+        (savedOnlyIds.contains(reply.id) ||
+            !(childrenByParent[reply.id]?.any(
+                  (child) => !savedOnlyIds.contains(child.id),
+                ) ??
+                false));
     final rowCache = useMessageRowCache([
       channelNames,
       channelId,
@@ -333,34 +342,34 @@ class _ThreadMessageList extends HookWidget {
                               previousMessage.createdAt,
                               reply.createdAt,
                             );
-                        final authorChanged =
+                        // A run of quiet agent messages folds into one
+                        // line beside its latest author's avatar; see
+                        // [QuietAgentRunRow].
+                        final showAuthor =
+                            reply.hasAttachments ||
+                            previousReply?.hasAttachments == true ||
                             previousReply == null ||
+                            previousReply.isQuietAgent ||
                             showDayDivider ||
                             previousReply.pubkey.toLowerCase() !=
-                                reply.pubkey.toLowerCase();
-                        // A quiet agent message is its own line, so it
-                        // starts and ends its own group, and names its
-                        // author only when the row above isn't theirs.
-                        final quiet = reply.isQuietAgent;
-                        final showAuthor =
-                            quiet ||
-                            reply.hasAttachments ||
-                            authorChanged ||
-                            previousReply.hasAttachments ||
-                            previousReply.isQuietAgent ||
+                                reply.pubkey.toLowerCase() ||
                             (reply.createdAt - previousReply.createdAt) > 300;
-                        final showLineAuthor = quiet && authorChanged;
+                        final quietRun = quietRunSlot(
+                          chronologicalIndex,
+                          replies.length,
+                          (index) => foldsQuietly(replies[index])
+                              ? replies[index]
+                              : null,
+                        );
 
                         final nextReply =
                             chronologicalIndex + 1 < replies.length
                             ? replies[chronologicalIndex + 1]
                             : null;
                         final showAvatar =
-                            quiet ||
                             reply.hasAttachments ||
                             nextReply?.hasAttachments == true ||
                             nextReply == null ||
-                            nextReply.isQuietAgent ||
                             !isSameDay(reply.createdAt, nextReply.createdAt) ||
                             nextReply.pubkey.toLowerCase() !=
                                 reply.pubkey.toLowerCase() ||
@@ -390,7 +399,7 @@ class _ThreadMessageList extends HookWidget {
                           showDayDivider,
                           showAuthor,
                           showAvatar,
-                          showLineAuthor,
+                          quietRun,
                           endsDay,
                           reply.id == highlightedMessageId,
                           saved,
@@ -454,7 +463,7 @@ class _ThreadMessageList extends HookWidget {
                                       currentPubkey: currentPubkey,
                                       showAuthor: showAuthor,
                                       showAvatar: showAvatar,
-                                      showLineAuthor: showLineAuthor,
+                                      quietRun: quietRun,
                                       isHighlighted:
                                           reply.id == highlightedMessageId,
                                       readAllMessages: saved

@@ -2,7 +2,7 @@ part of '../channel_detail_page_test.dart';
 
 void quietAgentMessageTests() {
   for (final thread in [false, true]) {
-    testWidgets('quiet agent message reads as one line, thread=$thread', (
+    testWidgets('quiet agent run folds into one line, thread=$thread', (
       tester,
     ) async {
       final semantics = tester.ensureSemantics();
@@ -10,6 +10,8 @@ void quietAgentMessageTests() {
           'a1f0c4f9e3d24b7c9e1d5b2a6c8f0e3d7b9a1c2e4f6a8b0c2d4e6f8a0b2c4d6e';
       const doneId =
           'b2e1d5a0f4e35c8d0f2e6c3b7d9a1f4e8c0b2d3f5a7b9c1d3e5f7a9b1c3d5e7f';
+      const firstId =
+          'c3f2e6b1a5f46d9e1a3f7d4c8e0b2a5f9d1c3e4a6b8c0d2e4f6a8b0c2d4e6f8a';
       final reply = [
         if (thread) ['e', threadIdRoot, '', 'reply'],
       ];
@@ -21,6 +23,16 @@ void quietAgentMessageTests() {
             content: 'Can you look into it?',
             createdAt: 900,
           ),
+        _textMsg(
+          id: firstId,
+          pubkey: 'alice',
+          content: 'Progress: started',
+          createdAt: 998,
+          extraTags: [
+            ...reply,
+            ['audience', 'agents'],
+          ],
+        ),
         _textMsg(
           id: quietId,
           pubkey: 'alice',
@@ -97,31 +109,43 @@ void quietAgentMessageTests() {
 
       await pumpPage();
 
-      final line = find.byKey(const ValueKey('quiet-agent-line-$quietId'));
+      final line = find.byKey(const ValueKey('quiet-agent-run-$firstId'));
       Finder full(String id) => find.byKey(
         ValueKey('${thread ? 'thread-message-row' : 'message-row'}-$id'),
       );
-      final author = find.byKey(
-        ValueKey(
-          '${thread ? 'thread-message-author' : 'message-author'}-$doneId',
-        ),
+      Finder entry(String id) => find.byKey(ValueKey('quiet-agent-entry-$id'));
+      final collapse = find.byKey(
+        const ValueKey('quiet-agent-collapse-$firstId'),
       );
-      // Folded: one plain line, not its bubble, and the reply after it from
-      // the same agent still names its author.
+      const latest = 'Progress: checked the build logs';
+      // Folded: the run is one outlined line beside its agent's avatar,
+      // showing the latest update, and neither update shows its bubble.
       expect(line, findsOneWidget);
       expect(
         find.descendant(
           of: line,
-          matching: find.text(
-            'Progress: checked the build logs',
-            findRichText: true,
+          matching: find.text(latest, findRichText: true),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: line, matching: find.byType(AvatarImage)),
+        findsOneWidget,
+      );
+      expect(find.text('Progress: started', findRichText: true), findsNothing);
+      expect(full(firstId), findsNothing);
+      expect(full(quietId), findsNothing);
+      expect(full(doneId), findsOneWidget);
+      // The reply after the run names its author again.
+      expect(
+        find.byKey(
+          ValueKey(
+            '${thread ? 'thread-message-author' : 'message-author'}-$doneId',
           ),
         ),
         findsOneWidget,
       );
-      expect(full(quietId), findsNothing);
-      expect(full(doneId), findsOneWidget);
-      // A full tap target, so stacked lines are easy to tell apart.
+      // A full tap target.
       expect(tester.getSize(line).height, greaterThanOrEqualTo(44));
       if (!thread) {
         expect(full(threadIdA), findsOneWidget);
@@ -130,53 +154,66 @@ void quietAgentMessageTests() {
           findsOneWidget,
         );
       }
-      expect(author, findsOneWidget);
-      // The first row names its author.
-      expect(
-        find.byKey(const ValueKey('quiet-agent-author-$quietId')),
-        findsOneWidget,
+      final lineNode = find.descendant(
+        of: line,
+        matching: find.bySemanticsLabel(RegExp('^Alice, agent updates')),
       );
       expect(
-        tester.getSemantics(line),
+        tester.getSemantics(lineNode),
         isSemantics(
-          label: 'Alice\nProgress: checked the build logs',
+          label: 'Alice, agent updates\n$latest',
           isButton: true,
           hasExpandedState: true,
           isExpanded: false,
         ),
       );
 
-      // Opening it shows the message in full; Collapse folds it again.
+      // Opening the run lists each update under Collapse; tapping an update
+      // shows it in full.
       await tester.tap(line);
       await tester.pumpAndSettle();
-      expect(full(quietId), findsOneWidget);
+      expect(line, findsNothing);
+      expect(collapse, findsOneWidget);
+      expect(entry(firstId), findsOneWidget);
+      expect(entry(quietId), findsOneWidget);
       expect(
-        tester.getSemantics(line),
+        find.text('Progress: started', findRichText: true),
+        findsOneWidget,
+      );
+      // One stop per update: the author, the preview and its time.
+      expect(
+        tester.getSemantics(entry(firstId)),
         isSemantics(
-          label: 'Alice\nCollapse',
+          label: 'Alice\nProgress: started\n${formatMessageTime(998)}',
           isButton: true,
           hasExpandedState: true,
-          isExpanded: true,
+          isExpanded: false,
         ),
       );
-      await tester.tap(find.text('Collapse'));
+      await tester.tap(entry(firstId));
       await tester.pumpAndSettle();
-      expect(full(quietId), findsNothing);
+      expect(
+        tester.getSemantics(entry(firstId)),
+        isSemantics(isButton: true, hasExpandedState: true, isExpanded: true),
+      );
+      expect(tester.getSize(collapse).height, greaterThanOrEqualTo(44));
+      await tester.tap(collapse);
+      await tester.pumpAndSettle();
+      expect(entry(firstId), findsNothing);
+      expect(line, findsOneWidget);
 
-      // A long press offers the message's actions, as its bubble does.
+      // A long press offers the latest update's actions, as its bubble does.
       await tester.longPress(line);
       await tester.pumpAndSettle();
       expect(find.text('Copy link'), findsOneWidget);
 
-      // The folded line replies like its bubble: by swipe, and through a
-      // screen reader's Reply action.
+      // The folded line replies to the latest update like its bubble: by
+      // swipe, and through a screen reader's Reply action.
       ThreadDetailPage openedThread() =>
           tester.widget<ThreadDetailPage>(find.byType(ThreadDetailPage).last);
       await pumpPage();
       final drag = await tester.startGesture(
-        tester.getCenter(
-          find.text('Progress: checked the build logs', findRichText: true),
-        ),
+        tester.getCenter(find.text(latest, findRichText: true)),
       );
       await drag.moveBy(const Offset(-25, 0));
       await drag.moveBy(const Offset(-100, 0));
@@ -189,21 +226,25 @@ void quietAgentMessageTests() {
       await pumpPage();
       const replyAction = CustomSemanticsAction(label: 'Reply');
       final replyId = CustomSemanticsAction.getIdentifier(replyAction);
-      final node = tester.getSemantics(line);
+      final node = tester.getSemantics(lineNode);
       expect(node.getSemanticsData().customSemanticsActionIds, [replyId]);
       node.owner!.performAction(node.id, SemanticsAction.customAction, replyId);
       await tester.pumpAndSettle();
       expect(openedThread().threadHead.id, quietId);
 
-      // A link that lands on the message opens it, so its highlight shows.
-      await pumpPage(landOn: quietId);
+      // A link that lands on an earlier update opens the run at it.
+      await pumpPage(landOn: firstId);
       await tester.pump(const Duration(milliseconds: 100));
-      expect(full(quietId), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(entry(firstId)),
+        isSemantics(isButton: true, hasExpandedState: true, isExpanded: true),
+      );
       semantics.dispose();
     });
   }
 
-  testWidgets('quiet thread head stays in full; lines name a new author', (
+  testWidgets('quiet thread head stays in full; a shared run names its agent', (
     tester,
   ) async {
     final events = [
@@ -216,12 +257,14 @@ void quietAgentMessageTests() {
           ['audience', 'agents'],
         ],
       ),
-      for (final (index, id) in [threadIdReplyZero, threadIdMid].indexed)
+      for (final (index, (id, pubkey)) in [
+        (threadIdReplyZero, 'alice'),
+        (threadIdMid, 'carol'),
+      ].indexed)
         _textMsg(
           id: id,
-          pubkey: 'alice',
+          pubkey: pubkey,
           content: 'Progress: step $index',
-          // Past the five minutes that name a bubble's author again.
           createdAt: 1000 + index * 400,
           extraTags: const [
             ['e', threadIdRoot, '', 'reply'],
@@ -233,7 +276,10 @@ void quietAgentMessageTests() {
     await tester.pumpWidget(
       _buildTestable(
         signingPubkey: 'bob',
-        knownAgentPubkeys: const {'alice'},
+        knownAgentPubkeys: const {'alice', 'carol'},
+        users: const {
+          'carol': UserProfile(pubkey: 'carol', displayName: 'Carol'),
+        },
         messages: events,
         threadReplies: {threadIdRoot: events.skip(1).toList()},
         home: ThreadDetailPage(
@@ -252,23 +298,29 @@ void quietAgentMessageTests() {
       findsOneWidget,
     );
     expect(
-      find.byKey(const ValueKey('quiet-agent-line-$threadIdRoot')),
+      find.byKey(const ValueKey('quiet-agent-run-$threadIdRoot')),
       findsNothing,
     );
-    // Alice's second line follows her first, so only the first names her,
-    // however long after it comes.
+    // Two agents' updates share one run, which names its latest agent.
+    final line = find.byKey(
+      const ValueKey('quiet-agent-run-$threadIdReplyZero'),
+    );
+    expect(line, findsOneWidget);
     expect(
-      find.byKey(const ValueKey('quiet-agent-author-$threadIdReplyZero')),
+      find.descendant(of: line, matching: find.text('Carol: ')),
       findsOneWidget,
     );
     expect(
-      find.byKey(const ValueKey('quiet-agent-author-$threadIdMid')),
-      findsNothing,
+      find.descendant(
+        of: line,
+        matching: find.text('Progress: step 1', findRichText: true),
+      ),
+      findsOneWidget,
     );
   });
 
   for (final dm in [false, true]) {
-    testWidgets('quiet line lines up with the bubbles, dm=$dm', (tester) async {
+    testWidgets('quiet run lines up with the bubbles, dm=$dm', (tester) async {
       final channel = Channel(
         id: _channelId,
         name: 'Conversation',
@@ -295,13 +347,6 @@ void quietAgentMessageTests() {
                 joinedAt: DateTime(2025),
               ),
           ],
-          users: const {
-            'alice': UserProfile(
-              pubkey: 'alice',
-              displayName:
-                  'Alice the research assistant with a very long agent name',
-            ),
-          },
           messages: [
             _textMsg(id: threadIdRoot, pubkey: 'alice', content: 'Looking'),
             _textMsg(
@@ -323,41 +368,28 @@ void quietAgentMessageTests() {
         ),
       );
       await tester.pumpAndSettle();
-      // A two-person conversation drops the avatar space beside bubbles,
-      // and its line names no one.
-      final lineText = find
-          .descendant(
-            of: find.byKey(
-              const ValueKey('quiet-agent-line-$threadIdReplyZero'),
-            ),
-            matching: find.byType(RichText),
-          )
-          .first;
+      // A two-person conversation drops the avatars beside bubbles, so the
+      // line drops its avatar too; either way its text lines up with theirs.
+      final line = find.byKey(
+        const ValueKey('quiet-agent-run-$threadIdReplyZero'),
+      );
       expect(
-        tester.getTopLeft(lineText).dx,
-        tester.getTopLeft(find.text('Looking', findRichText: true)).dx,
+        find.descendant(of: line, matching: find.byType(AvatarImage)),
+        dm ? findsNothing : findsOneWidget,
       );
-      final name = find.byKey(
-        const ValueKey('quiet-agent-author-$threadIdReplyZero'),
+      expect(
+        tester
+            .getTopLeft(find.text('Progress: step one', findRichText: true))
+            .dx,
+        moreOrLessEquals(
+          tester.getTopLeft(find.text('Looking', findRichText: true)).dx,
+          epsilon: 1,
+        ),
       );
-      expect(name, dm ? findsNothing : findsOneWidget);
-      // A long name takes at most half the line and leaves the preview
-      // visible.
-      final preview = find.text('Progress: step one', findRichText: true);
-      if (!dm) {
-        final line = find.byKey(
-          const ValueKey('quiet-agent-line-$threadIdReplyZero'),
-        );
-        expect(
-          tester.getSize(name).width,
-          lessThanOrEqualTo(tester.getSize(line).width / 2),
-        );
-      }
-      expect(tester.getSize(preview).width, greaterThan(100));
     });
   }
 
-  testWidgets('each link to a quiet message opens its line again', (
+  testWidgets('each link to a quiet message opens its run again', (
     tester,
   ) async {
     const quietId = threadIdReplyZero;
@@ -382,8 +414,8 @@ void quietAgentMessageTests() {
       ),
     );
     await tester.pumpAndSettle();
-    final full = find.byKey(const ValueKey('message-row-$quietId'));
-    expect(full, findsOneWidget);
+    final entry = find.byKey(const ValueKey('quiet-agent-entry-$quietId'));
+    expect(entry, findsOneWidget);
     // Links to the shown channel reuse its page, as the deep link
     // dispatcher does.
     final page = tester.element(find.byType(ChannelDetailPage));
@@ -393,10 +425,10 @@ void quietAgentMessageTests() {
     for (var link = 0; link < 2; link++) {
       await tester.tap(find.text('Collapse'));
       await tester.pumpAndSettle();
-      expect(full, findsNothing);
+      expect(entry, findsNothing);
       open.messageTarget.value = ChannelMessageTarget(quietId, null);
       await tester.pumpAndSettle();
-      expect(full, findsOneWidget);
+      expect(entry, findsOneWidget);
     }
   });
 }

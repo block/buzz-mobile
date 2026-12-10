@@ -6,11 +6,12 @@ class _MessageBubble extends HookConsumerWidget {
   final bool typingHandoff;
   final bool showAvatar;
 
-  /// Whether a quiet agent line names its author; see [QuietAgentMessageRow].
-  final bool showLineAuthor;
+  /// The message's place in a folded run of quiet agent messages, or null
+  /// when it shows as its own bubble; see [QuietAgentRunRow].
+  final QuietRunSlot? quietRun;
 
-  /// Opens a quiet agent line, as when a link lands on its message; see
-  /// [QuietAgentMessageRow.revealFor].
+  /// Opens the message's quiet agent run at it, as when a link lands on it;
+  /// see [QuietAgentRunRow.revealFor].
   final Object? revealFor;
   final bool startsDay;
   final bool endsDay;
@@ -30,7 +31,7 @@ class _MessageBubble extends HookConsumerWidget {
     required this.showAuthor,
     this.typingHandoff = false,
     this.showAvatar = true,
-    this.showLineAuthor = false,
+    this.quietRun,
     this.revealFor,
     this.startsDay = false,
     this.endsDay = false,
@@ -510,27 +511,61 @@ class _MessageBubble extends HookConsumerWidget {
         ),
       ),
     );
-    // A thread's reply count stays in view, so its root keeps its bubble.
-    final quiet = message.isQuietAgent && replyFooter == null;
+    final run = quietRun;
     return MessageSwipeReply(
-      contentKey: quiet ? quietContentKey : swipeContentKey,
+      contentKey: run != null ? quietContentKey : swipeContentKey,
       message: message,
       readAllMessages: readAllMessages,
       channelId: currentChannelId,
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
-      child: quiet
-          ? QuietAgentMessageRow(
+      child: run != null
+          ? QuietAgentRunRow(
               message: message,
+              channelId: currentChannelId,
+              slot: run,
               authorName: displayName,
+              avatar: (size) => _UserAvatar(
+                profile: profile,
+                pubkey: message.pubkey,
+                isAgent: isAgent,
+                size: size,
+              ),
               mentionNames: resolvedMentionNames,
               mentionLabels: mentionLabels,
               agentMentionPubkeys: agentMentionPubkeys,
               onLongPressDetails: openMessageActions,
-              showAuthor: showLineAuthor && showSenderIdentity,
               besideAvatars: !ownMessage && showSenderIdentity,
-              expanded: content,
+              body: IdentityLinkChannel(
+                channelId: currentChannelId,
+                child: MessageContent(
+                  content: message.content,
+                  edited: message.edited,
+                  trimTrailingSpacing: true,
+                  mentionNames: resolvedMentionNames,
+                  mentionLabels: mentionLabels,
+                  agentMentionPubkeys: agentMentionPubkeys,
+                  channelNames: channelNames,
+                  tags: message.tags,
+                  baseStyle: chatBodyTextStyle.copyWith(
+                    color: context.colors.onSurface,
+                  ),
+                  onChannelTap: (channelId) => unawaited(
+                    openChannelLink(
+                      context: context,
+                      ref: ref,
+                      channelId: channelId,
+                      currentChannelId: currentChannelId,
+                    ),
+                  ),
+                  onMentionTap: (pubkey) => showUserProfileSheet(
+                    context,
+                    pubkey,
+                    names: channelIdentityNamesProvider(currentChannelId),
+                  ),
+                ),
+              ),
               contentKey: quietContentKey,
               revealFor: revealFor,
             )
@@ -543,16 +578,17 @@ class _UserAvatar extends StatelessWidget {
   final UserProfile? profile;
   final String pubkey;
   final bool isAgent;
+  final double size;
 
   const _UserAvatar({
     required this.profile,
     required this.pubkey,
     required this.isAgent,
+    this.size = messageAvatarSize,
   });
 
   @override
   Widget build(BuildContext context) {
-    const size = messageAvatarSize;
     final initial =
         profile?.initial ?? (pubkey.isNotEmpty ? pubkey[0].toUpperCase() : '?');
     final avatarUrl = profile?.avatarUrl;

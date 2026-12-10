@@ -10,8 +10,9 @@ class _ThreadMessage extends HookConsumerWidget {
   final bool showAuthor;
   final bool showAvatar;
 
-  /// Whether a quiet agent line names its author; see [QuietAgentMessageRow].
-  final bool showLineAuthor;
+  /// The message's place in a folded run of quiet agent messages, or null
+  /// when it shows as its own bubble; see [QuietAgentRunRow].
+  final QuietRunSlot? quietRun;
   final bool startsDay;
   final bool endsDay;
   final bool isHighlighted;
@@ -34,7 +35,7 @@ class _ThreadMessage extends HookConsumerWidget {
     required this.currentPubkey,
     required this.showAuthor,
     this.showAvatar = true,
-    this.showLineAuthor = false,
+    this.quietRun,
     this.startsDay = false,
     this.endsDay = false,
     this.isHighlighted = false,
@@ -482,10 +483,9 @@ class _ThreadMessage extends HookConsumerWidget {
         ),
       ),
     );
-    // The page is the head's thread, so its head stays in full.
-    final quiet = message.isQuietAgent && !isThreadHead;
+    final run = quietRun;
     return MessageSwipeReply(
-      contentKey: quiet ? quietContentKey : swipeContentKey,
+      contentKey: run != null ? quietContentKey : swipeContentKey,
       message: message,
       readAllMessages: readReplyMessages,
       onReply: onReply,
@@ -493,17 +493,52 @@ class _ThreadMessage extends HookConsumerWidget {
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
-      child: quiet
-          ? QuietAgentMessageRow(
+      child: run != null
+          ? QuietAgentRunRow(
               message: message,
+              channelId: channelId,
+              slot: run,
               authorName: displayName,
+              avatar: (size) => _Avatar(
+                profile: profile,
+                pubkey: message.pubkey,
+                isAgent: isAgent,
+                size: size,
+              ),
               mentionNames: resolvedMentionNames,
               mentionLabels: mentionLabels,
               agentMentionPubkeys: agentMentionPubkeys,
               onLongPressDetails: openMessageActions,
-              showAuthor: showLineAuthor && showSenderIdentity,
               besideAvatars: !ownMessage && showSenderIdentity,
-              expanded: content,
+              body: IdentityLinkChannel(
+                channelId: channelId,
+                child: MessageContent(
+                  content: message.content,
+                  edited: message.edited,
+                  trimTrailingSpacing: true,
+                  mentionNames: resolvedMentionNames,
+                  mentionLabels: mentionLabels,
+                  agentMentionPubkeys: agentMentionPubkeys,
+                  channelNames: channelNames,
+                  tags: message.tags,
+                  baseStyle: chatBodyTextStyle.copyWith(
+                    color: context.colors.onSurface,
+                  ),
+                  onChannelTap: (targetChannelId) => unawaited(
+                    openChannelLink(
+                      context: context,
+                      ref: ref,
+                      channelId: targetChannelId,
+                      currentChannelId: channelId,
+                    ),
+                  ),
+                  onMentionTap: (pubkey) => showUserProfileSheet(
+                    context,
+                    pubkey,
+                    names: channelIdentityNamesProvider(channelId),
+                  ),
+                ),
+              ),
               contentKey: quietContentKey,
               revealFor: isHighlighted ? message.id : null,
             )

@@ -4,11 +4,13 @@ class _Avatar extends StatelessWidget {
   final UserProfile? profile;
   final String pubkey;
   final bool isAgent;
+  final double size;
 
   const _Avatar({
     required this.profile,
     required this.pubkey,
     required this.isAgent,
+    this.size = messageAvatarSize,
   });
 
   @override
@@ -19,15 +21,19 @@ class _Avatar extends StatelessWidget {
 
     return AvatarImage(
       imageUrl: avatarUrl,
-      radius: messageAvatarSize / 2,
+      radius: size / 2,
       notificationSender: pubkey,
       backgroundColor: context.controlSurface,
       fallback: Text(
         initial,
-        style: context.textTheme.labelMedium?.copyWith(
-          color: context.colors.onPrimaryContainer,
-          fontWeight: FontWeight.w600,
-        ),
+        style:
+            (size > 28
+                    ? context.textTheme.labelMedium
+                    : context.textTheme.labelSmall)
+                ?.copyWith(
+                  color: context.colors.onPrimaryContainer,
+                  fontWeight: FontWeight.w600,
+                ),
       ),
       isAgent: isAgent,
     );

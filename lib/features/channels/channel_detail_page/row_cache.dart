@@ -21,7 +21,7 @@ typedef _RowDisplayFlags = ({
   bool showDayDivider,
   bool showAuthor,
   bool showAvatar,
-  bool showLineAuthor,
+  QuietRunSlot? quietRun,
   bool endsDay,
 });
 
@@ -41,28 +41,23 @@ _RowDisplayFlags _rowDisplayFlags(
   final showDayDivider =
       prevMessage == null ||
       !isSameDay(prevMessage.createdAt, message.createdAt);
-  final authorChanged =
-      prevMessage == null ||
-      prevMessage.isSystem ||
-      showDayDivider ||
-      prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase();
-  // A quiet agent message is its own line, so it starts and ends its own
-  // group, and names its author only when the row above isn't theirs.
-  final quiet = message.isQuietAgent;
+  // A run of quiet agent messages folds into one line beside its latest
+  // author's avatar, so the message after it names its author, and a bubble
+  // just above it from the same author leaves its avatar to the line.
   final showAuthor =
       !message.isSystem &&
-      (quiet ||
-          message.hasAttachments ||
-          authorChanged ||
-          prevMessage.hasAttachments ||
+      (message.hasAttachments ||
+          prevMessage?.hasAttachments == true ||
+          prevMessage == null ||
+          prevMessage.isSystem ||
           prevMessage.isQuietAgent ||
+          showDayDivider ||
+          prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
           (message.createdAt - prevMessage.createdAt) > 300);
   final showAvatar =
-      quiet ||
       message.hasAttachments ||
       nextMessage == null ||
       nextMessage.isSystem ||
-      nextMessage.isQuietAgent ||
       nextMessage.hasAttachments ||
       !isSameDay(message.createdAt, nextMessage.createdAt) ||
       nextMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
@@ -74,7 +69,17 @@ _RowDisplayFlags _rowDisplayFlags(
     showDayDivider: showDayDivider,
     showAuthor: showAuthor,
     showAvatar: showAvatar,
-    showLineAuthor: quiet && authorChanged,
+    quietRun: quietRunSlot(chronIdx, displayEntries.length, (index) {
+      final group = displayEntries[index];
+      final entry = group.first;
+      // A thread's reply count stays in view, so its root keeps its bubble.
+      return group.length == 1 &&
+              entry.summary == null &&
+              !entry.message.isSystem &&
+              entry.message.isQuietAgent
+          ? entry.message
+          : null;
+    }),
     endsDay: endsDay,
   );
 }
