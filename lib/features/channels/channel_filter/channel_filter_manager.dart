@@ -114,18 +114,20 @@ class ChannelFilterManager extends ChangeNotifier {
     }
   }
 
-  /// A null [mode] keeps the view of the latest synced record, so a save
-  /// that changes only a section's window can't undo a view picked
-  /// elsewhere since the last refresh.
+  /// With [keepView], [mode] applies only where the latest synced record
+  /// holds no view for [group], so a save that changes only a section's
+  /// window can't undo a view picked elsewhere since the last refresh.
   Future<void> save(
     String group,
-    ChannelFilterMode? mode, {
+    ChannelFilterMode mode, {
+    bool keepView = false,
     int? previewCount,
     int? windowSeconds,
     bool removeWindow = false,
   }) => _save(
     group,
     mode,
+    keepView: keepView,
     previewCount: previewCount,
     windowSeconds: windowSeconds,
     removeWindow: removeWindow,
@@ -152,7 +154,8 @@ class ChannelFilterManager extends ChangeNotifier {
 
   Future<void> _save(
     String group,
-    ChannelFilterMode? keptMode, {
+    ChannelFilterMode picked, {
+    bool keepView = false,
     int? previewCount,
     int? windowSeconds,
     bool removeWindow = false,
@@ -169,7 +172,7 @@ class ChannelFilterManager extends ChangeNotifier {
     int? windowFor(ChannelFilterMode mode) =>
         mode == ChannelFilterMode.all ? null : windowSeconds;
     try {
-      final cached = keptMode ?? store.modeFor(group);
+      final cached = keepView ? store.modeFor(group, fallback: picked) : picked;
       store = store.edit(
         group,
         cached,
@@ -183,7 +186,7 @@ class ChannelFilterManager extends ChangeNotifier {
       if (!deletedSection && isGroupLive?.call(group) == false) {
         throw StateError('Section no longer exists');
       }
-      final mode = keptMode ?? fresh.modeFor(group);
+      final mode = keepView ? fresh.modeFor(group, fallback: picked) : picked;
       final next = fresh.edit(
         group,
         mode,

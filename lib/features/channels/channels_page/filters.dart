@@ -362,7 +362,8 @@ class _SectionViewSheet extends HookConsumerWidget {
           }
           await manager.save(
             group,
-            viewPicked.value ? mode.value! : null,
+            mode.value!,
+            keepView: !viewPicked.value,
             previewCount:
                 mode.value != ChannelFilterMode.active &&
                     count.value != manager.store.countFor(group)

@@ -248,7 +248,12 @@ void main() {
     expect(subject.store.modeFor('channels'), ChannelFilterMode.active);
     // Desktop picks Unreads after this device last read the record.
     desktop(ChannelFilterMode.unreads, now - 30);
-    await subject.save('channels', null, windowSeconds: 3 * 86400);
+    await subject.save(
+      'channels',
+      ChannelFilterMode.active,
+      keepView: true,
+      windowSeconds: 3 * 86400,
+    );
     expect(subject.store.modeFor('channels'), ChannelFilterMode.unreads);
     expect(subject.store.windowFor('channels'), 3 * 86400);
     // A kept All view has no window, so the window change is dropped.
@@ -262,10 +267,31 @@ void main() {
         now - 10,
       ),
     ];
-    await subject.save('channels', null, windowSeconds: 7 * 86400);
+    await subject.save(
+      'channels',
+      ChannelFilterMode.active,
+      keepView: true,
+      windowSeconds: 7 * 86400,
+    );
     expect(subject.store.modeFor('channels'), ChannelFilterMode.all);
     subject.dispose();
   });
+  test(
+    'a window-only save on an unset section keeps the view it showed',
+    () async {
+      final subject = manager();
+      await subject.refresh();
+      await subject.save(
+        'section:fresh',
+        ChannelFilterMode.active,
+        keepView: true,
+        windowSeconds: 3 * 86400,
+      );
+      expect(subject.store.modeFor('section:fresh'), ChannelFilterMode.active);
+      expect(subject.store.windowFor('section:fresh'), 3 * 86400);
+      subject.dispose();
+    },
+  );
   test(
     'startup cache is display-only; failed reads cannot enable writes or publish',
     () async {
