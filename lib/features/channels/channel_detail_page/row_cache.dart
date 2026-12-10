@@ -96,6 +96,11 @@ List<List<MainTimelineEntry>> _timelineRows(
       : null;
 }, open);
 
+/// Each row's chronological index, by the id of its first message.
+Map<String, int> _slotIndexById(List<List<MainTimelineEntry>> rows) => {
+  for (var i = 0; i < rows.length; i++) rows[i].first.message.id: i,
+};
+
 /// The reversed list index of the row in [rows] that holds [messageId].
 int? _reversedIndexOf(List<List<MainTimelineEntry>> rows, String? messageId) {
   if (messageId == null) return null;

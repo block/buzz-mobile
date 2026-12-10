@@ -49,7 +49,8 @@ void useQuietRunPlace<T>(
     // sees the regrouped rows.
     void hold(({String id, double top, int passes}) target) {
       pending.value = null;
-      if (!controller.isAttached) return;
+      // Jumping would stop the reader's drag or fling; they lead instead.
+      if (!controller.isAttached || controller.isScrolling) return;
       final current = latest.value;
       final row = current.indexWhere(
         (r) => r.any((item) => idOf(item) == target.id),

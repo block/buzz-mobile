@@ -209,6 +209,10 @@ class ItemScrollController {
   /// If `false`, then [jumpTo] and [scrollTo] must not be called.
   bool get isAttached => _scrollableListState != null;
 
+  /// Whether a drag, fling or animated scroll is moving the list, which a
+  /// [jumpTo] would stop.
+  bool get isScrolling => _scrollableListState?._isScrolling ?? false;
+
   _ScrollablePositionedListState? _scrollableListState;
 
   /// Immediately, without animation, reconfigure the list so that the item at
@@ -500,6 +504,11 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
             _screenScrollCount,
         widget.minCacheExtent ?? 0,
       );
+
+  bool get _isScrolling =>
+      _isTransitioning ||
+      (primary.scrollController.hasClients &&
+          primary.scrollController.position.isScrollingNotifier.value);
 
   void _jumpTo({required int index, required double alignment}) {
     _stopScroll(canceled: true);

@@ -280,15 +280,21 @@ void quietAgentMessageTests() {
               : null,
         ),
       );
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pumpAndSettle();
-      // Each update of the open run is its own list row, so the link lands
-      // on the update rather than the run's edge.
       final row = find.byKey(
         ValueKey('${thread ? 'thread-message-row' : 'message-row'}-$target'),
       );
-      expect(row, findsOneWidget);
       final screen = tester.getRect(find.byType(Scaffold).first);
+      await tester.pump(const Duration(milliseconds: 100));
+      if (!thread) {
+        // The rows build with the link's run open, so its first placement
+        // shows the update rather than a frame elsewhere.
+        expect(row, findsOneWidget);
+        expect(tester.getRect(row).top, greaterThanOrEqualTo(screen.top));
+      }
+      await tester.pumpAndSettle();
+      // Each update of the open run is its own list row, so the link lands
+      // on the update rather than the run's edge.
+      expect(row, findsOneWidget);
       final rect = tester.getRect(row);
       expect(rect.top, greaterThanOrEqualTo(screen.top));
       expect(rect.bottom, lessThanOrEqualTo(screen.bottom));
@@ -498,8 +504,10 @@ void quietAgentMessageTests() {
       await tester.pumpAndSettle();
       expect(entry, findsNothing);
       open.messageTarget.value = ChannelMessageTarget(quietId, null);
-      await tester.pumpAndSettle();
+      // The run opens with the link, not a frame after it.
+      await tester.pump();
       expect(entry, findsOneWidget);
+      await tester.pumpAndSettle();
     }
   });
 
@@ -775,6 +783,35 @@ void quietAgentMessageTests() {
       await tester.tap(collapse);
       await tester.pumpAndSettle();
       expect(top(line), moreOrLessEquals(collapseTop, epsilon: 1));
+
+      if (!thread) {
+        // A regroup mid-fling leaves the fling to the reader rather than
+        // holding a row still.
+        await tester.tap(line);
+        await tester.pumpAndSettle();
+        final scroll = tester
+            .state<ScrollableState>(
+              find.descendant(of: list, matching: find.byType(Scrollable)),
+            )
+            .position;
+        await tester.fling(list, const Offset(0, -200), 1500);
+        await tester.pump(const Duration(milliseconds: 16));
+        final moves = debugQuietRunPlaceMoves;
+        typing.setEntries([
+          TypingEntry(
+            pubkey: 'alice',
+            threadHeadId: id(1),
+            expiresAtMs: (now + 8) * 1000,
+          ),
+        ]);
+        for (var frame = 0; frame < 3; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(debugQuietRunPlaceMoves, moves);
+        expect(scroll.isScrollingNotifier.value, isTrue);
+        typing.setEntries(const []);
+        await tester.pumpAndSettle();
+      }
     });
   }
 }

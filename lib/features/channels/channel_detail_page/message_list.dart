@@ -84,18 +84,20 @@ class _MessageList extends HookConsumerWidget {
     );
     final quietRuns = quietRunsOpenProvider(channelId);
     final openRuns = ref.watch(quietRuns);
+    // A link builds with its run open, so its first placement lands on it.
+    final placedLink = useRef<Object?>(null);
+    final link = (messageTarget, initialMessageId);
+    final linkId = initialThreadRootId == null && placedLink.value != link
+        ? initialMessageId
+        : null;
     final displayEntries = useMemoized(
-      () => _timelineRows(entries, threadWorking, openRuns),
+      () => _timelineRows(entries, threadWorking, {...openRuns, ?linkId}),
       // A new map each build; its roots are what the rows depend on.
-      [entries, threadWorking.keys.join(' '), openRuns],
+      [entries, threadWorking.keys.join(' '), openRuns, linkId],
     );
-    final slotIndexById = useMemoized(
-      () => <String, int>{
-        for (var i = 0; i < displayEntries.length; i++)
-          displayEntries[i].first.message.id: i,
-      },
-      [displayEntries],
-    );
+    final slotIndexById = useMemoized(() => _slotIndexById(displayEntries), [
+      displayEntries,
+    ]);
     final readAllMessages = useLatestMessagesReader(allMessages);
     final days = useMemoized(() => _dayIndex(displayEntries), [displayEntries]);
     final itemScrollController = useMemoized(ItemScrollController.new);
@@ -774,10 +776,7 @@ class _MessageList extends HookConsumerWidget {
                 initialMessageAnchor.value == null)) {
           return;
         }
-        if (!didJumpToInitialMessage.value &&
-            _foldsRun(displayEntries, initialTargetIndex)) {
-          ref.read(quietRuns.notifier).open(initialMessageId!);
-        }
+        placedLink.value = link;
         didJumpToInitialMessage.value = true;
         initialMessageAnchor.value = initialTargetIndex;
         followsLatest.value = false;
