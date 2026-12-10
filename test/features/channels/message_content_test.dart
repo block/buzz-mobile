@@ -41,6 +41,7 @@ import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/emoji/emoji_only.dart';
+import 'package:buzz/shared/hosted/browser_auth.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -875,6 +876,43 @@ void main() {
         },
       );
     }
+
+    testWidgets('Open still works after the message goes away', (tester) async {
+      final launcher = _FakeUrlLauncher();
+      await tester.pumpWidget(
+        _testable(
+          const MessageContent(
+            content: 'Write to [support](mailto:support@example.com)',
+          ),
+        ),
+      );
+      await tester.tapAt(linkCenter(tester, 'support'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(_testable(const SizedBox()));
+      await tester.pumpAndSettle();
+      expect(find.byType(MessageContent), findsNothing);
+      await tester.tap(find.text('Open link'));
+      await tester.pumpAndSettle();
+      expect(launcher.launched, ['mailto:support@example.com']);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a link to the app\'s own sign-in callback has no Open', (
+      tester,
+    ) async {
+      final launcher = _FakeUrlLauncher();
+      const url = '${BrowserAuth.callback}?state=abc&code=def';
+      await tester.pumpWidget(
+        _testable(const MessageContent(content: 'Sign in [here]($url)')),
+      );
+      await tester.tapAt(linkCenter(tester, 'here'));
+      await tester.pumpAndSettle();
+      expect(find.text(url), findsOneWidget);
+      expect(find.text('Copy link'), findsOneWidget);
+      expect(find.text('Share link'), findsOneWidget);
+      expect(find.text('Open link'), findsNothing);
+      expect(launcher.launched, isEmpty);
+    });
 
     for (final throws in [false, true]) {
       testWidgets('Open on a link no app takes shows a toast'

@@ -1,5 +1,7 @@
 import 'message_reply_drag_target.dart';
 
+import '../../shared/hosted/browser_auth.dart';
+
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'dart:async';
@@ -117,6 +119,8 @@ String _safeDownloadedFilename(String filename) {
       .trim();
   return safe.isEmpty ? 'attachment' : safe;
 }
+
+final _authCallbackScheme = Uri.parse(BrowserAuth.callback).scheme;
 
 /// Renders message content with markdown formatting, @mentions, #channel links,
 /// and media-aware markdown images/videos.
@@ -832,9 +836,10 @@ class MessageContent extends HookConsumerWidget {
         }
         return;
       }
-      final auth = ref.read(mediaGetAuthServiceProvider);
       final isWebLink = uri.scheme == 'http' || uri.scheme == 'https';
-      if (!isWebLink || !auth.isRelayMediaUrl(url)) {
+      // Read only for web links: Open can outlive a deleted message's ref.
+      final auth = isWebLink ? ref.read(mediaGetAuthServiceProvider) : null;
+      if (auth == null || !auth.isRelayMediaUrl(url)) {
         // Any other scheme (mailto:, tel:, itms-services:) goes to the OS,
         // which knows which app handles it.
         var opened = false;
@@ -869,8 +874,10 @@ class MessageContent extends HookConsumerWidget {
     // Every link with a scheme can be opened from its sheet; the OS decides
     // which app. Only buzz and web links open on a tap: any other link shows
     // its destination first, since a label can hide where it leads.
+    // The app's own sign-in callback scheme is left out: opening it would
+    // hand the app a callback for no sign-in and restart its login.
     final scheme = Uri.tryParse(url)?.scheme ?? '';
-    final canOpen = scheme.isNotEmpty;
+    final canOpen = scheme.isNotEmpty && scheme != _authCallbackScheme;
     final opensOnTap =
         scheme == 'buzz' || scheme == 'http' || scheme == 'https';
     void showActions() => _showLinkActions(
