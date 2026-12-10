@@ -412,31 +412,23 @@ class _SliverChannelsList extends HookConsumerWidget {
     final targets = display.messages
         ? ref.watch(messagesActivityTargetsProvider)
         : const <String, MessagesActivityTarget>{};
-    final activityRows = <Channel>[];
-    const activityKey = 'activity-Unread';
-    final promotedIds = <String>{};
-    if (display.messages) {
-      for (final channel in [...visibleChannels, ...soloChannels]) {
-        final id = channel.id;
-        if (!sectionKeyOf.containsKey(id)) continue;
-        final unreadSession =
-            soloUnreadIds.contains(id) ||
-            (channel.isDm && unreadChannelIds.contains(id));
-        if (!targets.containsKey(id) &&
-            (!unreadSession || mutedChannelIds.contains(id))) {
-          continue;
-        }
-        activityRows.add(channel);
-        promotedIds.add(id);
-      }
-      int activityAt(Channel channel) =>
-          targets[channel.id]?.at ??
-          dateTimeToUnixSeconds(channel.lastMessageAt) ??
-          0;
-      activityRows.sort((a, b) {
-        final time = activityAt(b).compareTo(activityAt(a));
-        return time == 0 ? a.id.compareTo(b.id) : time;
-      });
+    final confirmedMutedIds = mutesState.confirmedMutedChannelIds;
+    // Each row carries its own unread state, so the bold label, the dot, the
+    // tap target and the Unreads chip all read the same value.
+    MessagesRowUnread unreadOf(Channel channel) {
+      final solo = isSoloRow(channel);
+      final soloUnread = solo && soloUnreadIds.contains(channel.id);
+      return messagesRowUnread(
+        channel,
+        unread: solo ? soloUnread : unreadChannelIds.contains(channel.id),
+        rowUnread: solo ? soloUnread : rowUnreadChannelIds.contains(channel.id),
+        attention: attentionChannelIds.contains(channel.id),
+        confirmedMuted:
+            mutedChannelIds.contains(channel.id) &&
+            confirmedMutedIds.contains(channel.id),
+        target: targets[channel.id],
+        solo: solo,
+      );
     }
 
     final liveSectionIds = [for (final s in layout.sections) s.id];
@@ -467,27 +459,33 @@ class _SliverChannelsList extends HookConsumerWidget {
     }
 
     bool visible(String group, Channel channel) {
-      // Pins and the Unread section only show under All, so their rows only
-      // leave their own sections there.
+      final unread = unreadOf(channel);
+      // Pins only show under All, so their rows only leave their own sections
+      // there. A muted chat is hidden unless something names you in it.
       if (display.messages &&
-          ((!filtered &&
-                  (pinnedIds.contains(channel.id) ||
-                      promotedIds.contains(channel.id))) ||
-              mutedChannelIds.contains(channel.id))) {
+          ((!filtered && pinnedIds.contains(channel.id)) ||
+              (mutedChannelIds.contains(channel.id) &&
+                  unread.target == null))) {
+        return false;
+      }
+      // Unreads lists exactly the rows that look unread.
+      if (quickFilter == _QuickFilter.unreads && !unread.looksUnread) {
         return false;
       }
       final evidence = activity[channel.id];
       return channelMatchesFilter(
         mode: display.modeFor(filters?.store, group),
-        unread: isSoloRow(channel)
-            ? soloUnreadIds.contains(channel.id)
-            : rowUnreadChannelIds.contains(channel.id) ||
-                  attentionChannelIds.contains(channel.id),
+        unread: unread.bold || unread.attention,
         activitySeconds: evidence?.asData?.value,
         activityKnown: evidence?.asData != null,
         nowSeconds: now,
         windowSeconds: display.windowFor(filters?.store, group),
-        selected: selectedChannel.value == channel.id,
+        // A mention or reply to you stays listed however old the chat's last
+        // message, and Unreads never hides what looks unread.
+        selected:
+            selectedChannel.value == channel.id ||
+            (display.messages &&
+                (unread.target != null || quickFilter == _QuickFilter.unreads)),
       );
     }
 
@@ -509,35 +507,19 @@ class _SliverChannelsList extends HookConsumerWidget {
     // another channel doesn't rebuild it. Reused tiles tap through refs to the
     // latest handlers, so they never run a stale one. Rows whose channel left
     // the list are dropped, which bounds the cache by the current list.
-    final tileCache = useRef(<(String, bool), (Channel, Object, Widget)>{});
-    tileCache.value.removeWhere((key, _) => !sectionKeyOf.containsKey(key.$1));
-    final openLatest = useRef(openFilteredChannel)..value = openFilteredChannel;
+    final tileCache = useRef(<String, (Channel, Object, Widget)>{});
+    tileCache.value.removeWhere((id, _) => !sectionKeyOf.containsKey(id));
     final activityLatest = useRef<void Function(Channel)?>(null);
-    Widget row(
-      Channel channel,
-      String key, [
-      VoidCallback? onTap,
-      bool activity = false,
-    ]) {
-      final unreadCount = targets[channel.id]?.unreadCount ?? 0;
+    Widget row(Channel channel, String key, [VoidCallback? onTap]) {
       if (isSoloRow(channel)) {
         return SoloChatTile(
           key: ValueKey(channel.id),
           channel: channel,
-          hasActivityTarget: targets.containsKey(channel.id),
-          inUnreadSection: activity,
-          unreadCount: unreadCount,
-          onTap:
-              onTap ??
-              (activity ? () => activityLatest.value?.call(channel) : null),
+          onTap: onTap,
         );
       }
       final inputs = (
-        unreadCount: unreadCount,
-        isUnread: unreadChannelIds.contains(channel.id),
-        boldUnread: activity || rowUnreadChannelIds.contains(channel.id),
-        hasAttention: attentionChannelIds.contains(channel.id),
-        hasActivityTarget: targets.containsKey(channel.id),
+        unread: unreadOf(channel),
         isMuted: mutedChannelIds.contains(channel.id),
         currentPubkey: currentPubkey,
         sectionId: key.startsWith('group:') ? teamIdOf(key) : null,
@@ -545,29 +527,23 @@ class _SliverChannelsList extends HookConsumerWidget {
       Widget tile(VoidCallback onTap) => _ChannelTile(
         key: ValueKey(channel.id),
         channel: channel,
-        unreadCount: inputs.unreadCount,
-        isUnread: inputs.isUnread,
-        boldUnread: inputs.boldUnread,
-        hasAttention: inputs.hasAttention,
-        hasActivityTarget: inputs.hasActivityTarget,
+        unread: inputs.unread,
         isMuted: inputs.isMuted,
         currentPubkey: inputs.currentPubkey,
         onTap: onTap,
         sectionId: inputs.sectionId,
       );
       if (onTap != null) return tile(onTap);
-      final cacheKey = (channel.id, activity);
-      if (tileCache.value[cacheKey] case (
+      if (tileCache.value[channel.id] case (
         final c,
         final i,
         final widget,
       ) when identical(c, channel) && i == inputs) {
         return widget;
       }
-      final widget = tile(
-        _tapVia(activity ? activityLatest : openLatest, channel),
-      );
-      tileCache.value[cacheKey] = (channel, inputs, widget);
+      // A row opens at its mention or reply when it has one.
+      final widget = tile(_tapVia(activityLatest, channel));
+      tileCache.value[channel.id] = (channel, inputs, widget);
       return widget;
     }
 
@@ -713,8 +689,14 @@ class _SliverChannelsList extends HookConsumerWidget {
 
     activityLatest.value = openActivity;
 
+    // Solo's own section lists its chats itself; Unreads builds its rows here.
+    final soloShelf = [
+      for (final channel in soloChannels)
+        if (sectionKeyOf[channel.id] == 'solo') channel,
+    ];
     List<Channel> orderedRows(String key) {
       final mode = display.sortFor(sortState.store, sidebarGroupKey(key));
+      if (key == 'solo') return sortChannelsForList(soloShelf, mode);
       // DMs default to the display-label alphabetical order (labels can
       // differ from channel names); Recent mode reorders by last message.
       return key == 'dms' && mode == ChannelSortMode.alpha
@@ -739,18 +721,25 @@ class _SliverChannelsList extends HookConsumerWidget {
       final rows = buckets[key] ?? const <Channel>[];
       final group = sidebarGroupKey(key);
       ChannelSortMode mode() => display.sortFor(sortState.store, group);
-      if (key == 'solo') return soloSliver;
       final channels = orderedRows(key);
+      if (key == 'solo' && quickFilter != _QuickFilter.unreads) {
+        return soloSliver;
+      }
       final previewLimit = filtered
           ? null
           : display.limitFor(filters?.store, group);
-      if (key == 'starred' || key == 'channels' || key == 'dms') {
+      if (key == 'starred' ||
+          key == 'channels' ||
+          key == 'dms' ||
+          key == 'solo') {
         if (key == 'starred' && rows.isEmpty) return null;
         return _ChannelSection(
-          key: ValueKey(key),
+          // Only Unreads builds Solo's section here.
+          key: ValueKey(key == 'solo' ? 'solo-unreads' : key),
           title: switch (key) {
             'starred' => 'Favorites',
             'channels' => 'Team',
+            'solo' => 'Solo',
             _ => 'Direct messages',
           },
           group: group,
@@ -804,9 +793,7 @@ class _SliverChannelsList extends HookConsumerWidget {
                 context: context,
                 channel: channel,
                 currentPubkey: currentPubkey,
-                isUnread:
-                    unreadChannelIds.contains(channel.id) ||
-                    attentionChannelIds.contains(channel.id),
+                isUnread: unreadOf(channel).needsYou,
                 sectionId: key != null && key.startsWith('group:')
                     ? teamIdOf(key)
                     : null,
@@ -827,14 +814,11 @@ class _SliverChannelsList extends HookConsumerWidget {
         : ref.watch(mobileSectionOrderProvider(orderKey)).value ??
               const <String>[];
     final labels = <String, String>{};
-    // Unreads shows exactly the Unread section All shows on top.
-    final activityShown =
-        activityRows.isNotEmpty &&
-        (quickFilter == _QuickFilter.all ||
-            quickFilter == _QuickFilter.unreads);
     bool sectionShown(String key) => switch (quickFilter) {
       _QuickFilter.all => true,
-      _QuickFilter.unreads => false,
+      // Unreads keeps each row in its own section and lists the rows that
+      // look unread.
+      _QuickFilter.unreads => chipRowsFor(key).isNotEmpty,
       // A bucket with only hidden rows still shows, with See all.
       _QuickFilter.favorites =>
         key == 'starred' && buckets[key]?.isNotEmpty == true,
@@ -844,24 +828,7 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool exists(String key) => key == 'solo'
         ? soloSliver != null
         : !key.startsWith('group:') || layout.section(key.substring(6)) != null;
-    final sections = <Widget>[
-      if (!filtered) ?pinsCard,
-      if (activityShown)
-        _ChannelSection(
-          key: const ValueKey(activityKey),
-          title: 'Unread',
-          group: activityKey,
-          expanded: expandedFor(activityKey),
-          onToggle: toggleFor(activityKey),
-          channels: activityRows,
-          isVisible: (_) => true,
-          buildRow: (channel, [onTap]) =>
-              row(channel, sectionKeyOf[channel.id]!, onTap, true),
-          buildDetail: buildDetail,
-          previewLimit: null,
-          emptyLabel: '',
-        ),
-    ];
+    final sections = <Widget>[if (!filtered) ?pinsCard];
     for (final key in resolveMobileSectionOrder(keys, saved)) {
       if (!exists(key)) continue;
       labels[key] = switch (key) {
@@ -872,19 +839,28 @@ class _SliverChannelsList extends HookConsumerWidget {
         _ => layout.section(key.substring(6))!.name,
       };
       // A section the chip hides is never built.
-      if (!sectionShown(key) || buckets[key]?.isEmpty == true) continue;
+      if (!sectionShown(key) ||
+          (key != 'solo' && buckets[key]?.isEmpty == true)) {
+        continue;
+      }
       if (sectionFor(key) case final section?) sections.add(section);
     }
     // Option+Arrow steps through the rows each section shows, in order, as
-    // desktop's sidebar does. A pin with an activity row is visited there.
+    // desktop's sidebar does. Solo's own section steps only through the
+    // chats that look unread.
     List<Channel> shownRows(String key) {
-      if (key == 'solo' ||
-          !exists(key) ||
-          !sectionShown(key) ||
-          !expandedFor(key)) {
+      if (!exists(key) || !sectionShown(key) || !expandedFor(key)) {
         return const [];
       }
       if (filtered) return chipRowsFor(key);
+      if (key == 'solo') {
+        return !display.messages
+            ? const []
+            : [
+                for (final c in orderedRows(key))
+                  if (unreadOf(c).looksUnread && visible('solo', c)) c,
+              ];
+      }
       final group = sidebarGroupKey(key);
       final rows = orderedRows(key);
       final matching = rows.where((c) => visible(group, c));
@@ -896,38 +872,23 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool step({required bool forward, required bool unreadOnly}) {
       if (!context.mounted) return false;
       final pane = ConversationPaneScope.maybeOf(context);
-      final visibleActivity = activityShown && expandedFor(activityKey)
-          ? activityRows
-          : const <Channel>[];
-      final activityIds = visibleActivity.map((c) => c.id).toSet();
       final rows = [
-        if (!filtered)
-          for (final pin in pins)
-            if (!activityIds.contains(pin.id)) pin,
-        ...visibleActivity,
+        if (!filtered) ...pins,
         for (final key in resolveMobileSectionOrder(keys, saved))
           ...shownRows(key),
       ];
       final selected = rows.indexWhere((c) => c.id == pane?.selectedId);
-      // Unread as the sidebar's Unread filter counts it.
+      // Unread as the row shows it.
       bool eligible(Channel channel) =>
-          !unreadOnly ||
-          promotedIds.contains(channel.id) ||
-          (isSoloRow(channel)
-              ? soloUnreadIds.contains(channel.id)
-              : rowUnreadChannelIds.contains(channel.id) ||
-                    attentionChannelIds.contains(channel.id));
+          !unreadOnly || unreadOf(channel).looksUnread;
       for (var offset = 1; offset <= rows.length; offset++) {
         final start = selected < 0 ? (forward ? -1 : rows.length) : selected;
         final index = (start + (forward ? offset : -offset)) % rows.length;
         final channel = rows[index];
         if (channel.id == pane?.selectedId) return false;
         if (eligible(channel)) {
-          if (activityIds.contains(channel.id)) {
-            openActivity(channel);
-          } else {
-            openChat(channel);
-          }
+          // A row with a mention or reply opens at it.
+          openActivity(channel);
           return true;
         }
       }
@@ -1008,7 +969,11 @@ class _SliverChannelsList extends HookConsumerWidget {
           sliver: content,
         );
       }
-      content = MessagesSectionOptions(key: optionsKey, child: content);
+      content = MessagesSectionOptions(
+        key: optionsKey,
+        openTarget: (channel) => activityLatest.value?.call(channel),
+        child: content,
+      );
     }
     content = SliverMainAxisGroup(
       slivers: [

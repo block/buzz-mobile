@@ -44,21 +44,9 @@ Future<bool?> openConversationListDetails(
 /// A Solo chat row. It opens as a personal chat in whichever sidebar
 /// section the chat is filed.
 class SoloChatTile extends ConsumerWidget {
-  const SoloChatTile({
-    super.key,
-    required this.channel,
-    this.onTap,
-    this.hasActivityTarget = false,
-    this.inUnreadSection = false,
-    this.unreadCount = 0,
-  });
+  const SoloChatTile({super.key, required this.channel, this.onTap});
   final VoidCallback? onTap;
   final Channel channel;
-
-  /// The row represents a mention or reply in Messages.
-  final bool hasActivityTarget;
-  final bool inUnreadSection;
-  final int unreadCount;
 
   static void showActions(
     BuildContext context,
@@ -77,10 +65,28 @@ class SoloChatTile extends ConsumerWidget {
     final legacyChannels = ref.watch(
       meGroupsProvider.select((g) => g.value?.channels ?? const <String>[]),
     );
-    final isUnread = ref.watch(
+    final messages = MessagesSectionOptions.active(context);
+    // A mention or reply to you reads as the row's own unread state, wherever
+    // the Solo chat is listed, and a tap opens it.
+    final target = messages
+        ? ref.watch(
+            messagesActivityTargetsProvider.select((t) => t[channel.id]),
+          )
+        : null;
+    final unread = ref.watch(
       meUnreadChannelIdsProvider.select((ids) => ids.contains(channel.id)),
     );
-    final canMarkRead = isUnread || hasActivityTarget;
+    final state = messagesRowUnread(
+      channel,
+      unread: unread,
+      rowUnread: unread,
+      attention: false,
+      confirmedMuted: false,
+      target: target,
+      solo: true,
+    );
+    final canMarkRead = state.needsYou;
+    final openTarget = MessagesSectionOptions.openTargetOf(context);
     final pane = ConversationPaneScope.maybeOf(context);
     final selected = pane?.selectedId == channel.id;
     return IosConversationMenuRow(
@@ -113,12 +119,12 @@ class SoloChatTile extends ConsumerWidget {
                 ),
               Semantics(
                 selected: selected,
-                value: hasActivityTarget ? 'Needs your attention' : null,
+                value: target != null ? 'Needs your attention' : null,
                 child: _MeChatRow(
                   channelId: channel.id,
                   name: channel.name,
-                  isUnread: isUnread || inUnreadSection,
-                  unreadCount: unreadCount,
+                  isUnread: state.bold,
+                  unreadCount: state.count,
                   onLongPress: () => openConversationListDetails(
                     context,
                     channel,
@@ -128,6 +134,9 @@ class SoloChatTile extends ConsumerWidget {
                   ),
                   onTap:
                       onTap ??
+                      (target != null && openTarget != null
+                          ? () => openTarget(channel)
+                          : null) ??
                       () => openConversationPane(
                         context,
                         channel.id,

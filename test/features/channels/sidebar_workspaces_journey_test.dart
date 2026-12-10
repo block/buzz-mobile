@@ -337,7 +337,7 @@ void main() {
     expect(inList('Pins'), findsNothing);
     expect(
       tester.getCenter(find.byTooltip('pinned')).dy,
-      lessThan(top('Unread')),
+      lessThan(top('Launch')),
     );
     final order = [
       'Launch',
@@ -383,16 +383,19 @@ void main() {
     expect(tester.getTopLeft(inList('Launch')).dx - emoji.right, 8);
     expect(tester.getTopLeft(inList('general')).dx - channelIcon.right, 8);
     expect(inList('solo-plan'), findsOneWidget);
-    expect(top('solo-plan'), greaterThan(top('Unread')));
-    expect(top('solo-plan'), lessThan(top('Launch')));
+    // Unread, it stays in the project it is filed in.
+    expect(find.text('Unread'), findsNothing);
+    expect(top('solo-plan'), greaterThan(top('Launch')));
+    expect(top('solo-plan'), lessThan(top('Later')));
     pins.setOnly('solo-plan');
     await tester.pumpAndSettle();
     expect(find.byTooltip('solo-plan'), findsOneWidget);
-    expect(inList('solo-plan'), findsNWidgets(2));
+    // A pinned chat leaves its section for the pins, unread or not.
+    expect(inList('solo-plan'), findsOneWidget);
     pins.setOnly('pinned');
     await tester.pumpAndSettle();
     expect(find.byTooltip('solo-plan'), findsNothing);
-    expect(top('solo-plan'), greaterThan(top('Unread')));
+    expect(top('solo-plan'), greaterThan(top('Launch')));
     soloUnread.setUnread(false);
     await tester.pumpAndSettle();
     // A workspace holds team and Solo rows alike, in desktop's sort.

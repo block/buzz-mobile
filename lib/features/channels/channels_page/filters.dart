@@ -1,3 +1,4 @@
+import '../channel.dart';
 export 'messages_display.dart';
 import 'messages_display.dart';
 import 'active_days_picker.dart';
@@ -36,7 +37,20 @@ Future<void> showMessagesDisplayOptions(BuildContext context) async {
 }
 
 class MessagesSectionOptions extends InheritedWidget {
-  const MessagesSectionOptions({super.key, required super.child});
+  const MessagesSectionOptions({
+    super.key,
+    required super.child,
+    this.openTarget,
+  });
+
+  /// Opens a row at its unread mention or reply. A row the list doesn't
+  /// build itself, such as a Solo chat, taps through it.
+  final void Function(Channel channel)? openTarget;
+
+  static void Function(Channel channel)? openTargetOf(BuildContext context) =>
+      context
+          .getInheritedWidgetOfExactType<MessagesSectionOptions>()
+          ?.openTarget;
 
   static double messagesGutter(BuildContext context) {
     if (defaultTargetPlatform == TargetPlatform.android) return Grid.gutter;

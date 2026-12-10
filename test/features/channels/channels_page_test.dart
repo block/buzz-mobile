@@ -9,6 +9,7 @@ import 'package:buzz/shared/widgets/app_list.dart';
 import 'package:buzz/shared/widgets/section_state_chevron.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
+import 'package:buzz/shared/widgets/unread_count_badge.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_provider.dart';
@@ -121,6 +122,7 @@ part 'channels_page_test/home_community_flight.dart';
 part 'channels_page_test/read_seed_journey.dart';
 part 'channels_page_test/messages_activity_journey.dart';
 part 'channels_page_test/messages_chip_tests.dart';
+part 'channels_page_test/messages_row_unread_tests.dart';
 part 'channels_page_test/live_list_work.dart';
 
 Future<void> _chooseSectionOption(
@@ -280,6 +282,7 @@ void main() {
 
   _messagesActivityJourney(buildTestable, () => emptyPrefs, testChannels);
   _messagesChipTests(buildTestable, () => emptyPrefs);
+  _messagesRowUnreadTests(buildTestable, () => emptyPrefs);
   _liveListWorkTests(buildTestable, testChannels);
 
   testWidgets('See all uses the portrait row throughout the route push', (
@@ -962,7 +965,7 @@ void main() {
     );
   }
 
-  testWidgets('Solo stays collapsed when the Unread section above it goes', (
+  testWidgets('Solo stays collapsed when its unread chat is read', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -1024,18 +1027,24 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Unread'), findsOneWidget);
+    // The unread chat sits in Solo with the quiet one, bold.
+    expect(find.text('Unread'), findsNothing);
     expect(find.text(quiet.name), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text(unread.name)).style?.fontWeight,
+      FontWeight.w600,
+    );
 
     await tester.tap(find.text('Solo'));
     await tester.pumpAndSettle();
     expect(find.text(quiet.name), findsNothing);
+    expect(find.text(unread.name), findsNothing);
 
     read.markContextRead(unread.id, now);
     await tester.pumpAndSettle();
-    expect(find.text('Unread'), findsNothing);
     expect(find.text('Solo'), findsOneWidget);
     expect(find.text(quiet.name), findsNothing);
+    expect(find.text(unread.name), findsNothing);
   });
 
   for (final direction in TextDirection.values) {
@@ -1224,9 +1233,10 @@ void main() {
         await tester.drag(row, Offset(60 * toTrailing, 0));
         await tester.pumpAndSettle();
 
-        // Reading one of the two mentions elsewhere clears the badge while
-        // the row rests open.
+        // Reading both mentions elsewhere clears the status while the row
+        // rests open. (One left would leave the attention dot.)
         read.markContextRead(msgContextKey('badge-10'), now);
+        read.markContextRead(msgContextKey('badge-5'), now);
         await tester.pumpAndSettle();
         expect(find.text('2'), findsNothing);
         final icon = find.descendant(

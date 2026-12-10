@@ -71,6 +71,7 @@ import '../../shared/widgets/app_list.dart';
 import '../../shared/widgets/filter_chip_bar.dart';
 import 'channels_page/filters.dart';
 import 'channels_page/messages_activity.dart';
+import 'channels_page/messages_row_unread.dart';
 import 'conversation_row_icon.dart';
 import '../../shared/widgets/app_list_card.dart';
 import '../../shared/widgets/app_list_card_item.dart';

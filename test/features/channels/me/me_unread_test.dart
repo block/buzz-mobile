@@ -414,10 +414,10 @@ void main() {
         expect(find.bySemanticsLabel('solo, unread'), findsOneWidget);
         // The section heading and its quick filter chip share the name.
         expect(find.text('Project'), findsNWidgets(2));
-        expect(find.bySemanticsLabel('See all Project'), findsOneWidget);
-        await tester.tap(find.text('Unread'));
-        await tester.pumpAndSettle();
-        expect(find.text('solo').hitTestable(), findsNothing);
+        // The unread chat stays in its own section; there is no Unread one.
+        expect(find.bySemanticsLabel('See all Project'), findsNothing);
+        expect(find.text('Unread'), findsNothing);
+        expect(find.text('solo').hitTestable(), findsOneWidget);
         expect(
           find.byKey(const ValueKey('solo-section-unread-Project')),
           findsNothing,

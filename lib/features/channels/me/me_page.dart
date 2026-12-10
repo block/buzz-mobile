@@ -15,6 +15,7 @@ import '../channel_filter/channel_filter_provider.dart';
 import '../channel_filter/channel_filter_store.dart';
 import '../channels_page/filters.dart';
 import '../channels_page/messages_activity.dart';
+import '../channels_page/messages_row_unread.dart';
 import '../conversation_row_icon.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -499,14 +500,14 @@ class _SoloFilterSection extends HookConsumerWidget {
     final pins = display.messages
         ? ref.watch(channelPinsProvider).store.channels
         : null;
+    // Pinned and muted chats leave the list; a muted chat that has a mention
+    // or reply for you stays, as an unread row.
     final sectionChats = chats
         .where(
           (c) =>
               !display.messages ||
               !(pins?[c.id]?.enabled == true ||
-                  unread.contains(c.id) ||
-                  targets.containsKey(c.id) ||
-                  mutes?[c.id]?.muted == true),
+                  (mutes?[c.id]?.muted == true && !targets.containsKey(c.id))),
         )
         .toList();
     final orderedChats =
@@ -532,7 +533,7 @@ class _SoloFilterSection extends HookConsumerWidget {
       }
       if (channelMatchesFilter(
         mode: mode,
-        unread: unread.contains(chat.id),
+        unread: unread.contains(chat.id) || targets.containsKey(chat.id),
         activitySeconds: at,
         activityKnown: activity != null,
         nowSeconds: now,
