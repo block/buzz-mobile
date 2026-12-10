@@ -511,7 +511,7 @@ void _messagesRowUnreadTests(
     expect(pane.selectedId, mention.id);
   });
 
-  testWidgets('Next Unread advances from an open old Solo chat', (
+  testWidgets('Next Unread advances from an open Solo chat past the preview', (
     tester,
   ) async {
     final stepper = ConversationStepperSlot();
@@ -519,21 +519,21 @@ void _messagesRowUnreadTests(
     final pane = await pumpMessages(
       tester,
       active: true,
-      more: [oldSolo],
+      // Six read chats fill Solo's five-row preview; the old one sorts after.
+      more: [...soloFillers, oldSolo],
       old: {oldSolo.id},
       stepper: stepper,
     );
-    // Read and a month quiet: the 7-day view leaves it out until it is open.
+    expect(rowOf(soloFillers[4]), findsOneWidget);
     expect(rowOf(oldSolo), findsNothing);
     pane.open(oldSolo.id, (_) => const SizedBox());
     await tester.pumpAndSettle();
+    // Open, it stays listed though read, old and past the preview.
     expect(rowOf(oldSolo), findsOneWidget);
 
-    // It continues to the row after the open chat, not the first row.
-    expect(stepper.step!(forward: true, unreadOnly: false), isTrue);
+    // Next Unread continues from it to the next unread chat, not the top.
+    expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
     expect(pane.selectedId, solo.id);
-    expect(stepper.step!(forward: false, unreadOnly: false), isTrue);
-    expect(pane.selectedId, oldSolo.id);
   });
 }
 
