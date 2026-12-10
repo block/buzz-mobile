@@ -235,7 +235,8 @@ class _ChannelTile extends ConsumerWidget {
     final needsYou = unread.needsYou;
     // Messages rows share Activity's swipe to toggle read state. The surface
     // fill keeps the action hidden until the row slides.
-    final swipeRow = messages
+    final swipeRow =
+        messages && offersReadToggle(needsYou: needsYou, muted: isMuted)
         ? SwipeReadAction(
             contentPadding: outerPadding + innerPadding,
             isRead: !needsYou,
