@@ -478,6 +478,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             final detailActive = active && !expandList;
             final detailShown =
                 detailActive && (ModalRoute.isCurrentOf(context) ?? true);
+            final popsWithList = detailActive && wide && persistentSelection;
             controller
               .._navigator = navigator
               .._detailActive = detailActive
@@ -615,12 +616,16 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                     child: _BottomControlsClearance(
                                       clearance: detailBottomClearance,
                                       child: NavigatorPopHandler<Object?>(
-                                        enabled:
-                                            detailActive &&
-                                            wide &&
-                                            persistentSelection,
-                                        onPopWithResult: (result) =>
-                                            navigator.currentState!.pop(result),
+                                        enabled: popsWithList,
+                                        // Flutter still calls this when
+                                        // disabled and another scope refused
+                                        // the Back, so the pane that isn't
+                                        // handling it must not pop.
+                                        onPopWithResult: (result) {
+                                          if (popsWithList) {
+                                            navigator.currentState!.pop(result);
+                                          }
+                                        },
                                         child: Navigator(
                                           requestFocus:
                                               !expandList && selected != null,

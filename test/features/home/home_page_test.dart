@@ -1002,6 +1002,33 @@ void main() {
     expect(staged, isTrue);
   });
 
+  testWidgets('Back in an Activity chat leaves the hidden Messages chat', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    openWorkingChat(tester, messagesPane(tester), staged: () => true);
+    await tester.pumpAndSettle();
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    openWorkingChat(
+      tester,
+      activityPane(tester),
+      staged: () => false,
+      label: 'Activity chat',
+    );
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(activityPane(tester).selectedId, isNull);
+    // Back belongs to the chat on screen; Messages' staged files stay.
+    expect(messagesPane(tester).selectedId, 'Conversation');
+  });
+
   testWidgets('a chat opened from Activity or Agents shows in Messages', (
     tester,
   ) async {
