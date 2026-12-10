@@ -105,20 +105,18 @@ Future<void> openConversation(
       pane.selectedId == id &&
       routes.showsThreadInPlace(target.channel.id, pane.selectionKey);
   if (plain && pane != null && pane.selectedId == id && !threadInPlace) {
-    returnToChat
-        ? openPinnedConversation(context, id, builder)
-        : pane.onOpen?.call();
+    returnToChat ? openPinnedConversation(context, id, builder) : pane.reveal();
     return;
   }
   if (routes != null && stack != null) {
     final shown = routes.latest(target.channel.id, shownOn: stack);
     if (shown != null) {
+      if (pane != null && !pane.reveal()) return;
       // Selected by a message, as from a Home card, it is now selected by
       // the channel, so its row highlights and leaving it clears the pane.
       if (pane != null && shown.isSelectedPage(pane.selectionKey)) {
         pane.reselect(id);
       }
-      pane?.onOpen?.call();
       return;
     }
   }
