@@ -124,6 +124,8 @@ Future<void> openConversation(
     pane.open(id, builder, reopen: !plain || threadInPlace);
     return;
   }
+  // A page over the conversation hides it, ending a voice note it holds.
+  if (!replacing && !mayCoverConversation(context, navigator: stack)) return;
   final route =
       routeBuilder?.call(builder) ?? MaterialPageRoute<void>(builder: builder);
   if (replacing) {

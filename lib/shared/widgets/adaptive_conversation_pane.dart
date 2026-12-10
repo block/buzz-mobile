@@ -9,6 +9,7 @@ import 'package:duo_kit/duo_kit.dart';
 
 import '../diagnostics/diagnostic_navigation_observer.dart';
 import 'duo_toolbar.dart';
+import 'feedback_snackbar.dart';
 import 'app_route_observer.dart';
 import 'bottom_up_page_route.dart';
 import 'covered_route_keyboard_insets.dart';
@@ -139,10 +140,22 @@ bool routeHoldsWork(Route<dynamic> route) =>
     (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
     route.popDisposition == RoutePopDisposition.doNotPop;
 
-/// Whether a page pushed over [route] would lose its work, such as a voice
-/// note being recorded.
-bool coveringRouteLosesWork(Route<dynamic>? route) =>
-    _coverGuards[route]?.any((guard) => guard()) ?? false;
+/// Said when covering a conversation would end the voice note being recorded.
+const voiceNoteHeldNotice = 'Finish or discard your voice note first';
+
+/// Whether a page may be pushed over [navigator]'s pages, which hides them.
+/// Covering ends a voice note being recorded, so it is refused with a notice
+/// the way the pane gate refuses it. Staged attachments survive being
+/// covered, so they don't count. [navigator] defaults to the one above
+/// [context].
+bool mayCoverConversation(BuildContext context, {NavigatorState? navigator}) {
+  if (!_losesWorkWhenHidden(navigator ?? Navigator.of(context))) return true;
+  ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+    const SnackBar(content: Text(voiceNoteHeldNotice)),
+    kind: ToastKind.error,
+  );
+  return false;
+}
 
 bool _holdsWork(NavigatorState navigator, {bool inSheet = false}) =>
     _pinPopGuards.entries.any(

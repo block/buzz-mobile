@@ -38,7 +38,6 @@ FrostedAppBar _threadAppBar(
       if (!routeHoldsWork(route)) Navigator.of(context).pop();
       return;
     }
-    if (coveringRouteLosesWork(route)) return;
     unawaited(
       openConversation(
         context,

@@ -8,8 +8,8 @@ enum InitialThreadRouteBehavior {
 
   /// Show the thread as this page's own content. The channel is not left in
   /// the stack, so one Back returns to wherever the page was opened from. A
-  /// page holding work, such as staged attachments, keeps its channel and
-  /// pushes the thread instead.
+  /// thread that loads once the page holds work, such as staged attachments
+  /// or a recording, is dropped rather than take the page over.
   inPlace,
 }
 
@@ -66,11 +66,9 @@ extension on _MessageList {
     // A head that loads while another screen covers the chat waits until
     // the chat is shown again, so the thread never appears under, or over,
     // the covering screen.
-    // Nor does it cover a recording, which ending the chat would lose.
     final shown =
         (ModalRoute.isCurrentOf(context) ?? true) &&
-        ConversationPaneScope.isActiveOf(context) &&
-        !coveringRouteLosesWork(ModalRoute.of(context));
+        ConversationPaneScope.isActiveOf(context);
     final target = (messageTarget, initialThreadRouteBehavior);
     useEffect(() {
       if (opened.value || head == null || !shown) return null;
@@ -79,7 +77,6 @@ extension on _MessageList {
         if (cancelled ||
             !context.mounted ||
             ModalRoute.of(context)?.isCurrent != true ||
-            coveringRouteLosesWork(ModalRoute.of(context)) ||
             CenteredConversationRoute.ofFirstPage(context)?.isCurrent ==
                 false) {
           return;
@@ -93,6 +90,12 @@ extension on _MessageList {
           if (current.isLoading || !identical(current.value, saved)) return;
         }
         opened.value = true;
+        pendingTarget?.placed = true;
+        // A thread that takes over the page would drop what its composer
+        // holds, and one that arrives late shouldn't pull the reader out of
+        // work they have started here: it is dropped, for good.
+        final route = ModalRoute.of(context);
+        if (inPlace && route != null && routeHoldsWork(route)) return;
         final thread = ThreadDetailPage(
           threadHead: head,
           headFromSavedPage: channelHead == null,
@@ -104,12 +107,7 @@ extension on _MessageList {
           initialMessageId: initialMessageId,
           focusComposer: focusComposer,
         );
-        pendingTarget?.placed = true;
-        // Taking over the page would drop what its composer holds, such as
-        // staged attachments, so a page holding work keeps its channel and
-        // the thread opens over it.
-        final route = ModalRoute.of(context);
-        if (inPlace && route != null && !routeHoldsWork(route)) {
+        if (inPlace) {
           showInPlace(thread);
         } else {
           pushThreadPage(context, thread);
