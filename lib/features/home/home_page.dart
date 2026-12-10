@@ -1102,8 +1102,12 @@ class HomePage extends HookConsumerWidget {
             // Checked before stepping, so a refusal opens nothing; the key
             // is still handled, so it doesn't fall through.
             if (!mayDisturb(const _LeaveFor(MobileTab.messages))) return true;
+            final before = conversations.selectionKey;
             if (!step(forward: forward, unreadOnly: unreadOnly)) return false;
-            changeTab(MobileTab.messages);
+            // A chat the gate refused isn't open, so there is nothing to show.
+            if (conversations.selectionKey != before) {
+              changeTab(MobileTab.messages);
+            }
             return true;
           },
         };

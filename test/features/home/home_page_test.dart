@@ -528,6 +528,29 @@ void main() {
     );
   });
 
+  testWidgets('stepping to a chat the gate refuses stays on the tab', (
+    tester,
+  ) async {
+    useTablet(tester);
+    await pumpMessages(tester, await buildHome());
+    // Staged attachments in Messages' chat refuse any other chat there.
+    openWorkingChat(tester, messagesPane(tester), staged: () => true);
+    await tester.pumpAndSettle();
+    final bar = find.byType(MessagesNavigationBar);
+    tester.widget<MessagesNavigationBar>(bar).selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pumpAndSettle();
+    expect(find.text(attachmentsNotice), findsOneWidget);
+    expect(messagesPane(tester).selectedId, 'Conversation');
+    expect(
+      tester.widget<MessagesNavigationBar>(bar).selectedTab,
+      MobileTab.activity,
+    );
+  });
+
   /// Runs the action labeled [label] in the New menu beside the tabs.
   void runNewAction(WidgetTester tester, String label) {
     final button = tester.widget(
