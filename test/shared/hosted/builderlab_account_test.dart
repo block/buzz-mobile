@@ -812,6 +812,48 @@ void main() {
     expect(jsonDecode((await stored())!)['credential'], 'session-2');
   });
 
+  test(
+    'a restore pending when a request ends the session cannot revive it',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({
+        storageKey: record('account-1', 'old'),
+      });
+      final listing = Completer<void>();
+      final restoring = Completer<void>();
+      var checks = 0;
+      final client = BuilderlabAccountClient(
+        httpClient: MockClient((request) async {
+          if (request.url.path.contains('/beekeeper/')) {
+            await listing.future;
+            return http.Response('{}', 401);
+          }
+          final check = ++checks;
+          // The second check (a later restore) reaches Builderlab before the
+          // session is revoked and answers only after the listing has cleared it.
+          if (check == 2) await restoring.future;
+          if (check == 3) return http.Response('{}', 401);
+          return http.Response(
+            jsonEncode({'subject': 'account-1', 'expires_at': expiry}),
+            200,
+          );
+        }),
+      );
+      expect(await client.restore(), isNotNull);
+      final listed = client.post('/v3/beekeeper/list-agents', {});
+      await pumpEventQueue();
+      final restored = client.restore();
+      await pumpEventQueue();
+      expect(checks, 2);
+      listing.complete();
+      await expectLater(listed, throwsA(AccountFailure.signedOut));
+      expect(client.account, isNull);
+      restoring.complete();
+      expect(await restored, isNull);
+      expect(client.account, isNull);
+      expect(await stored(), isNull);
+    },
+  );
+
   test('only agent listings may exceed the default response bound', () async {
     // 100 KB: past the 64 KB default, as a few full-length instructions are.
     final large = jsonEncode({'status': 1, 'padding': 'x' * 100000});
