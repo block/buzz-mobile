@@ -25682,16 +25682,98 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('thread-jump-to-latest')), findsNothing);
 
-      // The newest reply now sits half under the composer.
+      // The newest reply now sits under the composer, inside the new safe
+      // area but above where the composer ended before it. The drag's first
+      // 20 px are touch slop.
       await tester.drag(
         find.byKey(const ValueKey('thread-message-list')),
-        const Offset(0, 24),
+        const Offset(0, 60),
       );
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('thread-jump-to-latest')),
         findsOneWidget,
       );
+    });
+
+    testWidgets('thread Latest stays hidden with only the bottom gap below', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: indexedThreadId('gap-reply-$i'),
+                  pubkey: 'alice',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final latest = find.byKey(const ValueKey('thread-jump-to-latest'));
+      expect(latest, findsNothing);
+
+      // The reader scrolls up, then back down to rest a few pixels short of
+      // the end, as a slow release can. The newest reply still clears the
+      // composer, so nothing is hidden below.
+      final position = Scrollable.of(
+        tester.element(find.byKey(const ValueKey('thread-tail-anchor'))),
+      ).position;
+      await tester.drag(
+        find.byKey(const ValueKey('thread-message-list')),
+        const Offset(0, 200),
+      );
+      await tester.pumpAndSettle();
+      expect(latest, findsOneWidget);
+      position.jumpTo(position.maxScrollExtent - 4);
+      await tester.pumpAndSettle();
+      final newest = find.byKey(
+        ValueKey('thread-message-group-${indexedThreadId('gap-reply-19')}'),
+      );
+      expect(
+        tester.getBottomLeft(newest).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('composer-surface'))).dy,
+        ),
+      );
+      expect(latest, findsNothing);
+
+      // Once the newest reply reaches under the composer, Latest returns.
+      position.jumpTo(position.maxScrollExtent - 40);
+      await tester.pumpAndSettle();
+      expect(latest, findsOneWidget);
     });
 
     testWidgets('thread Latest settles across expanding lazy scroll extents', (
