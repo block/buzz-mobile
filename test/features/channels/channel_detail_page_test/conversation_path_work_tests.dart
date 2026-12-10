@@ -463,6 +463,115 @@ void _conversationPathWorkTests() {
       expect(find.byType(ThreadDetailPage), findsNothing);
     });
 
+    for (final (label, start, held) in [
+      ('a staged photo', _stagePhoto, staged),
+      ('a recording', _startRecording, recording),
+    ]) {
+      testWidgets('reselecting a chat in a second pane keeps $label on a '
+          'thread over it while the first pane shows that chat\'s thread', (
+        tester,
+      ) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final messagesPane = ConversationPaneController();
+        addTearDown(messagesPane.dispose);
+        final reply = _textMsg(
+          id: threadIdR1,
+          pubkey: 'bob',
+          content: 'Reply',
+          createdAt: 1100,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [root, reply],
+            threadReplies: {
+              threadIdRoot: [reply],
+            },
+            users: users,
+            extraOverrides: overrides(),
+            home: AdaptiveConversationPane(
+              controller: messagesPane,
+              list: Builder(
+                builder: (context) => Column(
+                  children: [
+                    TextButton(
+                      onPressed: () => openConversation(
+                        context,
+                        ConversationTarget(
+                          channel: _testChannel,
+                          threadRootId: threadIdRoot,
+                        ),
+                      ),
+                      child: const Text('Messages thread'),
+                    ),
+                    // Search's own pane, like the Search tab's.
+                    TextButton(
+                      onPressed: () =>
+                          Navigator.of(context, rootNavigator: true).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => AdaptiveConversationDestination(
+                                child: Builder(
+                                  builder: (context) => TextButton(
+                                    onPressed: () => openConversation(
+                                      context,
+                                      ConversationTarget(channel: _testChannel),
+                                    ),
+                                    child: const Text('Search result'),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      child: const Text('Search'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        // Both panes make their first selection of the same chat.
+        await tester.tap(find.text('Messages thread'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ThreadDetailPage), findsOneWidget);
+        await tester.tap(find.text('Search'));
+        await tester.pumpAndSettle();
+        final result = find.text('Search result');
+        await tester.tap(result);
+        await tester.pumpAndSettle();
+
+        final timeline = formatTimeline([root, reply]);
+        unawaited(
+          pushThreadPage(
+            tester.element(find.byType(ChannelDetailPage)),
+            ThreadDetailPage(
+              threadHead: timeline.firstWhere((m) => m.id == threadIdRoot),
+              allMessages: timeline,
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final thread = tester.element(find.byType(ThreadDetailPage));
+        await tester.tap(find.text('Reply in thread…').hitTestable());
+        await tester.pumpAndSettle();
+        await start(tester);
+
+        await tester.tap(result);
+        await tester.pumpAndSettle();
+
+        expect(thread.mounted, isTrue);
+        expect(held, findsOneWidget);
+      });
+    }
+
     testWidgets('tapping the open reminder again keeps its staged work', (
       tester,
     ) async {
