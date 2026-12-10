@@ -274,7 +274,7 @@ class RunnerTests: XCTestCase {
     window.rootViewController = root
     // Present only once the new root's view is in the key window: UIKit
     // drops a presentation from a controller that is not in a window yet.
-    await fulfillment(of: [keyWindowReady(window, showing: root)], timeout: 5)
+    await waitUntilKey(window, showing: root)
     let temporary = UIViewController()
     let presented = expectation(description: "Temporary native modal appeared")
     root.present(temporary, animated: false) { presented.fulfill() }
@@ -2593,15 +2593,12 @@ extension XCTestCase {
   @MainActor
   func keyWindow(showing root: UIViewController) async throws -> UIWindow {
     // The scene can still be activating when the first test runs.
-    let activeScene = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-      self.foregroundActiveScene() != nil
-    }, object: nil)
-    await fulfillment(of: [activeScene], timeout: 5)
+    await waitUntil("a scene is foreground active") { self.foregroundActiveScene() != nil }
     let scene = try XCTUnwrap(foregroundActiveScene())
     let window = UIWindow(windowScene: scene)
     window.rootViewController = root
     window.makeKeyAndVisible()
-    await fulfillment(of: [keyWindowReady(window, showing: root)], timeout: 5)
+    await waitUntilKey(window, showing: root)
     return window
   }
 
@@ -2635,12 +2632,21 @@ extension XCTestCase {
     }
   }
 
-  /// Fulfilled once `window` is the key window and shows `root`'s view.
+  /// Returns once `window` is the key window and shows `root`'s view.
+  ///
+  /// Hiding the previous key window, as a test's teardown does, makes UIKit
+  /// pick a new key window later on. That can land after
+  /// `makeKeyAndVisible()` and hand key status to the host app's window, so
+  /// this reasserts key status until it sticks.
   @MainActor
-  func keyWindowReady(_ window: UIWindow, showing root: UIViewController) -> XCTestExpectation {
-    XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-      window.isKeyWindow && root.viewIfLoaded?.window === window
-    }, object: nil)
+  func waitUntilKey(
+    _ window: UIWindow, showing root: UIViewController,
+    file: StaticString = #filePath, line: UInt = #line
+  ) async {
+    await waitUntil("the test window is key and shows its root", file: file, line: line) {
+      if !window.isKeyWindow { window.makeKey() }
+      return window.isKeyWindow && root.viewIfLoaded?.window === window
+    }
   }
 }
 
