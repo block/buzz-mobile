@@ -190,6 +190,94 @@ void _conversationPathTests() {
       });
     }
 
+    // A nested thread's link and a photo's Reply, from the viewer, both open
+    // a thread over the thread.
+    Future<void> tapNested(WidgetTester tester) => tester.tap(
+      find.byKey(const ValueKey('nested-thread-summary-$threadIdParent')),
+    );
+    Future<void> replyToMedia(WidgetTester tester) async => tester
+        .widgetList<MessageContent>(
+          find.descendant(
+            of: find.byType(ThreadDetailPage),
+            matching: find.byType(MessageContent),
+          ),
+        )
+        .firstWhere((content) => content.onMediaReply != null)
+        .onMediaReply!();
+    for (final (opening, open) in [
+      ('a nested thread', tapNested),
+      ('a media reply', replyToMedia),
+    ]) {
+      testWidgets('$opening stays shut rather than cover a recording', (
+        tester,
+      ) async {
+        final parent = _textMsg(
+          id: threadIdParent,
+          pubkey: 'alice',
+          content: 'Parent',
+          createdAt: 1001,
+          extraTags: [
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        );
+        final child = _textMsg(
+          id: 'nested-child',
+          pubkey: 'alice',
+          content: 'Child',
+          createdAt: 1002,
+          extraTags: [
+            ['e', threadIdRoot, '', 'root'],
+            ['e', threadIdParent, '', 'reply'],
+          ],
+        );
+        final stack = _RouteStack();
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [root, parent, child],
+            threadReplies: {
+              threadIdRoot: [parent, child],
+            },
+            users: users,
+            navigatorObservers: [stack],
+            extraOverrides: [
+              voiceNoteRecorderFactoryProvider.overrideWithValue(
+                _HeldRecorder.new,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final timeline = formatTimeline([root, parent, child]);
+        unawaited(
+          pushThreadPage(
+            tester.element(find.byType(ChannelDetailPage)),
+            ThreadDetailPage(
+              threadHead: timeline.firstWhere((m) => m.id == threadIdRoot),
+              allMessages: timeline,
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('nested-thread-summary-$threadIdParent')),
+          findsOneWidget,
+        );
+        await _startRecording(tester);
+        final routes = [...stack.routes];
+
+        await open(tester);
+        await tester.pumpAndSettle();
+
+        expect(stack.routes, routes);
+        expect(find.text('Finish or discard your voice note first'), findsOne);
+        expect(recording, findsOneWidget);
+      });
+    }
+
     testWidgets('the thread title stays put rather than cover a recording', (
       tester,
     ) async {
