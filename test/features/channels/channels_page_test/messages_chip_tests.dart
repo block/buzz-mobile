@@ -129,34 +129,44 @@ void _messagesChipTests(
     semantics.dispose();
   });
 
-  testWidgets('a Project lists its old rows, not muted ones, with no See all', (
-    tester,
-  ) async {
-    final old = stream('old-project-row', 'old-project-row');
-    final muted = stream('muted-project-row', 'muted-project-row');
-    await pumpMessages(tester, [
-      ...oldOnly([old, muted]),
-      channelMutesProvider.overrideWith(() => _RowMutes({muted.id})),
-      channelSectionsProvider.overrideWith(
-        () => _FakeChannelSectionsNotifier(
-          ChannelSectionStore(
-            sections: const [ChannelSection(id: 'a', name: 'Alpha', order: 0)],
-            assignments: {old.id: 'a', muted.id: 'a'},
+  testWidgets(
+    'a Project lists its old rows, and its muted ones under See all',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final old = stream('old-project-row', 'old-project-row');
+      final muted = stream('muted-project-row', 'muted-project-row');
+      await pumpMessages(tester, [
+        ...oldOnly([old, muted]),
+        channelMutesProvider.overrideWith(() => _RowMutes({muted.id})),
+        channelSectionsProvider.overrideWith(
+          () => _FakeChannelSectionsNotifier(
+            ChannelSectionStore(
+              sections: const [
+                ChannelSection(id: 'a', name: 'Alpha', order: 0),
+              ],
+              assignments: {old.id: 'a', muted.id: 'a'},
+            ),
           ),
         ),
-      ),
-    ]);
-    // All hides both: one is past the recent window, the other is muted.
-    expect(find.text(old.name), findsNothing);
-    expect(find.text(muted.name), findsNothing);
-    await chip(tester, 'Project');
-    await tester.tap(find.text('Alpha').last);
-    await tester.pumpAndSettle();
-    expect(find.text(old.name), findsOneWidget);
-    // A muted chat stays hidden with nothing that names you, as under All.
-    expect(find.text(muted.name), findsNothing);
-    expect(find.text('See all'), findsNothing);
-  });
+      ]);
+      // All hides both: one is past the recent window, the other is muted.
+      expect(find.text(old.name), findsNothing);
+      expect(find.text(muted.name), findsNothing);
+      await chip(tester, 'Project');
+      await tester.tap(find.text('Alpha').last);
+      await tester.pumpAndSettle();
+      expect(find.text(old.name), findsOneWidget);
+      // A muted chat stays hidden with nothing that names you, as under All,
+      // and See all still reaches it.
+      expect(find.text(muted.name), findsNothing);
+      final seeAll = find.bySemanticsLabel('See all Alpha');
+      expect(seeAll, findsOneWidget);
+      await tester.tap(seeAll);
+      await tester.pumpAndSettle();
+      expect(find.text(muted.name), findsOneWidget);
+      semantics.dispose();
+    },
+  );
 
   testWidgets('the Project menu follows the saved section order', (
     tester,

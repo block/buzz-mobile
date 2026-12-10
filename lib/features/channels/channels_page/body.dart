@@ -739,8 +739,8 @@ class _SliverChannelsList extends HookConsumerWidget {
           : sortChannelsForList(buckets[key] ?? const <Channel>[], mode);
     }
 
-    // Under a chip a section stays expanded whatever its collapsed state and
-    // has no See all; Next Unread reads the rows the chip lists.
+    // Under a chip a section stays expanded whatever its collapsed state;
+    // Next Unread reads the rows the chip lists.
     final chipRows = <String, List<Channel>>{};
     List<Channel> chipRowsFor(String key) => chipRows[key] ??= orderedRows(
       key,
@@ -783,9 +783,12 @@ class _SliverChannelsList extends HookConsumerWidget {
           group: group,
           expanded: expandedFor(key),
           onToggle: toggleFor(key),
-          // A chip feeds in only the rows it lists, so the rows it leaves
-          // out don't make a See all.
-          channels: filtered ? chipRowsFor(key) : channels,
+          // Unreads feeds in only the rows it lists, so the read rows it
+          // leaves out don't make a See all. Under Favorites or a Project,
+          // only hidden muted chats make one.
+          channels: quickFilter == _QuickFilter.unreads
+              ? chipRowsFor(key)
+              : channels,
           isVisible: visibleIn(group),
           alwaysShown: previewKeeps,
           buildRow: (c, [onTap]) => row(c, key, onTap),
@@ -807,7 +810,9 @@ class _SliverChannelsList extends HookConsumerWidget {
       return _CustomChannelSection(
         key: ValueKey(key),
         section: section,
-        channels: filtered ? chipRowsFor(key) : channels,
+        channels: quickFilter == _QuickFilter.unreads
+            ? chipRowsFor(key)
+            : channels,
         isVisible: visibleIn(group),
         alwaysShown: previewKeeps,
         buildRow: (c, [onTap]) => row(c, key, onTap),
@@ -862,6 +867,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       // Unreads keeps each row in its own section and lists the rows that
       // look unread.
       _QuickFilter.unreads => chipRowsFor(key).isNotEmpty,
+      // A bucket with only hidden muted rows still shows, with See all.
       _QuickFilter.favorites =>
         key == 'starred' && buckets[key]?.isNotEmpty == true,
       _QuickFilter.project =>
