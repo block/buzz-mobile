@@ -108,7 +108,7 @@ class _Snapshot {
     for (final id in targets) {
       if (_ids.contains(id) && invalidated.add(id)) added = true;
     }
-    _trim();
+    _trimOldest(invalidated);
     return added;
   }
 
@@ -118,17 +118,16 @@ class _Snapshot {
   ) {
     if (targets.isNotEmpty) {
       invalidated.addAll(_eventIds(cards).where(targets.contains));
-      _trim();
+      _trimOldest(invalidated);
     }
     return _pruneCards(cards, invalidated);
   }
+}
 
-  // Insertion order is age order; drop the oldest past the cap.
-  void _trim() {
-    while (invalidated.length > _maxInvalidated) {
-      invalidated.remove(invalidated.first);
-    }
-  }
+/// Drops the oldest ids past the cap in one pass; insertion order is age.
+void _trimOldest(Set<String> ids) {
+  final excess = ids.length - _maxInvalidated;
+  if (excess > 0) ids.removeAll(ids.take(excess).toList());
 }
 
 Iterable<String> _eventIds(List<HomeFeedSnapshotCard> cards) sync* {
@@ -210,14 +209,10 @@ class HomeFeedSnapshotStorage extends ChangeNotifier {
     if (snapshot == null) return;
     // Keep recent targets for the next write, but persist only IDs that
     // actually suppress a card. Reaction removals cannot fill the file.
-    for (final id in targets) {
-      if (id.isEmpty || id.length > 64 || !snapshot.recentTargets.add(id)) {
-        continue;
-      }
-      if (snapshot.recentTargets.length > _maxInvalidated) {
-        snapshot.recentTargets.remove(snapshot.recentTargets.first);
-      }
-    }
+    snapshot.recentTargets.addAll(
+      targets.where((id) => id.isNotEmpty && id.length <= 64),
+    );
+    _trimOldest(snapshot.recentTargets);
     await load(token);
     if (_epochs[token.key] != token.epoch) return;
     final previous = snapshot.cards;
