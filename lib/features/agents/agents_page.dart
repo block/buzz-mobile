@@ -349,6 +349,9 @@ class _AgentsNavigation extends HookConsumerWidget {
                       }
                       final channel = await showBuzzModalBottomSheet<Channel>(
                         context: listContext,
+                        // Over the tab bar and New too, which a tab tap
+                        // would otherwise destroy the sheet under.
+                        useRootNavigator: true,
                         isScrollControlled: true,
                         showDragHandle: false,
                         showCloseButton: false,
