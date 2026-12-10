@@ -41,7 +41,7 @@ import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_welcome_storage.dart';
 import '../channels/channel.dart';
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_management_provider.dart';
 import '../profile/user_profile_sheet.dart';
 import 'agent_creation_draft.dart';
@@ -120,11 +120,15 @@ Future<void> showAgents(
   // The caller's context can be gone by now: iOS Home drops the Bestie
   // shortcut while another route covers it. The navigator outlives it.
   if (channel != null && navigator.mounted) {
-    await navigator.push<void>(
-      MaterialPageRoute(
+    await openConversation(
+      // The caller's context may be gone; the navigator is what opens it.
+      navigator.context,
+      ConversationTarget(channel: channel),
+      navigator: navigator,
+      routeBuilder: (builder) => MaterialPageRoute<void>(
         // Native glass and video layers must track the live route.
         allowSnapshotting: false,
-        builder: (_) => ChannelDetailPage(channel: channel),
+        builder: builder,
       ),
     );
   }
@@ -166,11 +170,14 @@ class AgentsTab extends HookConsumerWidget {
     }, [controller, shown]);
     return _AgentsNavigation(
       controller: controller,
-      onOpenChannel: (channel) => Navigator.of(context).push<void>(
-        MaterialPageRoute(
+      onOpenChannel: (channel) => openConversation(
+        context,
+        ConversationTarget(channel: channel),
+        usePane: false,
+        routeBuilder: (builder) => MaterialPageRoute<void>(
           // Native glass and video layers must track the live route.
           allowSnapshotting: false,
-          builder: (_) => ChannelDetailPage(channel: channel),
+          builder: builder,
         ),
       ),
       leading: leading,

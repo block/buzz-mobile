@@ -56,7 +56,7 @@ import '../../shared/widgets/progressive_animated_avatar.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';

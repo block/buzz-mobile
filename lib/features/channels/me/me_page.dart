@@ -62,6 +62,7 @@ import '../channel_actions_sheet.dart';
 import '../../../shared/widgets/swipe_read_action.dart';
 import '../../../shared/share/share_suggestions.dart';
 import '../channel_detail_page.dart';
+import '../open_conversation.dart';
 import '../channel_management_provider.dart';
 import '../channels_provider.dart';
 import '../channel_sections/channel_sections_provider.dart';
@@ -570,11 +571,11 @@ class _SoloFilterSection extends HookConsumerWidget {
         () => tick.value++,
       ).cancel;
     }, [nextExpiry, tick.value]);
-    Widget buildDetail(Channel channel) {
+    ConversationTarget conversationFor(Channel channel) {
       final viewer = ref.read(myPubkeyProvider);
       final legacy =
           ref.read(meGroupsProvider).value?.channels ?? const <String>[];
-      return ChannelDetailPage(
+      return ConversationTarget(
         channel: channel,
         personalChat: channel.isPersonalChat(viewer, legacy),
       );
@@ -587,7 +588,7 @@ class _SoloFilterSection extends HookConsumerWidget {
           buildRow: row,
           title: label,
           channels: sortChannelsForList(chats.toList(), sortMode),
-          buildDetail: buildDetail,
+          conversationFor: conversationFor,
           liveContent: (routeRef) {
             final organization = routeRef.watch(meGroupsProvider).value;
             final layout = routeRef.watch(sidebarLayoutProvider);
@@ -627,7 +628,7 @@ class _SoloFilterSection extends HookConsumerWidget {
                 mode,
               ),
               buildRow: row,
-              buildDetail: (c) => ChannelDetailPage(
+              conversationFor: (c) => ConversationTarget(
                 channel: c,
                 personalChat: c.isPersonalChat(viewer, legacy),
               ),

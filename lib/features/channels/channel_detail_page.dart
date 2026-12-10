@@ -176,15 +176,6 @@ part 'channel_detail_page/unread_coverage.dart';
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
 /// Returns whether identity resolution completed successfully.
-/// Controls how a hydrated initial thread is added to the navigation stack.
-enum InitialThreadRouteBehavior {
-  /// Keep the channel route beneath the thread.
-  push,
-
-  /// Replace the temporary channel route so Back returns to its origin.
-  replaceCurrentRoute,
-}
-
 double _conversationHeaderHeight(
   BuildContext context, {
   double titleContentHeight = 0,
@@ -207,6 +198,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final String? initialThreadRootId;
   final ChannelMessageTarget? messageTarget;
   final ChannelMessageTarget? pendingTarget;
+
+  /// Hands this page over to a thread that takes it over in place.
+  final ValueChanged<Widget> showThreadInPlace;
   final bool focusComposer;
   final bool targetsAwaitWindow;
 
@@ -225,6 +219,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     this.initialThreadRootId,
     this.messageTarget,
     this.pendingTarget,
+    required this.showThreadInPlace,
     this.targetsAwaitWindow = false,
     this.initialThreadRouteBehavior = InitialThreadRouteBehavior.push,
   });
@@ -929,6 +924,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               initialThreadRouteBehavior: messageTarget == null
                                   ? initialThreadRouteBehavior
                                   : InitialThreadRouteBehavior.push,
+                              showThreadInPlace: showThreadInPlace,
                               initialOrdinaryUnreadMessageIds:
                                   initialOrdinaryUnreadMessageIds,
                               initialOldestOrdinaryUnreadMessageId:

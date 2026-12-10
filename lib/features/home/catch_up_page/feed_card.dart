@@ -26,10 +26,6 @@ class _FeedCard extends HookConsumerWidget {
                       CenteredConversationColumn
                     >() !=
                 null);
-    void openDuoRoute(WidgetBuilder builder) {
-      Navigator.of(context).push(CenteredConversationRoute(builder: builder));
-    }
-
     final item = this.item;
     if (item == null) return const SizedBox.shrink();
     final cached = _HomeVisibility.cachedOf(context);
@@ -184,7 +180,6 @@ class _FeedCard extends HookConsumerWidget {
           ? threadRootId ?? item.threadId
           : reply.parentEventId;
       final messageId = reply?.id ?? selectedId ?? item.messageId;
-      final pane = ConversationPaneScope.maybeOf(context);
       final compactThread =
           thread != null &&
           !usesConversationPanes(
@@ -206,27 +201,22 @@ class _FeedCard extends HookConsumerWidget {
                 View.of(context).physicalSize /
                 View.of(context).devicePixelRatio,
           );
-      Widget destination(BuildContext _) => ChannelDetailPage(
-        channel: item.channel,
-        initialMessageId: messageId,
-        focusComposer: focusComposer || phoneThread,
-        initialThreadRootId: forumReply
-            ? threadRootId ?? item.replyRootId
-            : thread,
-        initialThreadRouteBehavior:
-            openOnStack || compactThread || duoRoute || pane == null
-            ? InitialThreadRouteBehavior.replaceCurrentRoute
-            : InitialThreadRouteBehavior.push,
+      final inCenteredRoute = duoRoute && !openOnStack;
+      openConversation(
+        context,
+        ConversationTarget(
+          channel: item.channel,
+          messageId: messageId,
+          focusComposer: focusComposer || phoneThread,
+          threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
+        ),
+        selectionId: messageId,
+        // Phone and Duo navigation stack above Home, not in its pane.
+        usePane: !(inCenteredRoute || openOnStack || compactThread),
+        routeBuilder: inCenteredRoute
+            ? (builder) => CenteredConversationRoute(builder: builder)
+            : null,
       );
-      if (duoRoute && !openOnStack) {
-        openDuoRoute(destination);
-      } else if (openOnStack || compactThread) {
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: destination));
-      } else {
-        openConversationPane(context, messageId, destination, reopen: true);
-      }
     }
 
     final standaloneMention =

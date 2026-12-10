@@ -102,6 +102,7 @@ import 'ios_create_channel_sheet.dart';
 import 'ios_add_members_sheet.dart';
 import 'channel_actions_sheet.dart';
 import 'channel_detail_page.dart';
+import 'open_conversation.dart';
 import 'channel_management_provider.dart';
 import 'mentions/mention_candidates.dart';
 import 'mentions/mention_candidates_provider.dart';
@@ -169,7 +170,7 @@ const double _kHeaderFrostScrollDistance = Grid.xxl;
 typedef ChannelUnreadsPageBuilder =
     Widget Function({
       required String channelId,
-      required WidgetBuilder channelPageBuilder,
+      required ConversationTarget conversation,
     });
 
 class ChannelsPage extends HookConsumerWidget {
@@ -342,26 +343,11 @@ class ChannelsPage extends HookConsumerWidget {
     final channels = cachedChannels.value;
     Future<void> openChannel(Channel channel) async {
       if (!context.mounted) return;
-      // A lookup, not a dependency: the page doesn't rebuild with the pane.
-      final pane = context
-          .getInheritedWidgetOfExactType<ConversationPaneScope>()
-          ?.notifier;
-      if (pane != null) {
-        pane.open(
-          channel.id,
-          (_) => ChannelDetailPage(
-            channel: channel,
-            placement: ChannelRoutePlacement.ordinary,
-          ),
-        );
-        return;
-      }
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ChannelDetailPage(
-            channel: channel,
-            placement: ChannelRoutePlacement.ordinary,
-          ),
+      await openConversation(
+        context,
+        ConversationTarget(
+          channel: channel,
+          placement: ChannelRoutePlacement.ordinary,
         ),
       );
     }

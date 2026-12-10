@@ -377,6 +377,16 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     await tester.tap(find.text(threadOnly.name));
     expectDestination(threadOnly, otherReply.id, null);
+    // Its pin returns to the chat as it is, still at the reply.
+    final selection = pane.selectionKey;
+    pins.show({threadOnly.id});
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Open pinned ${threadOnly.name}'));
+    await tester.pumpAndSettle();
+    expect(pane.selectionKey, selection);
+    expectDestination(threadOnly, otherReply.id, null);
+    pins.show({});
+    await tester.pumpAndSettle();
     await tester.tap(find.text('general'));
     expect(pane.selectedId, general.id);
     final context = tester.element(find.byType(ChannelsPage));
