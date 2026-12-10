@@ -9,6 +9,9 @@ class _ThreadMessage extends HookConsumerWidget {
   final String? currentPubkey;
   final bool showAuthor;
   final bool showAvatar;
+
+  /// Whether a quiet agent line names its author; see [QuietAgentMessageRow].
+  final bool showLineAuthor;
   final bool startsDay;
   final bool endsDay;
   final bool isHighlighted;
@@ -31,6 +34,7 @@ class _ThreadMessage extends HookConsumerWidget {
     required this.currentPubkey,
     required this.showAuthor,
     this.showAvatar = true,
+    this.showLineAuthor = false,
     this.startsDay = false,
     this.endsDay = false,
     this.isHighlighted = false,
@@ -74,6 +78,7 @@ class _ThreadMessage extends HookConsumerWidget {
               };
     final messageSnapshotKey = useMemoized(GlobalKey.new, const []);
     final swipeContentKey = useMemoized(GlobalKey.new, const []);
+    final quietContentKey = useMemoized(GlobalKey.new, const []);
     final mediaOffset = useMessageMediaOffset(message.content, message.tags);
     final pk = message.pubkey.toLowerCase();
     final ownMessage = currentPubkey?.toLowerCase() == pk;
@@ -477,8 +482,10 @@ class _ThreadMessage extends HookConsumerWidget {
         ),
       ),
     );
-    final row = MessageSwipeReply(
-      contentKey: swipeContentKey,
+    // The page is the head's thread, so its head stays in full.
+    final quiet = message.isQuietAgent && !isThreadHead;
+    return MessageSwipeReply(
+      contentKey: quiet ? quietContentKey : swipeContentKey,
       message: message,
       readAllMessages: readReplyMessages,
       onReply: onReply,
@@ -486,18 +493,21 @@ class _ThreadMessage extends HookConsumerWidget {
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
-      child: content,
-    );
-    if (!message.isQuietAgent) return row;
-    return QuietAgentMessageRow(
-      message: message,
-      authorName: displayName,
-      mentionNames: resolvedMentionNames,
-      mentionLabels: mentionLabels,
-      agentMentionPubkeys: agentMentionPubkeys,
-      onLongPressDetails: openMessageActions,
-      expanded: row,
-      reveal: isHighlighted,
+      child: quiet
+          ? QuietAgentMessageRow(
+              message: message,
+              authorName: displayName,
+              mentionNames: resolvedMentionNames,
+              mentionLabels: mentionLabels,
+              agentMentionPubkeys: agentMentionPubkeys,
+              onLongPressDetails: openMessageActions,
+              showAuthor: showLineAuthor && showSenderIdentity,
+              besideAvatars: !ownMessage && showSenderIdentity,
+              expanded: content,
+              contentKey: quietContentKey,
+              reveal: isHighlighted,
+            )
+          : content,
     );
   }
 }

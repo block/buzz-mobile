@@ -12,7 +12,9 @@ const _quietLineTextStyle = TextStyle(
 /// as desktop shows it: a one-line preview, without an avatar. Tapping
 /// the line shows [message] in full as [expanded]; tapping it again folds it.
 ///
-/// Long-pressing the line offers the message's actions, like its bubble.
+/// Long-pressing the line offers the message's actions, like its bubble, and
+/// the line starts a reply drag when a [MessageSwipeReply] around this row
+/// tests [contentKey].
 class QuietAgentMessageRow extends HookConsumerWidget {
   final TimelineMessage message;
   final String authorName;
@@ -21,8 +23,19 @@ class QuietAgentMessageRow extends HookConsumerWidget {
   final Set<String> agentMentionPubkeys;
   final ValueChanged<MessageLongPressDetails> onLongPressDetails;
 
+  /// Whether the folded line names its author, when the row above isn't
+  /// theirs.
+  final bool showAuthor;
+
+  /// Whether the bubbles around leave room for an avatar, which the line's
+  /// text lines up past. A two-person conversation leaves none.
+  final bool besideAvatars;
+
   /// The message's ordinary row, shown below the line while it is open.
   final Widget expanded;
+
+  /// Marks this row, the line and [expanded], for a reply drag to test.
+  final GlobalKey contentKey;
 
   /// Opens the line, as when a link lands on its message, so the landing
   /// highlight on [expanded] shows.
@@ -36,7 +49,10 @@ class QuietAgentMessageRow extends HookConsumerWidget {
     required this.mentionLabels,
     required this.agentMentionPubkeys,
     required this.onLongPressDetails,
+    required this.showAuthor,
+    required this.besideAvatars,
     required this.expanded,
+    required this.contentKey,
     this.reveal = false,
   });
 
@@ -72,33 +88,63 @@ class QuietAgentMessageRow extends HookConsumerWidget {
             key: snapshotKey,
             child: Padding(
               // No avatar: the text lines up with the text of the bubbles
-              // around it, and the author's bubbles name them.
-              padding: const EdgeInsets.only(
+              // around it.
+              padding: EdgeInsets.only(
                 left:
-                    messageAvatarSize +
-                    messageAvatarContentGap +
+                    (besideAvatars
+                        ? messageAvatarSize + messageAvatarContentGap
+                        : 0) +
                     messageBubbleHorizontalInset,
-                top: Grid.half,
-                bottom: Grid.half,
                 right: Grid.xs,
               ),
-              child: open.value
-                  ? Row(
-                      children: [
-                        Icon(BuzzIcons.chevronUp, size: 16, color: color),
-                        const SizedBox(width: Grid.half),
-                        Text('Collapse', style: style, maxLines: 1),
-                      ],
-                    )
-                  : MessagePreview(
-                      content: message.content,
-                      tags: message.tags,
-                      mentionNames: mentionNames,
-                      mentionLabels: mentionLabels,
-                      agentMentionPubkeys: agentMentionPubkeys,
-                      maxLines: 1,
-                      baseStyle: style,
+              // A full tap target, so stacked lines are easy to tell apart.
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  // Only the painted text starts a reply drag, as on a bubble.
+                  child: MessageReplyDragTarget(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: open.value
+                          ? [
+                              Icon(BuzzIcons.chevronUp, size: 16, color: color),
+                              const SizedBox(width: Grid.half),
+                              Text('Collapse', style: style, maxLines: 1),
+                            ]
+                          : [
+                              if (showAuthor) ...[
+                                // The label above already reads the name.
+                                ExcludeSemantics(
+                                  child: Text(
+                                    authorName,
+                                    key: ValueKey(
+                                      'quiet-agent-author-${message.id}',
+                                    ),
+                                    style: style.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    maxLines: 1,
+                                  ),
+                                ),
+                                const SizedBox(width: Grid.xs),
+                              ],
+                              Flexible(
+                                child: MessagePreview(
+                                  content: message.content,
+                                  tags: message.tags,
+                                  mentionNames: mentionNames,
+                                  mentionLabels: mentionLabels,
+                                  agentMentionPubkeys: agentMentionPubkeys,
+                                  maxLines: 1,
+                                  baseStyle: style,
+                                ),
+                              ),
+                            ],
                     ),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -112,6 +158,7 @@ class QuietAgentMessageRow extends HookConsumerWidget {
       curve: Curves.easeOutCubic,
       alignment: Alignment.topCenter,
       child: Column(
+        key: contentKey,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [line, if (open.value) expanded],
       ),

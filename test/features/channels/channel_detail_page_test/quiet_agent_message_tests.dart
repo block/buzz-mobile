@@ -62,28 +62,40 @@ void quietAgentMessageTests() {
         ),
       ];
       final messages = formatTimeline(events);
-      await tester.pumpWidget(
-        _buildTestable(
-          signingPubkey: 'bob',
-          knownAgentPubkeys: const {'alice'},
-          users: const {
-            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
-            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
-          },
-          messages: events,
-          home: thread
-              ? ThreadDetailPage(
-                  threadHead: messages.firstWhere((m) => m.id == threadIdRoot),
-                  allMessages: messages,
-                  channelId: _channelId,
-                  currentPubkey: 'bob',
-                  isMember: true,
-                  isArchived: false,
-                )
-              : null,
-        ),
-      );
-      await tester.pumpAndSettle();
+      Future<void> pumpPage({String? landOn}) async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(
+          _buildTestable(
+            signingPubkey: 'bob',
+            knownAgentPubkeys: const {'alice'},
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+            },
+            messages: events,
+            threadReplies: thread
+                ? {threadIdRoot: events.skip(1).toList()}
+                : const {},
+            initialMessageId: landOn,
+            home: thread
+                ? ThreadDetailPage(
+                    threadHead: messages.firstWhere(
+                      (m) => m.id == threadIdRoot,
+                    ),
+                    allMessages: messages,
+                    channelId: _channelId,
+                    currentPubkey: 'bob',
+                    isMember: true,
+                    isArchived: false,
+                    initialMessageId: landOn,
+                  )
+                : null,
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpPage();
 
       final line = find.byKey(const ValueKey('quiet-agent-line-$quietId'));
       Finder full(String id) => find.byKey(
@@ -109,6 +121,8 @@ void quietAgentMessageTests() {
       );
       expect(full(quietId), findsNothing);
       expect(full(doneId), findsOneWidget);
+      // A full tap target, so stacked lines are easy to tell apart.
+      expect(tester.getSize(line).height, greaterThanOrEqualTo(44));
       if (!thread) {
         expect(full(threadIdA), findsOneWidget);
         expect(
@@ -117,6 +131,11 @@ void quietAgentMessageTests() {
         );
       }
       expect(author, findsOneWidget);
+      // The first row names its author.
+      expect(
+        find.byKey(const ValueKey('quiet-agent-author-$quietId')),
+        findsOneWidget,
+      );
       expect(
         tester.getSemantics(line),
         isSemantics(
@@ -149,29 +168,173 @@ void quietAgentMessageTests() {
       await tester.pumpAndSettle();
       expect(find.text('Copy link'), findsOneWidget);
 
+      // The folded line replies like its bubble: by swipe, and through a
+      // screen reader's Reply action.
+      ThreadDetailPage openedThread() =>
+          tester.widget<ThreadDetailPage>(find.byType(ThreadDetailPage).last);
+      await pumpPage();
+      final drag = await tester.startGesture(
+        tester.getCenter(
+          find.text('Progress: checked the build logs', findRichText: true),
+        ),
+      );
+      await drag.moveBy(const Offset(-25, 0));
+      await drag.moveBy(const Offset(-100, 0));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('swipe-reply-circle')), findsOneWidget);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(openedThread().threadHead.id, quietId);
+
+      await pumpPage();
+      const replyAction = CustomSemanticsAction(label: 'Reply');
+      final replyId = CustomSemanticsAction.getIdentifier(replyAction);
+      final node = tester.getSemantics(line);
+      expect(node.getSemanticsData().customSemanticsActionIds, [replyId]);
+      node.owner!.performAction(node.id, SemanticsAction.customAction, replyId);
+      await tester.pumpAndSettle();
+      expect(openedThread().threadHead.id, quietId);
+
       // A link that lands on the message opens it, so its highlight shows.
-      if (thread) {
-        await tester.pumpWidget(const SizedBox());
-        await tester.pumpWidget(
-          _buildTestable(
-            messages: events,
-            threadReplies: {threadIdRoot: events.skip(1).toList()},
-            home: ThreadDetailPage(
-              threadHead: messages.firstWhere((m) => m.id == threadIdRoot),
-              allMessages: messages,
-              channelId: _channelId,
-              currentPubkey: 'bob',
-              isMember: true,
-              isArchived: false,
-              initialMessageId: quietId,
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(full(quietId), findsOneWidget);
-      }
+      await pumpPage(landOn: quietId);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(full(quietId), findsOneWidget);
       semantics.dispose();
+    });
+  }
+
+  testWidgets('quiet thread head stays in full; lines name a new author', (
+    tester,
+  ) async {
+    final events = [
+      _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Progress: started the run',
+        createdAt: 900,
+        extraTags: const [
+          ['audience', 'agents'],
+        ],
+      ),
+      for (final (index, id) in [threadIdReplyZero, threadIdMid].indexed)
+        _textMsg(
+          id: id,
+          pubkey: 'alice',
+          content: 'Progress: step $index',
+          createdAt: 1000 + index,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'reply'],
+            ['audience', 'agents'],
+          ],
+        ),
+    ];
+    final messages = formatTimeline(events);
+    await tester.pumpWidget(
+      _buildTestable(
+        signingPubkey: 'bob',
+        knownAgentPubkeys: const {'alice'},
+        messages: events,
+        threadReplies: {threadIdRoot: events.skip(1).toList()},
+        home: ThreadDetailPage(
+          threadHead: messages.first,
+          allMessages: messages,
+          channelId: _channelId,
+          currentPubkey: 'bob',
+          isMember: true,
+          isArchived: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('thread-message-row-$threadIdRoot')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('quiet-agent-line-$threadIdRoot')),
+      findsNothing,
+    );
+    // Alice's second line follows her first, so only the first names her.
+    expect(
+      find.byKey(const ValueKey('quiet-agent-author-$threadIdReplyZero')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('quiet-agent-author-$threadIdMid')),
+      findsNothing,
+    );
+  });
+
+  for (final dm in [false, true]) {
+    testWidgets('quiet line lines up with the bubbles, dm=$dm', (tester) async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'Conversation',
+        channelType: dm ? 'dm' : 'stream',
+        visibility: 'private',
+        description: '',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: dm ? 2 : 3,
+        participantPubkeys: ['self', 'alice', if (!dm) 'bob'],
+        isMember: true,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          channel: channel,
+          channelsNotifier: _FakeChannelsNotifier([channel]),
+          signingPubkey: 'self',
+          knownAgentPubkeys: const {'alice'},
+          members: [
+            for (final pubkey in ['self', 'alice', if (!dm) 'bob'])
+              ChannelMember(
+                pubkey: pubkey,
+                role: 'member',
+                joinedAt: DateTime(2025),
+              ),
+          ],
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+          },
+          messages: [
+            _textMsg(id: threadIdRoot, pubkey: 'alice', content: 'Looking'),
+            _textMsg(
+              id: threadIdMid,
+              pubkey: 'self',
+              content: 'Thanks',
+              createdAt: 1001,
+            ),
+            _textMsg(
+              id: threadIdReplyZero,
+              pubkey: 'alice',
+              content: 'Progress: step one',
+              createdAt: 1002,
+              extraTags: const [
+                ['audience', 'agents'],
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      // A two-person conversation drops the avatar space beside bubbles,
+      // and its line names no one.
+      final lineText = find
+          .descendant(
+            of: find.byKey(
+              const ValueKey('quiet-agent-line-$threadIdReplyZero'),
+            ),
+            matching: find.byType(RichText),
+          )
+          .first;
+      expect(
+        tester.getTopLeft(lineText).dx,
+        tester.getTopLeft(find.text('Looking', findRichText: true)).dx,
+      );
+      expect(
+        find.byKey(const ValueKey('quiet-agent-author-$threadIdReplyZero')),
+        dm ? findsNothing : findsOneWidget,
+      );
     });
   }
 }

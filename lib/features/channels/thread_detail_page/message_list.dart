@@ -333,19 +333,23 @@ class _ThreadMessageList extends HookWidget {
                               previousMessage.createdAt,
                               reply.createdAt,
                             );
+                        final authorChanged =
+                            previousReply == null ||
+                            showDayDivider ||
+                            previousReply.pubkey.toLowerCase() !=
+                                reply.pubkey.toLowerCase() ||
+                            (reply.createdAt - previousReply.createdAt) > 300;
                         // A quiet agent message is its own line, so it
-                        // starts and ends its own group.
+                        // starts and ends its own group, and names its
+                        // author only when the row above isn't theirs.
                         final quiet = reply.isQuietAgent;
                         final showAuthor =
                             quiet ||
                             reply.hasAttachments ||
                             previousReply?.hasAttachments == true ||
-                            previousReply == null ||
-                            previousReply.isQuietAgent ||
-                            showDayDivider ||
-                            previousReply.pubkey.toLowerCase() !=
-                                reply.pubkey.toLowerCase() ||
-                            (reply.createdAt - previousReply.createdAt) > 300;
+                            previousReply?.isQuietAgent == true ||
+                            authorChanged;
+                        final showLineAuthor = quiet && authorChanged;
 
                         final nextReply =
                             chronologicalIndex + 1 < replies.length
@@ -386,6 +390,7 @@ class _ThreadMessageList extends HookWidget {
                           showDayDivider,
                           showAuthor,
                           showAvatar,
+                          showLineAuthor,
                           endsDay,
                           reply.id == highlightedMessageId,
                           saved,
@@ -449,6 +454,7 @@ class _ThreadMessageList extends HookWidget {
                                       currentPubkey: currentPubkey,
                                       showAuthor: showAuthor,
                                       showAvatar: showAvatar,
+                                      showLineAuthor: showLineAuthor,
                                       isHighlighted:
                                           reply.id == highlightedMessageId,
                                       readAllMessages: saved

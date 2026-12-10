@@ -11,6 +11,7 @@ MessageRowCache _useRowCache(_MessageList list, List<Object?> pageInputs) =>
       list.composerFocusNode,
       list.restoreComposerFocus,
       list.welcomeAgent,
+      list.initialMessageId,
       list.notifier.reachedOldest,
       TypingMotionPreview.enabled,
     ]);
@@ -19,6 +20,7 @@ typedef _RowDisplayFlags = ({
   bool showDayDivider,
   bool showAuthor,
   bool showAvatar,
+  bool showLineAuthor,
   bool endsDay,
 });
 
@@ -38,20 +40,22 @@ _RowDisplayFlags _rowDisplayFlags(
   final showDayDivider =
       prevMessage == null ||
       !isSameDay(prevMessage.createdAt, message.createdAt);
+  final authorChanged =
+      prevMessage == null ||
+      prevMessage.isSystem ||
+      showDayDivider ||
+      prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
+      (message.createdAt - prevMessage.createdAt) > 300;
   // A quiet agent message is its own line, so it starts and ends its own
-  // group.
+  // group, and names its author only when the row above isn't theirs.
   final quiet = message.isQuietAgent;
   final showAuthor =
       !message.isSystem &&
       (quiet ||
           message.hasAttachments ||
           prevMessage?.hasAttachments == true ||
-          prevMessage == null ||
-          prevMessage.isSystem ||
-          prevMessage.isQuietAgent ||
-          showDayDivider ||
-          prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
-          (message.createdAt - prevMessage.createdAt) > 300);
+          prevMessage?.isQuietAgent == true ||
+          authorChanged);
   final showAvatar =
       quiet ||
       message.hasAttachments ||
@@ -69,6 +73,7 @@ _RowDisplayFlags _rowDisplayFlags(
     showDayDivider: showDayDivider,
     showAuthor: showAuthor,
     showAvatar: showAvatar,
+    showLineAuthor: quiet && authorChanged,
     endsDay: endsDay,
   );
 }

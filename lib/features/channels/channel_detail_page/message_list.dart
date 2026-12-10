@@ -1030,8 +1030,7 @@ class _MessageList extends HookConsumerWidget {
 
                   // Day boundary for all messages, against the change that
                   // dates the previous group (see the day index above).
-                  final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
-                      _rowDisplayFlags(displayEntries, chronIdx);
+                  final flags = _rowDisplayFlags(displayEntries, chronIdx);
                   final animate = isRecentLocalMessageSendAnimation(
                     localSendAnimations,
                     message.id,
@@ -1043,10 +1042,7 @@ class _MessageList extends HookConsumerWidget {
                   final inputs = _rowInputs(entryGroup, [
                     chronIdx == 0,
                     index == 0,
-                    showDayDivider,
-                    showAuthor,
-                    showAvatar,
-                    endsDay,
+                    flags,
                     animate,
                     isHandoff,
                     threadWorking[message.id.toLowerCase()],
@@ -1060,7 +1056,7 @@ class _MessageList extends HookConsumerWidget {
                     channelId: channelId,
                     key: ValueKey('channel-message-send-${message.id}'),
                     animate: animate,
-                    startOffsetFactor: showAuthor
+                    startOffsetFactor: flags.showAuthor
                         ? localMessageSendTransitionAvatarStartOffset
                         : localMessageSendTransitionStartOffset,
                     child: Padding(
@@ -1081,7 +1077,7 @@ class _MessageList extends HookConsumerWidget {
                               ),
                               child: BestieWelcome(agent: welcomeAgent!),
                             ),
-                          if (showDayDivider)
+                          if (flags.showDayDivider)
                             DayDivider(
                               label: formatDayHeading(message.createdAt),
                               dayTimestamp: message.createdAt,
@@ -1091,8 +1087,8 @@ class _MessageList extends HookConsumerWidget {
                           if (message.isSystem)
                             _SystemMessageRow(
                               message: message,
-                              startsDay: showDayDivider,
-                              endsDay: endsDay,
+                              startsDay: flags.showDayDivider,
+                              endsDay: flags.endsDay,
                               groupedMessages: entryGroup.length > 1
                                   ? entryGroup
                                         .map((entry) => entry.message)
@@ -1107,11 +1103,13 @@ class _MessageList extends HookConsumerWidget {
                           else ...[
                             _MessageBubble(
                               message: message,
-                              startsDay: showDayDivider,
-                              endsDay: endsDay,
-                              showAuthor: showAuthor || isHandoff,
+                              startsDay: flags.showDayDivider,
+                              endsDay: flags.endsDay,
+                              showAuthor: flags.showAuthor || isHandoff,
                               typingHandoff: isHandoff,
-                              showAvatar: showAvatar,
+                              showAvatar: flags.showAvatar,
+                              showLineAuthor: flags.showLineAuthor,
+                              reveal: message.id == initialMessageId,
                               hasReplies: entry.summary != null,
                               replyFooter:
                                   entry.summary == null &&
