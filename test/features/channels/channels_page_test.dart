@@ -939,13 +939,8 @@ void main() {
 
       // The large title is native; its header holds it.
       final title = find.byType(FrostedAppBar);
-      final search = find.text('Search...');
       final bar = find.byWidgetPredicate((w) => w is FilterChipBar);
-      List<Rect> header() => [
-        tester.getRect(title),
-        tester.getRect(search),
-        tester.getRect(bar),
-      ];
+      List<Rect> header() => [tester.getRect(title), tester.getRect(bar)];
 
       await pumpAccount([team]);
       final onAll = header();
@@ -964,19 +959,20 @@ void main() {
       expect(header(), onAll);
 
       // An account with no chats lays out the same. A scroll there
-      // collapses the title and carries search up under it, and both
+      // collapses the title and carries the chips up under it, and both
       // settle back where they started.
       await pumpAccount(const []);
       expect(find.text('still-team'), findsNothing);
       expect(header(), onAll);
-      final drag = await tester.startGesture(tester.getCenter(search));
+      final drag = await tester.startGesture(
+        tester.getRect(bar).bottomCenter + const Offset(0, 80),
+      );
       await drag.moveBy(const Offset(0, -40));
       await drag.moveBy(const Offset(0, -40));
       await tester.pump();
-      final [movedTitle, movedSearch, movedBar] = header();
+      final [movedTitle, movedBar] = header();
       expect(movedTitle.height, lessThan(onAll[0].height));
-      expect(movedSearch.top, lessThan(onAll[1].top));
-      expect(movedBar.top - movedSearch.top, onAll[2].top - onAll[1].top);
+      expect(movedBar.top, lessThan(onAll[1].top));
       await drag.up();
       await tester.pumpAndSettle();
       expect(header(), onAll);
@@ -986,7 +982,7 @@ void main() {
 
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets(
-      'the chips sit evenly between the title and search on ${platform.name}',
+      'the chips sit evenly between the title and the list on ${platform.name}',
       (tester) async {
         debugDefaultTargetPlatformOverride = platform;
         tester.view.devicePixelRatio = 1;
@@ -1038,14 +1034,6 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final search = tester.getRect(
-          find
-              .ancestor(
-                of: find.text('Search...'),
-                matching: find.byType(Material),
-              )
-              .first,
-        );
         final heading = tester.getRect(
           find.descendant(
             of: find.widgetWithText(SectionHeadingLabel, 'Team'),
@@ -1064,15 +1052,16 @@ void main() {
               )
               .first,
         );
-        // The chips are in the header, above search. The label's line box
-        // carries Grid.half above its capitals.
-        expect(heading.top + Grid.half - search.bottom, Grid.xs);
+        // The chips are in the header, and the list follows them with no
+        // gap left from the search field it used to hold. The label's line
+        // box carries Grid.half above its capitals.
+        final belowChips = heading.top + Grid.half - chip.bottom;
         // Android draws the title in Flutter: the chips sit as far below it
-        // as search sits below them. iOS's native title and glass chips are
-        // checked by screenshot.
+        // as the list sits below them. iOS's native title and glass chips
+        // are checked by screenshot.
         if (platform == TargetPlatform.android) {
           final title = tester.getRect(find.text('Messages').first);
-          expect(chip.top - title.bottom, search.top - chip.bottom);
+          expect(belowChips, chip.top - title.bottom);
         }
         debugDefaultTargetPlatformOverride = null;
       },
@@ -2925,7 +2914,7 @@ void main() {
     expect(scrolledUnder(), isTrue);
     expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
     final offset = position.pixels;
-    await tester.tap(find.bySemanticsLabel('Open search').hitTestable());
+    await tester.tap(find.byTooltip('Search').hitTestable().first);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('search-close')));
     await tester.pumpAndSettle();

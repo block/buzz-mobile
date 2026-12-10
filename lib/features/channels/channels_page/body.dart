@@ -12,7 +12,6 @@ class _ChannelsBody extends StatelessWidget {
   final GlobalKey? optionsKey;
   final Widget? soloSliver;
   final VoidCallback? onInbox;
-  final VoidCallback? onSearch;
   final List<Channel>? channels;
   final AsyncValue<List<Channel>> channelsAsync;
   final bool showError;
@@ -38,7 +37,6 @@ class _ChannelsBody extends StatelessWidget {
     required this.quick,
     required this.quickProject,
     required this.onInbox,
-    required this.onSearch,
     required this.channels,
     required this.channelsAsync,
     required this.showError,
@@ -128,7 +126,6 @@ class _ChannelsBody extends StatelessWidget {
                   quickProject: quickProject,
                   headerHeight: barHeight,
                   inbox: onInbox == null ? null : inbox,
-                  onSearch: onSearch,
                   usesPinnedGradient: usesPinnedGradient,
                   channels: loadedChannels,
                   currentPubkey: currentPubkey,
@@ -190,14 +187,12 @@ class _SliverChannelsList extends HookConsumerWidget {
   final bool usesPinnedGradient;
   final double headerHeight;
   final Widget? inbox;
-  final VoidCallback? onSearch;
 
   const _SliverChannelsList({
     required this.duoPins,
     required this.usesPinnedGradient,
     required this.headerHeight,
     this.inbox,
-    this.onSearch,
     required this.channels,
     required this.currentPubkey,
     required this.onSelectChannel,
@@ -1030,10 +1025,6 @@ class _SliverChannelsList extends HookConsumerWidget {
             height: (headerHeight - headingInset).clamp(0.0, headerHeight),
           ),
         ),
-        if (onSearch case final search?)
-          inset(
-            SliverToBoxAdapter(child: _MessagesSearchButton(onPressed: search)),
-          ),
         inset(const SliverToBoxAdapter(child: _ReadStateSyncNotice())),
         if (inbox != null)
           SliverPadding(
@@ -1068,65 +1059,6 @@ class _SliverChannelsList extends HookConsumerWidget {
       defaultOrder: keys,
       storageKey: orderKey,
       child: content,
-    );
-  }
-}
-
-class _MessagesSearchButton extends StatelessWidget {
-  const _MessagesSearchButton({required this.onPressed});
-
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final foreground = context.colors.onSurfaceVariant;
-    final surface = defaultTargetPlatform != TargetPlatform.iOS
-        ? navigationSearchSurface(context)
-        : context.colors.brightness == Brightness.light
-        ? lightColorScheme.surfaceContainerLow
-        : darkColorScheme.surfaceContainerHigh;
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: Grid.gutter,
-        vertical: Grid.xxs,
-      ),
-      child: Semantics(
-        button: true,
-        child: Material(
-          color: surface,
-          shape: const StadiumBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onPressed,
-            child: Container(
-              constraints: const BoxConstraints(
-                minHeight: buzzNavigationActionSize,
-              ),
-              padding: const EdgeInsets.only(right: Grid.gutter),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: buzzNavigationActionSize,
-                    child: Icon(BuzzIcons.search, size: 22, color: foreground),
-                  ),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: Grid.xxs),
-                      child: Text(
-                        'Search...',
-                        semanticsLabel: 'Open search',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: searchInputTextStyle.copyWith(color: foreground),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

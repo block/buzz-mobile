@@ -11,6 +11,7 @@ import 'channel_sections/section_show_more.dart';
 import 'channel_sections/pin_shortcuts.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
 import '../../shared/widgets/native_route_controls.dart';
+import '../../shared/widgets/navigation_icon_button.dart';
 import '../../shared/emoji/emoji_picker.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -180,6 +181,7 @@ class ChannelsPage extends HookConsumerWidget {
     required this.unreadsPageBuilder,
     this.onSearch,
     this.messagesActionsBuilder,
+    this.messagesLeadingBuilder,
     this.soloSliver,
     this.newChannelAction,
     this.newDmAction,
@@ -204,6 +206,11 @@ class ChannelsPage extends HookConsumerWidget {
   /// standalone Channels header.
   final List<Widget> Function(VoidCallback openSwitcher, GlobalKey avatarKey)?
   messagesActionsBuilder;
+
+  /// Builds the Messages header's leading control, the community menu where
+  /// Home has one. Null leaves the slot empty.
+  final Widget Function(VoidCallback openSwitcher, GlobalKey avatarKey)?
+  messagesLeadingBuilder;
   final Widget? soloSliver;
   final ValueNotifier<VoidCallback?>? newChannelAction;
   final ValueNotifier<VoidCallback?>? newDmAction;
@@ -211,7 +218,7 @@ class ChannelsPage extends HookConsumerWidget {
   /// Filled with how the keyboard steps through this list's conversations.
   final ConversationStepperSlot? conversationStepper;
 
-  /// Opens global search from the header or the Messages list.
+  /// Opens global search from the header.
   final VoidCallback? onSearch;
 
   /// Opens the conversation inbox above the channel sections.
@@ -703,7 +710,6 @@ class ChannelsPage extends HookConsumerWidget {
             quickProject: quickProject,
             soloSliver: soloSliver,
             onInbox: onInbox,
-            onSearch: messages ? onSearch : null,
             onReadyChanged: (ready) => bodyReady.value = ready,
             channels: cachedChannels.value,
             channelsAsync: live,
@@ -823,7 +829,10 @@ class ChannelsPage extends HookConsumerWidget {
           leading: largeMessagesTitle && strip != null
               ? null
               : messages
-              ? _MessagesOptionsButton(onPressed: displayOptions)
+              ? messagesLeadingBuilder?.call(
+                  openCommunityGrid,
+                  communityAvatarKey,
+                )
               : _CommunityIndicator(
                   onTap: openCommunitySwitcher,
                   avatarKey: communityAvatarKey,
@@ -864,14 +873,23 @@ class ChannelsPage extends HookConsumerWidget {
                   ),
                 )
               : null,
-          actions: largeMessagesTitle && strip != null
-              ? [_MessagesOptionsButton(onPressed: displayOptions)]
-              : messages
-              ? messagesActionsBuilder?.call(
-                      openCommunityGrid,
-                      communityAvatarKey,
-                    ) ??
-                    const []
+          actions: messages
+              ? [
+                  // Display options sit left of the header's other actions,
+                  // so Search keeps the far edge it has on every tab.
+                  _MessagesOptionsButton(onPressed: displayOptions),
+                  ...switch (messagesActionsBuilder?.call(
+                        openCommunityGrid,
+                        communityAvatarKey,
+                      ) ??
+                      const <Widget>[]) {
+                    final rest when rest.isNotEmpty => [
+                      const SizedBox(width: Grid.xs),
+                      ...rest,
+                    ],
+                    _ => const <Widget>[],
+                  },
+                ]
               : [
                   _ChannelHeaderActions(
                     onSearch: onSearch,

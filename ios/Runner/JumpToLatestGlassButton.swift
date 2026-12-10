@@ -654,6 +654,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     case "trash": buttonIconName = "trash"
     case "bell": buttonIconName = "bell"
     case "search": buttonIconName = "magnifyingglass"
+    case "filter": buttonIconName = "line.3.horizontal.decrease"
     case "compose": buttonIconName = "square.and.pencil"
     case "more", "moreCircle": buttonIconName = "ellipsis"
     case "chevronDown": buttonIconName = "chevron.down"

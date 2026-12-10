@@ -2540,25 +2540,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Personal workspace'), findsOneWidget);
     // On the cover the title rises into the actions row, and the chips rise
-    // with it, so they sit right above Search instead of covering it.
-    final chipsBottom = tester
-        .getRect(find.byWidgetPredicate((w) => w is FilterChipBar))
-        .bottom;
-    final searchTop = tester
-        .getRect(
-          find.ancestor(
-            of: find.text('Search...'),
-            matching: find.byType(InkWell),
-          ),
-        )
-        .top;
-    expect(chipsBottom, lessThanOrEqualTo(searchTop));
-    // The whole Search pill sits below the see-through header, which takes
-    // taps, so none of it is covered.
+    // with it, so the list starts below them instead of under the
+    // see-through header, which takes taps.
     final headerBottom = tester
         .getRect(find.byType(FrostedAppBar).first)
         .bottom;
-    expect(headerBottom, lessThanOrEqualTo(searchTop));
+    expect(
+      tester.getRect(find.byWidgetPredicate((w) => w is FilterChipBar)).bottom,
+      lessThanOrEqualTo(headerBottom),
+    );
     final pane = ConversationPaneScope.maybeOf(
       tester.element(find.text('Personal workspace')),
     )!;
@@ -2648,7 +2638,19 @@ void main() {
     expect(find.text('Conversation content'), findsOneWidget);
     expect(pane.selectedId, 'sample');
     expect(tester.getCenter(openNavigation).dx, greaterThan(875));
-    await tester.tap(find.bySemanticsLabel('Open search'));
+    // The header's Search is native glass; press it as UIKit would.
+    tester
+        .widget<IosGlassNavigationButton>(
+          find
+              .byWidgetPredicate(
+                (w) =>
+                    w is IosGlassNavigationButton &&
+                    w.icon == IosGlassNavigationIcon.search,
+              )
+              .hitTestable()
+              .first,
+        )
+        .onPressed!();
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(SearchPage)).width, 375);
     tester.view.physicalSize = const Size(466, 678);
@@ -2793,25 +2795,40 @@ void main() {
       expect(header.alwaysFrosted, isTrue);
       expect(header.titleStyle?.fontSize, 17);
       expect(header.centerTitle, isTrue);
-      final search = find.bySemanticsLabel('Open search');
-      expect(search, findsOneWidget);
-      final searchNode = tester.getSemantics(search);
-      expect(searchNode.getSemanticsData().flagsCollection.isButton, isTrue);
+      // The header matches every tab's: the community menu leads, and
+      // display options sit left of Search at the far edge. The list holds
+      // no search field of its own.
+      final search = find.byTooltip('Search').hitTestable();
+      final options = find.byTooltip('Messages options').hitTestable();
+      final community = find.byTooltip('Community menu').hitTestable();
+      final headerFinder = find.byType(FrostedAppBar);
+      for (final control in [search, options, community]) {
+        expect(control, findsOneWidget);
+        expect(
+          find.descendant(of: headerFinder, matching: control),
+          findsOneWidget,
+        );
+      }
+      expect(find.text('Search...'), findsNothing);
       expect(
-        searchNode.getSemanticsData().hasAction(ui.SemanticsAction.tap),
-        isTrue,
+        tester.getCenter(community).dx,
+        lessThan(tester.getCenter(find.text('Messages')).dx),
       );
       expect(
-        tester.getTopLeft(search).dy,
-        greaterThan(tester.getBottomLeft(find.text('Messages')).dy),
+        tester.getCenter(options).dx,
+        greaterThan(tester.getCenter(find.text('Messages')).dx),
       );
       expect(
-        tester.getBottomLeft(search).dy,
-        lessThan(tester.getTopLeft(find.text('Chats')).dy),
+        tester.getCenter(search).dx,
+        greaterThan(tester.getCenter(options).dx),
+      );
+      expect(
+        tester.getCenter(search).dy,
+        closeTo(tester.getCenter(options).dy, 1),
       );
       final beforeRefresh = soloReads;
       await tester.timedDrag(
-        search,
+        find.text('Chats'),
         Offset(0, tester.view.physicalSize.height * 0.6),
         const Duration(milliseconds: 500),
       );
@@ -2856,7 +2873,7 @@ void main() {
       expect(find.text('General'), findsOneWidget);
       expect(search.hitTestable(), findsOneWidget);
       expect(find.byType(MessagesNavigationBar), findsOneWidget);
-      expect(find.byTooltip('Community menu').hitTestable(), findsNothing);
+      expect(find.byTooltip('Community menu').hitTestable(), findsOneWidget);
       final bar = find.byType(MessagesNavigationBar);
       bool selected(String label) =>
           tester
@@ -3268,7 +3285,19 @@ void main() {
     // Search uses a pane even on an ordinary phone. Drive the real search
     // result and channel page, then dispatch each shortcut through the bridge.
     Future<void> openSearchResult() async {
-      await tester.tap(find.bySemanticsLabel('Open search'));
+      // The header's Search is native glass; press it as UIKit would.
+      tester
+          .widget<IosGlassNavigationButton>(
+            find
+                .byWidgetPredicate(
+                  (w) =>
+                      w is IosGlassNavigationButton &&
+                      w.icon == IosGlassNavigationIcon.search,
+                )
+                .hitTestable()
+                .first,
+          )
+          .onPressed!();
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '#');
       // Advance the production search debounce, then settle its results.
@@ -3560,8 +3589,26 @@ void main() {
             .map((a) => a.label),
         ['New chat', 'New channel', 'New DM', 'New workspace'],
       );
-      // Messages keeps its own search field rather than a header button.
-      expect(find.bySemanticsLabel('Open search'), findsOneWidget);
+      // Search sits in the header, as on every tab, not in the list.
+      expect(find.text('Search...'), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is IosGlassNavigationButton &&
+              w.icon == IosGlassNavigationIcon.search &&
+              w.semanticLabel == 'Search',
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is IosGlassNavigationButton &&
+              w.icon == IosGlassNavigationIcon.filter &&
+              w.semanticLabel == 'Messages options',
+        ),
+        findsOneWidget,
+      );
       expect(find.byTooltip('Bestie'), findsNothing);
       await selectNativeTab('home');
       await tester.pumpAndSettle();

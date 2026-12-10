@@ -602,15 +602,24 @@ class HomePage extends HookConsumerWidget {
         onSearch: openSearch,
         settingsPageBuilder: settingsPageBuilder,
         communitySwitcherAction: communitySwitcher,
-        // Land on Home's avatar only while Home is showing. A folded Duo
-        // measures the Messages header menu below; Messages elsewhere has
-        // no community avatar, so its landing waits for the list instead.
+        // Land on Home's avatar only while Home is showing. Otherwise the
+        // Messages header's own community menu is measured.
         communityAvatarDestination: () =>
             homeShown.value ? homeCommunityAvatar : null,
+        // The rail owns the community menu, and the tabless Duo keeps it
+        // with the bell in the actions below.
+        messagesLeadingBuilder: hasRail || tabless
+            ? null
+            : (openSwitcher, avatarKey) =>
+                  SizedBox(key: avatarKey, child: communityMenuButton()),
         messagesActionsBuilder: (openSwitcher, avatarKey) {
-          // Activity is a tab and New sits beside the tabs, so only the
-          // tabless folded Android Duo keeps controls in this header.
-          if (!tabless) return [];
+          // Search sits at the far edge as on every tab. The rail carries
+          // Home's Search, not Messages', so an open Duo keeps its own; the
+          // folded cover's header has no room beside its rising title.
+          if (hasRail) return [if (wide) searchButton()];
+          if (!tabless) return [searchButton()];
+          // Activity is a tab and New sits beside the tabs elsewhere, so the
+          // tabless folded Android Duo keeps those controls in this header.
           return [
             activityButton(),
             // Home isn't a tab here, and the list's Home row is missing while

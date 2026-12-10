@@ -1131,6 +1131,7 @@ IosNavigationAction? _nativeAction(Widget? widget) {
       IosGlassNavigationIcon.more => 'ellipsis',
       IosGlassNavigationIcon.bell => 'bell',
       IosGlassNavigationIcon.search => 'magnifyingglass',
+      IosGlassNavigationIcon.filter => 'line.3.horizontal.decrease',
       IosGlassNavigationIcon.trash => 'trash',
       IosGlassNavigationIcon.reply => 'arrowshape.turn.up.left',
       IosGlassNavigationIcon.back => 'chevron.backward',

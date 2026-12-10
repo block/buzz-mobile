@@ -623,19 +623,10 @@ class _MessagesOptionsButton extends StatelessWidget {
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      return IosGlassNavigationButton(
-        icon: IosGlassNavigationIcon.more,
-        semanticLabel: 'Messages options',
-        controlSize: buzzNavigationActionSize,
-        onPressed: onPressed,
-      );
-    }
-    return IconButton(
-      tooltip: 'Messages options',
-      icon: const Icon(BuzzIcons.ellipsis),
-      onPressed: onPressed,
-    );
-  }
+  Widget build(BuildContext context) => NavigationIconButton(
+    icon: IosGlassNavigationIcon.filter,
+    materialIcon: BuzzIcons.filter2,
+    semanticLabel: 'Messages options',
+    onPressed: onPressed,
+  );
 }
