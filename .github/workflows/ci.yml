@@ -226,8 +226,10 @@ jobs:
     name: Mobile Swift (${{ matrix.lane == 'native' && 'Native' || 'Release' }})
     needs: [changes]
     if: needs.changes.outputs.swift == 'true'
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     strategy:
       fail-fast: false
       matrix:
@@ -249,30 +251,29 @@ jobs:
       - name: Generate iOS build configuration
         if: matrix.lane == 'native'
         run: flutter build ios --simulator --debug --no-pub --config-only
-      # Build the complete simulator app and RunnerTests once, in the
-      # background, while the simulator boots and runs the native-control
-      # scripts. The build also guards Apple Silicon simulator linking (block/buzz#7646).
+      # Build the complete simulator app and RunnerTests once, before booting
+      # the simulator: a first boot of the iOS 27.2 simulator alongside the
+      # build slowed both (boot 7m42s, build 23 min). The build also guards
+      # Apple Silicon simulator linking (block/buzz#7646).
       - name: Test native controls and Runner unit tests
         if: matrix.lane == 'native'
         run: |
-          device=$(xcrun simctl create "Native tests" "iPhone 16")
+          device=$(xcrun simctl create "Native tests" "iPhone 17")
           trap 'xcrun simctl shutdown "$device"; xcrun simctl delete "$device"' EXIT
           xcode=(xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner
             -configuration Debug -destination "platform=iOS Simulator,id=$device"
             CODE_SIGNING_ALLOWED=NO)
           build_log="$RUNNER_TEMP/runner-build.log"
-          "${xcode[@]}" build-for-testing > "$build_log" 2>&1 &
-          build=$!
+          "${xcode[@]}" build-for-testing > "$build_log" 2>&1 || {
+            cat "$build_log"
+            exit 1
+          }
+          tail -n 5 "$build_log"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
           /bin/bash scripts/test-mobile-pagination-accessibility.sh "$device"
           /bin/bash scripts/test-mobile-carousel.sh "$device"
           /bin/bash scripts/test-mobile-member-picker.sh "$device"
-          if ! wait "$build"; then
-            cat "$build_log"
-            exit 1
-          fi
-          tail -n 5 "$build_log"
           "${xcode[@]}" -parallel-testing-enabled NO -only-testing:RunnerTests \
             test-without-building
       - name: Build complete unsigned iOS release
