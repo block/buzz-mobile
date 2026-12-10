@@ -287,6 +287,13 @@ class ConversationPaneController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Reveals the selected conversation for an explicit open that keeps it.
+  /// False when the pane refuses, as [onOpen] may.
+  bool reveal() {
+    final id = selectedId;
+    return id == null || onOpen?.call(id, false) != false;
+  }
+
   /// Names the selection [id] without replacing its page, for an open that
   /// lands on the page already showing it, so the list highlights the row
   /// that was tapped.

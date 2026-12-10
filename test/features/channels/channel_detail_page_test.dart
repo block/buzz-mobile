@@ -6,6 +6,8 @@ import 'package:buzz/shared/widgets/duo_toolbar.dart';
 import 'package:buzz/shared/widgets/buzz_action_tile.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/activity/activity_page.dart';
+import 'package:buzz/features/activity/reminders_provider.dart';
+import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
@@ -166,6 +168,7 @@ part 'channel_detail_page_test/review_avatar_tests.dart';
 part 'channel_detail_page_test/archive_navigation_tests.dart';
 part 'channel_detail_page_test/saved_channel_preview_tests.dart';
 part 'channel_detail_page_test/conversation_path_tests.dart';
+part 'channel_detail_page_test/conversation_path_work_tests.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _huddleChannelId = '8d764100-fd8f-44cf-9c98-6d8fbd739b8c';
@@ -355,6 +358,7 @@ Widget _buildTestable({
   _FakeTypingNotifier? huddleTypingNotifier,
   String? canvasContent,
   List<Override> extraOverrides = const [],
+  ChannelStarsNotifier Function()? pinsNotifier,
   String? initialMessageId,
   String? initialThreadRootId,
   InitialThreadRouteBehavior initialThreadRouteBehavior =
@@ -482,7 +486,9 @@ Widget _buildTestable({
       if (!useRealChannelProviders)
         channelsProvider.overrideWith(() => fakeChannelsNotifier),
       channelStarsProvider.overrideWith(_FakeChannelStarsNotifier.new),
-      channelPinsProvider.overrideWith(_FakeChannelStarsNotifier.new),
+      channelPinsProvider.overrideWith(
+        pinsNotifier ?? _FakeChannelStarsNotifier.new,
+      ),
       channelMutesProvider.overrideWith(_FakeChannelMutesNotifier.new),
       if (!useRealChannelProviders)
         channelDetailsProvider(_channelId).overrideWith(
@@ -1667,6 +1673,7 @@ void main() {
   _editAuthorizationTests();
   threadTitleCapsuleTests();
   _conversationPathTests();
+  _conversationPathWorkTests();
   presenceTests();
   hiddenTabTests();
   actionRowTests();
