@@ -26,8 +26,10 @@ import '../../shared/deeplink/deep_link.dart';
 import '../../shared/widgets/feedback_snackbar.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/default_agent.dart';
+import '../../shared/hosted/hosted_environment.dart';
 import '../../shared/hosted/hosted_flow.dart';
 import '../../shared/hosted/hosted_flow_provider.dart';
+import '../../shared/hosted/organization_sign_in.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
@@ -448,17 +450,36 @@ class AgentsPage extends HookConsumerWidget {
     useScrollToTopOn(tabReselection, scrollController);
     final flow = ref.watch(hostedFlowProvider);
     useListenable(flow);
-    final signingIn =
-        flow.reconnecting &&
-        (flow.stage == HostedFlowStage.signIn ||
-            flow.stage == HostedFlowStage.working);
+    // An internal build's agents use its organization sign-in instead.
+    final organization = ref.watch(organizationSignInProvider);
+    useListenable(organization);
+    final signingIn = organization != null
+        ? organization.status == OrganizationSessionStatus.signingIn
+        : flow.reconnecting &&
+              (flow.stage == HostedFlowStage.signIn ||
+                  flow.stage == HostedFlowStage.working);
+    Future<void> signIn() =>
+        organization != null ? organization.signIn() : flow.reconnectAccount();
     // Account sign-in belongs to the shared hosted flow; reload once it lands.
     useEffect(() {
-      if (flow.reconnecting && flow.stage == HostedFlowStage.complete) {
+      if (organization == null &&
+          flow.reconnecting &&
+          flow.stage == HostedFlowStage.complete) {
         unawaited(controller.run(controller.refresh));
       }
       return null;
     }, [flow.stage]);
+    // Likewise once the organization sign-in started here completes.
+    final organizationStatus = useRef(organization?.status);
+    useEffect(() {
+      final previous = organizationStatus.value;
+      organizationStatus.value = organization?.status;
+      if (previous == OrganizationSessionStatus.signingIn &&
+          organization?.status == OrganizationSessionStatus.signedIn) {
+        unawaited(controller.run(controller.refresh));
+      }
+      return null;
+    }, [organization?.status]);
     final community = ref.watch(activeCommunityProvider).asData?.value;
     final bestie = ref.watch(defaultAgentProvider).asData?.value;
     final ownedDirectory = ref.watch(ownedAgentDirectoryProvider);
@@ -578,7 +599,7 @@ class AgentsPage extends HookConsumerWidget {
         ? null
         : () async {
             if (controller.account.account == null) {
-              await flow.reconnectAccount();
+              await signIn();
               return;
             }
             await openCreate();
@@ -634,21 +655,61 @@ class AgentsPage extends HookConsumerWidget {
           drop('Remote agents aren’t available in this community.');
           return null;
         }
+        // A build without agent cards can never open a card link, so it
+        // drops one before any sign-in.
+        if (link != null && HostedEnvironment.avatarsCdnOrigin == null) {
+          drop('Agent cards aren’t available in this build.');
+          return null;
+        }
         if (controller.account.account == null) {
+          String signedOut(String? code) => code == null
+              ? 'Sign in to Builderlab to create this agent. Reopen the link.'
+              : 'Builderlab sign-in failed ($code). Reopen the link.';
           if (draftStep.value == _DraftStep.wait) {
             draftStep.value = _DraftStep.signInRequested;
-            unawaited(
-              flow.reconnectAccount().catchError((Object error) {
-                debugPrint('agents: link sign-in failed: $error');
-                if (context.mounted) {
-                  drop('Couldn’t start Builderlab sign-in. Reopen the link.');
-                }
-              }),
+            void start() => unawaited(
+              signIn().then(
+                (_) {
+                  // The organization sign-in reports failure in its status
+                  // rather than by throwing, possibly before any frame sees
+                  // it running, so watch the status until it ends.
+                  final org = organization;
+                  if (org == null) return;
+                  void settled() {
+                    if (org.status == OrganizationSessionStatus.signingIn) {
+                      return;
+                    }
+                    org.removeListener(settled);
+                    if (!context.mounted ||
+                        draftStep.value == _DraftStep.done ||
+                        controller.account.account != null) {
+                      return;
+                    }
+                    drop(signedOut(org.failureCode));
+                  }
+
+                  org.addListener(settled);
+                  settled();
+                },
+                onError: (Object error) {
+                  debugPrint('agents: link sign-in failed: $error');
+                  if (context.mounted) {
+                    drop('Couldn’t start Builderlab sign-in. Reopen the link.');
+                  }
+                },
+              ),
             );
+            // The organization sign-in reports itself busy synchronously,
+            // which must not notify while this frame builds.
+            if (organization == null) {
+              start();
+            } else {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) start();
+              });
+            }
           } else if (draftStep.value == _DraftStep.signingIn) {
-            drop(
-              'Sign in to Builderlab to create this agent. Reopen the link.',
-            );
+            drop(signedOut(organization?.failureCode));
           }
           return null;
         }
@@ -792,7 +853,9 @@ class AgentsPage extends HookConsumerWidget {
                     actionLabel: signingIn ? 'Cancel' : 'Sign in',
                     destructiveAction: signingIn,
                     onSignIn: () => unawaited(
-                      signingIn ? flow.leave() : flow.reconnectAccount(),
+                      signingIn
+                          ? (organization?.cancel() ?? flow.leave())
+                          : signIn(),
                     ),
                   ),
                 ),
