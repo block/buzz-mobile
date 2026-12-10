@@ -242,8 +242,15 @@ class BuilderlabAccountClient {
     }
     try {
       final verified = await _verify(record.credential);
-      // Signed out, or the session was rejected, while the check was pending.
-      if (epoch != _sessionEpoch || rejections != _rejections) return null;
+      // Signed out while the check was pending.
+      if (epoch != _sessionEpoch) return null;
+      if (rejections != _rejections) {
+        // The session was rejected while the check was pending. Waits for
+        // that clear and retries it if it failed, so a signed-out answer
+        // never leaves the rejected session behind.
+        await _clearSince(epoch, credential: record.credential);
+        return null;
+      }
       if (verified.subject != record.subject) {
         throw AccountFailure.invalidResponse;
       }
