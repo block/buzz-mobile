@@ -155,17 +155,18 @@ void main() {
       final side = prefs.getString(sideKey)!;
       store.fail = true;
       await reopened.flush(foldViewportReads: true);
-      SharedPreferences.resetStatic();
-      prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
       expect(prefs.getString(journalKey), journalBefore);
       expect(prefs.getString(sideKey), side);
 
       store.fail = false;
-      final retry = localDevice(prefs);
-      expect(retry.effectiveContexts, marks);
-      final writesBeforeFold = fullWrites;
-      await retry.flush(foldViewportReads: true);
-      expect(fullWrites, writesBeforeFold + 1);
+      final writesBeforeRetry = fullWrites;
+      final retryMark = msgContextKey('after-failed-fold');
+      marks[retryMark] = clock + 1;
+      // A reads-only save on this same writer must retry the failed full save.
+      reopened.markContextRead(retryMark, clock + 1, fromReadingDwell: true);
+      await pumpEventQueue();
+      expect(fullWrites, writesBeforeRetry + 1);
       expect(prefs.getString(sideKey), isNull);
       final folded = prefs.getString(journalKey);
       final foldedGeneration = (jsonDecode(folded!) as Map)['readsGen'] as int;
