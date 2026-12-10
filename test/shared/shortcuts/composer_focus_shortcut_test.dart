@@ -21,14 +21,15 @@ void main() {
         return const SizedBox();
       },
     );
-    // A hidden tab's chat sits under ExcludeFocus and registered last.
+    // A hidden tab's chat sits under ExcludeFocus and registered last. Each
+    // composer sits right under its route's FocusScope, as a real one does.
     await tester.pumpWidget(
       Directionality(
         textDirection: TextDirection.ltr,
         child: Column(
           children: [
-            Focus(child: composer('shown')),
-            ExcludeFocus(child: Focus(child: composer('hidden'))),
+            FocusScope(child: composer('shown')),
+            ExcludeFocus(child: FocusScope(child: composer('hidden'))),
           ],
         ),
       ),

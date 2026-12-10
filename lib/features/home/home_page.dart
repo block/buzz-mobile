@@ -63,13 +63,14 @@ class HomePage extends HookConsumerWidget {
   final ValueChanged<BuildContext> onAgents;
 
   /// Builds the Agents tab with the shared header's [leading] and [actions],
-  /// scrolling to its top when [reselected] fires.
-  /// Without it, the Agents tab opens the full-page Agents screen.
+  /// scrolling to its top when [reselected] fires, while [shown] says whether
+  /// it shows. Without it, the Agents tab opens the full-page Agents screen.
   final Widget Function(
     BuildContext context, {
     required Widget leading,
     required List<Widget> actions,
     required ValueListenable<int> reselected,
+    required bool shown,
   })?
   agentsTabBuilder;
 
@@ -195,8 +196,7 @@ class HomePage extends HookConsumerWidget {
         (activitySelected
             ? activityConversations.selectedId == null
             : expandHome || conversations.selectedId == null);
-    // The phone tab bar stays up in conversations and threads, so the list is
-    // always one tap away.
+    // The phone tab bar stays up in chats and threads: the list is a tap away.
     final phoneNavigation = strip == null && !wide;
     final tabBarReserve = phoneNavigation
         ? mobileTabBarHeight + mobileTabBarBottomGap
@@ -840,6 +840,7 @@ class HomePage extends HookConsumerWidget {
                   leading: communityMenuButton(),
                   actions: [searchButton()],
                   reselected: reselections[MobileTab.agents]!,
+                  shown: agentsSelected,
                 ),
               ),
             ),

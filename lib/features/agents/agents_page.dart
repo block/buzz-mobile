@@ -136,6 +136,7 @@ class AgentsTab extends HookConsumerWidget {
     this.leading,
     this.actions = const [],
     this.tabReselection,
+    this.shown = true,
     super.key,
   });
 
@@ -145,15 +146,21 @@ class AgentsTab extends HookConsumerWidget {
   /// Fires when the tab already showing this page is tapped again.
   final ValueListenable<int>? tabReselection;
 
+  /// Whether Home shows this tab. It stays open while hidden, so it refreshes
+  /// each time it shows, as when every visit opened it anew.
+  final bool shown;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.watch(remoteAgentControllerProvider);
-    // Home keeps the tab open while hidden, so it refreshes each time it
-    // shows, as when every visit opened it anew.
-    final shown = TickerMode.valuesOf(context).enabled;
     useEffect(() {
-      if (shown) unawaited(controller.run(controller.refresh));
-      return null;
+      if (!shown) return null;
+      // After the frame: the refresh notifies listeners still building.
+      var live = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (live) unawaited(controller.run(controller.refresh));
+      });
+      return () => live = false;
     }, [controller, shown]);
     return _AgentsNavigation(
       controller: controller,

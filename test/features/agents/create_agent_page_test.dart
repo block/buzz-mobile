@@ -50,12 +50,18 @@ void main() {
         onAgents: (_) => fail('the tab hosts Agents'),
         openBestieConversation: (_, _, _) async {},
         agentsTabBuilder:
-            (_, {required leading, required actions, required reselected}) =>
-                AgentsTab(
-                  leading: leading,
-                  actions: actions,
-                  tabReselection: reselected,
-                ),
+            (
+              _, {
+              required leading,
+              required actions,
+              required reselected,
+              required shown,
+            }) => AgentsTab(
+              leading: leading,
+              actions: actions,
+              tabReselection: reselected,
+              shown: shown,
+            ),
       ),
     );
     tester

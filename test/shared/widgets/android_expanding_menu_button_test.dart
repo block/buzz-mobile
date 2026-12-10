@@ -46,4 +46,33 @@ void main() {
       expect(_snapshot(tester), isNull);
     });
   }
+
+  testWidgets('the menu opens over the whole app from a nested navigator', (
+    tester,
+  ) async {
+    final inner = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Navigator(
+          key: inner,
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: Center(
+                child: AndroidExpandingMenuButton(
+                  actions: [
+                    (label: 'New channel', symbol: 'plus', onPressed: () {}),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('New'));
+    await tester.pumpAndSettle();
+    expect(find.text('New channel'), findsOneWidget);
+    expect(inner.currentState!.canPop(), isFalse);
+  });
 }

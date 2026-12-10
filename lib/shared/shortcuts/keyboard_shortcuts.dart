@@ -217,7 +217,11 @@ VoidCallback? shortcutComposerFocus() {
   for (final entry in _composers.reversed) {
     if (!entry.context.mounted) continue;
     if (!(ModalRoute.of(entry.context)?.isCurrent ?? true)) continue;
-    final node = Focus.maybeOf(entry.context, createDependency: false);
+    final node = Focus.maybeOf(
+      entry.context,
+      scopeOk: true,
+      createDependency: false,
+    );
     if (node != null &&
         [node, ...node.ancestors].any((n) => !n.descendantsAreFocusable)) {
       continue;

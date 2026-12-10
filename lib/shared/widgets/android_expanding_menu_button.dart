@@ -105,7 +105,9 @@ class AndroidExpandingMenuButton extends HookWidget {
                 ),
                 onPressed: () async {
                   if (mayOpen?.call() == false) return;
-                  final navigator = Navigator.of(context);
+                  // Over the whole app, so a tab's own navigator never keeps
+                  // it open under a tab bar that still takes taps.
+                  final navigator = Navigator.of(context, rootNavigator: true);
                   final box = buttonContext.findRenderObject() as RenderBox;
                   final overlay =
                       navigator.overlay!.context.findRenderObject()

@@ -165,7 +165,13 @@ void main() {
         home: HomePage(
           onAgents: showAgents,
           agentsTabBuilder: agentsTab
-              ? (_, {required leading, required actions, required reselected}) {
+              ? (
+                  _, {
+                  required leading,
+                  required actions,
+                  required reselected,
+                  required shown,
+                }) {
                   onAgentsReselected?.call(reselected);
                   return const Text('Agents tab');
                 }
@@ -1756,7 +1762,7 @@ void main() {
     bar().selectTab(MobileTab.messages);
     await tester.pumpAndSettle();
     // Hidden, the chat stays mounted but owns no focus, Back or tickers, and
-    // reads as not shown, so it drops its live subscriptions.
+    // reads as not shown, so it stops following the keyboard.
     expect(find.text('Activity chat', skipOffstage: false), findsOneWidget);
     expect(
       ConversationPaneScope.isShownOf(

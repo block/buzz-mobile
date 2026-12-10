@@ -27,8 +27,8 @@ void main() {
         ),
       ),
     );
-    // A menu opened in the tab sits on its own navigator, as Android's
-    // expanding menus do.
+    // A page opened in the tab, such as an agent's profile, sits on its own
+    // navigator.
     Future<void> openMenu() async {
       Navigator.of(tester.element(find.byType(AgentsPage))).push(
         MaterialPageRoute<void>(builder: (_) => const Text('Agents menu')),

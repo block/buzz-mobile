@@ -278,10 +278,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       channel.id,
       ignoreStreamActivity: isOrdinaryStream,
     );
-    // A chat hidden behind another tab drops its huddle subscription too.
-    final huddleLifecycle = ConversationPaneScope.isShownOf(context)
-        ? ref.watch(huddleLifecycleProvider(channel.id)).value ?? const []
-        : const <NostrEvent>[];
+    final huddleLifecycle =
+        ref.watch(huddleLifecycleProvider(channel.id)).value ?? const [];
     final sessionStatus = ref.watch(relaySessionProvider).status;
     final (readStateReady, channelForcedUnread) = ref.watch(
       readStateProvider.select(

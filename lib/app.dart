@@ -473,10 +473,12 @@ class App extends HookConsumerWidget {
                       required leading,
                       required actions,
                       required reselected,
+                      required shown,
                     }) => AgentsTab(
                       leading: leading,
                       actions: actions,
                       tabReselection: reselected,
+                      shown: shown,
                     ),
                 openBestieConversation: openBestieConversation,
                 mePageBuilder: (_, chat, workspace) => MePage(
