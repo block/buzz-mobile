@@ -89,11 +89,10 @@ class _MessageList extends HookConsumerWidget {
     );
     final quietRuns = quietRunsOpenProvider(channelId);
     final openRuns = ref.watch(quietRuns);
-    final displayEntries = useMemoized(
-      () => _timelineRows(entries, threadWorking, openRuns),
-      // A new map each build; its roots are what the rows depend on.
-      [entries, threadWorking.keys.join(' '), openRuns],
-    );
+    final displayEntries = useMemoized(() => _timelineRows(entries, openRuns), [
+      entries,
+      openRuns,
+    ]);
     final slotIndexById = useMemoized(() => _slotIndexById(displayEntries), [
       displayEntries,
     ]);
@@ -128,7 +127,7 @@ class _MessageList extends HookConsumerWidget {
     // The target's last placed index. Releasing also ends a pending jump.
     final initialMessageAnchor = useRef<int?>(null);
     final initialMessagePlacement = useRef(0);
-    final placeMoved = useQuietRunPlace(
+    useQuietRunPlace(
       ref,
       channelId,
       displayEntries,
@@ -438,11 +437,11 @@ class _MessageList extends HookConsumerWidget {
       isUnreadNavigationDismissed.value = true;
       isAutoScrolling.value = true;
       try {
-        final folded = _foldsRun(displayEntries, targetIndex);
-        if (folded || placeMoved()) {
-          final kept = await _nextLayout(itemScrollController, () {
-            if (folded) ref.read(quietRuns.notifier).open(targetId!);
-          });
+        if (_foldedRun(displayEntries, targetIndex) case final run?) {
+          final kept = await _nextLayout(
+            itemScrollController,
+            () => ref.read(quietRuns.notifier).open(run),
+          );
           targetIndex = _reversedIndexOf(latestRows.value, targetId);
           if (targetIndex == null || !context.mounted || !kept) return;
         }
@@ -777,12 +776,11 @@ class _MessageList extends HookConsumerWidget {
         }
         var index = initialTargetIndex;
         // Open the link's run in the landing frame: no frame shows stale rows.
-        if (!didJumpToInitialMessage.value &&
-            _foldsRun(displayEntries, index)) {
-          final id = initialMessageId!;
-          ref.read(quietRuns.notifier).open(id);
-          final open = _timelineRows(entries, threadWorking, {...openRuns, id});
-          index = _reversedIndexOf(open, id) ?? index;
+        if (_foldedRun(displayEntries, index) case final run?
+            when !didJumpToInitialMessage.value) {
+          ref.read(quietRuns.notifier).open(run);
+          final open = _timelineRows(entries, ref.read(quietRuns));
+          index = _reversedIndexOf(open, initialMessageId) ?? index;
         }
         didJumpToInitialMessage.value = true;
         initialMessageAnchor.value = index;
@@ -1035,6 +1033,7 @@ class _MessageList extends HookConsumerWidget {
                     handoff.messageIds,
                     message.id,
                   );
+                  final quietLine = _quietLine(entryGroup, threadWorking);
                   final inputs = _rowInputs(entryGroup, [
                     chronIdx == 0,
                     index == 0,
@@ -1042,6 +1041,7 @@ class _MessageList extends HookConsumerWidget {
                     animate,
                     isHandoff,
                     threadWorking[message.id.toLowerCase()],
+                    quietLine,
                     if (index == 0) ...[displayedTyping, workingAgents],
                   ]);
                   if (rowCache.reuse(message, inputs) case final row?) {
@@ -1104,16 +1104,10 @@ class _MessageList extends HookConsumerWidget {
                                 authorPubkey: message.pubkey,
                                 currentPubkey: currentPubkey,
                               ),
-                            // A folded run (no replies) shows its last update.
+                            // A folded run shows its latest update.
                             _MessageBubble(
-                              message: entryGroup is QuietRun
-                                  ? entryGroup.last.message
-                                  : message,
-                              quietPart: entryGroup is QuietRun
-                                  ? quietRunPart([
-                                      for (final e in entryGroup) e.message,
-                                    ])
-                                  : null,
+                              message: entryGroup.last.message,
+                              quietLine: quietLine,
                               startsDay: flags.showDayDivider,
                               endsDay: flags.endsDay,
                               showAuthor: flags.showAuthor || isHandoff,
@@ -1121,10 +1115,11 @@ class _MessageList extends HookConsumerWidget {
                               showAvatar: flags.showAvatar,
                               hasReplies: entry.summary != null,
                               replyFooter:
-                                  entry.summary == null &&
-                                      !threadWorking.containsKey(
-                                        message.id.toLowerCase(),
-                                      )
+                                  quietLine != null ||
+                                      entry.summary == null &&
+                                          !threadWorking.containsKey(
+                                            message.id.toLowerCase(),
+                                          )
                                   ? null
                                   : _ThreadSummaryRow(
                                       summary: entry.summary,

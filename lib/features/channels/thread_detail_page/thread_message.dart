@@ -12,7 +12,7 @@ class _ThreadMessage extends HookConsumerWidget {
 
   /// How the message shows as the folded line of its run of quiet agent
   /// messages, or null when it is an ordinary row; see [QuietAgentMessage].
-  final QuietRunPart? quietPart;
+  final QuietLine? quietLine;
   final bool startsDay;
   final bool endsDay;
   final bool isHighlighted;
@@ -35,7 +35,7 @@ class _ThreadMessage extends HookConsumerWidget {
     required this.currentPubkey,
     required this.showAuthor,
     this.showAvatar = true,
-    this.quietPart,
+    this.quietLine,
     this.startsDay = false,
     this.endsDay = false,
     this.isHighlighted = false,
@@ -97,7 +97,7 @@ class _ThreadMessage extends HookConsumerWidget {
         profile?.ownerPubkey != null;
     // An update of an open run sits in the run's panel, which takes the
     // avatar column's place.
-    final avatarColumn = !ownMessage && showSenderIdentity && quietPart == null;
+    final avatarColumn = !ownMessage && showSenderIdentity && quietLine == null;
 
     // Watch only profiles referenced by this message, as channel bubbles do,
     // so one arriving profile doesn't rebuild every reply on screen.
@@ -485,9 +485,9 @@ class _ThreadMessage extends HookConsumerWidget {
         ),
       ),
     );
-    final part = quietPart;
+    final line = quietLine;
     return MessageSwipeReply(
-      contentKey: part != null ? quietContentKey : swipeContentKey,
+      contentKey: line != null ? quietContentKey : swipeContentKey,
       message: message,
       readAllMessages: readReplyMessages,
       onReply: onReply,
@@ -495,12 +495,12 @@ class _ThreadMessage extends HookConsumerWidget {
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
-      child: part == null
+      child: line == null
           ? content
           : QuietAgentMessage(
               message: message,
               channelId: channelId,
-              part: part,
+              line: line,
               authorName: displayName,
               avatar: (size) => _Avatar(
                 profile: profile,

@@ -1,15 +1,16 @@
 part of '../message_content.dart';
 
 /// The folded line of a [QuietRun], showing [message], its latest
-/// update, as [part]: an outlined line beside the author's avatar that opens
-/// the run when tapped.
+/// update, as [line] says: an outlined line beside the author's avatar that
+/// opens the run when tapped, with the replies and agent work under its
+/// updates.
 ///
 /// Long-pressing the line offers the message's actions, and it starts a reply
 /// drag when a [MessageSwipeReply] around this row tests [contentKey].
 class QuietAgentMessage extends HookConsumerWidget {
   final TimelineMessage message;
   final String channelId;
-  final QuietRunPart part;
+  final QuietLine line;
   final String authorName;
 
   /// The author's avatar at a given size.
@@ -30,7 +31,7 @@ class QuietAgentMessage extends HookConsumerWidget {
     super.key,
     required this.message,
     required this.channelId,
-    required this.part,
+    required this.line,
     required this.authorName,
     required this.avatar,
     required this.mentionNames,
@@ -47,6 +48,12 @@ class QuietAgentMessage extends HookConsumerWidget {
     final runs = quietRunsOpenProvider(channelId);
     final style = _quietLineTextStyle.copyWith(color: context.colors.onSurface);
     final radius = BorderRadius.circular(Radii.lg);
+    final replies = line.replies == 0 && !line.moreReplies
+        ? null
+        : line.replies == 0
+        ? 'Replies'
+        : '${line.replies}${line.moreReplies ? '+' : ''} '
+              '${line.replies == 1 && !line.moreReplies ? 'reply' : 'replies'}';
     return Padding(
       key: ValueKey('quiet-agent-run-${message.id}'),
       padding: const EdgeInsets.only(top: Grid.quarter, bottom: Grid.half),
@@ -68,11 +75,14 @@ class QuietAgentMessage extends HookConsumerWidget {
                 child: Semantics(
                   button: true,
                   expanded: false,
-                  label: '$authorName, agent updates',
+                  label: [
+                    '$authorName, agent updates',
+                    ?replies,
+                    if (line.working) 'working',
+                  ].join(', '),
                   child: MessageLongPressInkWell(
-                    onTap: () => ref
-                        .read(runs.notifier)
-                        .open(message.id, keepPlace: true),
+                    onTap: () =>
+                        ref.read(runs.notifier).open(line.ids, keepPlace: true),
                     onLongPressDetails: onLongPressDetails,
                     borderRadius: radius,
                     highlightColor: context.colors.primary.withValues(
@@ -104,7 +114,7 @@ class QuietAgentMessage extends HookConsumerWidget {
                               // Several agents share the run: name the
                               // latest, as desktop does.
                               // The line's label already names the author.
-                              if (part == QuietRunPart.namedLine)
+                              if (line.named)
                                 Flexible(
                                   child: ExcludeSemantics(
                                     child: Text(
@@ -129,6 +139,36 @@ class QuietAgentMessage extends HookConsumerWidget {
                                   baseStyle: style,
                                 ),
                               ),
+                              if (replies != null)
+                                ExcludeSemantics(
+                                  child: Padding(
+                                    padding: const EdgeInsetsDirectional.only(
+                                      start: Grid.xs,
+                                    ),
+                                    child: Text(
+                                      replies,
+                                      key: ValueKey(
+                                        'quiet-agent-run-replies-${message.id}',
+                                      ),
+                                      style: style.copyWith(
+                                        color: context.tertiaryTextColor,
+                                      ),
+                                      maxLines: 1,
+                                    ),
+                                  ),
+                                ),
+                              if (line.working)
+                                Padding(
+                                  padding: const EdgeInsetsDirectional.only(
+                                    start: Grid.xs,
+                                  ),
+                                  child: TypingDots(
+                                    key: ValueKey(
+                                      'quiet-agent-run-working-${message.id}',
+                                    ),
+                                    dotSize: 5,
+                                  ),
+                                ),
                             ],
                           ),
                         ),

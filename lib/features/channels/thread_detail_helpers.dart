@@ -182,23 +182,21 @@ bool threadTailIsAtEffectiveEnd({
 
 int _threadTailIndex(int rowCount) => rowCount;
 
-/// The thread's rows from [_threadRows], with [channelId]'s open runs, kept
-/// steady as they regroup once [ready]; see [useQuietRunPlace].
+/// The thread's rows from [_threadRows], with [channelId]'s open runs; a
+/// tapped run keeps its place once [ready] (see [useQuietRunPlace]).
 ({List<List<TimelineMessage>> rows, List<int> rowOf}) _useThreadRows(
   WidgetRef ref,
   String channelId,
-  List<TimelineMessage> replies,
-  Map<String, List<TimelineMessage>> childrenByParent,
-  Set<String> savedOnlyIds, {
+  List<TimelineMessage> replies, {
   required ItemScrollController controller,
   required ItemPositionsListener positions,
   required ValueNotifier<bool> ready,
 }) {
   final open = ref.watch(quietRunsOpenProvider(channelId));
-  final threadRows = useMemoized(
-    () => _threadRows(replies, childrenByParent, savedOnlyIds, open),
-    [replies, childrenByParent, savedOnlyIds, open],
-  );
+  final threadRows = useMemoized(() => _threadRows(replies, open), [
+    replies,
+    open,
+  ]);
   useQuietRunPlace(
     ref,
     channelId,
@@ -213,30 +211,17 @@ int _threadTailIndex(int rowCount) => rowCount;
 }
 
 /// A thread's list rows below its head: each reply on its own, except that a
-/// folded run of quiet agent replies shares one [QuietRun], and an open one,
-/// whose message [open] holds, is led by a [QuietRunHead]. [rowOf] is each
-/// reply's row.
-///
-/// A reply with its own replies keeps its bubble, so their count stays in
-/// view.
+/// folded run of quiet agent replies shares one [QuietRun], unless [open]
+/// holds it; see [foldQuietRuns]. [rowOf] is each reply's row.
 ({List<List<TimelineMessage>> rows, List<int> rowOf}) _threadRows(
   List<TimelineMessage> replies,
-  Map<String, List<TimelineMessage>> childrenByParent,
-  Set<String> savedOnlyIds,
-  Set<String> open,
+  Map<String, List<String>> open,
 ) {
-  bool folds(TimelineMessage reply) =>
-      reply.isQuietAgent &&
-      (savedOnlyIds.contains(reply.id) ||
-          !(childrenByParent[reply.id]?.any(
-                (child) => !savedOnlyIds.contains(child.id),
-              ) ??
-              false));
   final rows = foldQuietRuns(
     [
       for (final reply in replies) [reply],
     ],
-    (row) => folds(row.single) ? row.single : null,
+    (row) => row.single.isQuietAgent ? row.single : null,
     open,
   );
   return (

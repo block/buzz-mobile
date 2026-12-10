@@ -75,23 +75,14 @@ _RowDisplayFlags _rowDisplayFlags(
 }
 
 /// The timeline's rows: [entries] with membership changes grouped, and each
-/// run of quiet agent messages folded into a [QuietRun], or led by a
-/// [QuietRunHead] when [open] holds one of its messages.
-///
-/// A root with a thread, or one an agent is still working under, keeps its
-/// bubble so its reply count or working indicator stays in view.
+/// run of quiet agent messages folded into a [QuietRun], unless [open] holds
+/// it; see [foldQuietRuns].
 List<List<MainTimelineEntry>> _timelineRows(
   List<MainTimelineEntry> entries,
-  Map<String, Object?> threadWorking,
-  Set<String> open,
+  Map<String, List<String>> open,
 ) => foldQuietRuns(groupMembershipTimelineEntries(entries), (group) {
-  final entry = group.first;
-  final message = entry.message;
-  return group.length == 1 &&
-          entry.summary == null &&
-          !message.isSystem &&
-          message.isQuietAgent &&
-          !threadWorking.containsKey(message.id.toLowerCase())
+  final message = group.first.message;
+  return group.length == 1 && !message.isSystem && message.isQuietAgent
       ? message
       : null;
 }, open);
@@ -181,10 +172,40 @@ bool _restsAtLatest(Iterable<ItemPosition> positions, double boundary) =>
           (position.itemLeadingEdge - boundary).abs() < 0.01,
     );
 
-/// Whether the row at [reversedIndex] is a folded run, which a link or Jump
-/// to unread opens before aiming at the message's own row.
-bool _foldsRun(List<List<MainTimelineEntry>> rows, int reversedIndex) =>
-    rows[rows.length - 1 - reversedIndex] is QuietRun;
+/// The message ids of the row at [reversedIndex] when it's a folded run,
+/// which a link or Jump to unread opens before aiming at the message's own
+/// row.
+List<String>? _foldedRun(
+  List<List<MainTimelineEntry>> rows,
+  int reversedIndex,
+) => switch (rows[rows.length - 1 - reversedIndex]) {
+  final QuietRun<MainTimelineEntry> run => [
+    for (final entry in run) entry.message.id,
+  ],
+  _ => null,
+};
+
+/// How [group] shows when it's a folded run, with the replies and agent
+/// work, by root in [threadWorking], under its updates in place of a reply
+/// footer; null for any other row.
+QuietLine? _quietLine(
+  List<MainTimelineEntry> group,
+  Map<String, List<String>> threadWorking,
+) {
+  if (group is! QuietRun) return null;
+  final summaries = [for (final entry in group) ?entry.summary];
+  return QuietLine(
+    ids: [for (final entry in group) entry.message.id],
+    named: quietRunNamed([for (final entry in group) entry.message]),
+    replies: summaries.fold(0, (sum, summary) => sum + summary.replyCount),
+    moreReplies: summaries.any(
+      (summary) => summary.isLowerBound || summary.isCountPending,
+    ),
+    working: group.any(
+      (entry) => threadWorking.containsKey(entry.message.id.toLowerCase()),
+    ),
+  );
+}
 
 /// Whether the frame is laying out, when a widget can't change its state.
 bool _inLayout() =>

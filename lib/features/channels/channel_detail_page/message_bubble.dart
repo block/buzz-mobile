@@ -8,7 +8,7 @@ class _MessageBubble extends HookConsumerWidget {
 
   /// How the message shows as the folded line of its run of quiet agent
   /// messages, or null when it is an ordinary row; see [QuietAgentMessage].
-  final QuietRunPart? quietPart;
+  final QuietLine? quietLine;
   final bool startsDay;
   final bool endsDay;
   final bool hasReplies;
@@ -27,7 +27,7 @@ class _MessageBubble extends HookConsumerWidget {
     required this.showAuthor,
     this.typingHandoff = false,
     this.showAvatar = true,
-    this.quietPart,
+    this.quietLine,
     this.startsDay = false,
     this.endsDay = false,
     required this.hasReplies,
@@ -83,7 +83,7 @@ class _MessageBubble extends HookConsumerWidget {
         profile?.ownerPubkey != null;
     // An update of an open run sits in the run's panel, which takes the
     // avatar column's place.
-    final avatarColumn = !ownMessage && showSenderIdentity && quietPart == null;
+    final avatarColumn = !ownMessage && showSenderIdentity && quietLine == null;
 
     // Watch only profiles referenced by this message. A batched profile fetch
     // should not rebuild every visible message just because an unrelated user
@@ -504,21 +504,21 @@ class _MessageBubble extends HookConsumerWidget {
         ),
       ),
     );
-    final part = quietPart;
+    final line = quietLine;
     return MessageSwipeReply(
-      contentKey: part != null ? quietContentKey : swipeContentKey,
+      contentKey: line != null ? quietContentKey : swipeContentKey,
       message: message,
       readAllMessages: readAllMessages,
       channelId: currentChannelId,
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
-      child: part == null
+      child: line == null
           ? content
           : QuietAgentMessage(
               message: message,
               channelId: currentChannelId,
-              part: part,
+              line: line,
               authorName: displayName,
               avatar: (size) => _UserAvatar(
                 profile: profile,

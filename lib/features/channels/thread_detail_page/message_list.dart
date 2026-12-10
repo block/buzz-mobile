@@ -390,6 +390,21 @@ class _ThreadMessageList extends HookWidget {
                             !isSameDay(reply.createdAt, nextReply.createdAt);
                         final showsTyping =
                             nextReply == null && inlineTyping.isNotEmpty;
+                        // A folded line shows the replies to its updates.
+                        final quietLine = row is QuietRun
+                            ? QuietLine(
+                                ids: [for (final message in row) message.id],
+                                named: quietRunNamed(row),
+                                replies: [
+                                  for (final message in row)
+                                    for (final child
+                                        in childrenByParent[message.id] ??
+                                            const <TimelineMessage>[])
+                                      if (!savedOnlyIds.contains(child.id))
+                                        child,
+                                ].length,
+                              )
+                            : null;
                         final inputs = [
                           showDayDivider,
                           showAuthor,
@@ -407,6 +422,7 @@ class _ThreadMessageList extends HookWidget {
                             ...row,
                             for (final message in row)
                               savedOnlyIds.contains(message.id),
+                            quietLine,
                           ],
                           if (hasNested) ...[
                             nestedChildren.length,
@@ -458,10 +474,10 @@ class _ThreadMessageList extends HookWidget {
                                         stickyDayTimestamp: stickyDayTimestamp,
                                         scrollVisible: dateScrollActivity,
                                       ),
-                                    if (row is QuietRun)
+                                    if (quietLine != null)
                                       _ThreadMessage(
                                         message: row.last,
-                                        quietPart: quietRunPart(row),
+                                        quietLine: quietLine,
                                         channelNames: channelNames,
                                         channelId: channelId,
                                         currentPubkey: currentPubkey,

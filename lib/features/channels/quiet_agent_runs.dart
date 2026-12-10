@@ -1,5 +1,6 @@
 import 'dart:collection';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -15,7 +16,7 @@ final class QuietRun<T> extends UnmodifiableListView<T> {
   QuietRun(super.source);
 }
 
-/// The first row of an open run, which shows a Collapse row above its
+/// The first shown row of an open run, which shows a Collapse row above its
 /// ordinary message row. The run's other updates follow as ordinary rows, so
 /// each has its own scroll position, read position and cached row.
 final class QuietRunHead<T> extends UnmodifiableListView<T> {
@@ -27,72 +28,106 @@ final class QuietRunHead<T> extends UnmodifiableListView<T> {
 }
 
 /// [rows] with each run of rows that [foldable] returns a message for merged
-/// into one [QuietRun], or, when [open] holds one of its messages, led by a
-/// [QuietRunHead]. A row that doesn't fold, or a new local day, ends a run;
-/// other rows stay as they are.
+/// into one [QuietRun]. A row that doesn't fold, or a new local day, ends a
+/// run; other rows stay as they are.
+///
+/// The messages of each run in [open], by its first message, show as
+/// ordinary rows, the first shown led by a [QuietRunHead]. So an open run
+/// keeps its rows, and a folded one its line, as live activity arrives: only
+/// opening or collapsing a run regroups it.
 List<List<T>> foldQuietRuns<T>(
   List<List<T>> rows,
   TimelineMessage? Function(List<T> row) foldable,
-  Set<String> open,
+  Map<String, List<String>> open,
 ) {
+  final runOf = {
+    for (final MapEntry(key: first, value: ids) in open.entries)
+      for (final id in ids) id: first,
+  };
+  final headed = <String>{};
   final folded = <List<T>>[];
   var run = <List<T>>[];
-  var ids = <String>[];
   TimelineMessage? runEnd;
   void endRun() {
-    if (run.isEmpty) return;
-    if (ids.any(open.contains)) {
-      folded
-        ..add(QuietRunHead(run.first, ids))
-        ..addAll(run.skip(1));
-    } else {
-      folded.add(QuietRun([for (final row in run) ...row]));
-    }
+    if (run.isNotEmpty) folded.add(QuietRun([for (final row in run) ...row]));
     run = [];
-    ids = [];
+    runEnd = null;
   }
 
   for (final row in rows) {
     final message = foldable(row);
+    final openRun = runOf[message?.id];
     if (message == null ||
-        (runEnd != null && !isSameDay(runEnd.createdAt, message.createdAt))) {
+        openRun != null ||
+        (runEnd != null && !isSameDay(runEnd!.createdAt, message.createdAt))) {
       endRun();
     }
-    runEnd = message;
-    if (message == null) {
+    if (openRun != null) {
+      folded.add(headed.add(openRun) ? QuietRunHead(row, open[openRun]!) : row);
+    } else if (message == null) {
       folded.add(row);
     } else {
       run.add(row);
-      ids.add(message.id);
+      runEnd = message;
     }
   }
   endRun();
   return folded;
 }
 
-/// The part a folded [run] shows as: a run that several agents share names
-/// its latest author.
-QuietRunPart quietRunPart(List<TimelineMessage> run) {
+/// How the folded line of a [QuietRun] shows: its latest update, with the
+/// replies and agent work under any of its updates, so these never split it.
+@immutable
+final class QuietLine {
+  /// The ids of the run's messages, oldest first, which tapping it opens.
+  final List<String> ids;
+
+  /// Whether several agents share the run, so the line names its latest
+  /// update's author, as desktop does.
+  final bool named;
+
+  /// The replies to the run's updates.
+  final int replies;
+
+  /// Whether [replies] is only a lower bound, or still being counted.
+  final bool moreReplies;
+
+  /// Whether an agent is working under one of the run's updates.
+  final bool working;
+
+  const QuietLine({
+    required this.ids,
+    required this.named,
+    this.replies = 0,
+    this.moreReplies = false,
+    this.working = false,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      other is QuietLine &&
+      listEquals(other.ids, ids) &&
+      other.named == named &&
+      other.replies == replies &&
+      other.moreReplies == moreReplies &&
+      other.working == working;
+
+  @override
+  int get hashCode =>
+      Object.hash(Object.hashAll(ids), named, replies, moreReplies, working);
+}
+
+/// Whether several agents share [run].
+bool quietRunNamed(List<TimelineMessage> run) {
   final author = run.last.pubkey.toLowerCase();
-  return run.any((message) => message.pubkey.toLowerCase() != author)
-      ? QuietRunPart.namedLine
-      : QuietRunPart.line;
+  return run.any((message) => message.pubkey.toLowerCase() != author);
 }
 
-/// How the folded line of a [QuietRun] shows its latest update.
-enum QuietRunPart {
-  /// The line of a run from one agent.
-  line,
-
-  /// The line of a run that several agents share, which names the latest
-  /// update's author.
-  namedLine,
-}
-
-/// The open quiet agent runs of one conversation, by the ids of messages in
-/// them. A run is open while any of its messages is held, so a run that grows,
-/// as when an older page loads, stays open.
-class QuietRunsOpenNotifier extends Notifier<Set<String>> {
+/// The open quiet agent runs of one conversation: each run's message ids,
+/// oldest first, by its first message. A run's messages are those of its
+/// line when it opened; messages that arrive later fold into lines of their
+/// own.
+class QuietRunsOpenNotifier extends Notifier<Map<String, List<String>>> {
   /// The channel whose runs this tracks.
   final String channelId;
 
@@ -100,46 +135,41 @@ class QuietRunsOpenNotifier extends Notifier<Set<String>> {
   QuietRunsOpenNotifier(this.channelId);
 
   @override
-  Set<String> build() => const {};
+  Map<String, List<String>> build() => const {};
 
-  /// The message whose row keeps its place on screen as the next change
+  /// The run whose first row on screen keeps its place as the next change
   /// regroups the runs, for that frame only.
-  String? get placeHint => _placeHint;
-  String? _placeHint;
+  List<String>? get placeHint => _placeHint;
+  List<String>? _placeHint;
 
-  void _holdPlace(String id) {
-    _placeHint = id;
+  void _holdPlace(List<String> ids) {
+    _placeHint = ids;
     SchedulerBinding.instance.addPostFrameCallback((_) => _placeHint = null);
   }
 
-  /// Opens the run holding the message [id], as when its line is tapped or a
-  /// link or Jump to unread lands on it. A tapped line passes [keepPlace], so
-  /// the open run starts where the line was.
-  void open(String id, {bool keepPlace = false}) {
-    if (state.contains(id)) return;
-    if (keepPlace) _holdPlace(id);
-    state = {...state, id};
+  /// Opens the run of [ids], a folded line's messages, as when the line is
+  /// tapped or a link or Jump to unread lands on it. A tapped line passes
+  /// [keepPlace], so the open run starts where the line was.
+  void open(List<String> ids, {bool keepPlace = false}) {
+    if (ids.isEmpty || state.containsKey(ids.first)) return;
+    if (keepPlace) _holdPlace(ids);
+    state = {...state, ids.first: List.unmodifiable(ids)};
   }
 
-  /// Holds [ids] too, so every part of a run they share stays open.
-  void include(Iterable<String> ids) {
-    if (ids.every(state.contains)) return;
-    state = {...state, ...ids};
-  }
-
-  /// Folds the run of [ids]. The folded line takes the place of the run's
-  /// first row, where its Collapse row was.
+  /// Folds the open run of [ids]. The folded line takes the place of the
+  /// run's first row on screen, where its Collapse row was.
   void collapse(List<String> ids) {
-    final folded = ids.toSet();
-    if (!folded.any(state.contains)) return;
-    _holdPlace(ids.first);
-    state = state.difference(folded);
+    if (ids.isEmpty || !state.containsKey(ids.first)) return;
+    _holdPlace(ids);
+    state = {...state}..remove(ids.first);
   }
 }
 
 /// Which quiet agent runs are open, by channel, so a channel and its threads
 /// agree.
 final quietRunsOpenProvider =
-    NotifierProvider.family<QuietRunsOpenNotifier, Set<String>, String>(
-      QuietRunsOpenNotifier.new,
-    );
+    NotifierProvider.family<
+      QuietRunsOpenNotifier,
+      Map<String, List<String>>,
+      String
+    >(QuietRunsOpenNotifier.new);

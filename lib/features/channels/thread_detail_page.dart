@@ -201,8 +201,6 @@ class _ThreadDetailView extends HookConsumerWidget {
       ref,
       channelId,
       replies,
-      childrenByParent,
-      savedOnlyIds,
       controller: itemScrollController,
       positions: itemPositionsListener,
       ready: initialViewportReady,
@@ -506,9 +504,12 @@ class _ThreadDetailView extends HookConsumerWidget {
           return null;
         }
         if (didJumpToInitialMessage.value) return null;
-        if (targetIndex != headIndex && rows[targetIndex - 1] is QuietRun) {
+        final linkedRow = targetIndex == headIndex
+            ? null
+            : rows[targetIndex - 1];
+        if (linkedRow case final QuietRun<TimelineMessage> run) {
           final runs = ref.read(quietRunsOpenProvider(channelId).notifier);
-          Future.microtask(() => runs.open(messageId));
+          Future.microtask(() => runs.open([for (final m in run) m.id]));
           return null;
         }
         didJumpToInitialMessage.value = true;

@@ -23,8 +23,8 @@ void quietAgentMessageTests() {
             content: 'Can you look into it?',
             createdAt: 900,
           ),
-        // A quiet root with replies keeps its bubble, so its reply count
-        // stays in view, and its avatar beside the run below it.
+        // A quiet root with replies folds with the run, whose line shows the
+        // reply count.
         if (!thread) ...[
           _textMsg(
             id: threadIdA,
@@ -117,9 +117,8 @@ void quietAgentMessageTests() {
       Finder author(String id) => find.byKey(
         ValueKey('${thread ? 'thread-message-author' : 'message-author'}-$id'),
       );
-      final collapse = find.byKey(
-        const ValueKey('quiet-agent-collapse-$firstId'),
-      );
+      final head = thread ? firstId : threadIdA;
+      final collapse = find.byKey(ValueKey('quiet-agent-collapse-$head'));
       const latest = 'Progress: checked the build logs';
       // Folded: the run is one outlined line beside its agent's avatar,
       // showing the latest update, and neither update shows its bubble.
@@ -145,20 +144,14 @@ void quietAgentMessageTests() {
       expect(author(doneId), findsOneWidget);
       // A full tap target.
       expect(tester.getSize(line).height, greaterThanOrEqualTo(44));
-      if (!thread) {
-        expect(full(threadIdA), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('thread-summary-$threadIdA')),
-          findsOneWidget,
-        );
-        // The bubble just above the run keeps its avatar.
-        expect(
-          find.descendant(
-            of: full(threadIdA),
-            matching: find.byType(MessageMediaAvatar),
-          ),
-          findsOneWidget,
-        );
+      final replies = find.byKey(
+        const ValueKey('quiet-agent-run-replies-$quietId'),
+      );
+      if (thread) {
+        expect(replies, findsNothing);
+      } else {
+        expect(full(threadIdA), findsNothing);
+        expect(tester.widget<Text>(replies).data, '1 reply');
       }
       final lineNode = find.descendant(
         of: line,
@@ -167,7 +160,7 @@ void quietAgentMessageTests() {
       expect(
         tester.getSemantics(lineNode),
         isSemantics(
-          label: 'Alice, agent updates\n$latest',
+          label: 'Alice, agent updates${thread ? '' : ', 1 reply'}\n$latest',
           isButton: true,
           hasExpandedState: true,
           isExpanded: false,
@@ -182,8 +175,15 @@ void quietAgentMessageTests() {
       expect(collapse, findsOneWidget);
       expect(full(firstId), findsOneWidget);
       expect(full(quietId), findsOneWidget);
-      expect(author(firstId), findsOneWidget);
+      expect(author(head), findsOneWidget);
       expect(author(quietId), findsNothing);
+      if (!thread) {
+        // Open, the root shows its own reply count again.
+        expect(
+          find.byKey(const ValueKey('thread-summary-$threadIdA')),
+          findsOneWidget,
+        );
+      }
       expect(
         find.descendant(of: full(firstId), matching: find.byType(ReactionRow)),
         findsOneWidget,
@@ -536,9 +536,8 @@ void quietAgentMessageTests() {
     }
   });
 
-  testWidgets('a quiet run keeps an agent\'s work and older updates in view', (
-    tester,
-  ) async {
+  testWidgets('a folded run stays one line through an agent\'s work, and '
+      'an open one keeps its rows as older updates load', (tester) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     NostrEvent quiet(String id, String content, int createdAt) => _textMsg(
       id: id,
@@ -570,11 +569,14 @@ void quietAgentMessageTests() {
     );
     await tester.pumpAndSettle();
     final line = find.byKey(const ValueKey('quiet-agent-run-$threadIdMid'));
-    final working = find.byKey(const ValueKey('thread-summary-$threadIdRoot'));
+    final working = find.byKey(
+      const ValueKey('quiet-agent-run-working-$threadIdMid'),
+    );
     expect(line, findsOneWidget);
+    expect(working, findsNothing);
 
-    // While the agent works under an update, the update keeps its bubble so
-    // the working indicator stays in view.
+    // While the agent works under an update, the line shows it, without
+    // splitting the run.
     typing.setEntries([
       TypingEntry(
         pubkey: 'alice',
@@ -584,25 +586,38 @@ void quietAgentMessageTests() {
     ]);
     await tester.pumpAndSettle();
     expect(working, findsOneWidget);
+    expect(line, findsOneWidget);
     expect(
       find.byKey(const ValueKey('message-row-$threadIdRoot')),
-      findsOneWidget,
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('thread-summary-$threadIdRoot')),
+      findsNothing,
     );
     typing.setEntries(const []);
     await tester.pumpAndSettle();
     expect(working, findsNothing);
     expect(line, findsOneWidget);
 
-    // An older page that extends the open run leaves it open.
+    // An older page leaves the open run as it opened: its earlier update
+    // folds into a line of its own above the Collapse row.
     await tester.tap(line);
     await tester.pumpAndSettle();
     messages.setMessages([older, first, latest]);
     await tester.pumpAndSettle();
     expect(
-      find.byKey(const ValueKey('quiet-agent-collapse-$olderId')),
+      find.byKey(const ValueKey('quiet-agent-collapse-$threadIdRoot')),
       findsOneWidget,
     );
-    expect(find.byKey(const ValueKey('message-row-$olderId')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('message-row-$threadIdMid')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('quiet-agent-run-$olderId')),
+      findsOneWidget,
+    );
   });
 
   for (final size in [1, 3]) {
@@ -651,22 +666,20 @@ void quietAgentMessageTests() {
     });
   }
 
-  // A touch while the run opens or after the merge stops the jump. A reader
-  // who had dragged lands from anywhere: below the folded run, with it on
-  // screen, or above it, and also when runs regrouped a frame before the
-  // tap.
+  // A touch while the run opens or mid-scroll stops the jump. A reader who
+  // had dragged lands from anywhere: below the folded run, with it on
+  // screen, or above it, and also when work ending mid-scroll resizes rows
+  // below the target.
   for (final (:touch, :drag) in [
     (touch: 'none', drag: 0.0),
     (touch: 'opening', drag: 0.0),
-    (touch: 'merged', drag: 0.0),
+    (touch: 'scrolling', drag: 0.0),
     for (final drag in [1200.0, 1300.0, 1400.0, 1500.0])
       (touch: 'grown', drag: drag),
     for (final drag in [120.0, 1300.0, 1500.0, 1900.0])
       (touch: 'none', drag: drag),
-    for (final drag in [300.0, 900.0, 1500.0, 1900.0])
-      (touch: 'regrouped', drag: drag),
   ]) {
-    testWidgets('Jump to unread lands on a run\'s update as runs merge, '
+    testWidgets('Jump to unread lands on a run\'s update, '
         'touch=$touch, drag=$drag', (tester) async {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       String id(int i) => i.toRadixString(16).padLeft(64, 'd');
@@ -698,7 +711,7 @@ void quietAgentMessageTests() {
             createdAt: now - 300 + i,
           ),
       ];
-      // Agent work under update 20 keeps it a bubble between two runs.
+      // Agent work under an update below the target.
       final typing = _FakeTypingNotifier([
         TypingEntry(
           pubkey: 'alice',
@@ -745,18 +758,7 @@ void quietAgentMessageTests() {
         await gesture.up();
       }
 
-      if (touch == 'regrouped') {
-        // With the newer run open, the work ending merges both runs into it
-        // and the place hold moves the list a frame before the tap.
-        await tester.drag(list, const Offset(0, 1200));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(ValueKey('quiet-agent-run-${id(59)}')));
-        await tester.pumpAndSettle();
-        await tester.drag(list, Offset(0, drag));
-        await tester.pumpAndSettle();
-        typing.setEntries(const []);
-        await tester.pump();
-      } else if (drag > 0) {
+      if (drag > 0) {
         await tester.drag(list, Offset(0, drag));
         await tester.pumpAndSettle();
       }
@@ -766,12 +768,12 @@ void quietAgentMessageTests() {
       if (touch == 'opening') await touchList();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      // Unless the reader dragged, the work ends mid-animation, so the runs
-      // merge and the newer one's updates become rows below the target. When
-      // grown, the rows below the target change height but not its index.
+      // Unless the reader dragged, the work ends mid-animation, so its
+      // update's row below the target loses its working indicator and
+      // shrinks.
       if (drag == 0 || grown) typing.setEntries(const []);
       await tester.pump(const Duration(milliseconds: 16));
-      if (touch == 'merged') await touchList();
+      if (touch == 'scrolling') await touchList();
       await tester.pumpAndSettle();
       final row = find.byKey(ValueKey('message-row-${id(unread)}'));
       final view = tester.getRect(list);
@@ -780,7 +782,7 @@ void quietAgentMessageTests() {
       bool landed() =>
           row.evaluate().isNotEmpty &&
           (tester.getRect(row).bottom - aim).abs() < 0.1 * view.height;
-      expect(landed(), const {'none', 'regrouped', 'grown'}.contains(touch));
+      expect(landed(), const {'none', 'grown'}.contains(touch));
     });
   }
 
@@ -866,7 +868,9 @@ void quietAgentMessageTests() {
     });
   }
 
-  testWidgets('an open run stays open when it splits', (tester) async {
+  testWidgets('an open run keeps its rows as work and posts arrive', (
+    tester,
+  ) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     NostrEvent quiet(String id, String content, int createdAt) => _textMsg(
       id: id,
@@ -881,9 +885,11 @@ void quietAgentMessageTests() {
     final middle = quiet(threadIdRoot, 'Progress: started', now - 50);
     final last = quiet(threadIdMid, 'Progress: halfway', now - 40);
     final typing = _FakeTypingNotifier(const []);
+    final messages = _FakeMessagesNotifier([first, middle, last]);
     await tester.pumpWidget(
       _buildTestable(
         messages: [first, middle, last],
+        messagesNotifier: messages,
         typingNotifier: typing,
         disableAnimations: true,
         knownAgentPubkeys: const {'alice'},
@@ -898,9 +904,20 @@ void quietAgentMessageTests() {
       find.byKey(const ValueKey('quiet-agent-run-$threadIdMid')),
     );
     await tester.pumpAndSettle();
+    void expectOpenRun() {
+      for (final id in [threadIdReplyZero, threadIdRoot, threadIdMid]) {
+        expect(find.byKey(ValueKey('message-row-$id')), findsOneWidget);
+      }
+      expect(find.byType(QuietRunCollapse), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('quiet-agent-collapse-$threadIdReplyZero')),
+        findsOneWidget,
+      );
+      expect(find.byType(QuietAgentMessage), findsNothing);
+    }
 
-    // Work under the middle update splits the run in two; both halves stay
-    // open rather than folding under the reader.
+    expectOpenRun();
+    // Work under the middle update shows on its row, as anywhere else.
     typing.setEntries([
       TypingEntry(
         pubkey: 'alice',
@@ -909,17 +926,39 @@ void quietAgentMessageTests() {
       ),
     ]);
     await tester.pumpAndSettle();
-    for (final id in [threadIdReplyZero, threadIdRoot, threadIdMid]) {
-      expect(find.byKey(ValueKey('message-row-$id')), findsOneWidget);
-    }
-    expect(
-      find.byWidgetPredicate((w) => '${w.key}'.contains('quiet-agent-run-')),
-      findsNothing,
+    expectOpenRun();
+    typing.setEntries(const []);
+    await tester.pumpAndSettle();
+    expectOpenRun();
+
+    // A post that lands in the middle of the run adds no Collapse row.
+    messages.setMessages([
+      first,
+      _textMsg(
+        id: threadIdA,
+        pubkey: 'bob',
+        content: 'Any news?',
+        createdAt: now - 55,
+      ),
+      middle,
+      last,
+    ]);
+    await tester.pumpAndSettle();
+    expectOpenRun();
+    expect(find.byKey(const ValueKey('message-row-$threadIdA')), findsOne);
+
+    // Collapse folds the whole run again, on both sides of the post.
+    await tester.tap(
+      find.byKey(const ValueKey('quiet-agent-collapse-$threadIdReplyZero')),
     );
+    await tester.pumpAndSettle();
+    expect(find.byType(QuietAgentMessage), findsNWidgets(2));
+    expect(find.byType(QuietRunCollapse), findsNothing);
   });
 
   for (final thread in [false, true]) {
-    testWidgets('a quiet run keeps the reader\'s place as it regroups, '
+    testWidgets('a quiet run keeps the reader\'s place as they open and '
+        'fold it, '
         'thread=$thread', (tester) async {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       String id(int i) => i.toRadixString(16).padLeft(64, 'c');
@@ -933,6 +972,15 @@ void quietAgentMessageTests() {
         createdAt: now - 500,
       );
       final replies = [
+        // Older posts, so no scroll limit holds the run in place.
+        for (var i = 0; i < 30; i++)
+          _textMsg(
+            id: id(400 + i),
+            pubkey: 'bob',
+            content: 'Earlier post $i',
+            createdAt: now - 480 + i,
+            extraTags: reply,
+          ),
         for (var i = 0; i < 40; i++)
           _textMsg(
             id: id(i),
@@ -955,10 +1003,12 @@ void quietAgentMessageTests() {
       ];
       final events = [if (thread) head, ...replies];
       final typing = _FakeTypingNotifier(const []);
+      final messages = _FakeMessagesNotifier(events);
       await tester.pumpWidget(
         _buildTestable(
           signingPubkey: 'carol',
           messages: events,
+          messagesNotifier: messages,
           typingNotifier: typing,
           disableAnimations: true,
           knownAgentPubkeys: const {'alice'},
@@ -980,14 +1030,22 @@ void quietAgentMessageTests() {
       );
       await tester.pumpAndSettle();
       double top(Finder finder) => tester.getRect(finder).top;
-      final rowKey = thread ? 'thread-message-row' : 'message-row';
       final line = find.byKey(ValueKey('quiet-agent-run-${id(39)}'));
       final list = find.byKey(
         ValueKey(thread ? 'thread-message-list' : 'channel-message-list'),
       );
       await tester.dragUntilVisible(line, list, const Offset(0, 200));
-      // Clear of the header, so the reader can tap it.
-      await tester.drag(list, const Offset(0, 150));
+      await tester.pumpAndSettle();
+      // Mid-screen, clear of the header and compose bar, so the reader can
+      // tap it. The pause before letting go keeps the list from flinging.
+      final drag = await tester.startGesture(tester.getCenter(list));
+      final step = Offset(0, (280 - top(line)) / 10);
+      for (var i = 0; i < 10; i++) {
+        await drag.moveBy(step);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(seconds: 1));
+      await drag.up();
       await tester.pumpAndSettle();
 
       // Opening the run starts it where its line was.
@@ -998,44 +1056,9 @@ void quietAgentMessageTests() {
       expect(top(collapse), moreOrLessEquals(lineTop, epsilon: 1));
 
       if (!thread) {
-        // Agent work under an update above the reader splits the run; the
-        // reader's update stays put.
-        final reading = find.byKey(ValueKey('$rowKey-${id(3)}'));
-        final readingTop = top(reading);
-        typing.setEntries([
-          TypingEntry(
-            pubkey: 'alice',
-            threadHeadId: id(1),
-            expiresAtMs: (now + 8) * 1000,
-          ),
-        ]);
-        await tester.pumpAndSettle();
-        expect(find.byKey(ValueKey('quiet-agent-collapse-${id(2)}')), findsOne);
-        expect(top(reading), moreOrLessEquals(readingTop, epsilon: 1));
-        typing.setEntries(const []);
-        await tester.pumpAndSettle();
-        expect(top(reading), moreOrLessEquals(readingTop, epsilon: 1));
-      }
-
-      // Collapse leaves the folded line where the Collapse row was, rather
-      // than jumping elsewhere in the conversation.
-      final collapseTop = top(collapse);
-      await tester.tap(collapse);
-      await tester.pumpAndSettle();
-      expect(top(line), moreOrLessEquals(collapseTop, epsilon: 1));
-
-      if (!thread) {
-        // A regroup mid-fling leaves the fling to the reader rather than
-        // holding a row still.
-        await tester.tap(line);
-        await tester.pumpAndSettle();
-        final scroll = tester
-            .state<ScrollableState>(
-              find.descendant(of: list, matching: find.byType(Scrollable)),
-            )
-            .position;
-        await tester.fling(list, const Offset(0, -200), 1500);
-        await tester.pump(const Duration(milliseconds: 16));
+        // Agent work under an update leaves the open run as it opened: it
+        // adds no Collapse row, and nothing holds the reader's place, so the
+        // list moves as anywhere else.
         final moves = debugQuietRunPlaceMoves;
         typing.setEntries([
           TypingEntry(
@@ -1044,14 +1067,35 @@ void quietAgentMessageTests() {
             expiresAtMs: (now + 8) * 1000,
           ),
         ]);
-        for (var frame = 0; frame < 3; frame++) {
-          await tester.pump(const Duration(milliseconds: 16));
-        }
-        expect(debugQuietRunPlaceMoves, moves);
-        expect(scroll.isScrollingNotifier.value, isTrue);
+        await tester.pumpAndSettle();
+        expect(collapse, findsOneWidget);
+        expect(
+          find.byKey(ValueKey('quiet-agent-collapse-${id(2)}')),
+          findsNothing,
+        );
+        expect(find.byKey(ValueKey('thread-summary-${id(1)}')), findsOne);
         typing.setEntries(const []);
         await tester.pumpAndSettle();
+        expect(collapse, findsOneWidget);
+        expect(debugQuietRunPlaceMoves, moves);
+
+        // With the run's first update deleted, its Collapse row leads the
+        // next one, and still keeps its place as the reader taps it.
+        messages.setMessages([
+          ...events,
+          _deletion(id: id(300), targetIds: [id(0)], createdAt: now - 100),
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.byKey(ValueKey('message-row-${id(0)}')), findsNothing);
+        expect(collapse, findsOneWidget);
       }
+
+      // Collapse leaves the folded line where the Collapse row was, rather
+      // than jumping elsewhere in the conversation.
+      final collapseTop = top(collapse);
+      await tester.tap(collapse);
+      await tester.pumpAndSettle();
+      expect(top(line), moreOrLessEquals(collapseTop, epsilon: 1));
     });
   }
 }
