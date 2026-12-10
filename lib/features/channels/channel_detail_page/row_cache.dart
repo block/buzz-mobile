@@ -122,18 +122,18 @@ Future<bool> _nextLayout(
   return controller.generation == request;
 }
 
-/// Animates to the row at [index] that holds the message [id]. If the rows
-/// changed meanwhile, which can move or resize rows without changing its
-/// index, lands on its row again, unless a touch or a newer jump or scroll
-/// overtook the request or [stillWanted] says no.
+/// Animates to the row at [index] that holds the message [id]. If live work
+/// moved or resized rows meanwhile, so its row didn't land (see [_landed]),
+/// lands on it again, unless a touch or a newer jump or scroll overtook the
+/// request or [stillWanted] says no.
 Future<void> _scrollToMessage(
   ItemScrollController controller,
   int index,
   String id, {
   required List<List<MainTimelineEntry>> Function() rows,
+  required Iterable<ItemPosition> Function() positions,
   required bool Function() stillWanted,
 }) async {
-  final aimed = rows();
   final scroll = controller.scrollTo(
     index: index,
     alignment: 0.35,
@@ -142,11 +142,24 @@ Future<void> _scrollToMessage(
   );
   final request = controller.generation;
   await scroll;
-  final current = rows();
-  final settled = _reversedIndexOf(current, id);
-  if (identical(current, aimed) || settled == null) return;
+  final settled = _reversedIndexOf(rows(), id);
+  if (settled == null || _landed(positions(), settled, 0.35)) return;
   if (controller.generation != request || !stillWanted()) return;
   controller.jumpTo(index: settled, alignment: 0.35);
+}
+
+/// Whether the item at [index] rests near [alignment], or as near as the
+/// list scrolls: past it toward older rows only when the oldest is in view,
+/// and toward newer rows only when the newest is.
+bool _landed(Iterable<ItemPosition> positions, int index, double alignment) {
+  final at = positions.where((p) => p.index == index).firstOrNull;
+  if (at == null) return false;
+  final off = at.itemLeadingEdge - alignment;
+  if (off.abs() < 0.05) return true;
+  final edge = positions.reduce(
+    (a, b) => (a.index > b.index) == (off > 0) ? a : b,
+  );
+  return off > 0 ? edge.itemTrailingEdge <= 1 : edge.itemLeadingEdge >= 0;
 }
 
 /// Whether the latest row, item 0, rests with its leading edge on the

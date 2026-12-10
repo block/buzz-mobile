@@ -431,7 +431,6 @@ class _MessageList extends HookConsumerWidget {
         return;
       }
       isUnreadNavigationDismissed.value = true;
-      // The jump owns its place, waiting out a run opening or a hold's jump.
       isAutoScrolling.value = true;
       try {
         final folded = _foldsRun(displayEntries, targetIndex);
@@ -451,6 +450,7 @@ class _MessageList extends HookConsumerWidget {
           targetIndex,
           targetId!,
           rows: () => latestRows.value,
+          positions: () => itemPositionsListener.itemPositions.value,
           stillWanted: () => context.mounted && !hasUserScrolled.value,
         );
       } finally {

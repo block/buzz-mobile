@@ -784,6 +784,85 @@ void quietAgentMessageTests() {
     });
   }
 
+  testWidgets('Jump to unread rests at the top of a channel as work starts '
+      'mid-scroll', (tester) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    String id(int i) => i.toRadixString(16).padLeft(64, 'e');
+    final typing = _FakeTypingNotifier(const []);
+    await tester.pumpWidget(
+      _buildTestable(
+        signingPubkey: 'carol',
+        messages: [
+          for (var i = 0; i < 60; i++)
+            _textMsg(
+              id: id(i),
+              pubkey: 'bob',
+              content: 'Post $i',
+              createdAt: now - 600 + i,
+            ),
+        ],
+        typingNotifier: typing,
+        knownAgentPubkeys: const {'alice'},
+        inventoryAgents: const {'alice'},
+        channelsNotifier: _FakeChannelsNotifier(
+          [_testChannel],
+          observedUnread: {
+            _channelId: [
+              makeObservedUnreadEvent(
+                id: id(0),
+                createdAt: now - 600,
+                rootId: null,
+                highPriority: false,
+                channelType: 'stream',
+                isThreadedReply: false,
+              ),
+            ],
+          },
+        ),
+        readStateNotifier: _SynchronousReadStateNotifier(
+          ReadStateState(
+            isReady: true,
+            pubkey: 'carol',
+            contexts: {_channelId: now - 601},
+            version: 0,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final list = find.byKey(const ValueKey('channel-message-list'));
+    await tester.drag(list, const Offset(0, 1700));
+    await tester.pumpAndSettle();
+    final row = find.byKey(ValueKey('message-row-${id(0)}'));
+    await tester.tap(
+      find.byKey(const ValueKey('channel-jump-to-oldest-unread')),
+    );
+    final bottoms = <double>[];
+    for (var frame = 0; frame < 30; frame++) {
+      // Agent work under another post starts mid-scroll.
+      if (frame == 1) {
+        typing.setEntries([
+          TypingEntry(
+            pubkey: 'alice',
+            threadHeadId: id(50),
+            expiresAtMs: (now + 8) * 1000,
+          ),
+        ]);
+      }
+      await tester.pump(const Duration(milliseconds: 16));
+      if (row.evaluate().isNotEmpty) bottoms.add(tester.getRect(row).bottom);
+    }
+    await tester.pumpAndSettle();
+    // The oldest post can't reach the aim, so it rests where the list stops
+    // and never jumps past it on the way.
+    final rest = tester.getRect(row).bottom;
+    expect(rest, lessThan(tester.getRect(list).center.dy));
+    expect(
+      bottoms.reduce((a, b) => a > b ? a : b),
+      lessThanOrEqualTo(rest + 4),
+    );
+  });
+
   testWidgets('an open run stays open when it splits', (tester) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     NostrEvent quiet(String id, String content, int createdAt) => _textMsg(
