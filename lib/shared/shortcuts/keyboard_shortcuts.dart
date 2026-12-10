@@ -211,11 +211,17 @@ bool _inFieldOutsideComposer(EditableTextState editable) {
   return !inComposer;
 }
 
-/// Focuses the newest composer whose route is showing; null when none is.
+/// Focuses the newest composer whose route is showing and that can take
+/// focus, so not a hidden tab's; null when none is.
 VoidCallback? shortcutComposerFocus() {
   for (final entry in _composers.reversed) {
     if (!entry.context.mounted) continue;
     if (!(ModalRoute.of(entry.context)?.isCurrent ?? true)) continue;
+    final node = Focus.maybeOf(entry.context, createDependency: false);
+    if (node != null &&
+        [node, ...node.ancestors].any((n) => !n.descendantsAreFocusable)) {
+      continue;
+    }
     return entry.focus;
   }
   return null;

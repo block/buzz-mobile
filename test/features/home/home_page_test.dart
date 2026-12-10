@@ -1047,7 +1047,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     // A sheet over the chat sees only the home indicator's room while the
-    // keyboard is down, and none once it is up. The bar's fade steps aside.
+    // keyboard is down, and none once it is up.
     late BuildContext sheet;
     unawaited(
       showModalBottomSheet<void>(
@@ -1069,6 +1069,12 @@ void main() {
     tester.view.resetViewInsets();
     Navigator.of(sheet).pop();
     await tester.pumpAndSettle();
+    // Like a Messages chat, an Activity chat shows without the fade; its list
+    // has it back.
+    expect(find.byType(MobileTabFooterBackdrop), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(activityPane(tester).selectedId, isNull);
     expect(find.byType(MobileTabFooterBackdrop), findsOneWidget);
   });
 
@@ -1581,8 +1587,15 @@ void main() {
     await tester.pumpAndSettle();
     bar().selectTab(MobileTab.messages);
     await tester.pumpAndSettle();
-    // Hidden, the chat stays mounted but owns no focus, Back or tickers.
+    // Hidden, the chat stays mounted but owns no focus, Back or tickers, and
+    // reads as not shown, so it drops its live subscriptions.
     expect(find.text('Activity chat', skipOffstage: false), findsOneWidget);
+    expect(
+      ConversationPaneScope.isShownOf(
+        tester.element(find.text('Activity chat', skipOffstage: false)),
+      ),
+      isFalse,
+    );
     expect(
       TickerMode.valuesOf(
         tester.element(find.text('Activity chat', skipOffstage: false)),
@@ -1604,6 +1617,51 @@ void main() {
     debugOnRebuildDirtyWidget = null;
     expect(activityChatBuilds, 0);
     expect(activityListBuilds, 0);
+  });
+
+  testWidgets('a keyboard in tablet Messages leaves hidden Activity alone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1180, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    bar().selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    final chat = openWorkingChat(
+      tester,
+      activityPane(tester),
+      staged: () => false,
+      label: 'Activity chat',
+    );
+    await tester.pumpAndSettle();
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    expect(ConversationPaneScope.isShownOf(chat.context()), isFalse);
+    openWorkingChat(tester, messagesPane(tester), staged: () => false);
+    await tester.pumpAndSettle();
+    // Anything inside the hidden tab's pane, its list and chat alike.
+    final hiddenTab = tester.element(
+      find.byType(AdaptiveConversationDestination, skipOffstage: false).last,
+    );
+    var hiddenBuilds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      var inside = element == hiddenTab;
+      element.visitAncestorElements((ancestor) {
+        inside = inside || ancestor == hiddenTab;
+        return !inside;
+      });
+      if (inside) hiddenBuilds++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+    for (var frame = 1; frame <= 20; frame++) {
+      tester.view.viewInsets = FakeViewPadding(bottom: frame * 15.0);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    debugOnRebuildDirtyWidget = null;
+    expect(hiddenBuilds, 0);
   });
 
   testWidgets('opening an Activity chat leaves the hidden feed alone', (

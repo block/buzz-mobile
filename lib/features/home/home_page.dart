@@ -1071,9 +1071,7 @@ class HomePage extends HookConsumerWidget {
                           if ((wide && !hasRail) || phoneNavigation)
                             _TabBarFade(
                               width: barWidth,
-                              activityChat: activityChatShown
-                                  ? activityConversations.detailCovered
-                                  : null,
+                              hidden: activityChatShown,
                               tint: paneContext.controlSurface,
                             ),
                           if (voiceScope.config.nsec?.isNotEmpty == true)

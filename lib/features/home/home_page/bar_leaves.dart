@@ -46,37 +46,39 @@ class _HiddenTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pane = DuoToolbarScope.maybeOf(context);
+    final shown = CoveredRouteKeyboardInsets(isCovered: hidden, child: child);
     return TickerMode(
       enabled: !hidden,
       child: PauseWhenCovered(
         enabled: true,
+        // Hidden, it holds the keyboard insets it last had.
         child: pane == null
-            ? child
+            ? shown
             : DuoToolbarScope(
                 strip: pane.strip,
                 active: pane.active && !hidden,
                 showsAdjacentConversation: pane.showsAdjacentConversation,
                 contentInsets: pane.contentInsets,
                 leadingSlots: pane.leadingSlots,
-                child: child,
+                child: shown,
               ),
       ),
     );
   }
 }
 
-/// The fade under the tab bar. It steps aside with the bar while a sheet
-/// covers [activityChat], which shares the bar's stack, unlike Messages' chat.
+/// The fade under the tab bar. Like Messages' chat, which covers it, a phone
+/// Activity chat shows without it, though it shares the bar's stack.
 class _TabBarFade extends StatelessWidget {
   const _TabBarFade({
     required this.width,
-    required this.activityChat,
+    required this.hidden,
     required this.tint,
   });
 
   /// The list pane's width beside a tablet's chat, or null for full width.
   final double? width;
-  final ValueListenable<bool>? activityChat;
+  final bool hidden;
   final Color tint;
 
   @override
@@ -85,16 +87,13 @@ class _TabBarFade extends StatelessWidget {
     right: width == null ? 0 : null,
     width: width,
     bottom: 0,
-    child: ValueListenableBuilder(
-      valueListenable: activityChat ?? const AlwaysStoppedAnimation(false),
-      builder: (context, covered, _) => covered
-          ? const SizedBox.shrink()
-          : IgnorePointer(
-              child: MobileTabFooterBackdrop(
-                height: mobileTabFooterBackdropHeight(context),
-                tint: tint,
-              ),
+    child: hidden
+        ? const SizedBox.shrink()
+        : IgnorePointer(
+            child: MobileTabFooterBackdrop(
+              height: mobileTabFooterBackdropHeight(context),
+              tint: tint,
             ),
-    ),
+          ),
   );
 }

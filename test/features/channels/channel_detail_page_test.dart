@@ -153,6 +153,7 @@ part 'channel_detail_page_test/edit_authorization_tests.dart';
 part 'thread_title_capsule_cases.dart';
 part 'channel_detail_page_test/loading_review_tests.dart';
 part 'channel_detail_page_test/presence_tests.dart';
+part 'channel_detail_page_test/hidden_tab_tests.dart';
 part 'channel_detail_page_test/action_row_tests.dart';
 part 'channel_detail_page_test/bubble_tests.dart';
 part 'channel_detail_page_test/message_width_tests.dart';
@@ -1662,6 +1663,7 @@ void main() {
   _editAuthorizationTests();
   threadTitleCapsuleTests();
   presenceTests();
+  hiddenTabTests();
   actionRowTests();
   bubbleLayoutTests();
   messageWidthTests();
