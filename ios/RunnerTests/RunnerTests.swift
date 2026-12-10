@@ -1322,10 +1322,7 @@ class RunnerTests: XCTestCase {
         viewIdentifier: 999992, arguments: ["title": "Home", "largeTitle": true, "alignCollapsedTitleToLeading": leadingTitle])
       parent.view.addSubview(bar.view())
       parent.view.layoutIfNeeded()
-      let metricsReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-        messenger.metrics != nil
-      }, object: nil)
-      await fulfillment(of: [metricsReady], timeout: 5)
+      await waitUntil("the bar reports its metrics") { messenger.metrics != nil }
       let navigation = try XCTUnwrap(parent.children.first as? UINavigationController)
       let metrics = try XCTUnwrap(messenger.metrics)
       let expanded = try XCTUnwrap(metrics["expandedHeight"] as? Double)
@@ -1385,11 +1382,10 @@ class RunnerTests: XCTestCase {
       // Core Animation may still be rendering intermediate opacity when the
       // nominal duration elapses, especially on a busy CI simulator.
       func assertCompactTitleOpacity(_ expected: Float, file: StaticString = #filePath, line: UInt = #line) async {
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        await waitUntil("the compact title settles at opacity \(expected)", file: file, line: line) {
           mask.animation(forKey: "titleFade") == nil &&
             abs(visibleOpacity(of: centeredTitle) - expected) <= 0.01
-        }, object: nil)
-        await fulfillment(of: [settled], timeout: 5)
+        }
         XCTAssertEqual(visibleOpacity(of: centeredTitle), expected, accuracy: 0.01, file: file, line: line)
       }
 
@@ -2633,19 +2629,13 @@ extension XCTestCase {
   }
 
   /// Returns once `window` is the key window and shows `root`'s view.
-  ///
-  /// Hiding the previous key window, as a test's teardown does, makes UIKit
-  /// pick a new key window later on. That can land after
-  /// `makeKeyAndVisible()` and hand key status to the host app's window, so
-  /// this reasserts key status until it sticks.
   @MainActor
   func waitUntilKey(
     _ window: UIWindow, showing root: UIViewController,
     file: StaticString = #filePath, line: UInt = #line
   ) async {
     await waitUntil("the test window is key and shows its root", file: file, line: line) {
-      if !window.isKeyWindow { window.makeKey() }
-      return window.isKeyWindow && root.viewIfLoaded?.window === window
+      window.isKeyWindow && root.viewIfLoaded?.window === window
     }
   }
 }
