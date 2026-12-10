@@ -292,7 +292,8 @@ class ConversationPaneController extends ChangeNotifier {
   }) {
     if (onOpen?.call(id, reopen) == false) return;
     if (id == selectedId && !reopen) return;
-    _selectionKey = ValueKey((id, ++_request));
+    // Keyed by controller too: two panes' first opens of a chat must differ.
+    _selectionKey = ValueKey((this, id, ++_request));
     selectedId = id;
     lastOpenedId = id;
     detailBuilder = builder;
