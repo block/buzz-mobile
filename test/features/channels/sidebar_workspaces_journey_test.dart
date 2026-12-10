@@ -390,8 +390,8 @@ void main() {
     pins.setOnly('solo-plan');
     await tester.pumpAndSettle();
     expect(find.byTooltip('solo-plan'), findsOneWidget);
-    // A pinned chat leaves its section for the pins, unread or not.
-    expect(inList('solo-plan'), findsOneWidget);
+    // Pins shows no unread, so an unread pinned chat keeps its row too.
+    expect(inList('solo-plan'), findsNWidgets(2));
     pins.setOnly('pinned');
     await tester.pumpAndSettle();
     expect(find.byTooltip('solo-plan'), findsNothing);

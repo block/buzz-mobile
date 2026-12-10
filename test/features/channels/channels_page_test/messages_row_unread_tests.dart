@@ -153,8 +153,11 @@ void _messagesRowUnreadTests(
     Set<String> old = const {},
     List<Channel> more = const [],
     Set<String> soloUnread = const {},
+    Set<String> pinned = const {},
+    Set<String> muted = const {},
     ConversationStepperSlot? stepper,
   }) async {
+    final pins = _ActivityPins();
     final every = [...channels, ...more];
     final pane = ConversationPaneController();
     addTearDown(pane.dispose);
@@ -196,8 +199,9 @@ void _messagesRowUnreadTests(
             () => _RowSoloUnread(soloUnread),
           ),
           channelMutesProvider.overrideWith(
-            () => _RowMutes({mutedMention.id, mutedBacklog.id}),
+            () => _RowMutes({mutedMention.id, mutedBacklog.id, ...muted}),
           ),
+          channelPinsProvider.overrideWith(() => pins),
           channelsProvider.overrideWith(
             () => _FakeNotifier(
               every,
@@ -230,10 +234,17 @@ void _messagesRowUnreadTests(
       ),
     );
     await tester.pumpAndSettle();
+    if (pinned.isNotEmpty) {
+      pins.show(pinned);
+      await tester.pumpAndSettle();
+    }
     return pane;
   }
 
-  Finder rowOf(Channel channel) => find.byKey(ValueKey(channel.id));
+  // The row, not a pin of the same chat, which shares its key.
+  Finder rowOf(Channel channel) => find.byWidgetPredicate(
+    (w) => w.key == ValueKey(channel.id) && w is! AnimatedPositionedDirectional,
+  );
   Finder labelOf(Channel channel) => find.descendant(
     of: rowOf(channel),
     matching: find.byWidgetPredicate(
@@ -534,6 +545,84 @@ void _messagesRowUnreadTests(
     // Next Unread continues from it to the next unread chat, not the top.
     expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
     expect(pane.selectedId, solo.id);
+  });
+
+  testWidgets('an unread pinned chat keeps its row, cue and target in All', (
+    tester,
+  ) async {
+    final stepper = ConversationStepperSlot();
+    final pane = await pumpMessages(
+      tester,
+      pinned: {mention.id, quiet.id},
+      stepper: stepper,
+    );
+    expect(find.bySemanticsLabel('Open pinned ${mention.name}'), findsOne);
+    // Pins shows no unread, so the mention stays a bold row with its dot.
+    expect(rowY(tester, mention), greaterThan(headingY(tester, 'Team')));
+    expect(isBold(tester, mention), isTrue);
+    expect(hasDot(mention), isTrue);
+    // A read pinned chat leaves its section for the pins.
+    expect(rowOf(quiet), findsNothing);
+    await tester.tap(rowOf(mention));
+    await tester.pumpAndSettle();
+    expectDestination(tester, pane, mention, mentionEvent.id, null);
+
+    // Next Unread visits the mention once, at its row, not again as a pin.
+    pane.clear();
+    await tester.pumpAndSettle();
+    final visits = <String>[];
+    for (var i = 0; i < 20; i++) {
+      expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
+      if (visits.contains(pane.selectedId)) break;
+      visits.add(pane.selectedId!);
+    }
+    expect(visits.where((id) => id == mention.id), hasLength(1));
+  });
+
+  testWidgets('a pinned, muted Solo chat with a mention stays in Solo', (
+    tester,
+  ) async {
+    await pumpMessages(tester, pinned: {solo.id}, muted: {solo.id});
+    // Pins leaves out muted chats, so Solo is where its mention shows.
+    expect(find.bySemanticsLabel('Open pinned ${solo.name}'), findsNothing);
+    expect(rowOf(solo), findsOneWidget);
+    expect(rowY(tester, solo), greaterThan(headingY(tester, 'Solo')));
+    expect(isBold(tester, solo), isTrue);
+  });
+
+  testWidgets('Next Unread skips the chats a closed Solo hides', (
+    tester,
+  ) async {
+    final stepper = ConversationStepperSlot();
+    final pane = await pumpMessages(
+      tester,
+      more: [soloPlain],
+      soloUnread: {soloPlain.id},
+      stepper: stepper,
+    );
+    await tester.tap(find.text('Solo'));
+    await tester.pumpAndSettle();
+    expect(rowOf(solo), findsNothing);
+    final visits = <String>{};
+    for (var i = 0; i < 20; i++) {
+      expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
+      if (!visits.add(pane.selectedId!)) break;
+    }
+    expect(visits, isNot(contains(solo.id)));
+    expect(visits, isNot(contains(soloPlain.id)));
+    expect(visits, contains(mention.id));
+
+    // Open again, its unread chats are stepped through as before.
+    await tester.tap(find.text('Solo'));
+    await tester.pumpAndSettle();
+    pane.clear();
+    await tester.pumpAndSettle();
+    visits.clear();
+    for (var i = 0; i < 20; i++) {
+      expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
+      if (!visits.add(pane.selectedId!)) break;
+    }
+    expect(visits, containsAll([solo.id, soloPlain.id]));
   });
 }
 

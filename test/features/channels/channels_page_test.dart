@@ -80,6 +80,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
+import 'package:buzz/features/channels/channel_sections/workspace_layout.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_storage.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/channels/mentions/mention_ranking.dart';
@@ -1519,6 +1520,162 @@ void main() {
       container.read(channelSortProvider).store.groups['channels'],
       ChannelSortMode.alpha,
     );
+  });
+
+  testWidgets(
+    'Messages keeps a desktop Unreads section when only its window changes',
+    (tester) async {
+      final keys = nostr.Keys.generate();
+      final crypto = ChannelSortCrypto(keys.nsec, keys.public);
+      final remote = NostrEvent.fromJson(
+        nostr.Event.from(
+          kind: EventKind.readState,
+          tags: [
+            ['d', 'channel-filter'],
+          ],
+          content: crypto.encrypt(
+            jsonEncode(
+              ChannelFilterStore.empty()
+                  .edit('channels', ChannelFilterMode.unreads)
+                  .toJson(),
+            ),
+          ),
+          secretKey: nostr.Nip19.decode(payload: keys.nsec).data,
+          createdAt: 10,
+          verify: false,
+        ).toMap(),
+      );
+      final manager = _filterTestManager(
+        fetch: () async => [remote],
+        testKeys: keys,
+      );
+      final channels = [
+        for (var i = 0; i < 8; i++)
+          Channel(
+            id: 'team-$i',
+            name: 'Team chat $i',
+            description: '',
+            memberCount: 1,
+            channelType: 'stream',
+            visibility: 'open',
+            createdBy: 'abc',
+            createdAt: DateTime(2025),
+            lastMessageAt: DateTime(2025, 1, 1 + i),
+            isMember: true,
+          ),
+      ];
+      await tester.pumpWidget(
+        buildTestable(
+          realHome: true,
+          overrides: [
+            channelFilterProvider.overrideWithValue(manager),
+            channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+          ],
+        ),
+      );
+      WidgetHelpers.selectMessagesTab(tester);
+      await manager.refresh();
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('channels'), ChannelFilterMode.unreads);
+      await tester.ensureVisible(find.text('See all'));
+      await tester.tap(find.text('See all'));
+      await tester.pumpAndSettle();
+      Future<void> openOptions() async {
+        await tester.tap(find.byTooltip('Team options').last);
+        await tester.pumpAndSettle();
+      }
+
+      // Messages has no Unreads view: the section reads as Active, and
+      // changing only its window saves the window beside desktop's Unreads.
+      await openOptions();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('section-menu-View')),
+          matching: find.text('Active'),
+        ),
+        findsOneWidget,
+      );
+      await _chooseSectionOption(tester, 'Active in the past', '3 days');
+      await tester.tap(find.byTooltip('Apply changes'));
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('channels'), ChannelFilterMode.unreads);
+      expect(manager.store.windowFor('channels'), 3 * 86400);
+
+      // Picking a view on Messages is a choice, and saves it.
+      await openOptions();
+      expect(find.text('3 days'), findsOneWidget);
+      await _chooseSectionOption(tester, 'View', 'Active');
+      await _chooseSectionOption(tester, 'Active in the past', '7 days');
+      await tester.tap(find.byTooltip('Apply changes'));
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('channels'), ChannelFilterMode.active);
+      expect(manager.store.windowFor('channels'), 7 * 86400);
+      await tester.pumpWidget(const SizedBox());
+      manager.dispose();
+    },
+  );
+
+  testWidgets('See all saves a sort against the sections live at the time', (
+    tester,
+  ) async {
+    final channels = [
+      for (var i = 0; i < 8; i++)
+        Channel(
+          id: 'team-$i',
+          name: 'Team chat $i',
+          description: '',
+          memberCount: 1,
+          channelType: 'stream',
+          visibility: 'open',
+          createdBy: 'abc',
+          createdAt: DateTime(2025),
+          lastMessageAt: DateTime(2025, 1, 1 + i),
+          isMember: true,
+        ),
+    ];
+    final sort = _LiveIdSort();
+    await tester.pumpWidget(
+      buildTestable(
+        realHome: true,
+        overrides: [
+          channelFilterProvider.overrideWithValue(
+            _filterTestManager(
+              cached: ChannelFilterStore.empty().edit(
+                'channels',
+                ChannelFilterMode.all,
+              ),
+            ),
+          ),
+          channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+          channelSortProvider.overrideWith(() => sort),
+          _testLayoutProvider.overrideWith(_TestLayout.new),
+          sidebarLayoutProvider.overrideWith(
+            (ref) => ref.watch(_testLayoutProvider),
+          ),
+        ],
+      ),
+    );
+    WidgetHelpers.selectMessagesTab(tester);
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    );
+    await tester.ensureVisible(find.text('See all'));
+    await tester.tap(find.text('See all'));
+    await tester.pumpAndSettle();
+    // A section syncs in while See all is open.
+    container.read(_testLayoutProvider.notifier).state = const WorkspaceLayout(
+      sections: [WorkspaceSection(id: 'synced', name: 'Synced', order: 0)],
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Team options').last);
+    await tester.pumpAndSettle();
+    await _chooseSectionOption(tester, 'Sort', 'A–Z');
+    await tester.tap(find.byTooltip('Apply changes'));
+    await tester.pumpAndSettle();
+    expect(sort.saved, [('channels', ChannelSortMode.alpha)]);
+    // The synced section counts as live, so its saved sort isn't pruned.
+    expect(sort.liveIds.single, contains('synced'));
   });
 
   presenceListTests(
@@ -6674,6 +6831,37 @@ class _PeerProfileQueryRelay extends PresenceTestRelay {
       peerProfileQueries++;
     }
     return [];
+  }
+}
+
+final _testLayoutProvider = NotifierProvider<_TestLayout, WorkspaceLayout>(
+  _TestLayout.new,
+);
+
+class _TestLayout extends Notifier<WorkspaceLayout> {
+  @override
+  WorkspaceLayout build() => const WorkspaceLayout();
+
+  @override
+  set state(WorkspaceLayout value) => super.state = value;
+}
+
+/// Records each section sort saved and the sections it counted as live.
+class _LiveIdSort extends ChannelSortNotifier {
+  final saved = <(String, ChannelSortMode)>[];
+  final liveIds = <List<String>>[];
+
+  @override
+  ChannelSortState build() => const ChannelSortState(isReady: true);
+
+  @override
+  void setSortModeFor(
+    String groupKey,
+    ChannelSortMode mode, {
+    Iterable<String>? liveSectionIds,
+  }) {
+    saved.add((groupKey, mode));
+    liveIds.add([...?liveSectionIds]);
   }
 }
 

@@ -261,8 +261,10 @@ void _messagesActivityJourney(
     pins.show({general.id, threadOnly.id, solo.id});
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('Open pinned general'), findsOneWidget);
-    // A pinned chat leaves its section for the pins.
-    expect(find.text(solo.name), findsOneWidget);
+    // A pinned chat leaves its section for the pins only once read; Pins
+    // shows no unread, so the unread Solo chat keeps its row too.
+    expect(find.text(solo.name), findsNWidgets(2));
+    expect(find.byType(SoloChatTile), findsOneWidget);
     // The pins sit below the quick filter chips as far as the chips sit
     // below search. Measure from the painted chip, not its taller touch
     // target.
@@ -301,7 +303,8 @@ void _messagesActivityJourney(
     await tester.tap(find.text('general').last);
     await tester.pumpAndSettle();
     expect(pane.selectedId, general.id);
-    expect(find.text(threadOnly.name), findsOneWidget);
+    // Its unread reply keeps the pinned thread-only chat listed in Team too.
+    expect(find.text(threadOnly.name), findsNWidgets(2));
     await tester.tap(pin);
     await tester.pumpAndSettle();
     final existingPage = pane.selectionKey;
@@ -309,14 +312,8 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     expect(pane.selectionKey, existingPage);
     expect(find.text('No stream channels yet'), findsNothing);
-    final allPinnedTeam = find.bySemanticsLabel('See all Team');
-    await tester.ensureVisible(allPinnedTeam);
-    await tester.tap(allPinnedTeam);
-    await tester.pumpAndSettle();
-    expect(find.text(general.name), findsOneWidget);
-    expect(find.text(threadOnly.name), findsOneWidget);
-    Navigator.of(tester.element(find.text(general.name))).pop();
-    await tester.pumpAndSettle();
+    // Team keeps the unread pinned row, so it isn't left with only See all.
+    expect(find.text(threadOnly.name), findsNWidgets(2));
     pins.show({});
     pane.clear();
     await tester.pumpAndSettle();

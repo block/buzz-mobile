@@ -113,6 +113,7 @@ Future<String?> showSectionViewSheet(
   ModalRoute<dynamic>? sheetRoute;
   String? action;
   MessagesDisplay? draft;
+  var viewPicked = false;
   final container = ProviderScope.containerOf(context, listen: false);
   final scope = container.read(mobileSectionOrderKeyProvider);
   final hostRoute = ModalRoute.of(context);
@@ -142,8 +143,10 @@ Future<String?> showSectionViewSheet(
             onSort: onSort,
             custom: custom,
             draft: draft,
-            onCustom: (value) {
+            viewPicked: viewPicked,
+            onCustom: (value, picked) {
               draft = value;
+              viewPicked = picked;
               Navigator.pop(sheetContext, 'customDays');
             },
           );
@@ -194,7 +197,8 @@ class _SectionViewSheet extends HookConsumerWidget {
   final bool custom;
   final bool messages;
   final MessagesDisplay? draft;
-  final ValueChanged<MessagesDisplay> onCustom;
+  final bool viewPicked;
+  final void Function(MessagesDisplay draft, bool viewPicked) onCustom;
 
   const _SectionViewSheet({
     required this.centralized,
@@ -206,6 +210,7 @@ class _SectionViewSheet extends HookConsumerWidget {
     required this.onSort,
     required this.custom,
     required this.draft,
+    required this.viewPicked,
     required this.onCustom,
   });
 
@@ -284,6 +289,15 @@ class _SectionViewSheet extends HookConsumerWidget {
           : display.windowFor(manager?.store, group) ~/ 86400,
     );
     final filterDirty = useState(draft != null);
+    // Messages has no Unreads view, so a section desktop saved as Unreads
+    // lists as Active here. Until a View is picked here, saving keeps the
+    // stored Unreads and changes only the window.
+    final viewPicked = useState(this.viewPicked);
+    final keepsUnreads =
+        !global &&
+        messages &&
+        !viewPicked.value &&
+        manager?.store.modeFor(group) == ChannelFilterMode.unreads;
     final saving = useState(false);
     final failed = useState(false);
     // A confirmed initial load may arrive while the sheet is open. Preserve edits.
@@ -353,7 +367,7 @@ class _SectionViewSheet extends HookConsumerWidget {
           }
           await manager.save(
             group,
-            mode.value!,
+            keepsUnreads ? ChannelFilterMode.unreads : mode.value!,
             previewCount:
                 mode.value != ChannelFilterMode.active &&
                     count.value != manager.store.countFor(group)
@@ -496,6 +510,7 @@ class _SectionViewSheet extends HookConsumerWidget {
                                 writable
                                     ? (value) {
                                         filterDirty.value = true;
+                                        viewPicked.value = true;
                                         mode.value = value;
                                       }
                                     : null,
@@ -541,6 +556,7 @@ class _SectionViewSheet extends HookConsumerWidget {
                                                 count: count.value,
                                                 days: days.value,
                                               ),
+                                              viewPicked.value,
                                             );
                                             return;
                                           }

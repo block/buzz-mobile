@@ -63,6 +63,33 @@ void _messagesChipTests(
     await tester.pumpAndSettle();
   }
 
+  testWidgets('a list update leaves the chip bar alone', (tester) async {
+    final first = stream('chip-first', 'chip-first');
+    final second = stream('chip-second', 'chip-second');
+    final channels = _FakeNotifier([first]);
+    await pumpMessages(tester, [
+      mobileSectionOrderKeyProvider.overrideWithValue('chips'),
+      channelsProvider.overrideWith(() => channels),
+    ]);
+    var chipBuilds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is FilterChipBar) chipBuilds++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    channels.replaceChannels([first, second]);
+    channels.addUnread(
+      first.id,
+      _observed(id: 'chip-unread', createdAt: now - 5),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(second.name), findsOneWidget);
+    expect(chipBuilds, 0);
+    // A chip choice still rebuilds it.
+    await chip(tester, 'Unreads');
+    expect(chipBuilds, greaterThan(0));
+  });
+
   testWidgets('Favorites with only old rows lists them under See all', (
     tester,
   ) async {

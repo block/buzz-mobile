@@ -17,6 +17,24 @@ void main() {
     expect(store.countFor('channels'), 5);
     expect(store.countFor('dms'), 15);
   });
+  test('an Unreads section can carry a window, as Messages saves it', () {
+    final store = ChannelFilterStore.parse(
+      ChannelFilterStore.empty()
+          .edit('channels', ChannelFilterMode.unreads)
+          .edit('channels', ChannelFilterMode.unreads, windowSeconds: 3 * 86400)
+          .toJson(),
+    );
+    expect(store.modeFor('channels'), ChannelFilterMode.unreads);
+    expect(store.windowFor('channels'), 3 * 86400);
+    expect(
+      () => ChannelFilterStore.empty().edit(
+        'channels',
+        ChannelFilterMode.all,
+        windowSeconds: 3 * 86400,
+      ),
+      throwsFormatException,
+    );
+  });
   test(
     'section count survives Active and is independent of other sections',
     () {

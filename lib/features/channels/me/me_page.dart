@@ -500,20 +500,6 @@ class _SoloFilterSection extends HookConsumerWidget {
     final pins = display.messages
         ? ref.watch(channelPinsProvider).store.channels
         : null;
-    // Pinned and muted chats leave the list; a muted chat that has a mention
-    // or reply for you stays, as an unread row.
-    final sectionChats = chats
-        .where(
-          (c) =>
-              !display.messages ||
-              !(pins?[c.id]?.enabled == true ||
-                  (mutes?[c.id]?.muted == true && !targets.containsKey(c.id))),
-        )
-        .toList();
-    final orderedChats =
-        display.sort != null || sortMode == ChannelSortMode.alpha
-        ? sortChannelsForList(sectionChats, sortMode)
-        : sectionChats;
     // A chat that looks unread, as its row shows it, stays listed however old
     // its last message and past the preview limit.
     bool looksUnread(Channel chat) =>
@@ -527,6 +513,19 @@ class _SoloFilterSection extends HookConsumerWidget {
           target: targets[chat.id],
           solo: true,
         ).looksUnread;
+    // A pinned chat leaves the list for Pins, which shows no unread, so it
+    // stays here while it looks unread. Pins leaves out muted chats; a muted
+    // chat stays only for a mention or reply for you, as an unread row.
+    final sectionChats = chats.where((c) {
+      if (!display.messages) return true;
+      final muted = mutes?[c.id]?.muted == true;
+      if (muted) return targets.containsKey(c.id);
+      return pins?[c.id]?.enabled != true || looksUnread(c);
+    }).toList();
+    final orderedChats =
+        display.sort != null || sortMode == ChannelSortMode.alpha
+        ? sortChannelsForList(sectionChats, sortMode)
+        : sectionChats;
     final listed = <Channel>[];
     for (final chat in orderedChats) {
       final activity = mode == ChannelFilterMode.active
@@ -637,7 +636,12 @@ class _SoloFilterSection extends HookConsumerWidget {
         ),
       );
     }
+    final solo = group == 'solo';
     return MeSection(
+      expanded: solo ? ref.watch(soloSectionExpandedProvider) : null,
+      onToggle: solo
+          ? ref.read(soloSectionExpandedProvider.notifier).toggle
+          : null,
       compactHeaderGap: MessagesSectionOptions.active(context),
       label: label,
       sliver: true,
