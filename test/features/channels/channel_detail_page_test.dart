@@ -15,6 +15,7 @@ import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/share/pending_share.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/forum/forum_posts_view.dart';
@@ -379,7 +380,7 @@ Widget _buildTestable({
   HuddleMediaFactory? huddleMediaFactory,
   HuddleTransportFactory? huddleTransportFactory,
   HuddleHumanCountLoader? huddleHumanCountLoader,
-  List<NostrEvent> huddleLifecycle = const [],
+  List<NostrEvent>? huddleLifecycle = const [],
   bool? huddleHistoryMembership,
   String? huddleCurrentPubkey,
   String? huddleRelayAuthor,
@@ -619,9 +620,11 @@ Widget _buildTestable({
         (ref, url) async =>
             loadRelayAuthor == null ? huddleRelayAuthor : loadRelayAuthor(url),
       ),
-      huddleLifecycleProvider(
-        _channelId,
-      ).overrideWith((ref) => Stream.value(huddleLifecycle)),
+      // Null keeps the real provider, reading history from the relay session.
+      if (huddleLifecycle != null)
+        huddleLifecycleProvider(
+          _channelId,
+        ).overrideWith((ref) => Stream.value(huddleLifecycle)),
       if (huddleHistoryMembership != null)
         huddleHistoryMembershipProvider(
           _huddleChannelId,
