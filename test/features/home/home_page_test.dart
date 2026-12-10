@@ -2425,8 +2425,21 @@ void main() {
     final chipsBottom = tester
         .getRect(find.byWidgetPredicate((w) => w is FilterChipBar))
         .bottom;
-    final searchTop = tester.getRect(find.text('Search...')).top;
+    final searchTop = tester
+        .getRect(
+          find.ancestor(
+            of: find.text('Search...'),
+            matching: find.byType(InkWell),
+          ),
+        )
+        .top;
     expect(chipsBottom, lessThanOrEqualTo(searchTop));
+    // The whole Search pill sits below the see-through header, which takes
+    // taps, so none of it is covered.
+    final headerBottom = tester
+        .getRect(find.byType(FrostedAppBar).first)
+        .bottom;
+    expect(headerBottom, lessThanOrEqualTo(searchTop));
     final pane = ConversationPaneScope.maybeOf(
       tester.element(find.text('Personal workspace')),
     )!;

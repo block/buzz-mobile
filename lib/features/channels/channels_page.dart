@@ -729,7 +729,8 @@ class ChannelsPage extends HookConsumerWidget {
             topSectionHeight:
                 topSectionHeight +
                 (largeMessagesTitle ? 11.0 : 0) -
-                (coverOptions ? buzzNavigationActionSize : 0),
+                // Rise with the header's own lift on the cover.
+                (coverOptions ? buzzNavigationActionSize - Grid.xxs : 0),
             usesPinnedGradient: usesPinnedGradient,
             scrollController: channelsScrollController,
             onRefresh: () async {
