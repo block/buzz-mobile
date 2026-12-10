@@ -1008,6 +1008,13 @@ void main() {
           'hostile',
         );
         final signed = jsonEncode(hostileMessage.toJson());
+        // A healthy community beside it, so a failure that spread would show.
+        final neighbour = fixture.addCommunity();
+        final neighbourMessage = neighbour.message(
+          neighbour.dmChannel(),
+          neighbour.person('Friend'),
+          'fine',
+        );
         final hostileAnswers = <String, http.Response Function()>{
           // Tiny on the wire, huge once inflated.
           'a gzip bomb': () => http.Response.bytes(
@@ -1028,14 +1035,24 @@ void main() {
             headers: {'content-type': 'application/json'},
           ),
         };
+        final shown = <String>[];
         for (final MapEntry(:key, :value) in hostileAnswers.entries) {
           hostile.hostileResponse = value;
           final attempt = await fixture.wake(timeouts: _contentTimeouts);
           expect(attempt.failedCommunityIds, [
             hostile.communityId,
           ], reason: key);
-          expect(attempt.notifications, isEmpty, reason: key);
+          expect(
+            attempt.notifications.where(
+              (n) => n.target.communityId == hostile.communityId,
+            ),
+            isEmpty,
+            reason: key,
+          );
+          shown.addAll(attempt.notifications.map((n) => n.eventId));
         }
+        // The neighbour's message was shown by the first wake, and only once.
+        expect(shown, [neighbourMessage.id]);
         hostile.hostileResponse = null;
         final recovered = await fixture.wake(timeouts: _contentTimeouts);
         expect(recovered.notifications.map((n) => n.eventId), [
@@ -1091,8 +1108,21 @@ void main() {
         'newest',
         mention: endless.me,
       );
+      // A healthy community beside it, so a cap that spread would show.
+      final neighbour = fixture.addCommunity();
+      final neighbourMessage = neighbour.message(
+        neighbour.dmChannel(),
+        neighbour.person('Friend'),
+        'fine',
+      );
       final capped = await fixture.wake(timeouts: _contentTimeouts);
       expect(capped.failedCommunityIds, [endless.communityId]);
+      expect(
+        capped.notifications
+            .where((n) => n.target.communityId == neighbour.communityId)
+            .map((n) => n.eventId),
+        [neighbourMessage.id],
+      );
       expect(
         capped.notifications
             .where((n) => n.target.communityId == endless.communityId)
