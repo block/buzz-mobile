@@ -1496,6 +1496,82 @@ void main() {
     expect(listBuilds, 0);
   });
 
+  testWidgets('a keyboard over an Activity chat leaves hidden Messages alone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    var messagesChatBuilds = 0;
+    messagesPane(tester).open(
+      'Conversation',
+      (_) => Builder(
+        builder: (context) {
+          messagesChatBuilds++;
+          MediaQuery.of(context);
+          return const Scaffold(body: Text('Conversation'));
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    openWorkingChat(
+      tester,
+      activityPane(tester),
+      staged: () => false,
+      label: 'Activity chat',
+    );
+    await tester.pumpAndSettle();
+    messagesChatBuilds = 0;
+    var hiddenListBuilds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget.runtimeType.toString() == '_SliverChannelsList') {
+        hiddenListBuilds++;
+      }
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+    for (var frame = 1; frame <= 20; frame++) {
+      tester.view.viewInsets = FakeViewPadding(bottom: frame * 15.0);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    debugOnRebuildDirtyWidget = null;
+    expect(messagesChatBuilds, 0);
+    expect(hiddenListBuilds, 0);
+  });
+
+  testWidgets('opening an Activity chat leaves the hidden feed alone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    final rebuilds = <String>[];
+    debugOnRebuildDirtyWidget = (element, _) {
+      final type = '${element.widget.runtimeType}';
+      if (const {'CatchUpPage', 'ChannelsPage'}.contains(type)) {
+        rebuilds.add(type);
+      }
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+    final pane = activityPane(tester);
+    pane.open('Activity chat', (_) => const Scaffold(body: Text('Chat')));
+    await tester.pumpAndSettle();
+    pane.maybePopConversation();
+    await tester.pumpAndSettle();
+    debugOnRebuildDirtyWidget = null;
+    expect(pane.selectedId, isNull);
+    expect(rebuilds, isEmpty);
+  });
+
   testWidgets('a phone conversation leaves the hidden tab alone', (
     tester,
   ) async {

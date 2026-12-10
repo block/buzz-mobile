@@ -43,6 +43,7 @@ import '../../shared/widgets/covered_route_keyboard_insets.dart';
 
 part 'home_page/disturbance.dart';
 part 'home_page/bar_leaves.dart';
+part 'home_page/community_shortcuts.dart';
 
 class HomePage extends HookConsumerWidget {
   const HomePage({
@@ -646,6 +647,31 @@ class HomePage extends HookConsumerWidget {
       newDm.value,
       newChannel.value,
     ]);
+    // The feed is rebuilt only for what it shows, not whenever Home is, so a
+    // conversation opening in another tab leaves it alone while hidden.
+    final feedVisible = homeSelected && showWorkspaceNavigation;
+    final homeFeed = useMemoized(() => catchUp(context, visible: feedVisible), [
+      this,
+      communityId,
+      feedVisible,
+      fullWidthHome,
+      community,
+      communityIcon,
+      canInvite,
+      wide,
+      strip,
+      hasRail,
+      tabless,
+      hasUnreadInbox,
+      reducedMotion,
+      Theme.of(context),
+      mobileTabBarTop(context),
+      sidebarWidth,
+      newChat.value,
+      newWorkspace.value,
+      newDm.value,
+      newChannel.value,
+    ]);
     // Activity and Agents end above the floating bar's real top, which grows
     // with the system's bottom inset, not above a fixed reserve.
     // As on the platform, padding is what the keyboard leaves of that inset,
@@ -740,10 +766,7 @@ class HomePage extends HookConsumerWidget {
               child: OverflowBox(
                 minWidth: fullWidthHome ? window.width : null,
                 maxWidth: fullWidthHome ? window.width : null,
-                child: catchUp(
-                  context,
-                  visible: homeSelected && showWorkspaceNavigation,
-                ),
+                child: homeFeed,
               ),
             ),
           ),
@@ -1117,19 +1140,8 @@ class HomePage extends HookConsumerWidget {
             return true;
           },
         };
-    VoidCallback? stepCommunity(int by) {
-      if (OrganizationEnvironment.enabled) return null;
-      final communities = ref.read(communityListProvider).value ?? const [];
-      final active = communities.indexWhere((c) => c.id == communityId);
-      if (communities.length < 2 || active < 0) return null;
-      final target = communities[(active + by) % communities.length];
-      return () {
-        if (!mayDisturb(const _SwitchCommunity())) return;
-        unawaited(
-          ref.read(communityListProvider.notifier).switchCommunity(target.id),
-        );
-      };
-    }
+    VoidCallback? stepCommunity(int by) =>
+        _stepCommunity(ref, communityId, mayDisturb, by);
 
     final shortcuts = AppKeyboardShortcuts(
       // A phone keeps its keyboard's own keys, such as Option+Arrow for the
@@ -1165,18 +1177,7 @@ class HomePage extends HookConsumerWidget {
         ),
         AppShortcut.back => null,
       },
-      onCommunity: (index) {
-        if (OrganizationEnvironment.enabled) return false;
-        final communities = ref.read(communityListProvider).value ?? const [];
-        if (index >= communities.length) return false;
-        if (!mayDisturb(const _SwitchCommunity())) return true;
-        unawaited(
-          ref
-              .read(communityListProvider.notifier)
-              .switchCommunity(communities[index].id),
-        );
-        return true;
-      },
+      onCommunity: (index) => _switchToCommunity(ref, mayDisturb, index),
       // Mod+[ leaves a screen opened over Home, unless it refuses to close.
       onBackWhenCovered: () {
         unawaited(Navigator.of(context).maybePop());
