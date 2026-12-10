@@ -939,10 +939,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     state = AsyncData(updated);
   }
 
-  Set<String> _mutedChannelIds() => {
-    for (final entry in ref.read(channelMutesProvider).store.channels.entries)
-      if (entry.value.muted) entry.key,
-  };
+  Set<String> _mutedChannelIds() =>
+      mutedChannelIdsOf(ref.read(channelMutesProvider));
 
   void _loadThreadInterestStores(String pubkey) {
     final normalizedPubkey = pubkey.toLowerCase();

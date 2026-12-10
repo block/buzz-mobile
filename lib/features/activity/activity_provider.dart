@@ -7,6 +7,7 @@ import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
+import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
@@ -87,6 +88,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // cold start where channels resolve after the first fetch still surfaces
     // DMs without a manual refresh.
     ref.watch(channelsProvider.select(_dmChannelKey));
+    // Muting a DM takes its own traffic out of Activity, and unmuting brings
+    // it back, without a restart.
+    ref.watch(channelMutesProvider.select(_mutedKey));
 
     final generation = ++_subscriptionGeneration;
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
@@ -136,9 +140,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
       final channels =
           ref.read(channelsProvider).asData?.value ?? const <Channel>[];
+      final muted = _mutedChannelIds();
       final dmChannelIds = [
         for (final channel in channels)
-          if (channel.isDm && channel.isMember) channel.id,
+          if (channel.isDm && channel.isMember && !muted.contains(channel.id))
+            channel.id,
       ];
       // The relay rejects a REQ whose explicit `#h` values exceed
       // [kMaxExplicitChannelValues]. A single over-cap visible-DM REQ would be
@@ -168,6 +174,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       final hiddenDmIds = ref
           .read(channelsProvider.notifier)
           .hiddenDmIds
+          .where((id) => !muted.contains(id))
           .toList();
       final hiddenUnsubscribers = await _subscribeChannelBatches(
         session,
@@ -440,6 +447,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _unsubscribeHiddenDms.clear();
   }
 
+  Set<String> _mutedChannelIds() =>
+      mutedChannelIdsOf(ref.read(channelMutesProvider));
+
+  /// Stable identity for the muted set, so only a mute change refetches.
+  static String _mutedKey(ChannelMutesState mutes) =>
+      (mutedChannelIdsOf(mutes).toList()..sort()).join(',');
+
   /// Stable identity for the joined DM channel set: null while channels are
   /// loading, otherwise the sorted member-DM ids. Keeps unrelated channel
   /// updates from refetching the feed.
@@ -469,10 +483,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // DM channels come from the channel list; while it is still loading the
     // DM source is skipped, and build() rebuilds when it resolves (see the
     // channelsProvider watch above).
+    // A muted DM stays quiet: its own traffic is left out, and a mention in
+    // it still arrives through the `#p` source below.
+    final muted = _mutedChannelIds();
     final dmChannelIds = [
       for (final channel
           in ref.read(channelsProvider).asData?.value ?? const <Channel>[])
-        if (channel.isDm && channel.isMember) channel.id,
+        if (channel.isDm && channel.isMember && !muted.contains(channel.id))
+          channel.id,
     ];
 
     final filters = <NostrFilter>[

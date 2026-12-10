@@ -143,6 +143,7 @@ void _messagesRowUnreadTests(
   final soloEvent = event('solo-event', solo, 15, category: 'mention');
 
   late _FakeReadStateNotifier readNotifier;
+  late _ActivityPins pinsNotifier;
 
   // [active] keeps Messages' own default view (the last 7 days, five rows
   // per section) instead of listing everything; [old] chats were last active
@@ -158,6 +159,7 @@ void _messagesRowUnreadTests(
     ConversationStepperSlot? stepper,
   }) async {
     final pins = _ActivityPins();
+    pinsNotifier = pins;
     final every = [...channels, ...more];
     final pane = ConversationPaneController();
     addTearDown(pane.dispose);
@@ -357,15 +359,80 @@ void _messagesRowUnreadTests(
     expectDestination(tester, pane, solo, soloEvent.id, null);
   });
 
-  testWidgets('a muted channel with a mention stays in its section, unread', (
+  Future<void> openChip(WidgetTester tester, String label) async {
+    final chipBar = find.byWidgetPredicate((w) => w is FilterChipBar);
+    await tester.tap(find.descendant(of: chipBar, matching: find.text(label)));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openUnreads(WidgetTester tester) => openChip(tester, 'Unreads');
+  Future<void> openAll(WidgetTester tester) => openChip(tester, 'All');
+
+  testWidgets('a muted chat stays listed and quiet unless it names you', (
     tester,
   ) async {
-    await pumpMessages(tester);
-    expect(rowOf(mutedMention), findsOneWidget);
-    expect(rowY(tester, mutedMention), greaterThan(headingY(tester, 'Team')));
-    expect(isBold(tester, mutedMention), isTrue);
-    expect(hasDot(mutedMention), isTrue);
-    // Muting still quiets everything that doesn't name you.
+    // Muted: a reply to you, the DM you marked unread and a Solo chat with
+    // something new, besides the muted channels every pump has.
+    final stepper = ConversationStepperSlot();
+    final pane = await pumpMessages(
+      tester,
+      more: [soloPlain],
+      soloUnread: {soloPlain.id},
+      muted: {reply.id, dm.id, soloPlain.id},
+      stepper: stepper,
+    );
+    final team = headingY(tester, 'Team');
+    // A mention, or a thread reply to you, still lights a muted channel.
+    for (final channel in [mutedMention, reply]) {
+      expect(rowY(tester, channel), greaterThan(team), reason: channel.name);
+      expect(isBold(tester, channel), isTrue, reason: channel.name);
+      expect(hasDot(channel), isTrue, reason: channel.name);
+    }
+    // Ordinary new messages list the chat in its section, but quietly.
+    expect(rowY(tester, mutedBacklog), greaterThan(team));
+    expect(looksUnread(tester, mutedBacklog), isFalse);
+    // A screen reader hears what the row shows.
+    expect(tester.getSemantics(rowOf(mutedBacklog)).value, isEmpty);
+    expect(
+      tester.getSemantics(rowOf(mutedMention)).value,
+      'Needs your attention',
+    );
+    expect(rowY(tester, soloPlain), greaterThan(headingY(tester, 'Solo')));
+    expect(looksUnread(tester, soloPlain), isFalse);
+    // Your own Mark unread still shows.
+    expect(isBold(tester, dm), isTrue);
+
+    // Next Unread steps past what stays quiet.
+    final visits = <String>{};
+    for (var i = 0; i < 20; i++) {
+      expect(stepper.step!(forward: true, unreadOnly: true), isTrue);
+      if (!visits.add(pane.selectedId!)) break;
+    }
+    expect(visits, containsAll([mutedMention.id, reply.id, dm.id]));
+    expect(visits, isNot(contains(mutedBacklog.id)));
+    expect(visits, isNot(contains(soloPlain.id)));
+    pane.clear();
+    await tester.pumpAndSettle();
+
+    // Unreads leaves out what stays quiet.
+    await openUnreads(tester);
+    expect(rowOf(mutedBacklog), findsNothing);
+    expect(rowOf(soloPlain), findsNothing);
+    for (final channel in [mutedMention, reply, dm]) {
+      expect(rowOf(channel), findsOneWidget, reason: channel.name);
+    }
+
+    // A pinned muted chat is a pin like any other.
+    await openAll(tester);
+    final pins = find.byWidgetPredicate(
+      (w) =>
+          w.key == ValueKey(mutedBacklog.id) &&
+          w is AnimatedPositionedDirectional,
+    );
+    expect(pins, findsNothing);
+    pinsNotifier.show({mutedBacklog.id});
+    await tester.pumpAndSettle();
+    expect(pins, findsOneWidget);
     expect(rowOf(mutedBacklog), findsNothing);
   });
 
@@ -397,14 +464,6 @@ void _messagesRowUnreadTests(
     expect(rowOf(quiet), findsNothing);
     expect(rowOf(mutedBacklog), findsNothing);
   });
-
-  Future<void> openUnreads(WidgetTester tester) async {
-    final chipBar = find.byWidgetPredicate((w) => w is FilterChipBar);
-    await tester.tap(
-      find.descendant(of: chipBar, matching: find.text('Unreads')),
-    );
-    await tester.pumpAndSettle();
-  }
 
   testWidgets('an old unread chat stays under All with the 7-day view', (
     tester,
@@ -583,8 +642,8 @@ void _messagesRowUnreadTests(
     tester,
   ) async {
     await pumpMessages(tester, pinned: {solo.id}, muted: {solo.id});
-    // Pins leaves out muted chats, so Solo is where its mention shows.
-    expect(find.bySemanticsLabel('Open pinned ${solo.name}'), findsNothing);
+    // Pins shows no unread, so Solo keeps the row while its mention needs you.
+    expect(find.bySemanticsLabel('Open pinned ${solo.name}'), findsOneWidget);
     expect(rowOf(solo), findsOneWidget);
     expect(rowY(tester, solo), greaterThan(headingY(tester, 'Solo')));
     expect(isBold(tester, solo), isTrue);

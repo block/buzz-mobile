@@ -71,9 +71,11 @@ class _ChannelTile extends ConsumerWidget {
                   ? () => _showChannelActions(context, ref)
                   : null,
               selected: selected,
+              // A quiet muted row isn't announced as unread: the spoken
+              // status follows the bold label.
               value: unread.attention || unread.target != null
                   ? 'Needs your attention'
-                  : unread.unread
+                  : unread.bold
                   ? 'Unread'
                   : null,
               child: InkWell(

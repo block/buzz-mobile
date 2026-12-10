@@ -11,6 +11,8 @@ import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1249,6 +1251,41 @@ void main() {
     );
   });
 
+  test('a muted DM leaves the DM history read and live feeds', () async {
+    final session = _RecordingSessionNotifier();
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(
+            [_dmChannel('dm-open'), _dmChannel('dm-muted')],
+            hiddenDmIds: const {'hidden-open', 'hidden-muted'},
+          ),
+        ),
+        channelMutesProvider.overrideWith(
+          () => _MutedDms(const {'dm-muted', 'hidden-muted'}),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await _waitFor(() => session.hiddenDmSubscriptionBatches.isNotEmpty);
+
+    expect(session.dmQueries, [
+      ['dm-open'],
+    ]);
+    expect(session.visibleDmSubscriptionBatches, [
+      ['dm-open'],
+    ]);
+    expect(session.hiddenDmSubscriptionBatches, [
+      ['hidden-open'],
+    ]);
+  });
+
   group('hidden-DM subscription batching', () {
     const self =
         '1111111111111111111111111111111111111111111111111111111111111111';
@@ -1568,4 +1605,19 @@ class _ShellAge extends AgeSignalNotifier {
   AgeSignalState build() => AgeSignalState.allowed;
   @override
   Future<void> request() async {}
+}
+
+class _MutedDms extends ChannelMutesNotifier {
+  _MutedDms(this.muted);
+  final Set<String> muted;
+
+  @override
+  ChannelMutesState build() => ChannelMutesState(
+    isReady: true,
+    store: ChannelMuteStore(
+      channels: {
+        for (final id in muted) id: ChannelMuteEntry(muted: true, updatedAt: 1),
+      },
+    ),
+  );
 }

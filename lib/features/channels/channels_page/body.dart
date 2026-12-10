@@ -277,13 +277,10 @@ class _SliverChannelsList extends HookConsumerWidget {
     final pinned = soloSliver == null
         ? null
         : ref.watch(channelPinsProvider).store.channels;
-    final pins = [...soloChannels, ...visibleChannels]
-        .where(
-          (c) =>
-              pinned?[c.id]?.enabled == true &&
-              (!display.messages || !mutedChannelIds.contains(c.id)),
-        )
-        .toList();
+    final pins = [
+      ...soloChannels,
+      ...visibleChannels,
+    ].where((c) => pinned?[c.id]?.enabled == true).toList();
     final pinnedIds = {for (final channel in pins) channel.id};
     // Place each row once, as desktop's sidebar does: Starred, then its
     // workspace, then its home section. Mobile doesn't show forums.
@@ -440,6 +437,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         ? ref.watch(messagesActivityTargetsProvider)
         : const <String, MessagesActivityTarget>{};
     final confirmedMutedIds = mutesState.confirmedMutedChannelIds;
+    final markedUnreadIds = ref.watch(forcedUnreadChannelIdsProvider);
     // Each row carries its own unread state, so the bold label, the dot, the
     // tap target and the Unreads chip all read the same value.
     MessagesRowUnread unreadOf(Channel channel) {
@@ -450,6 +448,8 @@ class _SliverChannelsList extends HookConsumerWidget {
         unread: solo ? soloUnread : unreadChannelIds.contains(channel.id),
         rowUnread: solo ? soloUnread : rowUnreadChannelIds.contains(channel.id),
         attention: attentionChannelIds.contains(channel.id),
+        muted: mutedChannelIds.contains(channel.id),
+        markedUnread: markedUnreadIds.contains(channel.id),
         confirmedMuted:
             mutedChannelIds.contains(channel.id) &&
             confirmedMutedIds.contains(channel.id),
@@ -509,14 +509,12 @@ class _SliverChannelsList extends HookConsumerWidget {
       }
       // Pins only show under All, so their rows only leave their own sections
       // there, and only while they look read: Pins shows no unread, so an
-      // unread pin keeps its row, cue and reply target. A muted chat is hidden
-      // unless something names you in it.
+      // unread pin keeps its row, cue and reply target. A muted chat is listed
+      // like any other; it only stays quiet.
       if (display.messages &&
-          ((!filtered &&
-                  pinnedIds.contains(channel.id) &&
-                  !unread.looksUnread) ||
-              (mutedChannelIds.contains(channel.id) &&
-                  unread.target == null))) {
+          !filtered &&
+          pinnedIds.contains(channel.id) &&
+          !unread.looksUnread) {
         return false;
       }
       // Unreads lists exactly the rows that look unread.

@@ -5,6 +5,7 @@ import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
@@ -81,6 +82,7 @@ class _Fixture {
     ActivityNotifier? activity,
     RelaySessionNotifier? session,
     _AuthNotifier? auth,
+    ChannelMutesNotifier Function()? mutes,
   }) {
     container = ProviderContainer(
       retry: (_, _) => null,
@@ -109,7 +111,7 @@ class _Fixture {
             ),
           ),
         ),
-        channelMutesProvider.overrideWith(_MutedChannels.new),
+        channelMutesProvider.overrideWith(mutes ?? _MutedChannels.new),
       ],
     );
     addTearDown(container.dispose);
@@ -467,6 +469,58 @@ void main() {
     });
   }
 
+  group('a muted DM stays quiet', () {
+    NostrEvent dmMessage(String id, {bool mentionsReader = false}) =>
+        NostrEvent(
+          id: id,
+          pubkey: 'sender',
+          createdAt: 100,
+          kind: 9,
+          tags: [
+            const ['h', 'dm-a'],
+            if (mentionsReader) const ['p', 'reader'],
+          ],
+          content: 'See you tomorrow',
+          sig: '',
+        );
+
+    _Fixture fixtureFor(List<NostrEvent> events, _SettableMutes mutes) =>
+        _Fixture(
+          channels: [_channel(id: 'dm-a', type: 'dm')],
+          activity: ActivityNotifier(),
+          session: _HistorySession(events),
+          mutes: () => mutes,
+        );
+
+    test('an ordinary message leaves the badge clear until unmuted', () async {
+      final mutes = _SettableMutes({'dm-a'});
+      final fixture = fixtureFor([dmMessage('plain')], mutes);
+      await fixture.load();
+      expect(fixture.badge, UnreadBadge.clear);
+
+      // Unmuting brings the DM's own traffic back without a restart.
+      mutes.set(const {});
+      await fixture.container.read(activityProvider.future);
+      expect(fixture.badge, UnreadBadge.unread);
+
+      mutes.set(const {'dm-a'});
+      await fixture.container.read(activityProvider.future);
+      expect(fixture.badge, UnreadBadge.clear);
+    });
+
+    test('a typed mention still lights the badge', () async {
+      final fixture = fixtureFor([
+        dmMessage('plain'),
+        dmMessage('mention', mentionsReader: true),
+      ], _SettableMutes({'dm-a'}));
+      await fixture.load();
+      final feed = fixture.container.read(activityProvider).value!;
+      expect(feed.mentions.map((item) => item.id), ['mention']);
+      expect(feed.activity, isEmpty);
+      expect(fixture.badge, UnreadBadge.unread);
+    });
+  });
+
   test(
     'pending when the real Activity read fails on both transports',
     () async {
@@ -691,5 +745,25 @@ class _MutedChannels extends ChannelMutesNotifier {
   ChannelMutesState build() => const ChannelMutesState(
     isReady: true,
     confirmedMutedChannelIds: {'ch-a'},
+  );
+}
+
+class _SettableMutes extends ChannelMutesNotifier {
+  _SettableMutes(this.initial);
+  final Set<String> initial;
+
+  @override
+  ChannelMutesState build() => _state(initial);
+
+  void set(Set<String> muted) => state = _state(muted);
+
+  static ChannelMutesState _state(Set<String> muted) => ChannelMutesState(
+    isReady: true,
+    store: ChannelMuteStore(
+      channels: {
+        for (final id in muted) id: ChannelMuteEntry(muted: true, updatedAt: 1),
+      },
+    ),
+    confirmedMutedChannelIds: muted,
   );
 }
