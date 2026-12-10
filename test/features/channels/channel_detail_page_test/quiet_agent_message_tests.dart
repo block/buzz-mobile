@@ -659,6 +659,8 @@ void quietAgentMessageTests() {
     (touch: 'none', drag: 0.0),
     (touch: 'opening', drag: 0.0),
     (touch: 'merged', drag: 0.0),
+    for (final drag in [1200.0, 1300.0, 1400.0, 1500.0])
+      (touch: 'grown', drag: drag),
     for (final drag in [120.0, 1300.0, 1500.0, 1900.0])
       (touch: 'none', drag: drag),
     for (final drag in [300.0, 900.0, 1500.0, 1900.0])
@@ -668,6 +670,8 @@ void quietAgentMessageTests() {
         'touch=$touch, drag=$drag', (tester) async {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       String id(int i) => i.toRadixString(16).padLeft(64, 'd');
+      final grown = touch == 'grown';
+      final unread = grown ? 50 : 5;
       final events = [
         for (var i = 0; i < 30; i++)
           _textMsg(
@@ -698,7 +702,7 @@ void quietAgentMessageTests() {
       final typing = _FakeTypingNotifier([
         TypingEntry(
           pubkey: 'alice',
-          threadHeadId: id(20),
+          threadHeadId: id(grown ? 58 : 20),
           expiresAtMs: (now + 8) * 1000,
         ),
       ]);
@@ -714,8 +718,8 @@ void quietAgentMessageTests() {
             observedUnread: {
               _channelId: [
                 makeObservedUnreadEvent(
-                  id: id(5),
-                  createdAt: now - 595,
+                  id: id(unread),
+                  createdAt: now - 600 + unread,
                   rootId: null,
                   highPriority: false,
                   channelType: 'stream',
@@ -728,7 +732,7 @@ void quietAgentMessageTests() {
             ReadStateState(
               isReady: true,
               pubkey: 'carol',
-              contexts: {_channelId: now - 596},
+              contexts: {_channelId: now - 601 + unread},
               version: 0,
             ),
           ),
@@ -763,18 +767,20 @@ void quietAgentMessageTests() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       // Unless the reader dragged, the work ends mid-animation, so the runs
-      // merge and the newer one's updates become rows below the target.
-      if (drag == 0) typing.setEntries(const []);
+      // merge and the newer one's updates become rows below the target. When
+      // grown, the rows below the target change height but not its index.
+      if (drag == 0 || grown) typing.setEntries(const []);
       await tester.pump(const Duration(milliseconds: 16));
       if (touch == 'merged') await touchList();
       await tester.pumpAndSettle();
-      final row = find.byKey(ValueKey('message-row-${id(5)}'));
-      final screen = tester.getRect(find.byType(Scaffold).first);
-      bool onScreen() =>
+      final row = find.byKey(ValueKey('message-row-${id(unread)}'));
+      final view = tester.getRect(list);
+      // Jump to unread aims the row's bottom 35% of the way up the list.
+      final aim = view.bottom - 0.35 * view.height;
+      bool landed() =>
           row.evaluate().isNotEmpty &&
-          tester.getRect(row).top >= screen.top &&
-          tester.getRect(row).bottom <= screen.bottom;
-      expect(onScreen(), touch == 'none' || touch == 'regrouped');
+          (tester.getRect(row).bottom - aim).abs() < 0.1 * view.height;
+      expect(landed(), const {'none', 'regrouped', 'grown'}.contains(touch));
     });
   }
 

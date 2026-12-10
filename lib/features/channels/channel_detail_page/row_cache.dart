@@ -122,9 +122,10 @@ Future<bool> _nextLayout(
   return controller.generation == request;
 }
 
-/// Animates to the row at [index] that holds the message [id]. If live work
-/// regrouped the runs meanwhile, lands on its row again, unless a touch or a
-/// newer jump or scroll overtook the request or [stillWanted] says no.
+/// Animates to the row at [index] that holds the message [id]. If the rows
+/// changed meanwhile, which can move or resize rows without changing its
+/// index, lands on its row again, unless a touch or a newer jump or scroll
+/// overtook the request or [stillWanted] says no.
 Future<void> _scrollToMessage(
   ItemScrollController controller,
   int index,
@@ -132,6 +133,7 @@ Future<void> _scrollToMessage(
   required List<List<MainTimelineEntry>> Function() rows,
   required bool Function() stillWanted,
 }) async {
+  final aimed = rows();
   final scroll = controller.scrollTo(
     index: index,
     alignment: 0.35,
@@ -140,8 +142,9 @@ Future<void> _scrollToMessage(
   );
   final request = controller.generation;
   await scroll;
-  final settled = _reversedIndexOf(rows(), id);
-  if (settled == null || settled == index) return;
+  final current = rows();
+  final settled = _reversedIndexOf(current, id);
+  if (identical(current, aimed) || settled == null) return;
   if (controller.generation != request || !stillWanted()) return;
   controller.jumpTo(index: settled, alignment: 0.35);
 }
