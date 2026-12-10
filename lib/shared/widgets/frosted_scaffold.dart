@@ -254,7 +254,11 @@ class FrostedScaffold extends HookWidget {
               sourceContext != null) {
             final range = IosNavigationMetrics.of(context).largeTitleHeight;
             final pixels = metrics.pixels;
-            if (pixels > 0.5 && pixels < range - 0.5) {
+            // A list too short to scroll the whole range ends inside it, so a
+            // snap would fight the list's end. Leave short lists where they are.
+            if (metrics.maxScrollExtent >= range &&
+                pixels > 0.5 &&
+                pixels < range - 0.5) {
               final position = Scrollable.maybeOf(sourceContext)?.position;
               final target = pixels < range / 2 ? 0.0 : range;
               if (position != null) {

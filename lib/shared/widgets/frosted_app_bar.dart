@@ -349,6 +349,17 @@ class FrostedAppBar extends StatelessWidget {
   /// The native bar's size and offset at [scrollOffset]. [bottom] hangs from
   /// its end, and so does the Flutter stand-in's while a route covers the
   /// page, so [bottom] holds still through a push or a back-swipe.
+  /// How far the native bar sits from its resting place while the large
+  /// title is fully expanded. It eases to zero as the title collapses.
+  double _expandedNativeBarTop(bool centerExpandedTitle) =>
+      nativeLargeTitleWithActions && !centerExpandedTitle
+      ? centerLargeTitleBelowActions
+            ? Grid.quarter
+            : alignLargeTitleWithActions
+            ? Grid.xxs - buzzNavigationActionSize
+            : Grid.xxs
+      : 0.0;
+
   ({double extra, double barHeight, double barTop, double bottomLift})
   _nativeBarGeometry(
     BuildContext context,
@@ -366,14 +377,7 @@ class FrostedAppBar extends StatelessWidget {
               extra
         : max(MediaQuery.paddingOf(context).top, portraitHeader.bottom) + extra;
     final barTop =
-        nativeLargeTitleWithActions && !centerExpandedTitle && extra > 0
-        ? (centerLargeTitleBelowActions
-                  ? Grid.quarter
-                  : alignLargeTitleWithActions
-                  ? Grid.xxs - buzzNavigationActionSize
-                  : Grid.xxs) *
-              (extra / largeTitleHeight)
-        : 0.0;
+        _expandedNativeBarTop(centerExpandedTitle) * (extra / largeTitleHeight);
     // A large title raised into the actions row takes [bottom] with it, so
     // the content below it doesn't open a gap or slide under it.
     final bottomLift = alignLargeTitleWithActions ? min(0.0, barTop) : 0.0;
@@ -525,6 +529,8 @@ class FrostedAppBar extends StatelessWidget {
             nativeLargeTitleWithActions ||
             (nativePaneSoftEdge && strip != null),
         leadingTitleRowTop: nativeLargeTitleWithActions ? actionsTop : null,
+        // The compact title cancels the bar's shift so it fades in place.
+        leadingTitleRowLift: _expandedNativeBarTop(centerExpandedTitle),
         // Flutter draws the leading button and the actions in the title row,
         // so keep a scaled compact title clear of both groups.
         compactTitleClearance:

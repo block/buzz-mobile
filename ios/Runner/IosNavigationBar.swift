@@ -172,6 +172,9 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
   private var titleInsetLeft: CGFloat = 0
   private var titleInsetRight: CGFloat = 0
   private var leadingTitleRowTop: CGFloat?
+  private var leadingTitleRowLift: CGFloat = 0
+  /// The part of [leadingTitleRowLift] Flutter applies at the current offset.
+  private var leadingTitleShift: CGFloat = 0
   private var compactTitleClearance: CGFloat?
   private var leadingTitleTopPadding: CGFloat = 24
   private var alignCollapsedTitleToLeading = false
@@ -386,7 +389,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       title.frame = CGRect(x: alignCollapsedTitleToLeading
                            ? navigation.navigationBar.layoutMargins.left
                            : center - size.width / 2,
-                           y: leadingTitleRowTop.map { $0 + (44 - size.height) / 2 }
+                           y: leadingTitleRowTop.map { $0 + (44 - size.height) / 2 - leadingTitleShift }
                              ?? (alignCollapsedTitleToLeading
                                ? flutterSafeTop + leadingTitleTopPadding + (44 - size.height) / 2
                                : (container.bounds.height - size.height) / 2),
@@ -537,6 +540,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     paneTitle?.removeFromSuperview()
     paneTitle = nil
     leadingTitleRowTop = args["leadingTitleRowTop"] as? CGFloat
+    leadingTitleRowLift = CGFloat((args["leadingTitleRowLift"] as? NSNumber)?.doubleValue ?? 0)
     compactTitleClearance = args["compactTitleClearance"] as? CGFloat
     leadingTitleTopPadding = (args["leadingTitleTopPadding"] as? NSNumber)?.doubleValue ?? 24
     alignCollapsedTitleToLeading = args["alignCollapsedTitleToLeading"] as? Bool == true
@@ -914,6 +918,15 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       // flick back up never pops the small title away while the large one
       // is still fading in. The small title owns the last 40% of the range.
       compactTitleMask.removeAllAnimations()
+      // Flutter shifts this whole view with the expanded title. Cancel that
+      // shift on the cover's compact title so it fades in where it rests.
+      if leadingTitleRowTop != nil, paneTitle === compactTitleContainer {
+        let shift = leadingTitleRowLift * max(0, collapseRange - offset) / collapseRange
+        if abs(shift - leadingTitleShift) > 0.01 {
+          compactTitleContainer.frame.origin.y -= shift - leadingTitleShift
+          leadingTitleShift = shift
+        }
+      }
       let compactProgress = min(1, max(0, (offset - collapseRange * 0.6) / (collapseRange * 0.4)))
       compactTitleMask.opacity = Float(collapsed ? 1 : compactProgress)
       CATransaction.commit()
