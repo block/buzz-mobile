@@ -490,6 +490,44 @@ void main() {
     }
   });
 
+  testWidgets('Activity\'s chat takes the full height beside its list', (
+    tester,
+  ) async {
+    useTablet(tester);
+    await pumpMessages(tester, await buildHome());
+    final messagesChat = openWorkingChat(
+      tester,
+      messagesPane(tester),
+      staged: () => false,
+    );
+    await tester.pumpAndSettle();
+    final messagesBottom = MediaQuery.viewPaddingOf(
+      messagesChat.context(),
+    ).bottom;
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    final activityChat = openWorkingChat(
+      tester,
+      activityPane(tester),
+      staged: () => false,
+      label: 'Activity chat',
+    );
+    await tester.pumpAndSettle();
+    // Only the list clears the tab bar; the chat, like Messages', doesn't.
+    expect(
+      MediaQuery.viewPaddingOf(activityChat.context()).bottom,
+      messagesBottom,
+    );
+    expect(
+      MediaQuery.viewPaddingOf(
+        tester.element(find.byType(ActivityPage)),
+      ).bottom,
+      greaterThan(messagesBottom),
+    );
+  });
+
   /// Runs the action labeled [label] in the New menu beside the tabs.
   void runNewAction(WidgetTester tester, String label) {
     final button = tester.widget(

@@ -655,6 +655,10 @@ class HomePage extends HookConsumerWidget {
       return media.copyWith(padding: inset, viewPadding: inset);
     }
 
+    // The tab bar beside a tablet's list, which the list's content clears.
+    final footer = wide && !hasRail
+        ? mobileTabBarHeight + mobileTabBarBottomGap
+        : 0.0;
     final destinations = IndexedStack(
       index: agentsSelected
           ? 3
@@ -755,12 +759,23 @@ class HomePage extends HookConsumerWidget {
                 detailBottomClearance: phoneNavigation
                     ? conversationClearance
                     : 0,
-                child: ActivityPage(
-                  showClose: false,
-                  leading: communityMenuButton(
-                    () => communitySwitcher.value?.call(),
+                // Its list clears the tab bar; its chat takes the full height.
+                child: MediaQueryOverride(
+                  transform: (media) => media.copyWith(
+                    padding: media.padding.copyWith(
+                      bottom: media.padding.bottom + footer,
+                    ),
+                    viewPadding: media.viewPadding.copyWith(
+                      bottom: media.viewPadding.bottom + footer,
+                    ),
                   ),
-                  actions: [searchButton()],
+                  child: ActivityPage(
+                    showClose: false,
+                    leading: communityMenuButton(
+                      () => communitySwitcher.value?.call(),
+                    ),
+                    actions: [searchButton()],
+                  ),
                 ),
               ),
             ),
@@ -975,9 +990,6 @@ class HomePage extends HookConsumerWidget {
                       final insets =
                           DuoToolbarScope.maybeOf(paneContext)?.contentInsets ??
                           EdgeInsets.zero;
-                      final footer = wide && !hasRail
-                          ? mobileTabBarHeight + mobileTabBarBottomGap
-                          : 0.0;
                       // Activity and Agents expand this slot over the whole
                       // workspace; their bar keeps to the list pane's width.
                       final barWidth =
@@ -1002,12 +1014,14 @@ class HomePage extends HookConsumerWidget {
                               padding: paneMedia.padding.copyWith(
                                 bottom: phoneNavigation
                                     ? barTop + tabBarReserve
-                                    : paneMedia.padding.bottom + footer,
+                                    : paneMedia.padding.bottom +
+                                          (activitySelected ? 0 : footer),
                               ),
                               viewPadding: paneMedia.viewPadding.copyWith(
                                 bottom: phoneNavigation
                                     ? tabBarReserve
-                                    : paneMedia.viewPadding.bottom + footer,
+                                    : paneMedia.viewPadding.bottom +
+                                          (activitySelected ? 0 : footer),
                               ),
                             ),
                             child: destinations,
