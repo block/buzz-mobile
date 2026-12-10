@@ -419,7 +419,7 @@ class _InboxRow extends HookConsumerWidget {
       ),
       existing: existing == null
           ? null
-          : (dTag: existing.id, note: existing.note),
+          : (dTag: existing.id, note: existing.note, label: existing.label),
       onSaved: () => unawaited(ref.read(remindersProvider.notifier).refresh()),
     );
   }

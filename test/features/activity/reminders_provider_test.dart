@@ -53,6 +53,21 @@ void main() {
       expect(parsed.note, 'follow up');
       expect(parsed.target?.eventId, 'ev1');
       expect(parsed.target?.channelId, 'ch1');
+      expect(parsed.label, isNull);
+    });
+
+    test('keeps a valid label id', () {
+      for (final label in [
+        'bookmark',
+        'read-later',
+        '0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d',
+        'a' * 64,
+      ]) {
+        final parsed = parseReminderContent(
+          jsonEncode({'status': 'pending', 'note': 'hi', 'label': label}),
+        );
+        expect(parsed?.label, label);
+      }
     });
 
     test('accepts a note-only reminder', () {
@@ -69,6 +84,16 @@ void main() {
       expect(parseReminderContent(jsonEncode({'status': 'snoozed'})), isNull);
       // No target and no note is meaningless.
       expect(parseReminderContent(jsonEncode({'status': 'pending'})), isNull);
+      // Labels are stable ids, not display names (desktop fails closed too).
+      for (final label in ['', 'Reply later', 'a' * 65, 1]) {
+        expect(
+          parseReminderContent(
+            jsonEncode({'status': 'pending', 'note': 'hi', 'label': label}),
+          ),
+          isNull,
+          reason: '$label',
+        );
+      }
       // Target missing required fields.
       expect(
         parseReminderContent(
@@ -83,7 +108,11 @@ void main() {
   });
 
   group('decodeReminderEvent', () {
-    final plaintext = jsonEncode({'status': 'pending', 'note': 'hi'});
+    final plaintext = jsonEncode({
+      'status': 'pending',
+      'note': 'hi',
+      'label': 'bookmark',
+    });
 
     test('decodes d-tag, not_before, and decrypted content', () {
       final reminder = decodeReminderEvent(
@@ -99,6 +128,7 @@ void main() {
       expect(reminder!.id, 'rem1');
       expect(reminder.notBefore, 1753400000);
       expect(reminder.status, 'pending');
+      expect(reminder.label, 'bookmark');
       expect(reminder.isDue(1753400001), isTrue);
       expect(reminder.isDue(1753399999), isFalse);
     });

@@ -38,6 +38,10 @@ class Reminder {
   final String status; // "pending" | "done" | "cancelled"
   final ReminderTarget? target;
   final String? note;
+
+  /// A saved item's label id, such as `bookmark`; null when unlabeled.
+  /// Desktop sets it; mobile only carries it through rewrites.
+  final String? label;
   final int createdAt;
   final String eventId;
 
@@ -47,6 +51,7 @@ class Reminder {
     required this.status,
     required this.target,
     required this.note,
+    this.label,
     required this.createdAt,
     required this.eventId,
   });
@@ -62,11 +67,14 @@ int? parseNotBefore(String raw) {
   return int.tryParse(raw);
 }
 
-/// Validate decrypted reminder plaintext — desktop's `parseReminderContent`.
-/// Off-shape content fails closed (returns null).
-({String status, ReminderTarget? target, String? note})? parseReminderContent(
-  String plaintext,
-) {
+/// A saved item's label id: 1–64 of `a-z`, `0-9` and `-`, as desktop checks.
+final _labelId = RegExp(r'^[a-z0-9-]{1,64}$');
+
+/// Validate decrypted reminder plaintext — desktop's `parseReminder`.
+/// Off-shape content, including an invalid `label`, fails closed (returns
+/// null).
+({String status, ReminderTarget? target, String? note, String? label})?
+parseReminderContent(String plaintext) {
   final Object? parsed;
   try {
     parsed = jsonDecode(plaintext);
@@ -81,6 +89,10 @@ int? parseNotBefore(String raw) {
   }
   final note = parsed['note'];
   if (note != null && note is! String) return null;
+  final label = parsed['label'];
+  if (label != null && (label is! String || !_labelId.hasMatch(label))) {
+    return null;
+  }
 
   ReminderTarget? target;
   final rawTarget = parsed['target'];
@@ -107,7 +119,12 @@ int? parseNotBefore(String raw) {
   final noteText = note as String?;
   if (target == null && (noteText == null || noteText.isEmpty)) return null;
 
-  return (status: status as String, target: target, note: noteText);
+  return (
+    status: status as String,
+    target: target,
+    note: noteText,
+    label: label as String?,
+  );
 }
 
 /// Decode one kind:30300 event into a [Reminder], or null when malformed.
@@ -140,6 +157,7 @@ Reminder? decodeReminderEvent(
     status: content.status,
     target: content.target,
     note: content.note,
+    label: content.label,
     createdAt: event.createdAt,
     eventId: event.id,
   );
