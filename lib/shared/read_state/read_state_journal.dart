@@ -146,6 +146,7 @@ extension ReadStateJournal on ReadStateManager {
         ),
       );
     }
+    _storedViewportGeneration = _storage.storedViewportGeneration(_journalKey);
     if (journal != null) {
       _journalViewportReads = _storage.readViewportReads(
         _journalKey,
@@ -228,7 +229,8 @@ extension ReadStateJournal on ReadStateManager {
           }
         }
       }
-      final nextGeneration = _readsGeneration + 1;
+      final nextGeneration =
+          max(_readsGeneration, _storedViewportGeneration) + 1;
       _discardOverrides();
       final observed = pruneStaleContexts(
         _effectiveState,

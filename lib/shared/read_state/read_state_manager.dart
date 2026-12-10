@@ -258,6 +258,9 @@ class ReadStateManager {
   late final Map<String, int> _pendingViewportReads;
   Map<String, int> _journalViewportReads = {};
   int _readsGeneration = 0;
+  // The stored side record's generation at hydration. An older build drops
+  // `readsGen`, so the journal's alone could repeat a leftover record's.
+  int _storedViewportGeneration = 0;
   bool get _ownsJournal => _storage.ownsJournal(_journalKey, _journalOwner);
 
   late String _clientId;

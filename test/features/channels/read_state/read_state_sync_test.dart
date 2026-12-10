@@ -289,6 +289,52 @@ void main() {
     },
   );
 
+  Future<void> reopenPrefs() async {
+    SharedPreferences.resetStatic();
+    prefs = await SharedPreferences.getInstance();
+  }
+
+  String journalKeyOf(SharedPreferences prefs) => prefs.getKeys().singleWhere(
+    (key) => key.startsWith('buzz.nip-rs.journal.v1:'),
+  );
+
+  test(
+    'a side record left from before a rollback never matches a later save',
+    () async {
+      final store = await recordJournalWrites();
+      localDevice(prefs).markContextRead(channel, clock);
+      await pumpEventQueue();
+      final journalKey = journalKeyOf(prefs);
+      final sideKey = journalKey.replaceFirst('.v1:', '.v1.reads:');
+      // What an older build leaves: a journal without `readsGen`, beside the
+      // newer build's unfolded generation-1 read.
+      final legacy = jsonDecode(prefs.getString(journalKey)!) as Map;
+      legacy.remove('readsGen');
+      await prefs.setString(journalKey, jsonEncode(legacy));
+      await prefs.setString(
+        sideKey,
+        jsonEncode({
+          'gen': 1,
+          'reads': {channel: clock + 60},
+        }),
+      );
+      store.failRemove = true;
+      await reopenPrefs();
+      final upgraded = localDevice(prefs);
+      expect(upgraded.getEffectiveTimestamp(channel), clock);
+      await pumpEventQueue();
+      upgraded.dispose(flushPending: false);
+
+      await reopenPrefs();
+      expect(prefs.getString(sideKey), isNotNull);
+      expect(
+        (jsonDecode(prefs.getString(journalKey)!) as Map)['readsGen'],
+        isNot(1),
+      );
+      expect(localDevice(prefs).getEffectiveTimestamp(channel), clock);
+    },
+  );
+
   /// [from]'s own unread record, as it last published it.
   Map<String, int> ownUnread(ReadStateManager from) {
     final journal = ReadStateStorage(prefs).readJournal(
@@ -2431,5 +2477,16 @@ class _FailingStore extends InMemorySharedPreferencesStore {
     if (journal) await onJournal?.call(value as String);
     if (failing && journal) return false;
     return super.setValue(valueType, key, value);
+  }
+
+  /// Fails removing a side record, leaving it stored, while set.
+  bool failRemove = false;
+
+  @override
+  Future<bool> remove(String key) async {
+    if (failRemove && key.contains('buzz.nip-rs.journal.v1.reads:')) {
+      return false;
+    }
+    return super.remove(key);
   }
 }

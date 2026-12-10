@@ -142,6 +142,21 @@ class ReadStateStorage {
     }
   }
 
+  /// The generation of whatever side record is stored for [key], matching
+  /// or not, or 0 when there is none or it is unreadable.
+  int storedViewportGeneration(String key) {
+    final raw = _prefs.get(_viewportKey(key));
+    if (raw is! String) return 0;
+    try {
+      return switch (asStringObjectMap(jsonDecode(raw))?['gen']) {
+        final int generation => generation,
+        _ => 0,
+      };
+    } on FormatException {
+      return 0;
+    }
+  }
+
   Future<void> writeViewportReads(
     String key,
     String encoded, {
@@ -159,8 +174,9 @@ class ReadStateStorage {
         }
         final sideKey = _viewportKey(key);
         if (!_prefs.containsKey(sideKey)) return;
-        // The new generation already invalidates this record if removal
-        // fails or the app exits between these two platform calls.
+        // A full save's generation is above both the journal's and the side
+        // record's seen at hydration, so this record can no longer match if
+        // removal fails or the app exits between these two platform calls.
         try {
           await _prefs.remove(sideKey);
         } catch (error) {
