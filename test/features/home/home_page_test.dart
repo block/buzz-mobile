@@ -53,6 +53,8 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -1246,6 +1248,54 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Open chat'), findsNothing);
     expect(signal.value, 0);
+  });
+
+  testWidgets('switching community clears a hidden Activity chat', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    Community community(String name) => Community.create(
+      name: name,
+      relayUrl: 'wss://${name.toLowerCase()}.example',
+      pubkey: 'a' * 64,
+      nsec: null,
+    );
+    final active = ValueNotifier(community('First'));
+    addTearDown(active.dispose);
+    await pumpMessages(
+      tester,
+      await buildHome(
+        agentsTab: true,
+        overrides: [
+          activeCommunityProvider.overrideWith((ref) async {
+            void changed() => ref.invalidateSelf();
+            active.addListener(changed);
+            ref.onDispose(() => active.removeListener(changed));
+            return active.value;
+          }),
+        ],
+      ),
+    );
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    bar().selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    unawaited(
+      openConversationPane(
+        tester.element(find.byType(ActivityPage)),
+        'old',
+        (_) => const Scaffold(body: Text('Old community chat')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    bar().selectTab(MobileTab.agents);
+    await tester.pumpAndSettle();
+    active.value = community('Second');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Old community chat', skipOffstage: false), findsNothing);
   });
 
   testWidgets('a tablet keeps its tab bar to the list on every tab', (

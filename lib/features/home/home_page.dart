@@ -785,8 +785,7 @@ class HomePage extends HookConsumerWidget {
               ),
             ),
           ),
-        // Activity keeps its own conversation pane at every width, so
-        // resizing keeps its list and chat.
+        // Activity keeps its own pane at every width, kept across resizes.
         if (visited.contains(MobileTab.activity))
           _HiddenTab(
             hidden: !activitySelected,
@@ -797,6 +796,7 @@ class HomePage extends HookConsumerWidget {
                 phoneNavigation ? safeBottom : media.viewPadding.bottom,
               ),
               child: AdaptiveConversationDestination(
+                key: ObjectKey(activityConversations), // fresh per community
                 controller: activityConversations,
                 preferredListWidth: sidebarWidth,
                 // Its chat's rail controls sit below the workspace's.

@@ -213,14 +213,18 @@ class _AgentsNavigation extends HookConsumerWidget {
         ? onOpenChannel!(channel)
         : Navigator.of(context).pop(channel);
     final toolbar = DuoToolbarScope.maybeOf(context);
+    final active =
+        (toolbar?.active ?? true) && (ModalRoute.isCurrentOf(context) ?? true);
     return DuoToolbarScope(
       strip: toolbar?.strip,
-      active:
-          (toolbar?.active ?? true) &&
-          (ModalRoute.isCurrentOf(context) ?? true),
+      active: active,
+      // Hidden behind another tab, a menu left open here owns no Back.
+      // Flutter still calls this when disabled and another scope refused the
+      // Back, so it pops only while active.
       child: NavigatorPopHandler<Channel>(
+        enabled: active,
         onPopWithResult: (result) {
-          if (navigator.currentState?.canPop() ?? false) {
+          if (active && (navigator.currentState?.canPop() ?? false)) {
             navigator.currentState!.pop(result);
           }
         },
