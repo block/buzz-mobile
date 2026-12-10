@@ -5,29 +5,50 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'date_formatters.dart';
 import 'timeline_message.dart';
 
-/// A timeline row holding a run of quiet agent messages (`audience: agents`):
-/// uninterrupted messages of that kind on one local day, which a conversation
-/// folds into one line, as desktop does. A message folds alone when nothing
-/// joins it.
+/// A timeline row holding a folded run of quiet agent messages
+/// (`audience: agents`): uninterrupted messages of that kind on one local day,
+/// which a conversation shows as one line, as desktop does. A message folds
+/// alone when nothing joins it.
 final class QuietRun<T> extends UnmodifiableListView<T> {
   /// Wraps [source], the run's rows in timeline order.
   QuietRun(super.source);
 }
 
+/// The first row of an open run, which shows a Collapse row above its
+/// ordinary message row. The run's other updates follow as ordinary rows, so
+/// each has its own scroll position, read position and cached row.
+final class QuietRunHead<T> extends UnmodifiableListView<T> {
+  /// The ids of every message in the run, which Collapse folds.
+  final List<String> runIds;
+
+  /// Wraps [source], the run's first row.
+  QuietRunHead(super.source, this.runIds);
+}
+
 /// [rows] with each run of rows that [foldable] returns a message for merged
-/// into one [QuietRun]. A row that doesn't fold, or a new local day, ends a
-/// run; other rows stay as they are.
+/// into one [QuietRun], or, when [open] holds one of its messages, led by a
+/// [QuietRunHead]. A row that doesn't fold, or a new local day, ends a run;
+/// other rows stay as they are.
 List<List<T>> foldQuietRuns<T>(
   List<List<T>> rows,
   TimelineMessage? Function(List<T> row) foldable,
+  Set<String> open,
 ) {
   final folded = <List<T>>[];
-  var run = <T>[];
+  var run = <List<T>>[];
+  var ids = <String>[];
   TimelineMessage? runEnd;
   void endRun() {
     if (run.isEmpty) return;
-    folded.add(QuietRun(run));
-    run = <T>[];
+    if (ids.any(open.contains)) {
+      folded
+        ..add(QuietRunHead(run.first, ids))
+        ..addAll(run.skip(1));
+    } else {
+      folded.add(QuietRun([for (final row in run) ...row]));
+    }
+    run = [];
+    ids = [];
   }
 
   for (final row in rows) {
@@ -40,11 +61,21 @@ List<List<T>> foldQuietRuns<T>(
     if (message == null) {
       folded.add(row);
     } else {
-      run.addAll(row);
+      run.add(row);
+      ids.add(message.id);
     }
   }
   endRun();
   return folded;
+}
+
+/// The part a folded [run] shows as: a run that several agents share names
+/// its latest author.
+QuietRunPart quietRunPart(List<TimelineMessage> run) {
+  final author = run.last.pubkey.toLowerCase();
+  return run.any((message) => message.pubkey.toLowerCase() != author)
+      ? QuietRunPart.namedLine
+      : QuietRunPart.line;
 }
 
 /// How the folded line of a [QuietRun] shows its latest update.
@@ -57,20 +88,9 @@ enum QuietRunPart {
   namedLine,
 }
 
-/// How a [QuietRun] shows one message: as the folded run's [line], or, when
-/// [line] is null, as its ordinary row with [showAuthor] and [showAvatar] set
-/// as for any run of messages by one author.
-typedef QuietRunRow = ({QuietRunPart? line, bool showAuthor, bool showAvatar});
-
-/// Whether [run] is open in [open], the ids a conversation's open runs hold.
-///
-/// A run is open while any of its messages is in [open], so a run that grows,
-/// as when an older page loads, stays open.
-bool quietRunIsOpen(Set<String> open, Iterable<TimelineMessage> run) =>
-    run.any((message) => open.contains(message.id));
-
 /// The open quiet agent runs of one conversation, by the ids of messages in
-/// them; see [quietRunIsOpen].
+/// them. A run is open while any of its messages is held, so a run that grows,
+/// as when an older page loads, stays open.
 class QuietRunsOpenNotifier extends Notifier<Set<String>> {
   /// The channel whose runs this tracks.
   final String channelId;

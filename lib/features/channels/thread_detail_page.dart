@@ -229,9 +229,11 @@ class _ThreadDetailView extends HookConsumerWidget {
     }, [allMsgs]);
 
     final replies = childrenByParent[threadHead.id] ?? const [];
+    final quietRuns = quietRunsOpenProvider(channelId);
+    final openRuns = ref.watch(quietRuns);
     final (:rows, :rowOf) = useMemoized(
-      () => _threadRows(replies, childrenByParent, savedOnlyIds),
-      [replies, childrenByParent, savedOnlyIds],
+      () => _threadRows(replies, childrenByParent, savedOnlyIds, openRuns),
+      [replies, childrenByParent, savedOnlyIds, openRuns],
     );
     final showingSavedReplies = replies.any(
       (reply) => savedOnlyIds.contains(reply.id),
@@ -479,7 +481,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       return () => itemPositionsListener.itemPositions.removeListener(
         onPositionsChanged,
       );
-    }, [itemPositionsListener, replies.length, liveHead?.createdAt]);
+    }, [itemPositionsListener, stickyDateIndex]);
 
     useEffect(() {
       stickyDateHeaderState.value = StickyDateHeaderState.hidden;
@@ -531,20 +533,21 @@ class _ThreadDetailView extends HookConsumerWidget {
             headHeight.value == null) {
           return null;
         }
-        final chronologicalIndex = replies.indexWhere(
-          (reply) => reply.id == messageId,
-        );
         final targetIndex = messageId == threadHead.id
             ? headIndex
-            : chronologicalIndex < 0
-            ? null
-            : indexForReply(chronologicalIndex);
+            : _threadReplyIndex(replies, rowOf, messageId);
         if (targetIndex == null) {
           initialTailSettle.abandon();
           initialViewportReady.value = true;
           return null;
         }
         if (didJumpToInitialMessage.value) return null;
+        if (targetIndex != headIndex && rows[targetIndex - 1] is QuietRun) {
+          Future.microtask(() {
+            if (context.mounted) ref.read(quietRuns.notifier).open(messageId);
+          });
+          return null;
+        }
         didJumpToInitialMessage.value = true;
         initialTailSettle.abandon();
         userOptedOutOfTailFollow.value = true;
@@ -562,7 +565,6 @@ class _ThreadDetailView extends HookConsumerWidget {
             tailIntent.detach();
             followsThreadTail.value = false;
             isAtThreadTail.value = false;
-            ref.read(quietRunsOpenProvider(channelId).notifier).open(messageId);
             itemScrollController.jumpTo(index: targetIndex, alignment: 0.35);
             initialHighlightTargetIndex.value = targetIndex;
           },
@@ -575,6 +577,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         canUseMessagesForInitialTarget,
         allMsgs,
         replies.length,
+        rows,
       ],
     );
 
@@ -786,7 +789,6 @@ class _ThreadDetailView extends HookConsumerWidget {
             ? null
             : liveHead,
         rows: rows,
-        open: ref.read(quietRunsOpenProvider(channelId)),
         savedOnlyIds: savedOnlyIds,
         start: topEdge,
         end: bottomEdge,

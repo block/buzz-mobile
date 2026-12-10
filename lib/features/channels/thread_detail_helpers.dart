@@ -183,8 +183,9 @@ bool threadTailIsAtEffectiveEnd({
 int _threadTailIndex(int rowCount) => rowCount;
 
 /// A thread's list rows below its head: each reply on its own, except that a
-/// run of quiet agent replies shares one [QuietRun]. [rowOf] is each reply's
-/// row.
+/// folded run of quiet agent replies shares one [QuietRun], and an open one,
+/// whose message [open] holds, is led by a [QuietRunHead]. [rowOf] is each
+/// reply's row.
 ///
 /// A reply with its own replies keeps its bubble, so their count stays in
 /// view.
@@ -192,6 +193,7 @@ int _threadTailIndex(int rowCount) => rowCount;
   List<TimelineMessage> replies,
   Map<String, List<TimelineMessage>> childrenByParent,
   Set<String> savedOnlyIds,
+  Set<String> open,
 ) {
   bool folds(TimelineMessage reply) =>
       reply.isQuietAgent &&
@@ -200,9 +202,13 @@ int _threadTailIndex(int rowCount) => rowCount;
                 (child) => !savedOnlyIds.contains(child.id),
               ) ??
               false));
-  final rows = foldQuietRuns([
-    for (final reply in replies) [reply],
-  ], (row) => folds(row.single) ? row.single : null);
+  final rows = foldQuietRuns(
+    [
+      for (final reply in replies) [reply],
+    ],
+    (row) => folds(row.single) ? row.single : null,
+    open,
+  );
   return (
     rows: rows,
     rowOf: [
@@ -219,7 +225,6 @@ List<TimelineMessage> _threadVisibleMessages(
   Iterable<ItemPosition> positions, {
   required TimelineMessage? head,
   required List<List<TimelineMessage>> rows,
-  required Set<String> open,
   required Set<String> savedOnlyIds,
   required double start,
   required double end,
@@ -230,9 +235,7 @@ List<TimelineMessage> _threadVisibleMessages(
       0 => [?head],
       final index when index > rows.length => const <TimelineMessage>[],
       final index => switch (rows[index - 1]) {
-        final QuietRun<TimelineMessage> run when !quietRunIsOpen(open, run) => [
-          run.last,
-        ],
+        final QuietRun<TimelineMessage> run => [run.last],
         final row => row,
       },
     })
@@ -245,6 +248,19 @@ List<TimelineMessage> _threadVisibleMessages(
           ))
         message,
 ];
+
+/// The list index of the row holding the reply [messageId], below the head
+/// at index 0, or null when [replies] lacks it.
+int? _threadReplyIndex(
+  List<TimelineMessage> replies,
+  List<int> rowOf,
+  String messageId,
+) {
+  final chronologicalIndex = replies.indexWhere(
+    (reply) => reply.id == messageId,
+  );
+  return chronologicalIndex < 0 ? null : rowOf[chronologicalIndex] + 1;
+}
 
 /// How many rows the first [replyCount] replies fill, given each reply's row.
 int _rowsBefore(List<int> rowOf, int replyCount) =>

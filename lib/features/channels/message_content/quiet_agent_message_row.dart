@@ -1,6 +1,6 @@
 part of '../message_content.dart';
 
-/// The folded line of a [QuietAgentRun], showing [message], its latest
+/// The folded line of a [QuietRun], showing [message], its latest
 /// update, as [part]: an outlined line beside the author's avatar that opens
 /// the run when tapped.
 ///

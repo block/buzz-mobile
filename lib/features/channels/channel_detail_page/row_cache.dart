@@ -28,7 +28,8 @@ _RowDisplayFlags _rowDisplayFlags(
   List<List<MainTimelineEntry>> displayEntries,
   int chronIdx,
 ) {
-  final message = displayEntries[chronIdx].first.message;
+  final group = displayEntries[chronIdx];
+  final message = group.first.message;
   final prevGroup = chronIdx > 0 ? displayEntries[chronIdx - 1] : null;
   final prevMessage = prevGroup?.first.message;
   final nextGroup = chronIdx + 1 < displayEntries.length
@@ -38,9 +39,9 @@ _RowDisplayFlags _rowDisplayFlags(
   final showDayDivider =
       prevMessage == null ||
       !isSameDay(prevMessage.createdAt, message.createdAt);
-  // A run of quiet agent messages folds into one line beside its latest
-  // author's avatar, so the bubbles either side of it keep their own author
-  // and avatar.
+  // A folded run of quiet agent messages is one line beside its latest
+  // author's avatar, and an open one starts below a Collapse row, so the
+  // bubbles either side keep their own author and avatar.
   final showAuthor =
       !message.isSystem &&
       (message.hasAttachments ||
@@ -48,6 +49,7 @@ _RowDisplayFlags _rowDisplayFlags(
           prevMessage == null ||
           prevMessage.isSystem ||
           prevGroup is QuietRun ||
+          group is QuietRunHead ||
           showDayDivider ||
           prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
           (message.createdAt - prevMessage.createdAt) > 300);
@@ -56,6 +58,7 @@ _RowDisplayFlags _rowDisplayFlags(
       nextMessage == null ||
       nextMessage.isSystem ||
       nextGroup is QuietRun ||
+      nextGroup is QuietRunHead ||
       nextMessage.hasAttachments ||
       !isSameDay(message.createdAt, nextMessage.createdAt) ||
       nextMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
@@ -72,13 +75,15 @@ _RowDisplayFlags _rowDisplayFlags(
 }
 
 /// The timeline's rows: [entries] with membership changes grouped, and each
-/// run of quiet agent messages folded into a [QuietRun].
+/// run of quiet agent messages folded into a [QuietRun], or led by a
+/// [QuietRunHead] when [open] holds one of its messages.
 ///
 /// A root with a thread, or one an agent is still working under, keeps its
 /// bubble so its reply count or working indicator stays in view.
 List<List<MainTimelineEntry>> _timelineRows(
   List<MainTimelineEntry> entries,
   Map<String, Object?> threadWorking,
+  Set<String> open,
 ) => foldQuietRuns(groupMembershipTimelineEntries(entries), (group) {
   final entry = group.first;
   final message = entry.message;
@@ -89,7 +94,26 @@ List<List<MainTimelineEntry>> _timelineRows(
           !threadWorking.containsKey(message.id.toLowerCase())
       ? message
       : null;
-});
+}, open);
+
+/// The reversed list index of the row in [rows] that holds [messageId].
+int? _reversedIndexOf(List<List<MainTimelineEntry>> rows, String? messageId) {
+  if (messageId == null) return null;
+  final chronologicalIndex = rows.indexWhere(
+    (group) => group.any((entry) => entry.message.id == messageId),
+  );
+  return chronologicalIndex < 0 ? null : rows.length - 1 - chronologicalIndex;
+}
+
+/// Whether the row at [reversedIndex] is a folded run, which a link or Jump
+/// to unread opens before aiming at the message's own row.
+bool _foldsRun(List<List<MainTimelineEntry>> rows, int reversedIndex) =>
+    rows[rows.length - 1 - reversedIndex] is QuietRun;
+
+/// Whether the frame is laying out, when a widget can't change its state.
+bool _inLayout() =>
+    SchedulerBinding.instance.schedulerPhase ==
+    SchedulerPhase.persistentCallbacks;
 
 typedef _DayIndex = ({
   Map<int, int> dayTimestampByReversedIndex,
@@ -161,5 +185,7 @@ List<Object?> _rowInputs(
     ...?summary?.participantPubkeys,
     entryGroup.length,
     for (final grouped in entryGroup) grouped.message,
+    entryGroup.runtimeType,
+    if (entryGroup case QuietRunHead(:final runIds)) ...runIds,
   ];
 }

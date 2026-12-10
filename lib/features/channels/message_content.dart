@@ -72,7 +72,7 @@ part 'message_content/mention_markdown.dart';
 part 'message_content/media_stack.dart';
 part 'message_content/media_stack_tuning.dart';
 part 'message_content/message_preview.dart';
-part 'message_content/quiet_agent_run.dart';
+part 'message_content/quiet_run_collapse.dart';
 part 'message_content/quiet_agent_message_row.dart';
 part 'message_content/bubble_shape.dart';
 part 'message_content/inline_components.dart';

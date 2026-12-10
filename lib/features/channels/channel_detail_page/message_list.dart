@@ -82,10 +82,12 @@ class _MessageList extends HookConsumerWidget {
     final localSendAnimations = ref.watch(
       localMessageSendAnimationProvider(channelId),
     );
+    final quietRuns = quietRunsOpenProvider(channelId);
+    final openRuns = ref.watch(quietRuns);
     final displayEntries = useMemoized(
-      () => _timelineRows(entries, threadWorking),
+      () => _timelineRows(entries, threadWorking, openRuns),
       // A new map each build; its roots are what the rows depend on.
-      [entries, threadWorking.keys.join(' ')],
+      [entries, threadWorking.keys.join(' '), openRuns],
     );
     final slotIndexById = useMemoized(
       () => <String, int>{
@@ -95,14 +97,7 @@ class _MessageList extends HookConsumerWidget {
       [displayEntries],
     );
     final readAllMessages = useLatestMessagesReader(allMessages);
-    final quietRuns = quietRunsOpenProvider(channelId);
-    final (
-      :dayTimestampByReversedIndex,
-      :dayStartByReversedIndex,
-      :dayHeaderTimestampByReversedIndex,
-    ) = useMemoized(() => _dayIndex(displayEntries), [
-      displayEntries,
-    ]);
+    final days = useMemoized(() => _dayIndex(displayEntries), [displayEntries]);
     final itemScrollController = useMemoized(ItemScrollController.new);
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
     final stickyDayTimestamp = useValueNotifier<int?>(null);
@@ -265,15 +260,8 @@ class _MessageList extends HookConsumerWidget {
         !isUnreadNavigationDismissed.value &&
         oldestUnreadMessageId.value != null;
 
-    int? reversedIndexOf(String? messageId) {
-      if (messageId == null) return null;
-      final chronologicalIndex = displayEntries.indexWhere(
-        (group) => group.any((entry) => entry.message.id == messageId),
-      );
-      return chronologicalIndex < 0
-          ? null
-          : displayEntries.length - 1 - chronologicalIndex;
-    }
+    int? reversedIndexOf(String? id) => _reversedIndexOf(displayEntries, id);
+    final latestRows = useRef(displayEntries)..value = displayEntries;
 
     double latestAlignment() {
       final viewportHeight = timelineViewportHeight.value;
@@ -340,9 +328,9 @@ class _MessageList extends HookConsumerWidget {
       }
 
       final activeDayTimestamp =
-          dayTimestampByReversedIndex[positionAtStickyTop.index];
+          days.dayTimestampByReversedIndex[positionAtStickyTop.index];
       final activeDayStartIndex =
-          dayStartByReversedIndex[positionAtStickyTop.index];
+          days.dayStartByReversedIndex[positionAtStickyTop.index];
       if (activeDayTimestamp == null || activeDayStartIndex == null) {
         setStickyDateHeader(StickyDateHeaderState.hidden);
         return;
@@ -364,7 +352,9 @@ class _MessageList extends HookConsumerWidget {
 
       double? nextHeaderTop;
       for (final position in positions) {
-        if (!dayHeaderTimestampByReversedIndex.containsKey(position.index) ||
+        if (!days.dayHeaderTimestampByReversedIndex.containsKey(
+              position.index,
+            ) ||
             position.index >= activeDayStartIndex) {
           continue;
         }
@@ -427,14 +417,20 @@ class _MessageList extends HookConsumerWidget {
     );
 
     Future<void> scrollToOldestUnread() async {
-      final targetIndex = reversedIndexOf(oldestUnreadMessageId.value);
+      final targetId = oldestUnreadMessageId.value;
+      var targetIndex = reversedIndexOf(targetId);
       if (targetIndex == null ||
           !itemScrollController.isAttached ||
           isAutoScrolling.value) {
         return;
       }
       isUnreadNavigationDismissed.value = true;
-      ref.read(quietRuns.notifier).open(oldestUnreadMessageId.value!);
+      if (_foldsRun(displayEntries, targetIndex)) {
+        ref.read(quietRuns.notifier).open(targetId!);
+        await WidgetsBinding.instance.endOfFrame;
+        targetIndex = _reversedIndexOf(latestRows.value, targetId);
+        if (targetIndex == null || !context.mounted) return;
+      }
       releaseInitialMessage();
       followsLatest.value = false;
       hasUserScrolled.value = false;
@@ -666,11 +662,7 @@ class _MessageList extends HookConsumerWidget {
         )) {
           final messages = group.map((entry) => entry.message);
           // A folded run shows only its latest update.
-          visible.addAll(
-            group is QuietRun && !quietRunIsOpen(ref.read(quietRuns), messages)
-                ? [messages.last]
-                : messages,
-          );
+          visible.addAll(group is QuietRun ? [messages.last] : messages);
         }
       }
       final latest = entries.last.message;
@@ -773,8 +765,10 @@ class _MessageList extends HookConsumerWidget {
                 initialMessageAnchor.value == null)) {
           return;
         }
-        if (!didJumpToInitialMessage.value) {
+        if (!didJumpToInitialMessage.value &&
+            _foldsRun(displayEntries, initialTargetIndex)) {
           ref.read(quietRuns.notifier).open(initialMessageId!);
+          return;
         }
         didJumpToInitialMessage.value = true;
         initialMessageAnchor.value = initialTargetIndex;
@@ -908,10 +902,13 @@ class _MessageList extends HookConsumerWidget {
               notification.metrics.pixels -
                   notification.metrics.minScrollExtent,
             );
-            updateJumpToLatestVisibility(
-              itemPositionsListener.itemPositions.value,
-              viewportDimension: notification.metrics.viewportDimension,
-            );
+            // A scroll can end in layout; its positions update the button.
+            if (!_inLayout()) {
+              updateJumpToLatestVisibility(
+                itemPositionsListener.itemPositions.value,
+                viewportDimension: notification.metrics.viewportDimension,
+              );
+            }
             if (notification is UserScrollNotification &&
                 notification.direction != ScrollDirection.idle) {
               navigatingOldest.value = false;
@@ -1086,27 +1083,30 @@ class _MessageList extends HookConsumerWidget {
                               isArchived: isArchived,
                             )
                           else if (entryGroup is QuietRun)
-                            QuietAgentRun(
-                              channelId: channelId,
-                              messages: [for (final e in entryGroup) e.message],
+                            _MessageBubble(
+                              message: entryGroup.last.message,
+                              quietPart: quietRunPart([
+                                for (final e in entryGroup) e.message,
+                              ]),
+                              showAuthor: false,
+                              hasReplies: false,
+                              channelNames: channelNamesMap,
+                              currentChannelId: channelId,
                               currentPubkey: currentPubkey,
-                              row: (message, how) => _MessageBubble(
-                                message: message,
-                                quietPart: how.line,
-                                showAvatar: how.showAvatar,
-                                showAuthor: how.showAuthor,
-                                hasReplies: false,
-                                channelNames: channelNamesMap,
-                                currentChannelId: channelId,
-                                currentPubkey: currentPubkey,
-                                readAllMessages: readAllMessages,
-                                isMember: isMember,
-                                isArchived: isArchived,
-                                composerFocusNode: composerFocusNode,
-                                restoreComposerFocus: restoreComposerFocus,
-                              ),
+                              readAllMessages: readAllMessages,
+                              isMember: isMember,
+                              isArchived: isArchived,
+                              composerFocusNode: composerFocusNode,
+                              restoreComposerFocus: restoreComposerFocus,
                             )
                           else ...[
+                            if (entryGroup case QuietRunHead(:final runIds))
+                              QuietRunCollapse(
+                                channelId: channelId,
+                                runIds: runIds,
+                                authorPubkey: message.pubkey,
+                                currentPubkey: currentPubkey,
+                              ),
                             _MessageBubble(
                               message: message,
                               startsDay: flags.showDayDivider,

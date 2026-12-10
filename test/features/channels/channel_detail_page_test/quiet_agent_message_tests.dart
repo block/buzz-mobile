@@ -234,6 +234,89 @@ void quietAgentMessageTests() {
     });
   }
 
+  for (final thread in [false, true]) {
+    testWidgets('a link into a long quiet run shows its update, '
+        'thread=$thread', (tester) async {
+      String id(int i) => i.toRadixString(16).padLeft(64, 'a');
+      final head = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'bob',
+        content: 'Can you look into it?',
+        createdAt: 900,
+      );
+      final updates = [
+        for (var i = 0; i < 40; i++)
+          _textMsg(
+            id: id(i),
+            pubkey: 'alice',
+            content: 'Progress: step $i',
+            createdAt: 1000 + i,
+            extraTags: [
+              if (thread) ['e', threadIdRoot, '', 'reply'],
+              ['audience', 'agents'],
+            ],
+          ),
+      ];
+      final events = [if (thread) head, ...updates];
+      final messages = formatTimeline(events);
+      final target = id(10);
+      await tester.pumpWidget(
+        _buildTestable(
+          signingPubkey: 'bob',
+          knownAgentPubkeys: const {'alice'},
+          messages: events,
+          threadReplies: thread ? {threadIdRoot: updates} : const {},
+          initialMessageId: target,
+          home: thread
+              ? ThreadDetailPage(
+                  threadHead: messages.firstWhere((m) => m.id == threadIdRoot),
+                  allMessages: messages,
+                  channelId: _channelId,
+                  currentPubkey: 'bob',
+                  isMember: true,
+                  isArchived: false,
+                  initialMessageId: target,
+                )
+              : null,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      // Each update of the open run is its own list row, so the link lands
+      // on the update rather than the run's edge.
+      final row = find.byKey(
+        ValueKey('${thread ? 'thread-message-row' : 'message-row'}-$target'),
+      );
+      expect(row, findsOneWidget);
+      final screen = tester.getRect(find.byType(Scaffold).first);
+      final rect = tester.getRect(row);
+      expect(rect.top, greaterThanOrEqualTo(screen.top));
+      expect(rect.bottom, lessThanOrEqualTo(screen.bottom));
+      // Rows far from the target are left unbuilt.
+      expect(
+        find.byKey(
+          ValueKey(
+            '${thread ? 'thread-message-row' : 'message-row'}-${id(39)}',
+          ),
+        ),
+        findsNothing,
+      );
+
+      // Folding the run leaves one line, which opens again in place.
+      ProviderScope.containerOf(tester.element(row))
+          .read(quietRunsOpenProvider(_channelId).notifier)
+          .collapse([for (var i = 0; i < 40; i++) id(i)]);
+      await tester.pumpAndSettle();
+      final line = find.byKey(ValueKey('quiet-agent-run-${id(39)}'));
+      await tester.tap(line);
+      await tester.pumpAndSettle();
+      expect(line, findsNothing);
+      // A thread opens in place, at the first update below Collapse; the
+      // channel keeps the link's target placed until the reader scrolls.
+      expect(thread ? find.byType(QuietRunCollapse) : row, findsOneWidget);
+    });
+  }
+
   testWidgets('quiet thread head stays in full; a shared run names its agent', (
     tester,
   ) async {

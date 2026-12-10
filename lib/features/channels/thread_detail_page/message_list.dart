@@ -340,15 +340,16 @@ class _ThreadMessageList extends HookWidget {
                               previousMessage.createdAt,
                               reply.createdAt,
                             );
-                        // A run of quiet agent messages folds into one
-                        // line beside its latest author's avatar, so the
-                        // bubbles either side of it keep their own author
-                        // and avatar; see [QuietAgentRun].
+                        // A folded run of quiet agent messages is one line
+                        // beside its latest author's avatar, and an open one
+                        // starts below a Collapse row, so the bubbles either
+                        // side keep their own author and avatar.
                         final showAuthor =
                             reply.hasAttachments ||
                             previousReply?.hasAttachments == true ||
                             previousReply == null ||
                             previousRow is QuietRun ||
+                            row is QuietRunHead ||
                             showDayDivider ||
                             previousReply.pubkey.toLowerCase() !=
                                 reply.pubkey.toLowerCase() ||
@@ -362,6 +363,7 @@ class _ThreadMessageList extends HookWidget {
                             nextReply?.hasAttachments == true ||
                             nextReply == null ||
                             nextRow is QuietRun ||
+                            nextRow is QuietRunHead ||
                             !isSameDay(reply.createdAt, nextReply.createdAt) ||
                             nextReply.pubkey.toLowerCase() !=
                                 reply.pubkey.toLowerCase() ||
@@ -398,6 +400,8 @@ class _ThreadMessageList extends HookWidget {
                           ),
                           saved,
                           animate,
+                          row.runtimeType,
+                          if (row case QuietRunHead(:final runIds)) ...runIds,
                           if (row is QuietRun) ...[
                             row.length,
                             ...row,
@@ -455,33 +459,36 @@ class _ThreadMessageList extends HookWidget {
                                         scrollVisible: dateScrollActivity,
                                       ),
                                     if (row is QuietRun)
-                                      QuietAgentRun(
+                                      _ThreadMessage(
+                                        message: row.last,
+                                        quietPart: quietRunPart(row),
+                                        channelNames: channelNames,
                                         channelId: channelId,
-                                        messages: row,
                                         currentPubkey: currentPubkey,
-                                        row: (message, how) => _ThreadMessage(
-                                          message: message,
-                                          quietPart: how.line,
-                                          showAvatar: how.showAvatar,
-                                          channelNames: channelNames,
-                                          channelId: channelId,
-                                          currentPubkey: currentPubkey,
-                                          showAuthor: how.showAuthor,
-                                          isHighlighted:
+                                        showAuthor: false,
+                                        isHighlighted: row.any(
+                                          (message) =>
                                               message.id ==
                                               highlightedMessageId,
-                                          readAllMessages:
-                                              savedOnlyIds.contains(message.id)
-                                              ? null
-                                              : readLiveMessages,
-                                          isMember: isMember,
-                                          isArchived: isArchived,
-                                          composerFocusNode: composerFocusNode,
-                                          restoreComposerFocus:
-                                              restoreComposerFocus,
                                         ),
+                                        readAllMessages:
+                                            savedOnlyIds.contains(row.last.id)
+                                            ? null
+                                            : readLiveMessages,
+                                        isMember: isMember,
+                                        isArchived: isArchived,
+                                        composerFocusNode: composerFocusNode,
+                                        restoreComposerFocus:
+                                            restoreComposerFocus,
                                       )
-                                    else
+                                    else ...[
+                                      if (row case QuietRunHead(:final runIds))
+                                        QuietRunCollapse(
+                                          channelId: channelId,
+                                          runIds: runIds,
+                                          authorPubkey: reply.pubkey,
+                                          currentPubkey: currentPubkey,
+                                        ),
                                       _ThreadMessage(
                                         message: reply,
                                         startsDay: showDayDivider,
@@ -502,6 +509,7 @@ class _ThreadMessageList extends HookWidget {
                                         restoreComposerFocus:
                                             restoreComposerFocus,
                                       ),
+                                    ],
                                     if (nestedSummary != null)
                                       _NestedThreadSummaryRow(
                                         summary: nestedSummary,
