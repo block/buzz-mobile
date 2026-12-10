@@ -335,6 +335,54 @@ void main() {
     },
   );
 
+  test('pause saves viewport reads before a slow relay answers', () async {
+    await recordJournalWrites();
+    final phone = await device('phone');
+    await pumpEventQueue();
+    final reply = msgContextKey('reply');
+    phone.markContextRead(channel, clock, fromReadingDwell: true);
+    phone.markContextRead(reply, clock, fromReadingDwell: true);
+    await pumpEventQueue();
+    final snapshot = Completer<void>();
+    addTearDown(() {
+      if (!snapshot.isCompleted) snapshot.complete();
+    });
+    relay.hold = snapshot.future;
+
+    final pausing = phone.flush(foldViewportReads: true);
+    await pumpEventQueue();
+    await reopenPrefs();
+    final journalKey = journalKeyOf(prefs);
+    final observed =
+        (jsonDecode(prefs.getString(journalKey)!) as Map)['observed'] as Map;
+    expect(observed, containsPair(channel, clock));
+    expect(observed, containsPair(reply, clock));
+    expect(
+      prefs.getString(journalKey.replaceFirst('.v1:', '.v1.reads:')),
+      isNull,
+    );
+
+    snapshot.complete();
+    await pausing;
+  });
+
+  test('pause retries a failed viewport fold', () async {
+    final store = await recordJournalWrites();
+    final phone = localDevice(prefs);
+    await pumpEventQueue();
+    phone.markContextRead(channel, clock, fromReadingDwell: true);
+    await pumpEventQueue();
+    store.fail = true;
+    store.onJournal = (raw) async {
+      if (raw.startsWith('{"v":')) store.fail = false;
+    };
+
+    await phone.flush(foldViewportReads: true);
+    await reopenPrefs();
+    final journal = jsonDecode(prefs.getString(journalKeyOf(prefs))!) as Map;
+    expect(journal['observed'], containsPair(channel, clock));
+  });
+
   /// [from]'s own unread record, as it last published it.
   Map<String, int> ownUnread(ReadStateManager from) {
     final journal = ReadStateStorage(prefs).readJournal(

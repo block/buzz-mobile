@@ -535,8 +535,13 @@ class ReadStateManager {
     _debounceTimer?.cancel();
     _debounceTimer = null;
     if (_disposed) return;
-    if (_remoteEnabled && !_remoteUnsupported) await _publish();
+    // Save locally before any network, so a slow relay can't delay it.
     if (foldViewportReads) _foldViewportReads();
+    if (_remoteEnabled && !_remoteUnsupported) await _publish();
+    if (foldViewportReads) {
+      await _saved.onError((_, _) {});
+      _foldViewportReads(); // No-op once folded; retries a failed fold.
+    }
     await _saved.onError((_, _) {});
   }
 
