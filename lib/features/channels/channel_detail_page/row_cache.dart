@@ -142,24 +142,34 @@ Future<void> _scrollToMessage(
   );
   final request = controller.generation;
   await scroll;
-  final settled = _reversedIndexOf(rows(), id);
-  if (settled == null || _landed(positions(), settled, 0.35)) return;
+  // The scroll ends on its last tick, before that frame's layout publishes
+  // positions.
+  await WidgetsBinding.instance.endOfFrame;
   if (controller.generation != request || !stillWanted()) return;
+  final current = rows();
+  final settled = _reversedIndexOf(current, id);
+  if (settled == null) return;
+  if (_landed(positions(), settled, 0.35, oldest: current.length - 1)) return;
   controller.jumpTo(index: settled, alignment: 0.35);
 }
 
 /// Whether the item at [index] rests near [alignment], or as near as the
-/// list scrolls: past it toward older rows only when the oldest is in view,
-/// and toward newer rows only when the newest is.
-bool _landed(Iterable<ItemPosition> positions, int index, double alignment) {
+/// list scrolls: past it toward older rows only when the row at [oldest], or
+/// an item beyond it, ends in view, and toward newer rows only when item 0
+/// starts in view.
+bool _landed(
+  Iterable<ItemPosition> positions,
+  int index,
+  double alignment, {
+  required int oldest,
+}) {
   final at = positions.where((p) => p.index == index).firstOrNull;
   if (at == null) return false;
   final off = at.itemLeadingEdge - alignment;
   if (off.abs() < 0.05) return true;
-  final edge = positions.reduce(
-    (a, b) => (a.index > b.index) == (off > 0) ? a : b,
-  );
-  return off > 0 ? edge.itemTrailingEdge <= 1 : edge.itemLeadingEdge >= 0;
+  return off > 0
+      ? positions.any((p) => p.index >= oldest && p.itemTrailingEdge <= 1)
+      : positions.any((p) => p.index == 0 && p.itemLeadingEdge >= 0);
 }
 
 /// Whether the latest row, item 0, rests with its leading edge on the
