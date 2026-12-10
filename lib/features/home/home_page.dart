@@ -648,11 +648,16 @@ class HomePage extends HookConsumerWidget {
     ]);
     // Activity and Agents end above the floating bar's real top, which grows
     // with the system's bottom inset, not above a fixed reserve.
+    // As on the platform, padding is what the keyboard leaves of that inset,
+    // so a sheet over a chat sits on the keyboard, not above the bar's room.
     MediaQueryData overviewTabMedia(MediaQueryData media) {
-      final inset = media.viewPadding.copyWith(
-        bottom: phoneNavigation ? barTop : media.viewPadding.bottom,
+      final bottom = phoneNavigation ? barTop : media.viewPadding.bottom;
+      return media.copyWith(
+        padding: media.viewPadding.copyWith(
+          bottom: math.max(0, bottom - media.viewInsets.bottom),
+        ),
+        viewPadding: media.viewPadding.copyWith(bottom: bottom),
       );
-      return media.copyWith(padding: inset, viewPadding: inset);
     }
 
     // The tab bar beside a tablet's list, which the list's content clears.

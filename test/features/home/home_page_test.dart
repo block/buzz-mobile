@@ -1029,6 +1029,46 @@ void main() {
     expect(messagesPane(tester).selectedId, 'Conversation');
   });
 
+  testWidgets('a sheet in an Activity chat sits on the keyboard', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    final chat = openWorkingChat(
+      tester,
+      activityPane(tester),
+      staged: () => false,
+      label: 'Activity chat',
+    );
+    await tester.pumpAndSettle();
+    // A sheet over the chat sees the tab bar's room only while the keyboard
+    // is down; it covers that room once it is up.
+    late BuildContext sheet;
+    unawaited(
+      showModalBottomSheet<void>(
+        context: chat.context(),
+        builder: (context) {
+          sheet = context;
+          return const SizedBox(height: 100);
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final room = MediaQuery.paddingOf(sheet).bottom;
+    expect(room, greaterThan(0));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    expect(MediaQuery.viewInsetsOf(sheet).bottom, 300);
+    expect(MediaQuery.paddingOf(sheet).bottom, 0);
+    expect(MediaQuery.viewPaddingOf(sheet).bottom, room);
+  });
+
   testWidgets('a chat opened from Activity or Agents shows in Messages', (
     tester,
   ) async {
