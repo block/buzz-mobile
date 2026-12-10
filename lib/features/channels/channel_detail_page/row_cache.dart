@@ -11,8 +11,6 @@ MessageRowCache _useRowCache(_MessageList list, List<Object?> pageInputs) =>
       list.composerFocusNode,
       list.restoreComposerFocus,
       list.welcomeAgent,
-      list.initialMessageId,
-      list.messageTarget,
       list.notifier.reachedOldest,
       TypingMotionPreview.enabled,
     ]);
@@ -21,7 +19,6 @@ typedef _RowDisplayFlags = ({
   bool showDayDivider,
   bool showAuthor,
   bool showAvatar,
-  QuietRunSlot? quietRun,
   bool endsDay,
 });
 
@@ -32,25 +29,25 @@ _RowDisplayFlags _rowDisplayFlags(
   int chronIdx,
 ) {
   final message = displayEntries[chronIdx].first.message;
-  final prevMessage = chronIdx > 0
-      ? displayEntries[chronIdx - 1].first.message
+  final prevGroup = chronIdx > 0 ? displayEntries[chronIdx - 1] : null;
+  final prevMessage = prevGroup?.first.message;
+  final nextGroup = chronIdx + 1 < displayEntries.length
+      ? displayEntries[chronIdx + 1]
       : null;
-  final nextMessage = chronIdx + 1 < displayEntries.length
-      ? displayEntries[chronIdx + 1].first.message
-      : null;
+  final nextMessage = nextGroup?.first.message;
   final showDayDivider =
       prevMessage == null ||
       !isSameDay(prevMessage.createdAt, message.createdAt);
   // A run of quiet agent messages folds into one line beside its latest
-  // author's avatar, so the message after it names its author, and a bubble
-  // just above it from the same author leaves its avatar to the line.
+  // author's avatar, so the bubbles either side of it keep their own author
+  // and avatar.
   final showAuthor =
       !message.isSystem &&
       (message.hasAttachments ||
           prevMessage?.hasAttachments == true ||
           prevMessage == null ||
           prevMessage.isSystem ||
-          prevMessage.isQuietAgent ||
+          prevGroup is QuietRun ||
           showDayDivider ||
           prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
           (message.createdAt - prevMessage.createdAt) > 300);
@@ -58,6 +55,7 @@ _RowDisplayFlags _rowDisplayFlags(
       message.hasAttachments ||
       nextMessage == null ||
       nextMessage.isSystem ||
+      nextGroup is QuietRun ||
       nextMessage.hasAttachments ||
       !isSameDay(message.createdAt, nextMessage.createdAt) ||
       nextMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
@@ -69,18 +67,76 @@ _RowDisplayFlags _rowDisplayFlags(
     showDayDivider: showDayDivider,
     showAuthor: showAuthor,
     showAvatar: showAvatar,
-    quietRun: quietRunSlot(chronIdx, displayEntries.length, (index) {
-      final group = displayEntries[index];
-      final entry = group.first;
-      // A thread's reply count stays in view, so its root keeps its bubble.
-      return group.length == 1 &&
-              entry.summary == null &&
-              !entry.message.isSystem &&
-              entry.message.isQuietAgent
-          ? entry.message
-          : null;
-    }),
     endsDay: endsDay,
+  );
+}
+
+/// The timeline's rows: [entries] with membership changes grouped, and each
+/// run of quiet agent messages folded into a [QuietRun].
+///
+/// A root with a thread, or one an agent is still working under, keeps its
+/// bubble so its reply count or working indicator stays in view.
+List<List<MainTimelineEntry>> _timelineRows(
+  List<MainTimelineEntry> entries,
+  Map<String, Object?> threadWorking,
+) => foldQuietRuns(groupMembershipTimelineEntries(entries), (group) {
+  final entry = group.first;
+  final message = entry.message;
+  return group.length == 1 &&
+          entry.summary == null &&
+          !message.isSystem &&
+          message.isQuietAgent &&
+          !threadWorking.containsKey(message.id.toLowerCase())
+      ? message
+      : null;
+});
+
+typedef _DayIndex = ({
+  Map<int, int> dayTimestampByReversedIndex,
+  Map<int, int> dayStartByReversedIndex,
+  Map<int, int> dayHeaderTimestampByReversedIndex,
+});
+
+/// Each row's local day, by reversed index: the day's timestamp, the
+/// reversed index of its first row, and the rows that start a day.
+_DayIndex _dayIndex(List<List<MainTimelineEntry>> displayEntries) {
+  final dayTimestampByReversedIndex = <int, int>{};
+  final dayStartByReversedIndex = <int, int>{};
+  final dayHeaderTimestampByReversedIndex = <int, int>{};
+  var currentDayTimestamp = displayEntries.firstOrNull?.first.message.createdAt;
+  var currentDayStartIndex = displayEntries.isEmpty
+      ? -1
+      : displayEntries.length - 1;
+  for (
+    var chronologicalIndex = 0;
+    chronologicalIndex < displayEntries.length;
+    chronologicalIndex += 1
+  ) {
+    final message = displayEntries[chronologicalIndex].first.message;
+    // A membership group can span days; it sits under its first change's
+    // day, so the next row compares against that same change.
+    final previousMessage = chronologicalIndex > 0
+        ? displayEntries[chronologicalIndex - 1].first.message
+        : null;
+    final startsDay =
+        previousMessage == null ||
+        !isSameDay(previousMessage.createdAt, message.createdAt);
+    final reversedIndex = displayEntries.length - 1 - chronologicalIndex;
+    if (startsDay) {
+      currentDayTimestamp = message.createdAt;
+      currentDayStartIndex = reversedIndex;
+      dayHeaderTimestampByReversedIndex[reversedIndex] = message.createdAt;
+    }
+    final dayTimestamp = currentDayTimestamp;
+    if (dayTimestamp != null) {
+      dayTimestampByReversedIndex[reversedIndex] = dayTimestamp;
+      dayStartByReversedIndex[reversedIndex] = currentDayStartIndex;
+    }
+  }
+  return (
+    dayTimestampByReversedIndex: dayTimestampByReversedIndex,
+    dayStartByReversedIndex: dayStartByReversedIndex,
+    dayHeaderTimestampByReversedIndex: dayHeaderTimestampByReversedIndex,
   );
 }
 

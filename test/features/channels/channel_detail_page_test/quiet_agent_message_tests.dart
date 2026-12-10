@@ -23,28 +23,8 @@ void quietAgentMessageTests() {
             content: 'Can you look into it?',
             createdAt: 900,
           ),
-        _textMsg(
-          id: firstId,
-          pubkey: 'alice',
-          content: 'Progress: started',
-          createdAt: 998,
-          extraTags: [
-            ...reply,
-            ['audience', 'agents'],
-          ],
-        ),
-        _textMsg(
-          id: quietId,
-          pubkey: 'alice',
-          content: 'Progress: **checked** the `build` logs',
-          createdAt: 1000,
-          extraTags: [
-            ...reply,
-            ['audience', 'agents'],
-          ],
-        ),
         // A quiet root with replies keeps its bubble, so its reply count
-        // stays in view.
+        // stays in view, and its avatar beside the run below it.
         if (!thread) ...[
           _textMsg(
             id: threadIdA,
@@ -66,12 +46,33 @@ void quietAgentMessageTests() {
           ),
         ],
         _textMsg(
+          id: firstId,
+          pubkey: 'alice',
+          content: 'Progress: started',
+          createdAt: 998,
+          extraTags: [
+            ...reply,
+            ['audience', 'agents'],
+          ],
+        ),
+        _textMsg(
+          id: quietId,
+          pubkey: 'alice',
+          content: 'Progress: **checked** the `build` logs',
+          createdAt: 1000,
+          extraTags: [
+            ...reply,
+            ['audience', 'agents'],
+          ],
+        ),
+        _textMsg(
           id: doneId,
           pubkey: 'alice',
           content: 'Done: it was the cache',
           createdAt: 1010,
           extraTags: reply,
         ),
+        _reaction(id: 'quiet-reaction', targetId: firstId),
       ];
       final messages = formatTimeline(events);
       Future<void> pumpPage({String? landOn}) async {
@@ -109,7 +110,7 @@ void quietAgentMessageTests() {
 
       await pumpPage();
 
-      final line = find.byKey(const ValueKey('quiet-agent-run-$firstId'));
+      final line = find.byKey(const ValueKey('quiet-agent-run-$quietId'));
       Finder full(String id) => find.byKey(
         ValueKey('${thread ? 'thread-message-row' : 'message-row'}-$id'),
       );
@@ -133,6 +134,8 @@ void quietAgentMessageTests() {
         findsOneWidget,
       );
       expect(find.text('Progress: started', findRichText: true), findsNothing);
+      // One list item: the run's hidden updates are not built.
+      expect(find.byType(QuietAgentMessage), findsOneWidget);
       expect(full(firstId), findsNothing);
       expect(full(quietId), findsNothing);
       expect(full(doneId), findsOneWidget);
@@ -153,6 +156,14 @@ void quietAgentMessageTests() {
           find.byKey(const ValueKey('thread-summary-$threadIdA')),
           findsOneWidget,
         );
+        // The bubble just above the run keeps its avatar.
+        expect(
+          find.descendant(
+            of: full(threadIdA),
+            matching: find.byType(MessageMediaAvatar),
+          ),
+          findsOneWidget,
+        );
       }
       final lineNode = find.descendant(
         of: line,
@@ -169,7 +180,7 @@ void quietAgentMessageTests() {
       );
 
       // Opening the run lists each update under Collapse; tapping an update
-      // shows it in full.
+      // shows it in full, as its ordinary row with its reactions.
       await tester.tap(line);
       await tester.pumpAndSettle();
       expect(line, findsNothing);
@@ -190,11 +201,30 @@ void quietAgentMessageTests() {
           isExpanded: false,
         ),
       );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('quiet-agent-update-$firstId')),
+          matching: find.byType(ReactionRow),
+        ),
+        findsNothing,
+      );
       await tester.tap(entry(firstId));
       await tester.pumpAndSettle();
+      // The row keeps its own semantics, so a screen reader reaches each of
+      // its parts rather than one merged label.
       expect(
         tester.getSemantics(entry(firstId)),
-        isSemantics(isButton: true, hasExpandedState: true, isExpanded: true),
+        isSemantics(
+          label: 'Alice\n${formatMessageTime(998)}',
+          isButton: true,
+          hasExpandedState: true,
+          isExpanded: true,
+        ),
+      );
+      expect(full(firstId), findsOneWidget);
+      expect(
+        find.descendant(of: full(firstId), matching: find.byType(ReactionRow)),
+        findsOneWidget,
       );
       expect(tester.getSize(collapse).height, greaterThanOrEqualTo(44));
       await tester.tap(collapse);
@@ -302,9 +332,7 @@ void quietAgentMessageTests() {
       findsNothing,
     );
     // Two agents' updates share one run, which names its latest agent.
-    final line = find.byKey(
-      const ValueKey('quiet-agent-run-$threadIdReplyZero'),
-    );
+    final line = find.byKey(const ValueKey('quiet-agent-run-$threadIdMid'));
     expect(line, findsOneWidget);
     expect(
       find.descendant(of: line, matching: find.text('Carol: ')),
@@ -430,5 +458,77 @@ void quietAgentMessageTests() {
       await tester.pumpAndSettle();
       expect(entry, findsOneWidget);
     }
+  });
+
+  testWidgets('a quiet run keeps an agent\'s work and older updates in view', (
+    tester,
+  ) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    NostrEvent quiet(String id, String content, int createdAt) => _textMsg(
+      id: id,
+      pubkey: 'alice',
+      content: content,
+      createdAt: createdAt,
+      extraTags: const [
+        ['audience', 'agents'],
+      ],
+    );
+    const olderId = threadIdReplyZero;
+    final older = quiet(olderId, 'Progress: queued', now - 60);
+    final first = quiet(threadIdRoot, 'Progress: started', now - 50);
+    final latest = quiet(threadIdMid, 'Progress: halfway', now - 40);
+    final typing = _FakeTypingNotifier(const []);
+    final messages = _FakeMessagesNotifier([first, latest]);
+    await tester.pumpWidget(
+      _buildTestable(
+        messages: [first, latest],
+        messagesNotifier: messages,
+        typingNotifier: typing,
+        disableAnimations: true,
+        knownAgentPubkeys: const {'alice'},
+        inventoryAgents: const {'alice'},
+        users: const {
+          'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final line = find.byKey(const ValueKey('quiet-agent-run-$threadIdMid'));
+    final working = find.byKey(const ValueKey('thread-summary-$threadIdRoot'));
+    expect(line, findsOneWidget);
+
+    // While the agent works under an update, the update keeps its bubble so
+    // the working indicator stays in view.
+    typing.setEntries([
+      TypingEntry(
+        pubkey: 'alice',
+        threadHeadId: threadIdRoot,
+        expiresAtMs: (now + 8) * 1000,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(working, findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('message-row-$threadIdRoot')),
+      findsOneWidget,
+    );
+    typing.setEntries(const []);
+    await tester.pumpAndSettle();
+    expect(working, findsNothing);
+    expect(line, findsOneWidget);
+
+    // An older page that extends the open run leaves it open.
+    await tester.tap(line);
+    await tester.pumpAndSettle();
+    messages.setMessages([older, first, latest]);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('quiet-agent-collapse-$olderId')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('quiet-agent-entry-$olderId')),
+      findsOneWidget,
+    );
   });
 }

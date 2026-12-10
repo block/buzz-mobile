@@ -83,8 +83,9 @@ class _MessageList extends HookConsumerWidget {
       localMessageSendAnimationProvider(channelId),
     );
     final displayEntries = useMemoized(
-      () => groupMembershipTimelineEntries(entries),
-      [entries],
+      () => _timelineRows(entries, threadWorking),
+      // A new map each build; its roots are what the rows depend on.
+      [entries, threadWorking.keys.join(' ')],
     );
     final slotIndexById = useMemoized(
       () => <String, int>{
@@ -94,6 +95,14 @@ class _MessageList extends HookConsumerWidget {
       [displayEntries],
     );
     final readAllMessages = useLatestMessagesReader(allMessages);
+    final quietRuns = quietRunsOpenProvider(channelId);
+    final (
+      :dayTimestampByReversedIndex,
+      :dayStartByReversedIndex,
+      :dayHeaderTimestampByReversedIndex,
+    ) = useMemoized(() => _dayIndex(displayEntries), [
+      displayEntries,
+    ]);
     final itemScrollController = useMemoized(ItemScrollController.new);
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
     final stickyDayTimestamp = useValueNotifier<int?>(null);
@@ -140,9 +149,6 @@ class _MessageList extends HookConsumerWidget {
     final unreadBoundaryReachedOldestCount = useState(0);
     final hasUnreadDeepLink =
         initialMessageId != null || initialThreadRootId != null;
-    final dayTimestampByReversedIndex = <int, int>{};
-    final dayStartByReversedIndex = <int, int>{};
-    final dayHeaderTimestampByReversedIndex = <int, int>{};
     // Added in the frame the keyboard changes it, so the timeline's bottom
     // stays on the dock while the Scaffold resizes.
     final safeBottom = clearsBottomSafeArea
@@ -164,37 +170,6 @@ class _MessageList extends HookConsumerWidget {
         );
     // A landscape keyboard can hide the header, leaving only the status bar.
     final headerYielded = FrostedScaffold.headerYieldedOf(context);
-    var currentDayTimestamp =
-        displayEntries.firstOrNull?.first.message.createdAt;
-    var currentDayStartIndex = displayEntries.isEmpty
-        ? -1
-        : displayEntries.length - 1;
-    for (
-      var chronologicalIndex = 0;
-      chronologicalIndex < displayEntries.length;
-      chronologicalIndex += 1
-    ) {
-      final message = displayEntries[chronologicalIndex].first.message;
-      // A membership group can span days; it sits under its first change's
-      // day, so the next row compares against that same change.
-      final previousMessage = chronologicalIndex > 0
-          ? displayEntries[chronologicalIndex - 1].first.message
-          : null;
-      final startsDay =
-          previousMessage == null ||
-          !isSameDay(previousMessage.createdAt, message.createdAt);
-      final reversedIndex = displayEntries.length - 1 - chronologicalIndex;
-      if (startsDay) {
-        currentDayTimestamp = message.createdAt;
-        currentDayStartIndex = reversedIndex;
-        dayHeaderTimestampByReversedIndex[reversedIndex] = message.createdAt;
-      }
-      final dayTimestamp = currentDayTimestamp;
-      if (dayTimestamp != null) {
-        dayTimestampByReversedIndex[reversedIndex] = dayTimestamp;
-        dayStartByReversedIndex[reversedIndex] = currentDayStartIndex;
-      }
-    }
     useEffect(
       () {
         if (!relayHistoryReady ||
@@ -459,6 +434,7 @@ class _MessageList extends HookConsumerWidget {
         return;
       }
       isUnreadNavigationDismissed.value = true;
+      ref.read(quietRuns.notifier).reveal(oldestUnreadMessageId.value!);
       releaseInitialMessage();
       followsLatest.value = false;
       hasUserScrolled.value = false;
@@ -679,6 +655,7 @@ class _MessageList extends HookConsumerWidget {
             );
       final topEdge = 1 - top / viewportHeight + 0.01;
       final visible = <TimelineMessage>[];
+      final runsOpen = ref.read(quietRuns);
       for (final position in itemPositionsListener.itemPositions.value) {
         if (position.index >= displayEntries.length) continue;
         final group = displayEntries.reversed.elementAt(position.index);
@@ -688,7 +665,13 @@ class _MessageList extends HookConsumerWidget {
           end: topEdge,
           linked: group.any((e) => e.message.id == initialMessageId),
         )) {
-          visible.addAll(group.map((entry) => entry.message));
+          final messages = group.map((entry) => entry.message);
+          // A folded run shows only its latest update.
+          visible.addAll(
+            group is QuietRun && !quietRunIsOpen(runsOpen, messages)
+                ? [messages.last]
+                : messages,
+          );
         }
       }
       final latest = entries.last.message;
@@ -790,6 +773,9 @@ class _MessageList extends HookConsumerWidget {
             (didJumpToInitialMessage.value &&
                 initialMessageAnchor.value == null)) {
           return;
+        }
+        if (!didJumpToInitialMessage.value) {
+          ref.read(quietRuns.notifier).reveal(initialMessageId!);
         }
         didJumpToInitialMessage.value = true;
         initialMessageAnchor.value = initialTargetIndex;
@@ -1100,6 +1086,26 @@ class _MessageList extends HookConsumerWidget {
                               isMember: isMember,
                               isArchived: isArchived,
                             )
+                          else if (entryGroup is QuietRun)
+                            QuietAgentRun(
+                              channelId: channelId,
+                              messages: [for (final e in entryGroup) e.message],
+                              currentPubkey: currentPubkey,
+                              row: (message, part) => _MessageBubble(
+                                message: message,
+                                quietPart: part,
+                                showAuthor: false,
+                                hasReplies: false,
+                                channelNames: channelNamesMap,
+                                currentChannelId: channelId,
+                                currentPubkey: currentPubkey,
+                                readAllMessages: readAllMessages,
+                                isMember: isMember,
+                                isArchived: isArchived,
+                                composerFocusNode: composerFocusNode,
+                                restoreComposerFocus: restoreComposerFocus,
+                              ),
+                            )
                           else ...[
                             _MessageBubble(
                               message: message,
@@ -1108,10 +1114,6 @@ class _MessageList extends HookConsumerWidget {
                               showAuthor: flags.showAuthor || isHandoff,
                               typingHandoff: isHandoff,
                               showAvatar: flags.showAvatar,
-                              quietRun: flags.quietRun,
-                              revealFor: message.id == initialMessageId
-                                  ? messageTarget ?? initialMessageId
-                                  : null,
                               hasReplies: entry.summary != null,
                               replyFooter:
                                   entry.summary == null &&

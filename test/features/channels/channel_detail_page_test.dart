@@ -7991,6 +7991,10 @@ void main() {
             pubkey: 'alice',
             content: 'Message $i',
             createdAt: 1000 + i,
+            // The oldest unread is a hidden update of a folded quiet run.
+            extraTags: [
+              if (i == 21 || i == 22) ['audience', 'agents'],
+            ],
           ),
       ];
       final channelsNotifier = _FakeChannelsNotifier(
@@ -8059,7 +8063,9 @@ void main() {
       await tester.tap(unreadButton);
       await tester.pumpAndSettle();
 
+      // The jump opens the run at the update, as its ordinary row.
       expect(findRichText('Message 21'), findsOneWidget);
+      expect(find.byKey(const ValueKey('message-row-msg21')), findsOneWidget);
       expect(unreadButton, findsNothing);
       expect(
         find.byKey(const ValueKey('channel-jump-to-latest')),

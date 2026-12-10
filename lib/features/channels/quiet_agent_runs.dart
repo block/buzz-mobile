@@ -1,60 +1,78 @@
+import 'dart:collection';
+
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'date_formatters.dart';
 import 'timeline_message.dart';
 
-/// Where a quiet agent message (`audience: agents`) sits in its run: the
+/// A timeline row holding a run of quiet agent messages (`audience: agents`):
 /// uninterrupted messages of that kind on one local day, which a conversation
-/// folds into one line, as desktop does.
-///
-/// [id] is the run's first message id, which keys whether the run is open.
-/// [start] and [end] mark its first and last message; folded, the run shows
-/// only its last. [mixed] is whether more than one agent wrote the run.
-typedef QuietRunSlot = ({String id, bool start, bool end, bool mixed});
-
-/// The run slot of the message at [index], or null when it doesn't fold.
-///
-/// [foldableAt] returns the message at an index when it folds into a run: a
-/// quiet agent message whose replies don't need their own row. Any other
-/// message, or a new local day, ends a run.
-QuietRunSlot? quietRunSlot(
-  int index,
-  int length,
-  TimelineMessage? Function(int index) foldableAt,
-) {
-  final message = foldableAt(index);
-  if (message == null) return null;
-  bool joins(int earlier) {
-    final previous = foldableAt(earlier);
-    final next = foldableAt(earlier + 1);
-    return previous != null &&
-        next != null &&
-        isSameDay(previous.createdAt, next.createdAt);
-  }
-
-  var first = index;
-  while (first > 0 && joins(first - 1)) {
-    first -= 1;
-  }
-  var last = index;
-  while (last + 1 < length && joins(last)) {
-    last += 1;
-  }
-  final author = message.pubkey.toLowerCase();
-  var mixed = false;
-  for (var i = first; i <= last && !mixed; i++) {
-    mixed = foldableAt(i)!.pubkey.toLowerCase() != author;
-  }
-  return (
-    id: foldableAt(first)!.id,
-    start: first == index,
-    end: last == index,
-    mixed: mixed,
-  );
+/// folds into one line, as desktop does. A message folds alone when nothing
+/// joins it.
+final class QuietRun<T> extends UnmodifiableListView<T> {
+  /// Wraps [source], the run's rows in timeline order.
+  QuietRun(super.source);
 }
 
-/// The quiet agent runs open in a conversation, by their first message id.
-class QuietRunsOpenNotifier extends Notifier<Set<String>> {
+/// [rows] with each run of rows that [foldable] returns a message for merged
+/// into one [QuietRun]. A row that doesn't fold, or a new local day, ends a
+/// run; other rows stay as they are.
+List<List<T>> foldQuietRuns<T>(
+  List<List<T>> rows,
+  TimelineMessage? Function(List<T> row) foldable,
+) {
+  final folded = <List<T>>[];
+  var run = <T>[];
+  TimelineMessage? runEnd;
+  void endRun() {
+    if (run.isEmpty) return;
+    folded.add(QuietRun(run));
+    run = <T>[];
+  }
+
+  for (final row in rows) {
+    final message = foldable(row);
+    if (message == null ||
+        (runEnd != null && !isSameDay(runEnd.createdAt, message.createdAt))) {
+      endRun();
+    }
+    runEnd = message;
+    if (message == null) {
+      folded.add(row);
+    } else {
+      run.addAll(row);
+    }
+  }
+  endRun();
+  return folded;
+}
+
+/// How one message of a [QuietRun] shows.
+enum QuietRunPart {
+  /// The folded run's line, showing this, its latest update.
+  line,
+
+  /// The line of a folded run that several agents share, which names this
+  /// update's author.
+  namedLine,
+
+  /// One update of the open run.
+  update,
+}
+
+/// Which quiet agent runs a conversation shows open, and which of their
+/// updates it shows in full, by message id.
+///
+/// A run is open while any of its messages is in `runs`, so a run that grows,
+/// as when an older page loads, stays open.
+typedef QuietRunsOpen = ({Set<String> runs, Set<String> updates});
+
+/// Whether [run] is open in [open].
+bool quietRunIsOpen(QuietRunsOpen open, Iterable<TimelineMessage> run) =>
+    run.any((message) => open.runs.contains(message.id));
+
+/// The open quiet agent runs of one conversation; see [QuietRunsOpen].
+class QuietRunsOpenNotifier extends Notifier<QuietRunsOpen> {
   /// The channel whose runs this tracks.
   final String channelId;
 
@@ -62,17 +80,47 @@ class QuietRunsOpenNotifier extends Notifier<Set<String>> {
   QuietRunsOpenNotifier(this.channelId);
 
   @override
-  Set<String> build() => const {};
+  QuietRunsOpen build() => (runs: const {}, updates: const {});
 
-  /// Opens or folds the run [id].
-  void setOpen(String id, bool open) {
-    if (state.contains(id) == open) return;
-    state = open ? {...state, id} : state.difference({id});
+  /// Opens the run holding the message [id].
+  void open(String id) {
+    if (state.runs.contains(id)) return;
+    state = (runs: {...state.runs, id}, updates: state.updates);
+  }
+
+  /// Folds the run of [ids], and the updates it showed in full.
+  void collapse(Iterable<String> ids) {
+    final folded = ids.toSet();
+    if (!folded.any(
+      (id) => state.runs.contains(id) || state.updates.contains(id),
+    )) {
+      return;
+    }
+    state = (
+      runs: state.runs.difference(folded),
+      updates: state.updates.difference(folded),
+    );
+  }
+
+  /// Shows the update [id] in full, or folds it back to its preview.
+  void toggleUpdate(String id) {
+    final updates = state.updates.contains(id)
+        ? state.updates.difference({id})
+        : {...state.updates, id};
+    state = (runs: state.runs, updates: updates);
+  }
+
+  /// Opens the run holding the message [id] with that update in full, as
+  /// when a link or Jump to unread lands on it.
+  void reveal(String id) {
+    if (state.runs.contains(id) && state.updates.contains(id)) return;
+    state = (runs: {...state.runs, id}, updates: {...state.updates, id});
   }
 }
 
-/// Which quiet agent runs are open, by channel, so a run's rows agree.
+/// Which quiet agent runs are open, by channel, so a channel and its threads
+/// agree.
 final quietRunsOpenProvider =
-    NotifierProvider.family<QuietRunsOpenNotifier, Set<String>, String>(
+    NotifierProvider.family<QuietRunsOpenNotifier, QuietRunsOpen, String>(
       QuietRunsOpenNotifier.new,
     );

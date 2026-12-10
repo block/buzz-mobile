@@ -10,9 +10,9 @@ class _ThreadMessage extends HookConsumerWidget {
   final bool showAuthor;
   final bool showAvatar;
 
-  /// The message's place in a folded run of quiet agent messages, or null
-  /// when it shows as its own bubble; see [QuietAgentRunRow].
-  final QuietRunSlot? quietRun;
+  /// How the message shows in its run of quiet agent messages, or null when
+  /// it is an ordinary row; see [QuietAgentMessage].
+  final QuietRunPart? quietPart;
   final bool startsDay;
   final bool endsDay;
   final bool isHighlighted;
@@ -35,7 +35,7 @@ class _ThreadMessage extends HookConsumerWidget {
     required this.currentPubkey,
     required this.showAuthor,
     this.showAvatar = true,
-    this.quietRun,
+    this.quietPart,
     this.startsDay = false,
     this.endsDay = false,
     this.isHighlighted = false,
@@ -96,6 +96,9 @@ class _ThreadMessage extends HookConsumerWidget {
     final isAgent =
         ref.watch(agentMentionPubkeysProvider(channelId)).contains(pk) ||
         profile?.ownerPubkey != null;
+    // An update of an open run sits in the run's panel, which takes the
+    // avatar column's place.
+    final avatarColumn = !ownMessage && showSenderIdentity && quietPart == null;
 
     // Watch only profiles referenced by this message, as channel bubbles do,
     // so one arriving profile doesn't rebuild every reply on screen.
@@ -227,11 +230,11 @@ class _ThreadMessage extends HookConsumerWidget {
                           child: Padding(
                             padding: EdgeInsets.only(
                               right: ownMessage ? Grid.xxs : 0,
-                              left: ownMessage || !showSenderIdentity
-                                  ? 0
-                                  : messageAvatarSize +
+                              left: avatarColumn
+                                  ? messageAvatarSize +
                                         messageAvatarContentGap +
-                                        Grid.xxs,
+                                        Grid.xxs
+                                  : 0,
                             ),
                             child: MessageLongPressTarget(
                               child: ReactionRow(
@@ -266,9 +269,9 @@ class _ThreadMessage extends HookConsumerWidget {
                               : TextDirection.ltr,
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            if (!ownMessage && showSenderIdentity)
+                            if (avatarColumn)
                               const SizedBox(width: messageAvatarSize),
-                            if (!ownMessage && showSenderIdentity)
+                            if (avatarColumn)
                               const SizedBox(width: messageAvatarContentGap),
                             Expanded(
                               child: Padding(
@@ -435,7 +438,7 @@ class _ThreadMessage extends HookConsumerWidget {
                             ),
                           ],
                         ),
-                        if (showAvatar && !ownMessage && showSenderIdentity)
+                        if (showAvatar && avatarColumn)
                           Positioned(
                             left: ownMessage ? null : 0,
                             right: ownMessage ? 0 : null,
@@ -483,9 +486,9 @@ class _ThreadMessage extends HookConsumerWidget {
         ),
       ),
     );
-    final run = quietRun;
+    final part = quietPart;
     return MessageSwipeReply(
-      contentKey: run != null ? quietContentKey : swipeContentKey,
+      contentKey: part != null ? quietContentKey : swipeContentKey,
       message: message,
       readAllMessages: readReplyMessages,
       onReply: onReply,
@@ -493,11 +496,12 @@ class _ThreadMessage extends HookConsumerWidget {
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
-      child: run != null
-          ? QuietAgentRunRow(
+      child: part == null
+          ? content
+          : QuietAgentMessage(
               message: message,
               channelId: channelId,
-              slot: run,
+              part: part,
               authorName: displayName,
               avatar: (size) => _Avatar(
                 profile: profile,
@@ -510,39 +514,9 @@ class _ThreadMessage extends HookConsumerWidget {
               agentMentionPubkeys: agentMentionPubkeys,
               onLongPressDetails: openMessageActions,
               besideAvatars: !ownMessage && showSenderIdentity,
-              body: IdentityLinkChannel(
-                channelId: channelId,
-                child: MessageContent(
-                  content: message.content,
-                  edited: message.edited,
-                  trimTrailingSpacing: true,
-                  mentionNames: resolvedMentionNames,
-                  mentionLabels: mentionLabels,
-                  agentMentionPubkeys: agentMentionPubkeys,
-                  channelNames: channelNames,
-                  tags: message.tags,
-                  baseStyle: chatBodyTextStyle.copyWith(
-                    color: context.colors.onSurface,
-                  ),
-                  onChannelTap: (targetChannelId) => unawaited(
-                    openChannelLink(
-                      context: context,
-                      ref: ref,
-                      channelId: targetChannelId,
-                      currentChannelId: channelId,
-                    ),
-                  ),
-                  onMentionTap: (pubkey) => showUserProfileSheet(
-                    context,
-                    pubkey,
-                    names: channelIdentityNamesProvider(channelId),
-                  ),
-                ),
-              ),
+              body: content,
               contentKey: quietContentKey,
-              revealFor: isHighlighted ? message.id : null,
-            )
-          : content,
+            ),
     );
   }
 }

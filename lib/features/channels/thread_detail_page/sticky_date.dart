@@ -23,9 +23,10 @@ class _ThreadStickyDateIndex {
 
   _ThreadStickyDateIndex({
     required TimelineMessage head,
-    required List<TimelineMessage> replies,
-  }) : messageCount = replies.length + 1 {
-    final messages = [head, ...replies];
+    required List<List<TimelineMessage>> rows,
+  }) : messageCount = rows.length + 1 {
+    // A row's messages share a day: a run never crosses one.
+    final messages = [head, for (final row in rows) row.first];
     var activeDayTimestamp = head.createdAt;
     var activeDayStartIndex = 0;
     for (var index = 0; index < messages.length; index += 1) {

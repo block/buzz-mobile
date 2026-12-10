@@ -6,13 +6,9 @@ class _MessageBubble extends HookConsumerWidget {
   final bool typingHandoff;
   final bool showAvatar;
 
-  /// The message's place in a folded run of quiet agent messages, or null
-  /// when it shows as its own bubble; see [QuietAgentRunRow].
-  final QuietRunSlot? quietRun;
-
-  /// Opens the message's quiet agent run at it, as when a link lands on it;
-  /// see [QuietAgentRunRow.revealFor].
-  final Object? revealFor;
+  /// How the message shows in its run of quiet agent messages, or null when
+  /// it is an ordinary row; see [QuietAgentMessage].
+  final QuietRunPart? quietPart;
   final bool startsDay;
   final bool endsDay;
   final bool hasReplies;
@@ -31,8 +27,7 @@ class _MessageBubble extends HookConsumerWidget {
     required this.showAuthor,
     this.typingHandoff = false,
     this.showAvatar = true,
-    this.quietRun,
-    this.revealFor,
+    this.quietPart,
     this.startsDay = false,
     this.endsDay = false,
     required this.hasReplies,
@@ -86,6 +81,9 @@ class _MessageBubble extends HookConsumerWidget {
     final isAgent =
         ref.watch(agentMentionPubkeysProvider(currentChannelId)).contains(pk) ||
         profile?.ownerPubkey != null;
+    // An update of an open run sits in the run's panel, which takes the
+    // avatar column's place.
+    final avatarColumn = !ownMessage && showSenderIdentity && quietPart == null;
 
     // Watch only profiles referenced by this message. A batched profile fetch
     // should not rebuild every visible message just because an unrelated user
@@ -204,9 +202,9 @@ class _MessageBubble extends HookConsumerWidget {
                             : Alignment.centerLeft,
                         child: Padding(
                           padding: EdgeInsets.only(
-                            left: ownMessage || !showSenderIdentity
-                                ? 0
-                                : messageAvatarSize + messageAvatarContentGap,
+                            left: avatarColumn
+                                ? messageAvatarSize + messageAvatarContentGap
+                                : 0,
                           ),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -268,7 +266,7 @@ class _MessageBubble extends HookConsumerWidget {
                             : TextDirection.ltr,
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          if (!ownMessage && showSenderIdentity) ...[
+                          if (avatarColumn) ...[
                             const SizedBox(width: messageAvatarSize),
                             const SizedBox(width: messageAvatarContentGap),
                           ],
@@ -465,7 +463,7 @@ class _MessageBubble extends HookConsumerWidget {
                           ),
                         ],
                       ),
-                      if (showAvatar && !ownMessage && showSenderIdentity)
+                      if (showAvatar && avatarColumn)
                         Positioned(
                           left: 0,
                           bottom: 0,
@@ -511,20 +509,21 @@ class _MessageBubble extends HookConsumerWidget {
         ),
       ),
     );
-    final run = quietRun;
+    final part = quietPart;
     return MessageSwipeReply(
-      contentKey: run != null ? quietContentKey : swipeContentKey,
+      contentKey: part != null ? quietContentKey : swipeContentKey,
       message: message,
       readAllMessages: readAllMessages,
       channelId: currentChannelId,
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
-      child: run != null
-          ? QuietAgentRunRow(
+      child: part == null
+          ? content
+          : QuietAgentMessage(
               message: message,
               channelId: currentChannelId,
-              slot: run,
+              part: part,
               authorName: displayName,
               avatar: (size) => _UserAvatar(
                 profile: profile,
@@ -537,39 +536,9 @@ class _MessageBubble extends HookConsumerWidget {
               agentMentionPubkeys: agentMentionPubkeys,
               onLongPressDetails: openMessageActions,
               besideAvatars: !ownMessage && showSenderIdentity,
-              body: IdentityLinkChannel(
-                channelId: currentChannelId,
-                child: MessageContent(
-                  content: message.content,
-                  edited: message.edited,
-                  trimTrailingSpacing: true,
-                  mentionNames: resolvedMentionNames,
-                  mentionLabels: mentionLabels,
-                  agentMentionPubkeys: agentMentionPubkeys,
-                  channelNames: channelNames,
-                  tags: message.tags,
-                  baseStyle: chatBodyTextStyle.copyWith(
-                    color: context.colors.onSurface,
-                  ),
-                  onChannelTap: (channelId) => unawaited(
-                    openChannelLink(
-                      context: context,
-                      ref: ref,
-                      channelId: channelId,
-                      currentChannelId: currentChannelId,
-                    ),
-                  ),
-                  onMentionTap: (pubkey) => showUserProfileSheet(
-                    context,
-                    pubkey,
-                    names: channelIdentityNamesProvider(currentChannelId),
-                  ),
-                ),
-              ),
+              body: content,
               contentKey: quietContentKey,
-              revealFor: revealFor,
-            )
-          : content,
+            ),
     );
   }
 }
