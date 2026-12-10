@@ -253,6 +253,49 @@ void main() {
     },
   );
 
+  testWidgets('a native view gone mid-call does not throw', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final offset = ValueNotifier<double>(0);
+    addTearDown(offset.dispose);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (_) async => null,
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    // No handler on the view's own channel: its calls fail as they do once
+    // UIKit has disposed the view.
+    await tester.pumpWidget(
+      _testApp(
+        home: IosNavigationScrollScope(
+          offset: offset,
+          child: const SizedBox(
+            height: 100,
+            child: IosNavigationBar(title: 'Bravo'),
+          ),
+        ),
+      ),
+    );
+    tester.widget<UiKitView>(find.byType(UiKitView)).onPlatformViewCreated!(
+      845,
+    );
+    offset.value = 40;
+    // The engine answers an unhandled channel outside the fake clock.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets('native landing ignores pending profile artwork', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
