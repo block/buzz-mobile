@@ -346,7 +346,8 @@ class ChannelActionsSheet extends HookConsumerWidget {
     void close() => Navigator.of(context).pop();
 
     final groups = <Widget>[
-      if (!channel.isDm || showDmReadAction) ...[
+      if ((!channel.isDm || showDmReadAction) &&
+          offersReadToggle(needsYou: isUnread, muted: isMuted)) ...[
         _ChannelQuickActionsRow(
           isUnread: isUnread,
           onToggleRead: () {

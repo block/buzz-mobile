@@ -6346,13 +6346,17 @@ void main() {
         await tester.pump();
         expect(attentionDot, findsOneWidget);
 
+        // Muted, a live reply neither dots the row nor needs you: a screen
+        // reader hears what the row shows, and the Unreads view drops it.
         mutes.setMute(muted: true, relayMuted: true);
         await tester.pump();
         expect(attentionDot, findsNothing);
-        expect(
-          tester.getSemantics(find.byKey(const ValueKey('1'))).value,
-          'Needs your attention',
-        );
+        final row = find.byKey(const ValueKey('1'));
+        if (seenAt == null) {
+          expect(tester.getSemantics(row).value, '');
+        } else {
+          expect(row, findsNothing);
+        }
 
         mutes.setMute(muted: false, relayMuted: true);
         await tester.pump();

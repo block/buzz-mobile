@@ -108,6 +108,7 @@ class SoloChatTile extends ConsumerWidget {
         context,
         ref,
         isUnread: canMarkRead,
+        muted: muted,
         child: markMessagesRow(
           context,
           Stack(
@@ -169,9 +170,13 @@ class SoloChatTile extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref, {
     required bool isUnread,
+    required bool muted,
     required Widget child,
   }) {
-    if (!MessagesSectionOptions.active(context)) return child;
+    if (!MessagesSectionOptions.active(context) ||
+        !offersReadToggle(needsYou: isUnread, muted: muted)) {
+      return child;
+    }
     return SwipeReadAction(
       contentPadding: _MeChatRow.contentPadding(context),
       isRead: !isUnread,

@@ -465,15 +465,12 @@ void _messagesActivityJourney(
     read.markContextRead(msgContextKey(latestMention.id), now);
     read.markContextRead(msgContextKey(olderMention.id), now);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('general'));
-    expectDestination(general, generalReply.id, threadIdParent);
-
-    await tester.longPress(find.text('general'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Mark read'));
-    await tester.pumpAndSettle();
-    expect(read.markedContexts[general.id], generalReply.createdAt);
+    // Muted, with only a thread reply left: the reply stays in Activity and
+    // the chat leaves the list, as the relay never counts it unread.
     expect(find.text('general'), findsNothing);
+    expect(read.markedContexts[general.id], isNull);
+    read.markContextRead(general.id, generalReply.createdAt);
+    await tester.pumpAndSettle();
     Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => groupedPage));

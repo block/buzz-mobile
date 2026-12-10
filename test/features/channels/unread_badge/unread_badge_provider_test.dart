@@ -5,6 +5,7 @@ import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
@@ -200,16 +201,21 @@ void main() {
     },
   );
 
-  for (final (name, context) in [('channel', 'ch-a'), ('message', 'msg:abc')]) {
-    test('a $name marked unread alone gives unread', () async {
-      final fixture = _Fixture(forced: {context: 'ch-a'});
-      await fixture.load();
-      // The channel is muted, but an explicit mark-unread still counts.
-      expect(
-        fixture.container.read(channelMutesProvider).confirmedMutedChannelIds,
-        contains('ch-a'),
+  for (final (name, context) in [('channel', 'ch-b'), ('message', 'msg:abc')]) {
+    test('a $name marked unread alone gives unread, unless muted', () async {
+      final fixture = _Fixture(
+        channels: [
+          _channel(),
+          _channel(id: 'ch-b'),
+        ],
+        forced: {context: 'ch-b'},
       );
+      await fixture.load();
       expect(fixture.badge, UnreadBadge.unread);
+      // The relay holds a muted channel's mark until it is unmuted.
+      final muted = _Fixture(forced: {context: 'ch-a'});
+      await muted.load();
+      expect(muted.badge, UnreadBadge.clear);
     });
   }
 
@@ -272,8 +278,10 @@ void main() {
         for (final archived in [false, true]) {
           for (final forced in [false, true]) {
             final fixture = _Fixture(
-              channels: [_channel(member: member, archived: archived)],
-              forced: forced ? {'ch-a': 'ch-a'} : {},
+              channels: [
+                _channel(id: 'ch-b', member: member, archived: archived),
+              ],
+              forced: forced ? {'ch-b': 'ch-b'} : {},
             );
             await fixture.load();
             expect(
@@ -516,10 +524,11 @@ void main() {
       expect(fixture.badge, UnreadBadge.unread);
     });
 
-    for (final context in ['ch-a', 'msg:abc']) {
+    for (final context in ['ch-b', 'msg:abc']) {
       test('a mark-unread flag ($context) raises a clear icon', () async {
         var feed = _feed(const []);
         final fixture = _Fixture(
+          channels: [_channel(id: 'ch-b')],
           activity: _ActivityNotifier((_) async => feed),
         );
         await fixture.load();
@@ -538,7 +547,7 @@ void main() {
                 pubkey: 'reader',
                 contexts: const {},
                 version: 2,
-                forcedUnreadContexts: {context: 'ch-a'},
+                forcedUnreadContexts: {context: 'ch-b'},
               ),
             );
         expect(fixture.badge, UnreadBadge.unread);
@@ -690,6 +699,9 @@ class _MutedChannels extends ChannelMutesNotifier {
   @override
   ChannelMutesState build() => const ChannelMutesState(
     isReady: true,
+    store: ChannelMuteStore(
+      channels: {'ch-a': ChannelMuteEntry(muted: true, updatedAt: 1)},
+    ),
     confirmedMutedChannelIds: {'ch-a'},
   );
 }

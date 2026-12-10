@@ -410,8 +410,15 @@ void _messagesRowUnreadTests(
         active: true,
         more: [soloPlain],
         soloUnread: {soloPlain.id},
-        starred: {mutedBacklog.id, mutedMention.id, backlog.id, soloPlain.id},
-        muted: {soloPlain.id},
+        starred: {
+          mutedBacklog.id,
+          mutedMention.id,
+          backlog.id,
+          soloPlain.id,
+          reply.id,
+          quiet.id,
+        },
+        muted: {soloPlain.id, reply.id},
         stepper: stepper,
       );
       final chipBar = find.byWidgetPredicate((w) => w is FilterChipBar);
@@ -419,21 +426,48 @@ void _messagesRowUnreadTests(
         find.descendant(of: chipBar, matching: find.text('Favorites')),
       );
       await tester.pumpAndSettle();
-      // A muted chat or Solo chat with only ordinary news is listed, dimmed
-      // with the bell-off mark and not unread; a mention still gets through.
-      for (final channel in [mutedBacklog, soloPlain]) {
+      // A muted chat, Solo chat or chat with a thread reply, with nothing that
+      // names you, is listed dimmed with the bell-off mark. It isn't unread to
+      // the eye or a screen reader, and swiping offers no Mark read or Mark
+      // unread. A mention still gets through.
+      Finder within(Channel channel, Finder matching) =>
+          find.descendant(of: rowOf(channel), matching: matching);
+      final saysUnread = find.byWidgetPredicate(
+        (w) => w is Semantics && w.properties.value == 'Unread',
+      );
+      for (final channel in [mutedBacklog, soloPlain, reply]) {
         expect(rowOf(channel), findsOneWidget, reason: channel.name);
         expect(looksUnread(tester, channel), isFalse, reason: channel.name);
         expect(
-          find.descendant(
-            of: rowOf(channel),
-            matching: find.byIcon(BuzzIcons.bellOff),
-          ),
+          within(channel, find.byIcon(BuzzIcons.bellOff)),
           findsOneWidget,
+          reason: channel.name,
+        );
+        expect(within(channel, saysUnread), findsNothing, reason: channel.name);
+        expect(
+          within(channel, find.byType(SwipeReadAction)),
+          findsNothing,
           reason: channel.name,
         );
       }
       expect(looksUnread(tester, mutedMention), isTrue);
+      expect(
+        within(mutedMention, find.byType(SwipeReadAction)),
+        findsOneWidget,
+      );
+      expect(within(backlog, saysUnread), findsOneWidget);
+      // Its menu offers neither, where an unmuted chat's offers Mark unread.
+      for (final (channel, offered) in [(mutedBacklog, false), (quiet, true)]) {
+        await tester.longPress(find.text(channel.name));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(RegExp('Mark (un)?read', caseSensitive: false)),
+          offered ? findsOneWidget : findsNothing,
+          reason: channel.name,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
       final stepped = <String>{};
       for (var i = 0; i < 6; i++) {
         expect(stepper.step!(forward: true, unreadOnly: true), isTrue);

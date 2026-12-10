@@ -6,6 +6,8 @@ import '../../activity/activity_provider.dart';
 import '../../../shared/activity/feed_item.dart';
 import '../../activity/inbox_unread_provider.dart';
 import '../channel.dart';
+import '../channel_mutes/channel_mutes_provider.dart';
+import '../channel_mutes/channel_mutes_storage.dart';
 import '../channels_provider.dart';
 
 /// What the app icon should show. Pending leaves the existing icon alone.
@@ -35,6 +37,7 @@ final unreadBadgeProvider = Provider<UnreadBadge>((ref) {
   final feed = ref.watch(activityProvider.select(_feedState));
   final inbox = ref.watch(inboxUnreadProvider);
   final readState = ref.watch(readStateProvider);
+  final mutes = ref.watch(channelMutesProvider.select((m) => m.store));
   // The current community's channels and read state must be known first:
   // until then a value can still belong to the previous community.
   if (channels == null || inbox == InboxUnread.pending) {
@@ -42,7 +45,9 @@ final unreadBadgeProvider = Provider<UnreadBadge>((ref) {
   }
   // Known unread sets the icon even when an Activity source failed. Missing
   // data only holds back a clear.
-  if (hasForcedUnreadChannel(channels, readState)) return UnreadBadge.unread;
+  if (hasForcedUnreadChannel(channels, readState, mutes)) {
+    return UnreadBadge.unread;
+  }
   // A loading feed can still hold the previous community's rows, so only
   // the events the channel list received count until it loads.
   if (feed == _FeedState.unknown) {
@@ -63,15 +68,20 @@ _FeedState _feedState(AsyncValue<HomeFeedResponse> feed) {
   return value.complete ? _FeedState.complete : _FeedState.partial;
 }
 
-/// Whether a member, non-archived channel has a channel or message unread flag.
+/// Whether a member, non-archived, unmuted channel has a channel or message
+/// unread flag. The relay holds a muted channel's flag until it is unmuted.
 bool hasForcedUnreadChannel(
   Iterable<Channel> channels,
   ReadStateState readState,
+  ChannelMuteStore mutes,
 ) {
   final forced = readState.locallyForcedChannelIds;
   if (forced.isEmpty) return false;
   return channels.any(
     (channel) =>
-        channel.isMember && !channel.isArchived && forced.contains(channel.id),
+        channel.isMember &&
+        !channel.isArchived &&
+        forced.contains(channel.id) &&
+        mutes.channels[channel.id]?.muted != true,
   );
 }

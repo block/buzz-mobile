@@ -9,6 +9,7 @@ import '../../../shared/activity/feed_item.dart';
 import '../../activity/inbox_item.dart';
 import '../../activity/inbox_local_state_provider.dart';
 import '../../activity/inbox_read_state.dart';
+import '../channel_mutes/channel_mutes_provider.dart';
 
 /// The message and (when applicable) thread head that a promoted row opens.
 typedef MessagesActivityTarget = ({
@@ -43,17 +44,29 @@ class _MessagesActivityTargets
     final groups = ref.watch(
       messagesUnreadGroupsProvider(MessagesUnreadView.row),
     );
-    return {
-      for (final channel in groups.entries)
-        channel.key: (
-          unreadCount: channel.value.length,
-          messageId: channel.value.first.first.id,
-          threadHeadId: isThreadReply(channel.value.first.first.tags)
-              ? channel.value.first.first.threadHeadId
-              : null,
-          at: channel.value.first.first.createdAt,
-        ),
-    };
+    final mutes = ref.watch(channelMutesProvider.select((m) => m.store));
+    final targets = <String, MessagesActivityTarget>{};
+    for (final MapEntry(key: channelId, value: all) in groups.entries) {
+      // A mention gets through a mute; replies in a muted chat's threads stay
+      // in Activity, as the relay counts a muted conversation never unread.
+      final shown = mutes.channels[channelId]?.muted == true
+          ? [
+              for (final group in all)
+                if (group.where((e) => e.category == 'mention').toList()
+                    case final mentions when mentions.isNotEmpty)
+                  mentions,
+            ]
+          : all;
+      if (shown.isEmpty) continue;
+      final first = shown.first.first;
+      targets[channelId] = (
+        unreadCount: shown.length,
+        messageId: first.id,
+        threadHeadId: isThreadReply(first.tags) ? first.threadHeadId : null,
+        at: first.createdAt,
+      );
+    }
+    return targets;
   }
 }
 

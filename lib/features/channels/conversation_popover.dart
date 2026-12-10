@@ -66,6 +66,11 @@ Future<bool?> showConversationPopover({
       final pinned =
           ref.watch(channelPinsProvider).store.channels[channel.id]?.enabled ==
           true;
+      final muted = ref.watch(
+        channelMutesProvider.select(
+          (m) => m.store.channels[channel.id]?.muted == true,
+        ),
+      );
       final callbacks = <String, FutureOr<void> Function()>{};
       Widget item(
         String label,
@@ -91,23 +96,24 @@ Future<bool?> showConversationPopover({
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          item(isUnread ? 'Mark read' : 'Mark unread', BuzzIcons.mail, () {
-            if (isUnread) {
-              _markChannelReadNow(ref, channel.id);
-              Navigator.of(context).pop();
-            } else if (ref
-                .read(readStateProvider.notifier)
-                .markContextUnread(channel.id, channelId: channel.id)) {
-              Navigator.of(context).pop(true);
-            } else {
-              ScaffoldMessenger.of(context).showFeedbackSnackBar(
-                const SnackBar(
-                  content: Text('Couldn’t mark as unread. Try again.'),
-                ),
-                kind: ToastKind.error,
-              );
-            }
-          }),
+          if (offersReadToggle(needsYou: isUnread, muted: muted))
+            item(isUnread ? 'Mark read' : 'Mark unread', BuzzIcons.mail, () {
+              if (isUnread) {
+                _markChannelReadNow(ref, channel.id);
+                Navigator.of(context).pop();
+              } else if (ref
+                  .read(readStateProvider.notifier)
+                  .markContextUnread(channel.id, channelId: channel.id)) {
+                Navigator.of(context).pop(true);
+              } else {
+                ScaffoldMessenger.of(context).showFeedbackSnackBar(
+                  const SnackBar(
+                    content: Text('Couldn’t mark as unread. Try again.'),
+                  ),
+                  kind: ToastKind.error,
+                );
+              }
+            }),
           item(
             pinned ? 'Unpin' : 'Pin',
             pinned ? BuzzIcons.pinnedOff : BuzzIcons.pinned,

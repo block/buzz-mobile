@@ -142,3 +142,10 @@ final channelMutesCryptoProvider = Provider<ChannelMutesCrypto?>((ref) {
     return null;
   }
 });
+
+/// Whether a row offers its Mark read or Mark unread action. The relay never
+/// counts a muted chat unread, so a muted chat offers Mark read only while a
+/// mention needs you, and never Mark unread: the mark would stay hidden until
+/// the chat is unmuted.
+bool offersReadToggle({required bool needsYou, required bool muted}) =>
+    needsYou || !muted;

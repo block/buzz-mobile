@@ -719,6 +719,10 @@ class ChannelDetailsPage extends HookConsumerWidget {
         if (canLeave && (solo || regularChannel)) leaveRow,
       ],
     );
+    // A muted chat with no mention offers Star in the read action's place.
+    final readAction =
+        (solo || regularChannel) &&
+        offersReadToggle(needsYou: isUnread, muted: isMuted);
     final readLabel = isUnread ? 'Mark read' : 'Mark unread';
     void markUnread() {
       if (isUnread) {
@@ -759,7 +763,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
         groups: [
           SheetActionSection(
             children: [
-              if (solo || regularChannel)
+              if (readAction)
                 AppListRow(
                   icon: BuzzIcons.mail,
                   title: readLabel,
@@ -872,7 +876,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: solo || regularChannel
+                  child: readAction
                       ? BuzzActionTile(
                           icon: BuzzIcons.mail,
                           key: const ValueKey('channel-details-read-action'),
