@@ -11,6 +11,9 @@ import 'package:buzz/features/settings/settings_page.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/extensions/app_extension_host.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
+import 'package:buzz/shared/widgets/ios_message_create_button.dart';
+import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
+import 'package:buzz/shared/extensions/extension_destination_page.dart';
 import 'package:buzz/shared/extensions/extension_registry.dart';
 import 'package:buzz/shared/extensions/extension_visibility.dart';
 import 'package:buzz/shared/me/default_agent.dart';
@@ -129,13 +132,20 @@ void main() {
     expect(find.text('Conversation'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
 
-    // More destinations than fit beside the tabs scroll instead of
-    // overflowing, and the last one still opens.
-    // The tabs keep the room they have beside one destination.
+    // Only the destinations that leave every tab a full touch target get a
+    // button: here the first. The tabs keep the room they have beside one
+    // destination, and every destination opens from the community menu.
     await tester.pumpWidget(await _home(const [_ManyExtension()]));
     await tester.pumpAndSettle();
+    expect(find.byType(ExtensionDestinationButton), findsOneWidget);
+    expect(
+      find.bySemanticsIdentifier('extension-destination-example.many-1'),
+      findsOneWidget,
+    );
     expect(tester.getRect(find.byType(MessagesNavigationBar)), tabs);
-    await _openLast(tester);
+    _expectFullTabs(tester);
+    await _openFromCommunityMenu(tester, 'Destination 1');
+    await _openFromCommunityMenu(tester, 'Destination 5');
     semantics.dispose();
   });
 
@@ -191,11 +201,13 @@ void main() {
     );
     await closeSettings();
 
-    // A destination shows unless it asks to start hidden.
+    // A destination shows unless it asks to start hidden, in the bar and in
+    // the community menu.
     await tester.pumpWidget(await _home(const [_ShyExtension()], prefs: prefs));
     await tester.pumpAndSettle();
     expect(find.bySemanticsIdentifier(board), findsOneWidget);
     expect(find.bySemanticsIdentifier(drafts), findsNothing);
+    expect(_menuDestinations(tester), ['Board']);
 
     // Settings lists both with their label, icon and current state.
     await tester.tap(find.bySemanticsIdentifier(board));
@@ -248,6 +260,14 @@ void main() {
     expect(find.byType(MessagesNavigationBar).hitTestable(), findsOneWidget);
     expect(find.bySemanticsIdentifier(board), findsNothing);
     expect(find.bySemanticsIdentifier(drafts), findsOneWidget);
+    expect(_menuDestinations(tester), ['Drafts']);
+
+    // Settings still lists the hidden one, so it can be turned back on.
+    await openSettings();
+    await tester.ensureVisible(find.bySemanticsIdentifier(boardSwitch));
+    expect(find.bySemanticsIdentifier(boardSwitch), findsOneWidget);
+    expect(find.bySemanticsIdentifier(draftsSwitch), findsOneWidget);
+    await closeSettings();
 
     // The choices outlast the app.
     await tester.pumpWidget(const SizedBox.shrink());
@@ -255,6 +275,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.bySemanticsIdentifier(board), findsNothing);
     expect(find.bySemanticsIdentifier(drafts), findsOneWidget);
+    expect(_menuDestinations(tester), ['Drafts']);
 
     // Hiding the destination that's open closes it.
     await tester.tap(find.bySemanticsIdentifier(drafts));
@@ -275,8 +296,31 @@ void main() {
     expect(find.text('Drafts page'), findsNothing);
     expect(find.byType(MessagesNavigationBar).hitTestable(), findsOneWidget);
     expect(find.byType(ExtensionDestinationButton), findsNothing);
+    expect(_menuDestinations(tester), isEmpty);
     expect(tester.takeException(), isNull);
     semantics.dispose();
+  });
+
+  testWidgets('a narrow phone keeps full tabs and lists destinations in the '
+      'community menu', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 24);
+    addTearDown(tester.view.reset);
+    for (final width in [360.0, 375.0, 390.0, 412.0]) {
+      tester.view.physicalSize = Size(width, 800);
+      await tester.pumpWidget(await _home(const [_CounterExtension()]));
+      await tester.pumpAndSettle();
+      // Beside a button, the tabs of a bar narrower than about 384 points
+      // would shrink below a touch target, so Counter has none there.
+      expect(
+        find.byType(ExtensionDestinationButton),
+        width < 384 ? findsNothing : findsOneWidget,
+        reason: '$width',
+      );
+      _expectFullTabs(tester);
+      await _openFromCommunityMenu(tester, 'Counter');
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
   });
 
   testWidgets('extension destinations fit the iOS list pane and Duo rail', (
@@ -297,48 +341,101 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
-    // An iPad in portrait keeps the tabs in the narrow list pane.
+    // An iPad in portrait keeps the tabs in the narrow list pane, with no
+    // room for a button beside them, so every destination is in the menu.
     tester.view.physicalSize = const Size(820, 1180);
     tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 20);
     tester.view.padding = tester.view.viewPadding;
     await tester.pumpWidget(await _home(const [_ManyExtension()]));
     await tester.pumpAndSettle();
-    await _openLast(tester);
+    expect(find.byType(ExtensionDestinationButton), findsNothing);
+    await _openFromCommunityMenu(tester, 'Destination 5');
     await tester.pumpWidget(const SizedBox.shrink());
 
-    // On an open Duo the rail holds the community, New and extension
-    // buttons; an open conversation's own controls start below all of them.
-    tester.view.physicalSize = const Size(951, 669);
+    // On an open Duo, a chat's three toolbar actions start below the rail's
+    // buttons. In a 669-point window, an extension button would push them
+    // under the tabs, so the rail has none and Home's community menu lists
+    // both destinations. A taller window has room for both buttons.
     tester.view.viewPadding = const FakeViewPadding(right: 76);
     tester.view.padding = tester.view.viewPadding;
-    await tester.pumpWidget(await _home(const [_CounterExtension()]));
-    await tester.pumpAndSettle();
-    tester
-        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar).first)
-        .selectTab(MobileTab.messages);
-    await tester.pumpAndSettle();
-    ConversationPaneScope.maybeOf(
-      tester.element(find.byType(ChannelsPage)),
-    )!.open(
-      'sample',
-      (context) => DuoToolbarPortal(
-        strip: DuoToolbarScope.maybeStripOf(context),
-        active: true,
-        actions: const [
-          IosNavigationAction(label: 'Details', icon: Icons.info_outline),
-        ],
-        child: const ColoredBox(color: Colors.white),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final button = tester.getRect(find.bySemanticsIdentifier(_counterId));
-    final details = tester.getRect(
-      find.byKey(const ValueKey('duo-toolbar-Details')),
-    );
-    expect(details.top, greaterThanOrEqualTo(button.bottom));
-    await tester.tap(find.bySemanticsIdentifier(_counterId));
-    await tester.pumpAndSettle();
-    expect(find.text('Acting as null'), findsOneWidget);
+    for (final (height, buttons) in [(669.0, 0), (800.0, 2)]) {
+      tester.view.physicalSize = Size(951, height);
+      await tester.pumpWidget(await _home(const [_ManyExtension(2)]));
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(ExtensionDestinationButton),
+        findsNWidgets(buttons),
+        reason: '$height',
+      );
+      final menuLabels = [
+        for (final menu in tester.widgetList<IosMessageCreateButton>(
+          find.byType(IosMessageCreateButton),
+        ))
+          if (menu.accessibilityLabel == 'Community menu')
+            for (final action in menu.actions) action.label,
+      ];
+      expect(
+        menuLabels,
+        containsAll(['Destination 1', 'Destination 2']),
+        reason: '$height',
+      );
+      tester
+          .widget<MessagesNavigationBar>(
+            find.byType(MessagesNavigationBar).first,
+          )
+          .selectTab(MobileTab.messages);
+      await tester.pumpAndSettle();
+      ConversationPaneScope.maybeOf(
+        tester.element(find.byType(ChannelsPage)),
+      )!.open(
+        'sample',
+        (context) => DuoToolbarPortal(
+          strip: DuoToolbarScope.maybeStripOf(context),
+          active: true,
+          actions: const [
+            IosNavigationAction(label: 'Details', icon: Icons.info_outline),
+            IosNavigationAction(label: 'Huddle', icon: Icons.headphones),
+            IosNavigationAction(label: 'Search', icon: Icons.search),
+          ],
+          child: const ColoredBox(color: Colors.white),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final tabsTop = tester
+          .getRect(find.byType(MessagesNavigationBar).first)
+          .top;
+      var top = 0.0;
+      if (buttons > 0) {
+        top = tester
+            .getRect(
+              find.bySemanticsIdentifier(
+                'extension-destination-example.many-$buttons',
+              ),
+            )
+            .bottom;
+      }
+      for (final label in ['Details', 'Huddle', 'Search']) {
+        final action = tester.getRect(
+          find.byKey(ValueKey('duo-toolbar-$label')),
+        );
+        expect(action.height, 44, reason: '$height $label');
+        expect(action.top, greaterThanOrEqualTo(top), reason: '$height');
+        expect(
+          action.bottom,
+          lessThanOrEqualTo(tabsTop),
+          reason: '$height $label',
+        );
+        top = action.bottom;
+      }
+      if (buttons > 0) {
+        await tester.tap(
+          find.bySemanticsIdentifier('extension-destination-example.many-1'),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(ExtensionDestinationPage), findsOneWidget);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
     semantics.dispose();
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
@@ -849,20 +946,56 @@ List<Map<String, dynamic>> _resumedFrom(int since) => [
 
 bool _tallies(List<Map<String, dynamic>> filters) => filters.any(_tally$);
 
-/// Scrolls to the last of [_ManyExtension]'s destinations and opens it.
-Future<void> _openLast(WidgetTester tester) async {
-  final last = find.bySemanticsIdentifier(
-    'extension-destination-example.many-5',
-  );
+/// The community menu's actions, as the native iOS or Material menu gets them.
+List<({String label, String symbol, VoidCallback? onPressed})>
+_communityMenuActions(WidgetTester tester) => [
+  for (final menu in tester.widgetList<IosMessageCreateButton>(
+    find.byType(IosMessageCreateButton),
+  ))
+    if (menu.accessibilityLabel == 'Community menu') ...menu.actions,
+  for (final menu in tester.widgetList<AndroidExpandingMenuButton>(
+    find.byType(AndroidExpandingMenuButton),
+  ))
+    if (menu.label == 'Community menu') ...menu.actions,
+];
+
+/// The labels of the extension destinations in the community menu.
+List<String> _menuDestinations(WidgetTester tester) => [
+  for (final action in _communityMenuActions(tester))
+    if (action.symbol == 'puzzlepiece') action.label,
+];
+
+/// Opens the destination [label] from the community menu, then closes it.
+/// iOS draws the menu natively, so this runs the menu's own action.
+Future<void> _openFromCommunityMenu(WidgetTester tester, String label) async {
   expect(tester.takeException(), isNull);
-  await tester.ensureVisible(last);
+  final action = _communityMenuActions(
+    tester,
+  ).firstWhere((action) => action.label == label);
+  expect(action.symbol, 'puzzlepiece');
+  action.onPressed!();
   await tester.pumpAndSettle();
-  await tester.tap(last);
-  await tester.pumpAndSettle();
-  expect(find.text('Destination 5'), findsWidgets);
+  final page = find.byType(ExtensionDestinationPage);
+  expect(page, findsOneWidget, reason: label);
   // iOS draws its back button natively, so pop the page directly.
-  Navigator.of(tester.element(find.text('Destination 5').last)).pop();
+  Navigator.of(tester.element(page)).pop();
   await tester.pumpAndSettle();
+}
+
+/// Expects each Material tab in the bar to keep a full touch target.
+void _expectFullTabs(WidgetTester tester) {
+  final bar = find.byType(MessagesNavigationBar).first;
+  for (final label in ['Home', 'Activity', 'Messages', 'Agents']) {
+    final tab = find.descendant(
+      of: bar,
+      matching: find.bySemanticsLabel(label),
+    );
+    expect(
+      tester.getSize(tab).width,
+      greaterThanOrEqualTo(kMinInteractiveDimension),
+      reason: label,
+    );
+  }
 }
 
 /// Home with [extensions], keeping its settings in [prefs] if given.
@@ -937,14 +1070,16 @@ final class _ShyExtension extends BuzzExtension {
 
 /// A fictional extension with more destinations than fit in a tab row.
 final class _ManyExtension extends BuzzExtension {
-  const _ManyExtension();
+  const _ManyExtension([this.count = 5]);
+
+  final int count;
 
   @override
   String get id => 'example.many';
 
   @override
   List<ExtensionDestination> destinations(ExtensionHost host) => [
-    for (var index = 1; index <= 5; index++)
+    for (var index = 1; index <= count; index++)
       ExtensionDestination(
         id: '$index',
         label: 'Destination $index',

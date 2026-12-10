@@ -4,10 +4,10 @@ import '../theme/theme.dart';
 import 'extension_destination_button.dart';
 import 'extension_registry.dart';
 
-/// Navigation entries for compiled-in extension destinations, each after a
-/// gap so they follow the control before them. Down a rail they stack. Across
-/// a bar one shows at a time and the rest scroll, so the app's own tabs keep
-/// their room. With no destinations, it takes no space.
+/// Navigation buttons for compiled-in extension destinations, each after a
+/// gap so they follow the control before them, across a bar or down a rail.
+/// The caller passes only the destinations there is room for. With none, it
+/// takes no space.
 class ExtensionDestinationStrip extends StatelessWidget {
   const ExtensionDestinationStrip({
     required this.destinations,
@@ -48,18 +48,10 @@ class ExtensionDestinationStrip extends StatelessWidget {
         ),
       ],
     ];
-    if (axis == Axis.vertical) {
-      return Column(mainAxisSize: MainAxisSize.min, children: buttons);
-    }
-    if (destinations.length == 1) {
-      return Row(mainAxisSize: MainAxisSize.min, children: buttons);
-    }
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: Grid.xs + size),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(children: buttons),
-      ),
+    return Flex(
+      direction: axis,
+      mainAxisSize: MainAxisSize.min,
+      children: buttons,
     );
   }
 }

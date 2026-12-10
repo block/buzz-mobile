@@ -371,13 +371,21 @@ void main() {
         null,
       ),
     );
-    // A phone's tab bar, a wide layout's bar beside an open conversation
-    // pane, and an open Duo's rail.
-    for (final scenario in [
-      (size: const Size(402, 874), rail: 0.0, buttonSize: 56.0, ios: false),
-      (size: const Size(1024, 768), rail: 0.0, buttonSize: 56.0, ios: false),
-      (size: const Size(951, 669), rail: 76.0, buttonSize: 44.0, ios: true),
-    ]) {
+    // A phone's tab bar, the rail of an open Duo tall enough to hold the
+    // button, and, where the bar has no room for one, the community menu:
+    // on a narrow phone and beside a wide layout's conversation pane.
+    for (final scenario
+        in <({Size size, double rail, double? buttonSize, bool ios})>[
+          (size: const Size(402, 874), rail: 0.0, buttonSize: 56.0, ios: false),
+          (size: const Size(951, 800), rail: 76.0, buttonSize: 44.0, ios: true),
+          (size: const Size(360, 800), rail: 0.0, buttonSize: null, ios: false),
+          (
+            size: const Size(1024, 768),
+            rail: 0.0,
+            buttonSize: null,
+            ios: false,
+          ),
+        ]) {
       debugDefaultTargetPlatformOverride = scenario.ios
           ? TargetPlatform.iOS
           : null;
@@ -412,24 +420,35 @@ void main() {
           );
       await tester.pumpAndSettle();
       expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
-      expect(
-        tester
-            .widget<ExtensionDestinationButton>(
-              find.byType(ExtensionDestinationButton),
-            )
-            .size,
-        scenario.buttonSize,
-        reason: '$scenario',
+      final buttons = tester.widgetList<ExtensionDestinationButton>(
+        find.byType(ExtensionDestinationButton),
       );
+      expect(buttons.map((button) => button.size), [
+        ?scenario.buttonSize,
+      ], reason: '$scenario');
+      Future<void> open() async {
+        if (scenario.buttonSize != null) {
+          await tester.tap(find.byType(ExtensionDestinationButton));
+        } else {
+          tester
+              .widgetList<AndroidExpandingMenuButton>(
+                find.byType(AndroidExpandingMenuButton, skipOffstage: false),
+              )
+              .firstWhere((menu) => menu.label == 'Community menu')
+              .actions
+              .firstWhere((action) => action.label == 'Page')
+              .onPressed!();
+        }
+        await tester.pumpAndSettle();
+      }
+
       // Staged attachments survive the extension's page covering the chat.
-      await tester.tap(find.byType(ExtensionDestinationButton));
-      await tester.pumpAndSettle();
+      await open();
       expect(find.text('Extension page'), findsOneWidget, reason: '$scenario');
       Navigator.of(tester.element(find.text('Extension page'))).pop();
       await tester.pumpAndSettle();
       recording = true;
-      await tester.tap(find.byType(ExtensionDestinationButton));
-      await tester.pumpAndSettle();
+      await open();
       expect(find.text('Extension page'), findsNothing, reason: '$scenario');
       expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
       // The same leave rule as the tabs' says why.
@@ -443,8 +462,7 @@ void main() {
           .removeCurrentSnackBar();
       await tester.pumpAndSettle();
       recording = false;
-      await tester.tap(find.byType(ExtensionDestinationButton));
-      await tester.pumpAndSettle();
+      await open();
       expect(find.text('Extension page'), findsOneWidget, reason: '$scenario');
       await tester.pumpWidget(const SizedBox.shrink());
       debugDefaultTargetPlatformOverride = null;

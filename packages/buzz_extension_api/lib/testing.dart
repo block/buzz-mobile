@@ -35,6 +35,10 @@ final class FakeExtensionHost extends ExtensionHost {
       widgets = widgets ?? const FakeExtensionWidgets();
 
   ExtensionIdentity? _identity;
+
+  /// Increases when the identity changes, so streams drop what is still
+  /// buffered for the previous one, including streams that already ended.
+  var _identityEpoch = 0;
   final _identityChanges = StreamController<ExtensionIdentity?>.broadcast();
   final _publishErrors = <Object>[];
   var _published = 0;
@@ -56,8 +60,9 @@ final class FakeExtensionHost extends ExtensionHost {
   set identity(ExtensionIdentity? value) {
     if (value == _identity) return;
     _identity = value;
+    _identityEpoch++;
     for (final subscription in subscriptions.toList()) {
-      subscription._endForIdentity();
+      subscription.close();
     }
     _identityChanges.add(value);
   }
@@ -77,10 +82,12 @@ final class FakeExtensionHost extends ExtensionHost {
         'At most $maxExtensionFilters filters per subscription',
       );
     }
+    final epoch = _identityEpoch;
     final subscription = FakeExtensionSubscription._(
       List.unmodifiable(filters),
       onStoredEventsDelivered,
       subscriptions.remove,
+      () => _identityEpoch == epoch,
     );
     if (_identity == null) {
       subscription.fail(StateError('No active identity to subscribe as'));
@@ -123,15 +130,17 @@ final class FakeExtensionSubscription {
     this.filters,
     void Function()? onStoredEventsDelivered,
     void Function(FakeExtensionSubscription) onDone,
+    bool Function() sameIdentity,
   ) : _onDone = onDone {
     _controller = StreamController<Object>(onCancel: close);
     // The marker travels in the stream, so the callback runs after the
     // listener has every event added before it, as in the app. Once the
-    // identity changes, what a paused listener still holds is dropped.
+    // identity changes, what a paused listener still holds is dropped, even
+    // after the subscription has ended.
     _stream = _controller.stream.transform(
       StreamTransformer.fromHandlers(
         handleData: (item, sink) {
-          if (_endedByIdentity) return;
+          if (!sameIdentity()) return;
           if (item is ExtensionEvent) {
             sink.add(item);
           } else {
@@ -139,7 +148,7 @@ final class FakeExtensionSubscription {
           }
         },
         handleError: (error, stackTrace, sink) {
-          if (!_endedByIdentity) sink.addError(error, stackTrace);
+          if (sameIdentity()) sink.addError(error, stackTrace);
         },
       ),
     );
@@ -152,7 +161,6 @@ final class FakeExtensionSubscription {
   late final StreamController<Object> _controller;
   late final Stream<ExtensionEvent> _stream;
   var _storedDelivered = false;
-  var _endedByIdentity = false;
 
   /// Whether the subscription has ended: cancelled by the extension, failed,
   /// closed by the test, or ended by an identity change.
@@ -176,11 +184,6 @@ final class FakeExtensionSubscription {
   void fail(Object error) {
     if (isClosed) return;
     _controller.addError(error);
-    close();
-  }
-
-  void _endForIdentity() {
-    _endedByIdentity = true;
     close();
   }
 

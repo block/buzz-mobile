@@ -53,6 +53,31 @@ void main() {
       await harness.finish(tester);
     });
 
+    testWidgets('$name: an identity change drops what a paused listener '
+        'holds from a subscription that already ended', (tester) async {
+      final harness = make();
+      await harness.start(tester);
+      final events = <String>[];
+      var ended = false;
+      final listener = harness.host
+          .subscribe(const [_filter])
+          .listen(
+            (event) => events.add(event.content),
+            onError: (Object error) => events.add('error: $error'),
+            onDone: () => ended = true,
+          );
+      await harness.settle(tester);
+      listener.pause();
+      await harness.deliver(tester, 'held');
+      await harness.end(tester, 'error: going away');
+      await harness.switchIdentity(tester);
+      listener.resume();
+      await tester.pump();
+      expect(events, isEmpty);
+      expect(ended, isTrue);
+      await harness.finish(tester);
+    });
+
     testWidgets('$name: a subscription made right after an identity switch '
         'belongs to the new identity', (tester) async {
       final harness = make();
@@ -149,6 +174,9 @@ abstract class _Harness {
   /// Delivers a live event that matches [_filter].
   Future<void> deliver(WidgetTester tester, String content);
 
+  /// Ends the open subscriptions with a CLOSED [message].
+  Future<void> end(WidgetTester tester, String message);
+
   /// Switches to another key; with [settle] false, the host is given no
   /// chance to hear of it first.
   Future<void> switchIdentity(WidgetTester tester, {bool settle = true});
@@ -202,6 +230,14 @@ class _FakeHarness extends _Harness {
   Future<void> deliver(WidgetTester tester, String content) async {
     for (final subscription in host.subscriptions) {
       subscription.add(_event(content));
+    }
+    await tester.pump();
+  }
+
+  @override
+  Future<void> end(WidgetTester tester, String message) async {
+    for (final subscription in host.subscriptions.toList()) {
+      subscription.fail(ExtensionSubscriptionClosed(message));
     }
     await tester.pump();
   }
@@ -263,6 +299,12 @@ class _AppHarness extends _Harness {
   @override
   Future<void> deliver(WidgetTester tester, String content) async {
     relay.deliver(_event(content));
+    await tester.pump();
+  }
+
+  @override
+  Future<void> end(WidgetTester tester, String message) async {
+    relay.closeLive((_) => true, message);
     await tester.pump();
   }
 

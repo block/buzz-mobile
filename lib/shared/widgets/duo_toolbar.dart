@@ -5,6 +5,17 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'ios_navigation_bar.dart';
 
+/// The rail height each of a pane's leading slots takes above its toolbar
+/// actions.
+const duoToolbarSlotExtent = 60.0;
+const _duoToolbarActionExtent = 44.0;
+const _duoToolbarActionGap = 16.0;
+
+/// The height [count] toolbar actions take down the rail.
+double duoToolbarActionsExtent(int count) => count <= 0
+    ? 0
+    : count * _duoToolbarActionExtent + (count - 1) * _duoToolbarActionGap;
+
 /// Rail top clearance on Duo's inner display until UIKit reports its regions.
 /// The package estimate describes the cover display's taller status cluster.
 const double duoInnerDisplayEstimatedRailClearance = 110;
@@ -162,7 +173,8 @@ class DuoToolbarPortal extends HookConsumerWidget {
           IosNavigationMetrics.of(context),
         );
         final actionOffset =
-            (DuoToolbarScope.maybeOf(context)?.leadingSlots ?? 0) * 60.0;
+            (DuoToolbarScope.maybeOf(context)?.leadingSlots ?? 0) *
+            duoToolbarSlotExtent;
         final topClearance = anchor.dy - strip.rect.top + actionOffset;
         return Positioned(
           left: anchor.dx - strip.width / 2,
@@ -190,10 +202,11 @@ class DuoToolbarPortal extends HookConsumerWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       for (final (index, action) in actions.indexed) ...[
-                        if (index > 0) const SizedBox(height: 16),
+                        if (index > 0)
+                          const SizedBox(height: _duoToolbarActionGap),
                         SizedBox(
                           key: ValueKey('duo-toolbar-${action.label}'),
-                          height: 44,
+                          height: _duoToolbarActionExtent,
                           child: IosNavigationBar(
                             title: '',
                             standaloneControl: true,

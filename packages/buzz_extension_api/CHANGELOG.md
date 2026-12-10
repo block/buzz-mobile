@@ -26,4 +26,5 @@ First preview.
 - `package:buzz_extension_api/testing.dart` provides `FakeExtensionHost` and
   `FakeExtensionWidgets` for extensions' own tests. Like the app, the fake
   host ends every subscription when the identity changes and drops what a
-  paused listener hadn't taken.
+  paused listener hadn't taken, even from a subscription that had already
+  ended.
