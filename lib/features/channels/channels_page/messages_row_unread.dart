@@ -57,3 +57,15 @@ MessagesRowUnread messagesRowUnread(
     target: target,
   );
 }
+
+/// The rows a section lists: its first [limit] in order, plus every later row
+/// that [looksUnread], so unread is never pushed behind See all. A null
+/// [limit] lists them all.
+List<T> messagesPreview<T>(
+  Iterable<T> rows,
+  int? limit,
+  bool Function(T) looksUnread,
+) => [
+  for (final (index, row) in rows.indexed)
+    if (limit == null || index < limit || looksUnread(row)) row,
+];

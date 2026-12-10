@@ -480,12 +480,11 @@ class _SliverChannelsList extends HookConsumerWidget {
         activityKnown: evidence?.asData != null,
         nowSeconds: now,
         windowSeconds: display.windowFor(filters?.store, group),
-        // A mention or reply to you stays listed however old the chat's last
-        // message, and Unreads never hides what looks unread.
+        // A row that looks unread stays listed however old the chat's last
+        // message, as the Unread section it replaced listed it.
         selected:
             selectedChannel.value == channel.id ||
-            (display.messages &&
-                (unread.target != null || quickFilter == _QuickFilter.unreads)),
+            (display.messages && unread.looksUnread),
       );
     }
 
@@ -716,6 +715,8 @@ class _SliverChannelsList extends HookConsumerWidget {
         filtered ? null : () => toggleSection(key);
     bool Function(Channel) visibleIn(String group) =>
         (c) => visible(group, c);
+    // A row that looks unread is never left behind See all.
+    bool previewKeeps(Channel c) => display.messages && unreadOf(c).looksUnread;
 
     Widget? sectionFor(String key) {
       final rows = buckets[key] ?? const <Channel>[];
@@ -745,8 +746,13 @@ class _SliverChannelsList extends HookConsumerWidget {
           group: group,
           expanded: expandedFor(key),
           onToggle: toggleFor(key),
-          channels: channels,
+          // Unreads feeds in only the rows it lists, so the read rows it
+          // leaves out don't make a See all.
+          channels: quickFilter == _QuickFilter.unreads
+              ? chipRowsFor(key)
+              : channels,
           isVisible: visibleIn(group),
+          alwaysShown: previewKeeps,
           buildRow: (c, [onTap]) => row(c, key, onTap),
           buildDetail: buildDetail,
           previewLimit: previewLimit,
@@ -766,8 +772,11 @@ class _SliverChannelsList extends HookConsumerWidget {
       return _CustomChannelSection(
         key: ValueKey(key),
         section: section,
-        channels: channels,
+        channels: quickFilter == _QuickFilter.unreads
+            ? chipRowsFor(key)
+            : channels,
         isVisible: visibleIn(group),
+        alwaysShown: previewKeeps,
         buildRow: (c, [onTap]) => row(c, key, onTap),
         buildDetail: buildDetail,
         previewLimit: previewLimit,
@@ -846,27 +855,20 @@ class _SliverChannelsList extends HookConsumerWidget {
       if (sectionFor(key) case final section?) sections.add(section);
     }
     // Option+Arrow steps through the rows each section shows, in order, as
-    // desktop's sidebar does. Solo's own section steps only through the
-    // chats that look unread.
+    // desktop's sidebar does, Solo's included.
     List<Channel> shownRows(String key) {
       if (!exists(key) || !sectionShown(key) || !expandedFor(key)) {
         return const [];
       }
       if (filtered) return chipRowsFor(key);
-      if (key == 'solo') {
-        return !display.messages
-            ? const []
-            : [
-                for (final c in orderedRows(key))
-                  if (unreadOf(c).looksUnread && visible('solo', c)) c,
-              ];
-      }
+      // Solo lists its chats only in Messages.
+      if (key == 'solo' && !display.messages) return const [];
       final group = sidebarGroupKey(key);
-      final rows = orderedRows(key);
-      final matching = rows.where((c) => visible(group, c));
-      return matching
-          .take(display.limitFor(filters?.store, group) ?? rows.length)
-          .toList();
+      return messagesPreview(
+        orderedRows(key).where((c) => visible(group, c)),
+        display.limitFor(filters?.store, group),
+        previewKeeps,
+      );
     }
 
     bool step({required bool forward, required bool unreadOnly}) {

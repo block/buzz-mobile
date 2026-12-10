@@ -514,6 +514,20 @@ class _SoloFilterSection extends HookConsumerWidget {
         display.sort != null || sortMode == ChannelSortMode.alpha
         ? sortChannelsForList(sectionChats, sortMode)
         : sectionChats;
+    // A chat that looks unread, as its row shows it, stays listed however old
+    // its last message and past the preview limit.
+    bool looksUnread(Channel chat) =>
+        display.messages &&
+        messagesRowUnread(
+          chat,
+          unread: unread.contains(chat.id),
+          rowUnread: unread.contains(chat.id),
+          attention: false,
+          confirmedMuted: false,
+          target: targets[chat.id],
+          solo: true,
+        ).looksUnread;
+    final listed = <Channel>[];
     for (final chat in orderedChats) {
       final activity = mode == ChannelFilterMode.active
           ? ref
@@ -538,11 +552,12 @@ class _SoloFilterSection extends HookConsumerWidget {
         activityKnown: activity != null,
         nowSeconds: now,
         windowSeconds: window,
-        selected: selected == chat.id,
+        selected: selected == chat.id || looksUnread(chat),
       )) {
-        if (limit == null || rows.length < limit) rows.add(row(chat));
+        listed.add(chat);
       }
     }
+    rows.addAll(messagesPreview(listed, limit, looksUnread).map(row));
     useEffect(() {
       if (nextExpiry == null) return null;
       return Timer(

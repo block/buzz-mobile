@@ -6,6 +6,9 @@ class _CustomChannelSection extends StatelessWidget {
   final WorkspaceSection section;
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
+
+  /// Rows kept in the preview past its limit, such as those that look unread.
+  final bool Function(Channel)? alwaysShown;
   final SectionChatRowBuilder buildRow;
   final Widget Function(Channel) buildDetail;
   final int? previewLimit;
@@ -22,6 +25,7 @@ class _CustomChannelSection extends StatelessWidget {
     required this.section,
     required this.channels,
     required this.isVisible,
+    this.alwaysShown,
     required this.buildRow,
     required this.buildDetail,
     required this.previewLimit,
@@ -63,6 +67,7 @@ class _CustomChannelSection extends StatelessWidget {
         expanded: expanded,
         channels: channels,
         isVisible: isVisible,
+        alwaysShown: alwaysShown,
         buildRow: buildRow,
       ),
     ],
@@ -347,6 +352,9 @@ class _ChannelSection extends StatelessWidget {
   final VoidCallback? onToggle;
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
+
+  /// Rows kept in the preview past its limit, such as those that look unread.
+  final bool Function(Channel)? alwaysShown;
   final SectionChatRowBuilder buildRow;
   final Widget Function(Channel) buildDetail;
   final int? previewLimit;
@@ -362,6 +370,7 @@ class _ChannelSection extends StatelessWidget {
     required this.onToggle,
     required this.channels,
     required this.isVisible,
+    this.alwaysShown,
     required this.buildRow,
     required this.buildDetail,
     required this.previewLimit,
@@ -400,6 +409,7 @@ class _ChannelSection extends StatelessWidget {
         expanded: expanded,
         channels: channels,
         isVisible: isVisible,
+        alwaysShown: alwaysShown,
         emptySliver: SliverToBoxAdapter(
           child: Padding(
             padding: EdgeInsets.only(
@@ -436,6 +446,7 @@ class _SectionChannelsBody extends StatelessWidget {
     required this.expanded,
     required this.channels,
     required this.isVisible,
+    this.alwaysShown,
     required this.buildRow,
     required this.buildDetail,
     required this.previewLimit,
@@ -448,6 +459,9 @@ class _SectionChannelsBody extends StatelessWidget {
   final bool expanded;
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
+
+  /// Rows kept in the preview past its limit, such as those that look unread.
+  final bool Function(Channel)? alwaysShown;
   final SectionChatRowBuilder buildRow;
   final Widget Function(Channel) buildDetail;
   final int? previewLimit;
@@ -457,7 +471,11 @@ class _SectionChannelsBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final messages = MessagesSectionOptions.active(context);
     final matching = channels.where(isVisible).toList();
-    final displayed = matching.take(previewLimit ?? matching.length).toList();
+    final displayed = messagesPreview(
+      matching,
+      previewLimit,
+      alwaysShown ?? (_) => false,
+    );
     final hiddenCount = channels.length - displayed.length;
     return CollapsibleSliverBody(
       expanded: expanded,

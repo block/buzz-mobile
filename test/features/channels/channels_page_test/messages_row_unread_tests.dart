@@ -9,6 +9,7 @@ void _messagesRowUnreadTests(
     bool messages,
     VoidCallback? onSearch,
     ConversationPaneController? pane,
+    ConversationStepperSlot? conversationStepper,
     Widget? soloSliver,
     SharedPreferences? prefs,
   })
@@ -59,6 +60,27 @@ void _messagesRowUnreadTests(
     memberCount: 1,
     isMember: true,
   );
+  Channel soloChat(String id, String name) => Channel(
+    id: id,
+    name: name,
+    channelType: 'stream',
+    labels: const ['buzz.solo'],
+    visibility: 'private',
+    description: '',
+    createdBy: 'aabb',
+    createdAt: DateTime(2025),
+    memberCount: 1,
+    isMember: true,
+  );
+  // Read chats that fill every section's preview ahead of the rows below.
+  final teamFillers = [
+    for (var i = 1; i <= 6; i++) stream('row-a-team-$i', 'a-team-$i'),
+  ];
+  final soloFillers = [
+    for (var i = 1; i <= 6; i++) soloChat('row-a-solo-$i', 'a-solo-$i'),
+  ];
+  // A Solo chat with something new in it, and no mention.
+  final soloPlain = soloChat('row-solo-plain', 'Plain solo');
   final channels = [
     mention,
     reply,
@@ -120,21 +142,34 @@ void _messagesRowUnreadTests(
   );
   final soloEvent = event('solo-event', solo, 15, category: 'mention');
 
-  Future<ConversationPaneController> pumpMessages(WidgetTester tester) async {
+  // [active] keeps Messages' own default view (the last 7 days, five rows
+  // per section) instead of listing everything; [old] chats were last active
+  // a month ago.
+  Future<ConversationPaneController> pumpMessages(
+    WidgetTester tester, {
+    bool active = false,
+    Set<String> old = const {},
+    List<Channel> more = const [],
+    Set<String> soloUnread = const {},
+    ConversationStepperSlot? stepper,
+  }) async {
+    final every = [...channels, ...more];
     final pane = ConversationPaneController();
     addTearDown(pane.dispose);
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(800, 1400);
     addTearDown(tester.view.reset);
-    await prefs().setString(
-      'messages-display.v1:rows',
-      '{"mode":"all","count":0}',
-    );
+    if (!active) {
+      await prefs().setString(
+        'messages-display.v1:rows',
+        '{"mode":"all","count":0}',
+      );
+    }
     final read = _FakeReadStateNotifier(
       ReadStateState(
         isReady: true,
         pubkey: 'aabb',
-        contexts: {for (final c in channels) c.id: now - 60},
+        contexts: {for (final c in every) c.id: now - 60},
         version: 1,
         forcedUnreadContexts: {dm.id: dm.id},
       ),
@@ -144,16 +179,25 @@ void _messagesRowUnreadTests(
         messages: true,
         onSearch: () {},
         pane: pane,
+        conversationStepper: stepper,
         soloSliver: const MePage(sliver: true),
         prefs: prefs(),
         overrides: [
           mobileSectionOrderKeyProvider.overrideWithValue('rows'),
+          if (active)
+            for (final c in every)
+              cachedChannelFilterActivityProvider(c.id).overrideWithValue(
+                AsyncData(old.contains(c.id) ? now - 30 * 86400 : now - 60),
+              ),
+          meUnreadChannelIdsProvider.overrideWith(
+            () => _RowSoloUnread(soloUnread),
+          ),
           channelMutesProvider.overrideWith(
             () => _RowMutes({mutedMention.id, mutedBacklog.id}),
           ),
           channelsProvider.overrideWith(
             () => _FakeNotifier(
-              channels,
+              every,
               observedEventsByChannel: {
                 backlog.id: [_observed(id: 'backlog-post', createdAt: now - 5)],
                 mutedBacklog.id: [
@@ -208,8 +252,8 @@ void _messagesRowUnreadTests(
   // What a person sees on the row: a bold label, a dot or a count.
   bool looksUnread(WidgetTester tester, Channel channel) =>
       isBold(tester, channel) || hasDot(channel) || hasBadge(channel);
-  Set<String> shownRows() => {
-    for (final channel in channels)
+  Set<String> shownRows([List<Channel> among = const []]) => {
+    for (final channel in [...channels, ...among])
       if (rowOf(channel).evaluate().isNotEmpty) channel.id,
   };
   double headingY(WidgetTester tester, String label) =>
@@ -339,6 +383,102 @@ void _messagesRowUnreadTests(
     expect(rowOf(quiet), findsNothing);
     expect(rowOf(mutedBacklog), findsNothing);
   });
+
+  Future<void> openUnreads(WidgetTester tester) async {
+    final chipBar = find.byWidgetPredicate((w) => w is FilterChipBar);
+    await tester.tap(
+      find.descendant(of: chipBar, matching: find.text('Unreads')),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('an old unread chat stays under All with the 7-day view', (
+    tester,
+  ) async {
+    // Unread DM, backlog, a Solo chat with news and a Solo mention all last
+    // had activity a month ago. The default view hides old read chats only.
+    final olderRead = {quiet.id};
+    await pumpMessages(
+      tester,
+      active: true,
+      more: [soloPlain],
+      soloUnread: {soloPlain.id},
+      old: {dm.id, backlog.id, solo.id, soloPlain.id, ...olderRead},
+    );
+    for (final channel in [dm, backlog, solo, soloPlain]) {
+      expect(rowOf(channel), findsOneWidget, reason: channel.name);
+      expect(looksUnread(tester, channel), isTrue, reason: channel.name);
+    }
+    expect(rowOf(quiet), findsNothing);
+  });
+
+  testWidgets('unread chats are never left behind See all', (tester) async {
+    // Six read chats lead each section's five-row preview.
+    await pumpMessages(
+      tester,
+      active: true,
+      more: [...teamFillers, ...soloFillers],
+    );
+    expect(find.text('See all'), findsWidgets);
+    expect(rowOf(teamFillers.last), findsNothing);
+    for (final channel in [
+      mention,
+      reply,
+      badge,
+      mutedMention,
+      backlog,
+      solo,
+    ]) {
+      expect(rowOf(channel), findsOneWidget, reason: channel.name);
+      expect(looksUnread(tester, channel), isTrue, reason: channel.name);
+    }
+    expect(rowOf(quiet), findsNothing);
+  });
+
+  testWidgets('Unreads leaves out read rows without adding See all', (
+    tester,
+  ) async {
+    await pumpMessages(
+      tester,
+      active: true,
+      old: {quiet.id},
+      more: [...teamFillers, ...soloFillers],
+    );
+    await openUnreads(tester);
+    expect(find.text('See all'), findsNothing);
+    final listed = shownRows([...teamFillers, ...soloFillers]);
+    expect(listed, lookUnread);
+  });
+
+  testWidgets('Next Unread steps through the Solo rows the list shows', (
+    tester,
+  ) async {
+    final stepper = ConversationStepperSlot();
+    final pane = await pumpMessages(
+      tester,
+      active: true,
+      more: [...soloFillers, soloPlain],
+      soloUnread: {soloPlain.id},
+      stepper: stepper,
+    );
+    final soloRows = [...soloFillers, soloPlain, solo];
+    final listed = {
+      for (final c in soloRows)
+        if (rowOf(c).evaluate().isNotEmpty) c.id,
+    };
+    // The unread chats ride past the five-row preview of read ones.
+    expect(listed, containsAll([solo.id, soloPlain.id]));
+    expect(listed.length, lessThan(soloRows.length));
+    final stepped = <String>{};
+    for (var i = 0; i < 40; i++) {
+      expect(stepper.step!(forward: true, unreadOnly: false), isTrue);
+      if (!stepped.add(pane.selectedId!)) break;
+    }
+    expect(
+      stepped.where(soloRows.map((c) => c.id).contains),
+      unorderedEquals(listed),
+    );
+  });
 }
 
 class _RowMutes extends ChannelMutesNotifier {
@@ -356,4 +496,13 @@ class _RowMutes extends ChannelMutesNotifier {
     ),
     confirmedMutedChannelIds: ids,
   );
+}
+
+class _RowSoloUnread extends MeUnreadChannelIds {
+  _RowSoloUnread(this.ids);
+
+  final Set<String> ids;
+
+  @override
+  Set<String> build() => ids;
 }

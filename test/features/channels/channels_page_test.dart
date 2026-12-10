@@ -30,6 +30,7 @@ import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
 import 'package:buzz/features/channels/conversation_row_icon.dart';
 import 'package:buzz/features/channels/me/me_page.dart';
+import 'package:buzz/features/channels/me/me_unread_provider.dart';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
 
 import 'package:nostr/nostr.dart' as nostr;
@@ -965,9 +966,7 @@ void main() {
     );
   }
 
-  testWidgets('Solo stays collapsed when its unread chat is read', (
-    tester,
-  ) async {
+  testWidgets('Solo stays collapsed when the pins above it go', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(800, 900);
     addTearDown(tester.view.reset);
@@ -994,6 +993,7 @@ void main() {
         version: 1,
       ),
     );
+    final pins = _ActivityPins();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('messages-display.v1:collapse', '{"mode":"all"}');
     await tester.pumpWidget(
@@ -1003,6 +1003,7 @@ void main() {
         soloSliver: const MePage(sliver: true),
         overrides: [
           mobileSectionOrderKeyProvider.overrideWithValue('collapse'),
+          channelPinsProvider.overrideWith(() => pins),
           channelsProvider.overrideWith(
             () => _FakeNotifier(
               [unread, quiet],
@@ -1035,13 +1036,18 @@ void main() {
       FontWeight.w600,
     );
 
+    // Pinning it puts a pins card above Solo, which then collapses.
+    pins.show({unread.id});
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Open pinned ${unread.name}'), findsOneWidget);
     await tester.tap(find.text('Solo'));
     await tester.pumpAndSettle();
     expect(find.text(quiet.name), findsNothing);
-    expect(find.text(unread.name), findsNothing);
 
-    read.markContextRead(unread.id, now);
+    // The pins above it go; Solo keeps its collapsed state.
+    pins.show({});
     await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Open pinned ${unread.name}'), findsNothing);
     expect(find.text('Solo'), findsOneWidget);
     expect(find.text(quiet.name), findsNothing);
     expect(find.text(unread.name), findsNothing);
