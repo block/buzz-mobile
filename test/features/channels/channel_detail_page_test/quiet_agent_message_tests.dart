@@ -284,13 +284,20 @@ void quietAgentMessageTests() {
         ValueKey('${thread ? 'thread-message-row' : 'message-row'}-$target'),
       );
       final screen = tester.getRect(find.byType(Scaffold).first);
-      await tester.pump(const Duration(milliseconds: 100));
-      if (!thread) {
-        // The rows build with the link's run open, so its first placement
-        // shows the update rather than a frame elsewhere.
-        expect(row, findsOneWidget);
-        expect(tester.getRect(row).top, greaterThanOrEqualTo(screen.top));
+      // No frame shows the run's later updates before the link lands.
+      Future<void> landsWithoutStrayFrame() async {
+        for (var frame = 0; frame < 8; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (row.evaluate().isNotEmpty) break;
+          for (var i = 25; i < 40; i++) {
+            expect(find.byKey(ValueKey('message-row-${id(i)}')), findsNothing);
+          }
+        }
+        await tester.pumpAndSettle();
       }
+
+      if (!thread) await landsWithoutStrayFrame();
+      await tester.pump(const Duration(milliseconds: 100));
       await tester.pumpAndSettle();
       // Each update of the open run is its own list row, so the link lands
       // on the update rather than the run's edge.
@@ -320,6 +327,26 @@ void quietAgentMessageTests() {
       // A thread opens in place, at the first update below Collapse; the
       // channel keeps the link's target placed until the reader scrolls.
       expect(thread ? find.byType(QuietRunCollapse) : row, findsOneWidget);
+
+      if (!thread) {
+        // A new link from the mounted channel keeps the folded line until
+        // the frame that lands on the update.
+        ProviderScope.containerOf(tester.element(row))
+            .read(quietRunsOpenProvider(_channelId).notifier)
+            .collapse([for (var i = 0; i < 40; i++) id(i)]);
+        await tester.pumpAndSettle();
+        expect(line, findsOneWidget);
+        ProviderScope.containerOf(tester.element(line))
+            .read(openChannelRoutesProvider)
+            .latest(_channelId)!
+            .messageTarget
+            .value = ChannelMessageTarget(
+          target,
+          null,
+        );
+        await landsWithoutStrayFrame();
+        expect(row, findsOneWidget);
+      }
     });
   }
 
@@ -504,10 +531,8 @@ void quietAgentMessageTests() {
       await tester.pumpAndSettle();
       expect(entry, findsNothing);
       open.messageTarget.value = ChannelMessageTarget(quietId, null);
-      // The run opens with the link, not a frame after it.
-      await tester.pump();
-      expect(entry, findsOneWidget);
       await tester.pumpAndSettle();
+      expect(entry, findsOneWidget);
     }
   });
 
@@ -625,6 +650,88 @@ void quietAgentMessageTests() {
       expect(find.byKey(ValueKey('message-row-${id(129)}')), findsNothing);
     });
   }
+
+  testWidgets('Jump to unread lands on a run\'s update as runs merge', (
+    tester,
+  ) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    String id(int i) => i.toRadixString(16).padLeft(64, 'd');
+    final events = [
+      for (var i = 0; i < 60; i++)
+        _textMsg(
+          id: id(i),
+          pubkey: 'alice',
+          content: 'Progress: step $i',
+          createdAt: now - 600 + i,
+          extraTags: const [
+            ['audience', 'agents'],
+          ],
+        ),
+      for (var i = 0; i < 30; i++)
+        _textMsg(
+          id: id(100 + i),
+          pubkey: 'bob',
+          content: 'Ordinary post $i',
+          createdAt: now - 300 + i,
+        ),
+    ];
+    // Agent work under update 20 keeps it a bubble between two runs.
+    final typing = _FakeTypingNotifier([
+      TypingEntry(
+        pubkey: 'alice',
+        threadHeadId: id(20),
+        expiresAtMs: (now + 8) * 1000,
+      ),
+    ]);
+    await tester.pumpWidget(
+      _buildTestable(
+        signingPubkey: 'carol',
+        messages: events,
+        typingNotifier: typing,
+        knownAgentPubkeys: const {'alice'},
+        inventoryAgents: const {'alice'},
+        channelsNotifier: _FakeChannelsNotifier(
+          [_testChannel],
+          observedUnread: {
+            _channelId: [
+              makeObservedUnreadEvent(
+                id: id(5),
+                createdAt: now - 595,
+                rootId: null,
+                highPriority: false,
+                channelType: 'stream',
+                isThreadedReply: false,
+              ),
+            ],
+          },
+        ),
+        readStateNotifier: _SynchronousReadStateNotifier(
+          ReadStateState(
+            isReady: true,
+            pubkey: 'carol',
+            contexts: {_channelId: now - 596},
+            version: 0,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('channel-jump-to-oldest-unread')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    // The work ends mid-animation, so the runs merge and the newer one's
+    // updates become rows below the target.
+    typing.setEntries(const []);
+    await tester.pumpAndSettle();
+    final row = find.byKey(ValueKey('message-row-${id(5)}'));
+    expect(row, findsOneWidget);
+    final screen = tester.getRect(find.byType(Scaffold).first);
+    final rect = tester.getRect(row);
+    expect(rect.top, greaterThanOrEqualTo(screen.top));
+    expect(rect.bottom, lessThanOrEqualTo(screen.bottom));
+  });
 
   testWidgets('an open run stays open when it splits', (tester) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;

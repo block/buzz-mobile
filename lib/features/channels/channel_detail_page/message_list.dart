@@ -84,16 +84,10 @@ class _MessageList extends HookConsumerWidget {
     );
     final quietRuns = quietRunsOpenProvider(channelId);
     final openRuns = ref.watch(quietRuns);
-    // A link builds with its run open, so its first placement lands on it.
-    final placedLink = useRef<Object?>(null);
-    final link = (messageTarget, initialMessageId);
-    final linkId = initialThreadRootId == null && placedLink.value != link
-        ? initialMessageId
-        : null;
     final displayEntries = useMemoized(
-      () => _timelineRows(entries, threadWorking, {...openRuns, ?linkId}),
+      () => _timelineRows(entries, threadWorking, openRuns),
       // A new map each build; its roots are what the rows depend on.
-      [entries, threadWorking.keys.join(' '), openRuns, linkId],
+      [entries, threadWorking.keys.join(' '), openRuns],
     );
     final slotIndexById = useMemoized(() => _slotIndexById(displayEntries), [
       displayEntries,
@@ -448,26 +442,22 @@ class _MessageList extends HookConsumerWidget {
       isAtLatest.value = false;
       isAutoScrolling.value = true;
       try {
-        await itemScrollController.scrollTo(
-          index: targetIndex,
-          alignment: 0.35,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
+        await _scrollToMessage(
+          itemScrollController,
+          targetIndex,
+          targetId!,
+          rows: () => latestRows.value,
+          stillWanted: () => context.mounted && !hasUserScrolled.value,
         );
       } finally {
         isAutoScrolling.value = false;
       }
     }
 
-    bool latestIsAtBoundary() {
-      // Item 0's leading edge meets the composer; a row pulled off it stays.
-      final boundary = latestAlignment();
-      return itemPositionsListener.itemPositions.value.any(
-        (position) =>
-            position.index == 0 &&
-            (position.itemLeadingEdge - boundary).abs() < 0.01,
-      );
-    }
+    bool latestIsAtBoundary() => _restsAtLatest(
+      itemPositionsListener.itemPositions.value,
+      latestAlignment(),
+    );
 
     void updateJumpToLatestVisibility(
       Iterable<ItemPosition> positions, {
@@ -776,13 +766,22 @@ class _MessageList extends HookConsumerWidget {
                 initialMessageAnchor.value == null)) {
           return;
         }
-        placedLink.value = link;
+        var index = initialTargetIndex;
+        // The link's run opens in the frame that lands on its row, so no
+        // frame shows other rows at the old index.
+        if (!didJumpToInitialMessage.value &&
+            _foldsRun(displayEntries, index)) {
+          final id = initialMessageId!;
+          ref.read(quietRuns.notifier).open(id);
+          final open = _timelineRows(entries, threadWorking, {...openRuns, id});
+          index = _reversedIndexOf(open, id) ?? index;
+        }
         didJumpToInitialMessage.value = true;
-        initialMessageAnchor.value = initialTargetIndex;
+        initialMessageAnchor.value = index;
         followsLatest.value = false;
         hasUserScrolled.value = false;
         isAtLatest.value = false;
-        itemScrollController.jumpTo(index: initialTargetIndex, alignment: 0.35);
+        itemScrollController.jumpTo(index: index, alignment: 0.35);
         markTargetPlaced();
       });
       return null;

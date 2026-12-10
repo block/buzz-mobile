@@ -231,6 +231,9 @@ class ItemScrollController {
   /// * 0 aligns the left edge of the item with the left edge of the view
   /// * 1 aligns the left edge of the item with the right edge of the view.
   /// * 0.5 aligns the left edge of the item with the center of the view.
+  ///
+  /// [index] may lie past the current items when the list gains items in
+  /// the same frame; it is clamped to the items the list builds with.
   void jumpTo({required int index, double alignment = 0}) {
     _scrollableListState!._jumpTo(index: index, alignment: alignment);
   }
@@ -420,6 +423,10 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
 
   @override
   Widget build(BuildContext context) {
+    // A jump may aim past the items the list had when it was asked for.
+    if (widget.itemCount > 0 && primary.target > widget.itemCount - 1) {
+      primary.target = widget.itemCount - 1;
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final cacheExtent = _cacheExtent(constraints);
@@ -512,9 +519,6 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
 
   void _jumpTo({required int index, required double alignment}) {
     _stopScroll(canceled: true);
-    if (index > widget.itemCount - 1) {
-      index = widget.itemCount - 1;
-    }
     setState(() {
       primary.scrollController.jumpTo(0);
       primary.target = index;

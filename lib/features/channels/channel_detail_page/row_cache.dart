@@ -110,6 +110,35 @@ int? _reversedIndexOf(List<List<MainTimelineEntry>> rows, String? messageId) {
   return chronologicalIndex < 0 ? null : rows.length - 1 - chronologicalIndex;
 }
 
+/// Animates to the row at [index] that holds the message [id]. If live work
+/// regrouped the runs meanwhile and [stillWanted], lands on its row again.
+Future<void> _scrollToMessage(
+  ItemScrollController controller,
+  int index,
+  String id, {
+  required List<List<MainTimelineEntry>> Function() rows,
+  required bool Function() stillWanted,
+}) async {
+  await controller.scrollTo(
+    index: index,
+    alignment: 0.35,
+    duration: const Duration(milliseconds: 220),
+    curve: Curves.easeOutCubic,
+  );
+  final settled = _reversedIndexOf(rows(), id);
+  if (settled == null || settled == index || !controller.isAttached) return;
+  if (stillWanted()) controller.jumpTo(index: settled, alignment: 0.35);
+}
+
+/// Whether the latest row, item 0, rests with its leading edge on the
+/// composer at [boundary]; a row pulled off it doesn't.
+bool _restsAtLatest(Iterable<ItemPosition> positions, double boundary) =>
+    positions.any(
+      (position) =>
+          position.index == 0 &&
+          (position.itemLeadingEdge - boundary).abs() < 0.01,
+    );
+
 /// Whether the row at [reversedIndex] is a folded run, which a link or Jump
 /// to unread opens before aiming at the message's own row.
 bool _foldsRun(List<List<MainTimelineEntry>> rows, int reversedIndex) =>
