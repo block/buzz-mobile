@@ -289,15 +289,10 @@ class _SectionViewSheet extends HookConsumerWidget {
           : display.windowFor(manager?.store, group) ~/ 86400,
     );
     final filterDirty = useState(draft != null);
-    // Messages has no Unreads view, so a section desktop saved as Unreads
-    // lists as Active here. Until a View is picked here, saving keeps the
-    // stored Unreads and changes only the window.
+    // Until a View is picked here, saving keeps the synced view and changes
+    // only the window or count. Messages has no Unreads view, so a section
+    // desktop saved as Unreads lists as Active here and stays Unreads.
     final viewPicked = useState(this.viewPicked);
-    final keepsUnreads =
-        !global &&
-        messages &&
-        !viewPicked.value &&
-        manager?.store.modeFor(group) == ChannelFilterMode.unreads;
     final saving = useState(false);
     final failed = useState(false);
     // A confirmed initial load may arrive while the sheet is open. Preserve edits.
@@ -367,7 +362,7 @@ class _SectionViewSheet extends HookConsumerWidget {
           }
           await manager.save(
             group,
-            keepsUnreads ? ChannelFilterMode.unreads : mode.value!,
+            viewPicked.value ? mode.value! : null,
             previewCount:
                 mode.value != ChannelFilterMode.active &&
                     count.value != manager.store.countFor(group)

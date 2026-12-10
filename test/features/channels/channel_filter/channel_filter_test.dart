@@ -229,6 +229,43 @@ void main() {
       if (retainPublish) history = [signed(content, at)];
     },
   );
+  test('a window-only save keeps the view another device picked since the '
+      'last refresh', () async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    void desktop(ChannelFilterMode mode, int at) => history = [
+      signed(
+        crypto.encrypt(
+          jsonEncode(
+            ChannelFilterStore.empty().edit('channels', mode).toJson(),
+          ),
+        ),
+        at,
+      ),
+    ];
+    desktop(ChannelFilterMode.active, now - 60);
+    final subject = manager();
+    await subject.refresh();
+    expect(subject.store.modeFor('channels'), ChannelFilterMode.active);
+    // Desktop picks Unreads after this device last read the record.
+    desktop(ChannelFilterMode.unreads, now - 30);
+    await subject.save('channels', null, windowSeconds: 3 * 86400);
+    expect(subject.store.modeFor('channels'), ChannelFilterMode.unreads);
+    expect(subject.store.windowFor('channels'), 3 * 86400);
+    // A kept All view has no window, so the window change is dropped.
+    history = [
+      signed(
+        crypto.encrypt(
+          jsonEncode(
+            subject.store.edit('channels', ChannelFilterMode.all).toJson(),
+          ),
+        ),
+        now - 10,
+      ),
+    ];
+    await subject.save('channels', null, windowSeconds: 7 * 86400);
+    expect(subject.store.modeFor('channels'), ChannelFilterMode.all);
+    subject.dispose();
+  });
   test(
     'startup cache is display-only; failed reads cannot enable writes or publish',
     () async {

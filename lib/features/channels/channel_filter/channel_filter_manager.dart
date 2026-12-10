@@ -114,9 +114,12 @@ class ChannelFilterManager extends ChangeNotifier {
     }
   }
 
+  /// A null [mode] keeps the view of the latest synced record, so a save
+  /// that changes only a section's window can't undo a view picked
+  /// elsewhere since the last refresh.
   Future<void> save(
     String group,
-    ChannelFilterMode mode, {
+    ChannelFilterMode? mode, {
     int? previewCount,
     int? windowSeconds,
     bool removeWindow = false,
@@ -149,7 +152,7 @@ class ChannelFilterManager extends ChangeNotifier {
 
   Future<void> _save(
     String group,
-    ChannelFilterMode mode, {
+    ChannelFilterMode? keptMode, {
     int? previewCount,
     int? windowSeconds,
     bool removeWindow = false,
@@ -162,12 +165,16 @@ class ChannelFilterManager extends ChangeNotifier {
     busy = true;
     error = null;
     final previous = store;
+    // All carries no window, so a kept All view drops the window change.
+    int? windowFor(ChannelFilterMode mode) =>
+        mode == ChannelFilterMode.all ? null : windowSeconds;
     try {
+      final cached = keptMode ?? store.modeFor(group);
       store = store.edit(
         group,
-        mode,
+        cached,
         previewCount: previewCount,
-        windowSeconds: windowSeconds,
+        windowSeconds: windowFor(cached),
         removeWindow: removeWindow,
         remoteCreatedAt: _createdAt,
       );
@@ -176,11 +183,12 @@ class ChannelFilterManager extends ChangeNotifier {
       if (!deletedSection && isGroupLive?.call(group) == false) {
         throw StateError('Section no longer exists');
       }
+      final mode = keptMode ?? fresh.modeFor(group);
       final next = fresh.edit(
         group,
         mode,
         previewCount: previewCount,
-        windowSeconds: windowSeconds,
+        windowSeconds: windowFor(mode),
         removeWindow: removeWindow,
         remoteCreatedAt: _createdAt,
       );
