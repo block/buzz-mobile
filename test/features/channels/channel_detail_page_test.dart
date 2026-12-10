@@ -9,6 +9,7 @@ import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/reminders_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/channels/channels_page.dart';
