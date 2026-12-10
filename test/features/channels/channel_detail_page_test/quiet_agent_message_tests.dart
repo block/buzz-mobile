@@ -221,7 +221,8 @@ void quietAgentMessageTests() {
           id: id,
           pubkey: 'alice',
           content: 'Progress: step $index',
-          createdAt: 1000 + index,
+          // Past the five minutes that name a bubble's author again.
+          createdAt: 1000 + index * 400,
           extraTags: const [
             ['e', threadIdRoot, '', 'reply'],
             ['audience', 'agents'],
@@ -254,7 +255,8 @@ void quietAgentMessageTests() {
       find.byKey(const ValueKey('quiet-agent-line-$threadIdRoot')),
       findsNothing,
     );
-    // Alice's second line follows her first, so only the first names her.
+    // Alice's second line follows her first, so only the first names her,
+    // however long after it comes.
     expect(
       find.byKey(const ValueKey('quiet-agent-author-$threadIdReplyZero')),
       findsOneWidget,
@@ -294,7 +296,11 @@ void quietAgentMessageTests() {
               ),
           ],
           users: const {
-            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'alice': UserProfile(
+              pubkey: 'alice',
+              displayName:
+                  'Alice the research assistant with a very long agent name',
+            ),
           },
           messages: [
             _textMsg(id: threadIdRoot, pubkey: 'alice', content: 'Looking'),
@@ -331,10 +337,66 @@ void quietAgentMessageTests() {
         tester.getTopLeft(lineText).dx,
         tester.getTopLeft(find.text('Looking', findRichText: true)).dx,
       );
-      expect(
-        find.byKey(const ValueKey('quiet-agent-author-$threadIdReplyZero')),
-        dm ? findsNothing : findsOneWidget,
+      final name = find.byKey(
+        const ValueKey('quiet-agent-author-$threadIdReplyZero'),
       );
+      expect(name, dm ? findsNothing : findsOneWidget);
+      // A long name takes at most half the line and leaves the preview
+      // visible.
+      final preview = find.text('Progress: step one', findRichText: true);
+      if (!dm) {
+        final line = find.byKey(
+          const ValueKey('quiet-agent-line-$threadIdReplyZero'),
+        );
+        expect(
+          tester.getSize(name).width,
+          lessThanOrEqualTo(tester.getSize(line).width / 2),
+        );
+      }
+      expect(tester.getSize(preview).width, greaterThan(100));
     });
   }
+
+  testWidgets('each link to a quiet message opens its line again', (
+    tester,
+  ) async {
+    const quietId = threadIdReplyZero;
+    final events = [
+      _textMsg(id: threadIdRoot, pubkey: 'alice', content: 'Looking'),
+      _textMsg(
+        id: quietId,
+        pubkey: 'alice',
+        content: 'Progress: step one',
+        createdAt: 1001,
+        extraTags: const [
+          ['audience', 'agents'],
+        ],
+      ),
+    ];
+    await tester.pumpWidget(
+      _buildTestable(
+        signingPubkey: 'bob',
+        knownAgentPubkeys: const {'alice'},
+        messages: events,
+        initialMessageId: quietId,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final full = find.byKey(const ValueKey('message-row-$quietId'));
+    expect(full, findsOneWidget);
+    // Links to the shown channel reuse its page, as the deep link
+    // dispatcher does.
+    final page = tester.element(find.byType(ChannelDetailPage));
+    final open = ProviderScope.containerOf(
+      page,
+    ).read(openChannelRoutesProvider).latest(_channelId)!;
+    for (var link = 0; link < 2; link++) {
+      await tester.tap(find.text('Collapse'));
+      await tester.pumpAndSettle();
+      expect(full, findsNothing);
+      open.messageTarget.value = ChannelMessageTarget(quietId, null);
+      await tester.pumpAndSettle();
+      expect(full, findsOneWidget);
+    }
+  });
 }

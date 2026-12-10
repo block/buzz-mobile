@@ -505,7 +505,7 @@ class _ThreadMessage extends HookConsumerWidget {
               besideAvatars: !ownMessage && showSenderIdentity,
               expanded: content,
               contentKey: quietContentKey,
-              reveal: isHighlighted,
+              revealFor: isHighlighted ? message.id : null,
             )
           : content,
     );

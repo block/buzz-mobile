@@ -9,8 +9,9 @@ class _MessageBubble extends HookConsumerWidget {
   /// Whether a quiet agent line names its author; see [QuietAgentMessageRow].
   final bool showLineAuthor;
 
-  /// Opens a quiet agent line, as when a link lands on its message.
-  final bool reveal;
+  /// Opens a quiet agent line, as when a link lands on its message; see
+  /// [QuietAgentMessageRow.revealFor].
+  final Object? revealFor;
   final bool startsDay;
   final bool endsDay;
   final bool hasReplies;
@@ -30,7 +31,7 @@ class _MessageBubble extends HookConsumerWidget {
     this.typingHandoff = false,
     this.showAvatar = true,
     this.showLineAuthor = false,
-    this.reveal = false,
+    this.revealFor,
     this.startsDay = false,
     this.endsDay = false,
     required this.hasReplies,
@@ -531,7 +532,7 @@ class _MessageBubble extends HookConsumerWidget {
               besideAvatars: !ownMessage && showSenderIdentity,
               expanded: content,
               contentKey: quietContentKey,
-              reveal: reveal,
+              revealFor: revealFor,
             )
           : content,
     );

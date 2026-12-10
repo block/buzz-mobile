@@ -1109,7 +1109,9 @@ class _MessageList extends HookConsumerWidget {
                               typingHandoff: isHandoff,
                               showAvatar: flags.showAvatar,
                               showLineAuthor: flags.showLineAuthor,
-                              reveal: message.id == initialMessageId,
+                              revealFor: message.id == initialMessageId
+                                  ? messageTarget ?? initialMessageId
+                                  : null,
                               hasReplies: entry.summary != null,
                               replyFooter:
                                   entry.summary == null &&

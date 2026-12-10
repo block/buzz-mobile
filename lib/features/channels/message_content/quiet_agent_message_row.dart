@@ -37,9 +37,10 @@ class QuietAgentMessageRow extends HookConsumerWidget {
   /// Marks this row, the line and [expanded], for a reply drag to test.
   final GlobalKey contentKey;
 
-  /// Opens the line, as when a link lands on its message, so the landing
-  /// highlight on [expanded] shows.
-  final bool reveal;
+  /// Opens the line whenever it changes to a new non-null value, as when a
+  /// link lands on its message, so the landing highlight on [expanded]
+  /// shows. A second link to the same message passes a new value.
+  final Object? revealFor;
 
   const QuietAgentMessageRow({
     super.key,
@@ -53,16 +54,16 @@ class QuietAgentMessageRow extends HookConsumerWidget {
     required this.besideAvatars,
     required this.expanded,
     required this.contentKey,
-    this.reveal = false,
+    this.revealFor,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final open = useState(reveal);
+    final open = useState(revealFor != null);
     useEffect(() {
-      if (reveal) open.value = true;
+      if (revealFor != null) open.value = true;
       return null;
-    }, [reveal]);
+    }, [revealFor]);
     final snapshotKey = useMemoized(GlobalKey.new, const []);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final color = open.value
@@ -100,47 +101,61 @@ class QuietAgentMessageRow extends HookConsumerWidget {
               // A full tap target, so stacked lines are easy to tell apart.
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 44),
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  // Only the painted text starts a reply drag, as on a bubble.
-                  child: MessageReplyDragTarget(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: open.value
-                          ? [
-                              Icon(BuzzIcons.chevronUp, size: 16, color: color),
-                              const SizedBox(width: Grid.half),
-                              Text('Collapse', style: style, maxLines: 1),
-                            ]
-                          : [
-                              if (showAuthor) ...[
-                                // The label above already reads the name.
-                                ExcludeSemantics(
-                                  child: Text(
-                                    authorName,
-                                    key: ValueKey(
-                                      'quiet-agent-author-${message.id}',
+                child: LayoutBuilder(
+                  builder: (context, constraints) => Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    // Only the painted text starts a reply drag, as on a bubble.
+                    child: MessageReplyDragTarget(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: open.value
+                            ? [
+                                Icon(
+                                  BuzzIcons.chevronUp,
+                                  size: 16,
+                                  color: color,
+                                ),
+                                const SizedBox(width: Grid.half),
+                                Text('Collapse', style: style, maxLines: 1),
+                              ]
+                            : [
+                                if (showAuthor) ...[
+                                  // The label above already reads the name. It
+                                  // takes at most half the line, so a long
+                                  // name leaves room for the preview.
+                                  ExcludeSemantics(
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth: constraints.maxWidth / 2,
+                                      ),
+                                      child: Text(
+                                        authorName,
+                                        key: ValueKey(
+                                          'quiet-agent-author-${message.id}',
+                                        ),
+                                        style: style.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
-                                    style: style.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                                  ),
+                                  const SizedBox(width: Grid.xs),
+                                ],
+                                Flexible(
+                                  child: MessagePreview(
+                                    content: message.content,
+                                    tags: message.tags,
+                                    mentionNames: mentionNames,
+                                    mentionLabels: mentionLabels,
+                                    agentMentionPubkeys: agentMentionPubkeys,
                                     maxLines: 1,
+                                    baseStyle: style,
                                   ),
                                 ),
-                                const SizedBox(width: Grid.xs),
                               ],
-                              Flexible(
-                                child: MessagePreview(
-                                  content: message.content,
-                                  tags: message.tags,
-                                  mentionNames: mentionNames,
-                                  mentionLabels: mentionLabels,
-                                  agentMentionPubkeys: agentMentionPubkeys,
-                                  maxLines: 1,
-                                  baseStyle: style,
-                                ),
-                              ),
-                            ],
+                      ),
                     ),
                   ),
                 ),

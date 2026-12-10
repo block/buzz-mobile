@@ -337,8 +337,7 @@ class _ThreadMessageList extends HookWidget {
                             previousReply == null ||
                             showDayDivider ||
                             previousReply.pubkey.toLowerCase() !=
-                                reply.pubkey.toLowerCase() ||
-                            (reply.createdAt - previousReply.createdAt) > 300;
+                                reply.pubkey.toLowerCase();
                         // A quiet agent message is its own line, so it
                         // starts and ends its own group, and names its
                         // author only when the row above isn't theirs.
@@ -346,9 +345,10 @@ class _ThreadMessageList extends HookWidget {
                         final showAuthor =
                             quiet ||
                             reply.hasAttachments ||
-                            previousReply?.hasAttachments == true ||
-                            previousReply?.isQuietAgent == true ||
-                            authorChanged;
+                            authorChanged ||
+                            previousReply.hasAttachments ||
+                            previousReply.isQuietAgent ||
+                            (reply.createdAt - previousReply.createdAt) > 300;
                         final showLineAuthor = quiet && authorChanged;
 
                         final nextReply =

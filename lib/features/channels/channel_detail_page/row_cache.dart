@@ -12,6 +12,7 @@ MessageRowCache _useRowCache(_MessageList list, List<Object?> pageInputs) =>
       list.restoreComposerFocus,
       list.welcomeAgent,
       list.initialMessageId,
+      list.messageTarget,
       list.notifier.reachedOldest,
       TypingMotionPreview.enabled,
     ]);
@@ -44,8 +45,7 @@ _RowDisplayFlags _rowDisplayFlags(
       prevMessage == null ||
       prevMessage.isSystem ||
       showDayDivider ||
-      prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase() ||
-      (message.createdAt - prevMessage.createdAt) > 300;
+      prevMessage.pubkey.toLowerCase() != message.pubkey.toLowerCase();
   // A quiet agent message is its own line, so it starts and ends its own
   // group, and names its author only when the row above isn't theirs.
   final quiet = message.isQuietAgent;
@@ -53,9 +53,10 @@ _RowDisplayFlags _rowDisplayFlags(
       !message.isSystem &&
       (quiet ||
           message.hasAttachments ||
-          prevMessage?.hasAttachments == true ||
-          prevMessage?.isQuietAgent == true ||
-          authorChanged);
+          authorChanged ||
+          prevMessage.hasAttachments ||
+          prevMessage.isQuietAgent ||
+          (message.createdAt - prevMessage.createdAt) > 300);
   final showAvatar =
       quiet ||
       message.hasAttachments ||
