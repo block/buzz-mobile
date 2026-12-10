@@ -344,6 +344,41 @@ void _conversationPathWorkTests() {
       }
     });
 
+    testWidgets('a forum reply opened from Home reads no huddle history', (
+      tester,
+    ) async {
+      final relay = _CountHuddleHistory();
+      final forum = Channel(
+        id: _channelId,
+        name: 'ideas',
+        description: '',
+        channelType: 'forum',
+        visibility: 'open',
+        createdBy: 'abc123',
+        createdAt: DateTime(2025),
+        memberCount: 5,
+        isMember: true,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          home: ChannelDetailPage(
+            channel: forum,
+            initialThreadRootId: threadIdRoot,
+            focusComposer: true,
+          ),
+          messages: const [],
+          huddleLifecycle: null,
+          channelDetails: () => ChannelDetails.fromChannel(forum),
+          relaySessionNotifier: relay,
+          users: users,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ForumThreadPage), findsOneWidget);
+      // It never shows the channel, so it opens no huddle stream.
+      expect(relay.history, isEmpty);
+    });
+
     testWidgets('a channel link in a chat that is recording keeps the '
         'recording, and otherwise opens', (tester) async {
       tester.view.devicePixelRatio = 1;
