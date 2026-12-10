@@ -18,7 +18,6 @@ extension _UnreadDeletions on ChannelsNotifier {
         ? _unscopedUnreadDeletedIds
         : _unreadDeletedIdsByChannel.putIfAbsent(channelId, () => {});
     final targets = _deletionTargets(event);
-    pruneHomeFeedTargets(_lifecycleRef, targets);
     if (channelId != null) _removeSavedMessageTargets(channelId, targets);
     deleted.addAll(targets);
     while (deleted.length > _unreadCatchUpLimit) {

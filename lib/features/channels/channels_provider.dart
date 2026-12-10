@@ -885,7 +885,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       return;
     }
     if (_applyUnreadDeletion(event)) {
-      _activity.forgetHeads(_deletionTargets(event));
+      final targets = _deletionTargets(event);
+      pruneHomeFeedTargets(_lifecycleRef, targets);
+      _activity.forgetHeads(targets);
       state = state.whenData((channels) => List<Channel>.of(channels));
       return;
     }

@@ -240,6 +240,10 @@ class HomeFeedSnapshotStorage extends ChangeNotifier {
         }
         return;
       }
+      if (saved.droppedCards) {
+        snapshot.cards = const [];
+        notifyListeners();
+      }
       if (saved.digest == snapshot.digest) return;
       await _directory.create(recursive: true);
       final temp = await File(
@@ -311,7 +315,7 @@ Future<
 _readFile(String path) => Isolate.run(() {
   final file = File(path);
   if (!file.existsSync()) return null;
-  if (file.lengthSync() > maxHomeFeedSnapshotBytes) {
+  if (file.lengthSync() > _maxFileBytes) {
     throw const FormatException('Home snapshot size');
   }
   final bytes = file.readAsBytesSync();
@@ -333,15 +337,37 @@ _readFile(String path) => Isolate.run(() {
   );
 });
 
-Future<({List<int> bytes, String digest})?> _encodeSnapshot(
+/// The invalidated ids sit outside the cards' budget: they must outlive cards
+/// that no longer fit, or a later checkpoint could restore an edited original.
+const _maxFileBytes = 2 * maxHomeFeedSnapshotBytes;
+
+Future<({List<int> bytes, String digest, bool droppedCards})?> _encodeSnapshot(
   List<HomeFeedSnapshotCard> cards,
   Set<String> invalidated,
 ) => Isolate.run(() {
-  if (cards.length > maxHomeFeedSnapshotCards ||
-      invalidated.length > _maxInvalidated) {
-    return null;
-  }
-  var estimate = invalidated.fold<int>(0, (sum, id) => sum + id.length);
+  if (invalidated.length > _maxInvalidated) return null;
+  List<int> encode(List<HomeFeedSnapshotCard> cards) => utf8.encode(
+    jsonEncode({
+      'version': _version,
+      'count': cards.length,
+      'cards': cards.map(_encodeHomeCard).toList(),
+      if (invalidated.isNotEmpty) 'invalidated': invalidated.toList(),
+    }),
+  );
+  final empty = encode(const []);
+  var bytes = cards.isEmpty || !_cardsMayFit(cards) ? empty : encode(cards);
+  if (bytes.length - empty.length > maxHomeFeedSnapshotBytes) bytes = empty;
+  if (bytes.length > _maxFileBytes) return null;
+  return (
+    bytes: bytes,
+    digest: sha256.convert(bytes).toString(),
+    droppedCards: cards.isNotEmpty && identical(bytes, empty),
+  );
+});
+
+bool _cardsMayFit(List<HomeFeedSnapshotCard> cards) {
+  if (cards.length > maxHomeFeedSnapshotCards) return false;
+  var estimate = 0;
   // UTF-16 lengths are a cheap lower bound before JSON escaping and UTF-8.
   for (final card in cards) {
     estimate +=
@@ -362,18 +388,8 @@ Future<({List<int> bytes, String digest})?> _encodeSnapshot(
           estimate += field.length;
         }
       }
-      if (estimate > maxHomeFeedSnapshotBytes) return null;
+      if (estimate > maxHomeFeedSnapshotBytes) return false;
     }
   }
-  if (estimate > maxHomeFeedSnapshotBytes) return null;
-  final bytes = utf8.encode(
-    jsonEncode({
-      'version': _version,
-      'count': cards.length,
-      'cards': cards.map(_encodeHomeCard).toList(),
-      if (invalidated.isNotEmpty) 'invalidated': invalidated.toList(),
-    }),
-  );
-  if (bytes.length > maxHomeFeedSnapshotBytes) return null;
-  return (bytes: bytes, digest: sha256.convert(bytes).toString());
-});
+  return true;
+}

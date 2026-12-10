@@ -1240,13 +1240,50 @@ void main() {
     await openSaved(a, storage: HomeFeedSnapshotStorage(revisedRoot));
     expect(find.text('First community mention'), findsNothing);
     expect(find.text('Update in Walkthrough prep'), findsOneWidget);
-    // At the cap the oldest ids go, not the snapshot.
     final solo = originals.singleWhere((card) => card.section == 'Solo');
+    // Cards over the byte budget are dropped, but their edit records stay.
+    final overflowStore = HomeFeedSnapshotStorage(revisedRoot);
+    await tester.runAsync(
+      () => overflowStore.write(overflowStore.capture(root, a), [
+        (
+          id: 'huge',
+          channelId: solo.channelId,
+          section: 'Solo',
+          source: solo.source,
+          primaryId: 'huge',
+          threadId: null,
+          events: [
+            NostrEvent(
+              id: 'huge',
+              pubkey: author,
+              kind: EventKind.streamMessage,
+              createdAt: 1,
+              tags: const [],
+              content: 'x' * maxHomeFeedSnapshotBytes,
+              sig: '',
+            ),
+          ],
+          mentionIds: const {},
+        ),
+      ]),
+    );
+    final overflowed = jsonDecode(revisedFile.readAsStringSync());
+    expect(overflowed['cards'], isEmpty);
+    expect(overflowed['invalidated'], ['mention', 'reply']);
+    final refilled = HomeFeedSnapshotStorage(revisedRoot);
+    await tester.runAsync(
+      () => refilled.write(refilled.capture(root, a), originals),
+    );
+    await openSaved(a, storage: HomeFeedSnapshotStorage(revisedRoot));
+    expect(find.text('First community mention'), findsNothing);
+    expect(find.text('Update in Walkthrough prep'), findsOneWidget);
+    // At the cap the oldest ids go, not the snapshot. Descending ids tell
+    // insertion order from sorted order.
     // Three busy rounds stay under the byte budget but pass the id cap.
     final busy = [
       for (var i = 0; i < 4200; i++)
         NostrEvent(
-          id: i.toRadixString(16).padLeft(64, '0'),
+          id: (4199 - i).toRadixString(16).padLeft(64, '0'),
           pubkey: '',
           kind: EventKind.streamMessage,
           createdAt: 1,
