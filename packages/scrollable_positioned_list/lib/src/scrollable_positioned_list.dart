@@ -213,6 +213,10 @@ class ItemScrollController {
   /// [jumpTo] would stop.
   bool get isScrolling => _scrollableListState?._isScrolling ?? false;
 
+  /// Counts the jumps, scrolls and touches that move or stop the list, so a
+  /// caller can tell whether a newer one overtook its request.
+  int get generation => _scrollableListState?._generation ?? 0;
+
   _ScrollablePositionedListState? _scrollableListState;
 
   /// Immediately, without animation, reconfigure the list so that the item at
@@ -338,6 +342,8 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
 
   bool _isTransitioning = false;
 
+  int _generation = 0;
+
   var _animationController;
 
   double previousOffset = 0;
@@ -424,14 +430,16 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
   @override
   Widget build(BuildContext context) {
     // A jump may aim past the items the list had when it was asked for.
-    if (widget.itemCount > 0 && primary.target > widget.itemCount - 1) {
-      primary.target = widget.itemCount - 1;
-    }
+    final last = max(widget.itemCount - 1, 0);
+    if (primary.target > last) primary.target = last;
     return LayoutBuilder(
       builder: (context, constraints) {
         final cacheExtent = _cacheExtent(constraints);
         return Listener(
-          onPointerDown: (_) => _stopScroll(canceled: true),
+          onPointerDown: (_) {
+            _generation++;
+            _stopScroll(canceled: true);
+          },
           child: Stack(
             children: <Widget>[
               PostMountCallback(
@@ -518,6 +526,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
           primary.scrollController.position.isScrollingNotifier.value);
 
   void _jumpTo({required int index, required double alignment}) {
+    _generation++;
     _stopScroll(canceled: true);
     setState(() {
       primary.scrollController.jumpTo(0);
@@ -533,6 +542,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     Curve curve = Curves.linear,
     required List<double> opacityAnimationWeights,
   }) async {
+    _generation++;
     if (index > widget.itemCount - 1) {
       index = widget.itemCount - 1;
     }

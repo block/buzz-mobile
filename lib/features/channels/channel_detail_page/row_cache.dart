@@ -111,7 +111,8 @@ int? _reversedIndexOf(List<List<MainTimelineEntry>> rows, String? messageId) {
 }
 
 /// Animates to the row at [index] that holds the message [id]. If live work
-/// regrouped the runs meanwhile and [stillWanted], lands on its row again.
+/// regrouped the runs meanwhile, lands on its row again, unless a touch or a
+/// newer jump or scroll overtook the request or [stillWanted] says no.
 Future<void> _scrollToMessage(
   ItemScrollController controller,
   int index,
@@ -119,15 +120,18 @@ Future<void> _scrollToMessage(
   required List<List<MainTimelineEntry>> Function() rows,
   required bool Function() stillWanted,
 }) async {
-  await controller.scrollTo(
+  final scroll = controller.scrollTo(
     index: index,
     alignment: 0.35,
     duration: const Duration(milliseconds: 220),
     curve: Curves.easeOutCubic,
   );
+  final request = controller.generation;
+  await scroll;
   final settled = _reversedIndexOf(rows(), id);
-  if (settled == null || settled == index || !controller.isAttached) return;
-  if (stillWanted()) controller.jumpTo(index: settled, alignment: 0.35);
+  if (settled == null || settled == index) return;
+  if (controller.generation != request || !stillWanted()) return;
+  controller.jumpTo(index: settled, alignment: 0.35);
 }
 
 /// Whether the latest row, item 0, rests with its leading edge on the

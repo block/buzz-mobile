@@ -651,87 +651,96 @@ void quietAgentMessageTests() {
     });
   }
 
-  testWidgets('Jump to unread lands on a run\'s update as runs merge', (
-    tester,
-  ) async {
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    String id(int i) => i.toRadixString(16).padLeft(64, 'd');
-    final events = [
-      for (var i = 0; i < 60; i++)
-        _textMsg(
-          id: id(i),
-          pubkey: 'alice',
-          content: 'Progress: step $i',
-          createdAt: now - 600 + i,
-          extraTags: const [
-            ['audience', 'agents'],
-          ],
-        ),
-      for (var i = 0; i < 30; i++)
-        _textMsg(
-          id: id(100 + i),
-          pubkey: 'bob',
-          content: 'Ordinary post $i',
-          createdAt: now - 300 + i,
-        ),
-    ];
-    // Agent work under update 20 keeps it a bubble between two runs.
-    final typing = _FakeTypingNotifier([
-      TypingEntry(
-        pubkey: 'alice',
-        threadHeadId: id(20),
-        expiresAtMs: (now + 8) * 1000,
-      ),
-    ]);
-    await tester.pumpWidget(
-      _buildTestable(
-        signingPubkey: 'carol',
-        messages: events,
-        typingNotifier: typing,
-        knownAgentPubkeys: const {'alice'},
-        inventoryAgents: const {'alice'},
-        channelsNotifier: _FakeChannelsNotifier(
-          [_testChannel],
-          observedUnread: {
-            _channelId: [
-              makeObservedUnreadEvent(
-                id: id(5),
-                createdAt: now - 595,
-                rootId: null,
-                highPriority: false,
-                channelType: 'stream',
-                isThreadedReply: false,
-              ),
+  for (final touch in [false, true]) {
+    testWidgets('Jump to unread lands on a run\'s update as runs merge, '
+        'touch=$touch', (tester) async {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      String id(int i) => i.toRadixString(16).padLeft(64, 'd');
+      final events = [
+        for (var i = 0; i < 60; i++)
+          _textMsg(
+            id: id(i),
+            pubkey: 'alice',
+            content: 'Progress: step $i',
+            createdAt: now - 600 + i,
+            extraTags: const [
+              ['audience', 'agents'],
             ],
-          },
+          ),
+        for (var i = 0; i < 30; i++)
+          _textMsg(
+            id: id(100 + i),
+            pubkey: 'bob',
+            content: 'Ordinary post $i',
+            createdAt: now - 300 + i,
+          ),
+      ];
+      // Agent work under update 20 keeps it a bubble between two runs.
+      final typing = _FakeTypingNotifier([
+        TypingEntry(
+          pubkey: 'alice',
+          threadHeadId: id(20),
+          expiresAtMs: (now + 8) * 1000,
         ),
-        readStateNotifier: _SynchronousReadStateNotifier(
-          ReadStateState(
-            isReady: true,
-            pubkey: 'carol',
-            contexts: {_channelId: now - 596},
-            version: 0,
+      ]);
+      await tester.pumpWidget(
+        _buildTestable(
+          signingPubkey: 'carol',
+          messages: events,
+          typingNotifier: typing,
+          knownAgentPubkeys: const {'alice'},
+          inventoryAgents: const {'alice'},
+          channelsNotifier: _FakeChannelsNotifier(
+            [_testChannel],
+            observedUnread: {
+              _channelId: [
+                makeObservedUnreadEvent(
+                  id: id(5),
+                  createdAt: now - 595,
+                  rootId: null,
+                  highPriority: false,
+                  channelType: 'stream',
+                  isThreadedReply: false,
+                ),
+              ],
+            },
+          ),
+          readStateNotifier: _SynchronousReadStateNotifier(
+            ReadStateState(
+              isReady: true,
+              pubkey: 'carol',
+              contexts: {_channelId: now - 596},
+              version: 0,
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey('channel-jump-to-oldest-unread')),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    // The work ends mid-animation, so the runs merge and the newer one's
-    // updates become rows below the target.
-    typing.setEntries(const []);
-    await tester.pumpAndSettle();
-    final row = find.byKey(ValueKey('message-row-${id(5)}'));
-    expect(row, findsOneWidget);
-    final screen = tester.getRect(find.byType(Scaffold).first);
-    final rect = tester.getRect(row);
-    expect(rect.top, greaterThanOrEqualTo(screen.top));
-    expect(rect.bottom, lessThanOrEqualTo(screen.bottom));
-  });
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('channel-jump-to-oldest-unread')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      // The work ends mid-animation, so the runs merge and the newer one's
+      // updates become rows below the target.
+      typing.setEntries(const []);
+      await tester.pump(const Duration(milliseconds: 16));
+      if (touch) {
+        // A touch stops the animation where it is, and the jump with it.
+        final list = find.byKey(const ValueKey('channel-message-list'));
+        final gesture = await tester.startGesture(tester.getCenter(list));
+        await gesture.up();
+      }
+      await tester.pumpAndSettle();
+      final row = find.byKey(ValueKey('message-row-${id(5)}'));
+      final screen = tester.getRect(find.byType(Scaffold).first);
+      bool onScreen() =>
+          row.evaluate().isNotEmpty &&
+          tester.getRect(row).top >= screen.top &&
+          tester.getRect(row).bottom <= screen.bottom;
+      expect(onScreen(), !touch);
+    });
+  }
 
   testWidgets('an open run stays open when it splits', (tester) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
