@@ -56,8 +56,11 @@ class ChannelDetailPage extends HookConsumerWidget {
     final inPlaceThread = useState<Widget?>(null);
     final thread = inPlaceThread.value;
     // Keeps the channel's huddle stream while a thread shows in place, so
-    // opening the channel from the thread's title reads no history again.
-    ref.listen(huddleLifecycleProvider(channel.id), (_, _) {});
+    // opening the channel from the thread's title reads no history again. A
+    // Home forum reply never shows the channel, so it opens no stream.
+    if (!forumThread) {
+      ref.listen(huddleLifecycleProvider(channel.id), (_, _) {});
+    }
     if (thread != null) return CoveredRouteKeyboardInsets(child: thread);
     if (forumThread) {
       return CoveredRouteKeyboardInsets(
