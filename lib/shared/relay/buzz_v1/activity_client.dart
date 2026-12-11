@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io' show HttpDate, HttpException;
+import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 
 import '../relay_call_error.dart';
@@ -86,6 +89,48 @@ Duration? parseRetryAfter(String? value, DateTime now) {
   }
 }
 
+/// A 200 body as JSON. Past the byte cap it is [RelayResponseTooLarge];
+/// anything else unreadable is an [ActivityFormatException].
+Object? _decodeJson(Uint8List bytes, String? contentType) {
+  try {
+    return jsonDecode(
+      relayResponseText(
+        bytes,
+        contentType,
+        maxInflatedBytes: buzzV1MaxResponseBytes,
+      ),
+    );
+  } on RelayResponseTooLarge {
+    rethrow;
+  } on FormatException {
+    throw const ActivityFormatException();
+  }
+}
+
+/// Runs a response decode off the calling isolate. Tests run it in place,
+/// since fake time never delivers another isolate's result.
+@visibleForTesting
+Future<T> Function<T>(T Function() decode) debugRunBuzzV1Decode = Isolate.run;
+
+// A page is up to 1 MiB and 500 rows, read on start, reconnect and
+// foreground, so inflating, UTF-8 decoding, JSON parsing and row checks run
+// off the calling isolate, as `decodeRelayQueryResponse` does. Takes only the
+// bytes and content type so the isolate closure cannot capture the client.
+Future<ActivityPage> _decodeActivityPage(
+  Uint8List bytes,
+  String? contentType,
+) => debugRunBuzzV1Decode(
+  () => parseActivityPage(_decodeJson(bytes, contentType)),
+);
+
+Future<IntentResponse> _decodeIntentResponse(
+  Uint8List bytes,
+  String? contentType,
+  int count,
+) => debugRunBuzzV1Decode(
+  () => parseIntentResponse(_decodeJson(bytes, contentType), count),
+);
+
 /// One person's `/buzz/v1` requests to one relay. Every attempt is signed
 /// afresh with NIP-98 over the exact URL, query included, and the method; a
 /// POST also signs its body's hash.
@@ -109,10 +154,16 @@ class BuzzV1Client {
       _base.resolve('$buzzV1BasePath$pathAndQuery');
 
   /// Page one, the page after [before], or what changed since [since].
-  Future<ActivityPage> activity({String? since, String? before}) async =>
-      parseActivityPage(
-        await _send('GET', activityQuery(since: since, before: before)),
-      );
+  Future<ActivityPage> activity({String? since, String? before}) async {
+    final response = await _send(
+      'GET',
+      activityQuery(since: since, before: before),
+    );
+    return _decodeActivityPage(
+      response.bodyBytes,
+      response.headers['content-type'],
+    );
+  }
 
   /// Sends up to [activityMaxIntents] intents; outcomes come back in order.
   Future<IntentResponse> readState(List<ReadIntent> intents) async {
@@ -122,13 +173,15 @@ class BuzzV1Client {
     final body = {
       'intents': [for (final intent in intents) intent.toWire()],
     };
-    return parseIntentResponse(
-      await _send('POST', '/me/read-state', body: body),
+    final response = await _send('POST', '/me/read-state', body: body);
+    return _decodeIntentResponse(
+      response.bodyBytes,
+      response.headers['content-type'],
       intents.length,
     );
   }
 
-  Future<Object?> _send(
+  Future<http.Response> _send(
     String method,
     String pathAndQuery, {
     Object? body,
@@ -167,19 +220,7 @@ class BuzzV1Client {
         ),
       );
     }
-    try {
-      return jsonDecode(
-        relayResponseText(
-          response.bodyBytes,
-          response.headers['content-type'],
-          maxInflatedBytes: buzzV1MaxResponseBytes,
-        ),
-      );
-    } on RelayResponseTooLarge {
-      rethrow;
-    } on FormatException {
-      throw const ActivityFormatException();
-    }
+    return response;
   }
 
   void close() => _http.close();
