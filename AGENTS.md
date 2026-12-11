@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for agents working in this repository. Start with [README.md](README.md) for setup, [CONTRIBUTING.md](CONTRIBUTING.md) for workflow and [VISION_MOBILE.md](VISION_MOBILE.md) for intended behavior.
+Guidance for agents working in this repository. Start with [README.md](README.md) for setup, [CONTRIBUTING.md](CONTRIBUTING.md) for workflow, [VISION_MOBILE.md](VISION_MOBILE.md) for intended behavior and [REVIEWING.md](REVIEWING.md) for what review blocks on. Walk [Before opening a PR](#before-opening-a-pr) before every PR.
 
 ## Open-source boundary
 
@@ -141,6 +141,63 @@ maintain, so each one must protect a distinct user outcome or invariant.
   invariants.
 - **Prove it can fail.** Break the production code a test guards once and
   confirm the test fails. A test that only exercises a fake protects nothing.
+
+### Before opening a PR
+
+These are the problems review most often sends back. Check each one that your
+change touches, and say in the PR description how the change meets it, or why
+it doesn't apply.
+
+- **Kept behavior.** Before you restyle, move or replace a screen, list every
+  control, gesture, screen-reader action, haptic and keyboard path it has on
+  `main`. Each one still works afterwards, or it is listed under "Removed or
+  changed on purpose" in the PR description. Check compact iPhone, iPad split
+  view, Duo folded and unfolded, and Android with three-button navigation.
+  Native sheets and players keep the Flutter view attached and running.
+- **User work.** Clear a draft, attachment or recording only after the action
+  it feeds has been durably accepted. Any path that pops or replaces a page,
+  switches tab, community or identity, or covers the composer keeps unsaved
+  work. Make that a journey step: stage the work, take the path, and assert
+  that the work survives.
+- **Frames.** Nothing you add rebuilds a page, a list, or a hidden or covered
+  tab on keyboard frames, animation frames, resume or per incoming event.
+  Decoding, parsing, ranking and big sorts run off the UI isolate. The
+  [Live-Path Performance Rules](#live-path-performance-rules) cover the live
+  message paths.
+- **Network.** For each new request, the description says what triggers it
+  (render, scroll, reconnect, resume, send) and how many fire per client. A
+  request runs after the user action it supports, never ahead of it. Retries
+  back off and end in a terminal state. Superseded searches abort. Downloads
+  and decodes have a size bound. Cache keys identify the content, so two URLs
+  for the same file share one entry.
+- **Failure paths.** For each saved, synced or retried state, walk these
+  cases: retry after partial success, app killed mid-write, disk full,
+  reconnect, and community or identity switch while work is in flight. A
+  failed or partial load shows as failed, never as empty or "all caught up".
+  Cache a transient failure no longer than its retry. Handle the exact error:
+  "expired" and "missing" are different outcomes. One unreadable record or
+  relay leaves unrelated actions working.
+- **Synced records and older builds.** A saved or synced choice wins over a
+  new default. Update synced records read-modify-write, keeping fields you
+  don't recognize. New persisted fields are optional, and data saved by older
+  builds still loads. The description says how the change behaves against
+  older relays and app versions still in use.
+- **Every entry point.** A flow reached from cold launch, a notification
+  action, Siri or Shortcuts, a widget, a deep link, the share sheet or a
+  background engine start passes the same gates (age, sign-in, community) and
+  checks (event signatures, path checks after resolving symlinks). Validate a
+  new entry point through that entry point on a physical device.
+- **Accessibility.** Text fits at the largest accessibility text size, with
+  no fixed-height text boxes. Reduce Motion is honored. Headings, buttons and
+  selected state carry their traits. Every gesture-only action has a
+  screen-reader action, and content behind a modal is hidden from the screen
+  reader. Changed colors keep contrast: 4.5:1 for text, 3:1 for controls.
+- **Specs.** Read the surface's section of [VISION_MOBILE.md](VISION_MOBILE.md),
+  any spec in [docs/](docs/) and the NIPs in block/buzz that it uses. Follow
+  their rules, timeouts and wording, or say in the description where and why
+  the change differs.
+- **Description matches the diff.** Every change the description claims is in
+  the diff, and every removal in the diff is in the description.
 
 ### Live-Path Performance Rules
 

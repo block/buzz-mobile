@@ -88,7 +88,9 @@ A good PR is:
 2. **Tested**: new behavior has tests, and bug fixes include a regression test.
    If a test is impractical, explain why in the description.
 3. **Clear**: the description explains the problem, the approach and its
-   trade-offs, and how you verified it.
+   trade-offs, how you verified it, and anything that worked on `main` and
+   now works differently or is gone. Walk the
+   [Before opening a PR](AGENTS.md#before-opening-a-pr) checklist first.
 4. **Visual**: any UI change includes before and after screenshots, or a short
    recording for an interaction. We can't build every branch locally, and
    screenshots let us review UI changes quickly.
