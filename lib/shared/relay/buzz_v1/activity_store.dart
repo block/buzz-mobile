@@ -12,7 +12,9 @@ import '../../theme/community_theme_preference.dart'
     show normalizeCommunityRelayUrl;
 import '../relay_provider.dart' show RelayConfig;
 import 'activity_api.dart';
+import 'activity_backoff.dart';
 import 'activity_client.dart';
+import 'activity_intent_queue.dart';
 
 /// `empty`: never loaded. `stale`: the last read failed; the rows held are
 /// the last good ones.
@@ -120,11 +122,6 @@ typedef ActivityRead =
 /// The first-page fill stops after this many pages; a list this long is
 /// still useful, and `since` keeps what it holds current.
 const activityFillPages = 20;
-const _backoffBase = Duration(seconds: 1);
-const _backoffMax = Duration(minutes: 5);
-
-/// The longest `Retry-After` honoured, so a huge one can't overflow a timer.
-const _retryAfterMax = Duration(hours: 1);
 const _markerSaveInterval = Duration(days: 1);
 const _savedVersion = 1;
 
@@ -204,33 +201,65 @@ ActivityPage? _loadSaved(ActivityStorage storage) {
 /// One community's `/buzz/v1` activity list for one person, following
 /// block/buzz `docs/buzz-v1-activity.md` "What a client does": page one
 /// fills the list, a `since` read keeps it current, and the list and marker
-/// survive restarts so a start is a `since` read. Read only: marks arrive
-/// in a later change.
+/// survive restarts so a start is a `since` read. [send] queues read-state
+/// marks, which go out once a list read has answered and every one of
+/// [gates] is true.
+///
+/// [onRefused] hears of a list read the relay refused for good (not a
+/// timeout, a busy or failing relay, or a malformed answer): the relay may
+/// no longer offer this list.
 class ActivityStore extends ChangeNotifier {
   ActivityStore({
     required ActivityRead read,
+    required ActivityWrite write,
     required ActivityStorage storage,
+    Iterable<ValueListenable<bool>> gates = const [],
+    VoidCallback? onRefused,
     math.Random? random,
   }) : _read = read,
        _storage = storage,
+       _gates = List.of(gates),
+       _onRefused = onRefused,
        _random = random ?? math.Random() {
     final saved = _loadSaved(storage);
     _list = _ActivityList(saved);
     _status = saved == null ? ActivityStatus.empty : ActivityStatus.ready;
+    _queue = ActivityIntentQueue(
+      write: write,
+      isOpen: () => _answered && _gates.every((gate) => gate.value),
+      onRows: _applyEchoed,
+      onApplied: () => unawaited(_sync(trigger: false)),
+      retryDelay: (failures, error) =>
+          activityRetryDelay(failures, _random, error),
+    );
+    for (final gate in _gates) {
+      gate.addListener(_queue.gateChanged);
+    }
   }
 
   final ActivityRead _read;
   final ActivityStorage _storage;
+  final List<ValueListenable<bool>> _gates;
+  final VoidCallback? _onRefused;
   final math.Random _random;
+  late final ActivityIntentQueue _queue;
   late _ActivityList _list;
   late ActivityStatus _status;
   ActivityState? _state;
   int _failures = 0;
   DateTime? _retryAt;
+
+  /// The wait [_retryAt] ends came from the relay (429 or `Retry-After`).
+  bool _retryAsked = false;
   Timer? _retryTimer;
   Future<void>? _reading;
   bool _again = false;
   bool _closed = false;
+
+  /// A list read has answered since this store was made or last cleared:
+  /// the relay has begun tracking unreads, and its rows are no longer only
+  /// the saved copy.
+  bool _answered = false;
 
   /// When this run last saved the list; null before its first save.
   DateTime? _savedAt;
@@ -248,6 +277,33 @@ class ActivityStore extends ChangeNotifier {
   /// When the next read may run after a failure, or null when it may run now.
   @visibleForTesting
   DateTime? get retryAt => _retryAt;
+
+  /// A mark from [send] is held, in flight or owed a resend: the relay has
+  /// not answered it yet.
+  bool get marksPending => _queue.pending;
+
+  /// Queues read-state marks and returns each one's outcome in order, once
+  /// known. Held until a list read has answered and every gate is open;
+  /// then one request at a time, at most [activityMaxIntents] each. An
+  /// unknown outcome is sent again with the same operands before any later
+  /// mark, so the future may wait out a failing relay. Cleared, disposed or
+  /// given up on, an outcome is [IntentOutcome.unknown].
+  Future<List<IntentOutcome>> send(List<ReadIntent> intents) =>
+      _queue.send(intents);
+
+  /// The relay's current rows for applied targets, as a write echoed them.
+  void _applyEchoed(List<ActivityRow> rows) {
+    if (_closed) return;
+    var changed = false;
+    for (final row in rows) {
+      if (_list.rows[row.key] == row) continue;
+      _list.rows[row.key] = row;
+      changed = true;
+    }
+    if (!changed) return;
+    _persist();
+    _emit();
+  }
 
   void _emit() {
     _state = null;
@@ -312,35 +368,6 @@ class ActivityStore extends ChangeNotifier {
     return (list: await _fill(dropped), changed: true);
   }
 
-  /// Exponential backoff with jitter, or the relay's `Retry-After` when
-  /// that is longer.
-  Duration _retryDelay(Object error) {
-    final exponent = math.min(_failures - 1, 20);
-    final backoff = math.min(
-      _backoffMax.inMilliseconds,
-      _backoffBase.inMilliseconds * (1 << exponent),
-    );
-    final jittered = (backoff * (0.5 + _random.nextDouble() / 2)).round();
-    final asked = error is BuzzV1Exception
-        ? math.min(
-            error.retryAfter?.inMilliseconds ?? 0,
-            _retryAfterMax.inMilliseconds,
-          )
-        : 0;
-    return Duration(milliseconds: math.max(asked, jittered));
-  }
-
-  /// A failure that may clear by itself: the network, a timeout (including
-  /// 408), the relay busy (429) or failing (5xx). Any other refusal or a
-  /// malformed answer won't, so it waits for the next start, resume,
-  /// reconnect or join instead.
-  static bool _transient(Object error) => switch (error) {
-    BuzzV1Exception(:final status) =>
-      status == 408 || status == 429 || status >= 500,
-    FormatException() => false,
-    _ => true,
-  };
-
   void _failed(Object error) {
     final known = _list.rows.isNotEmpty || _list.marker != null;
     _status = known ? ActivityStatus.stale : ActivityStatus.empty;
@@ -348,14 +375,16 @@ class ActivityStore extends ChangeNotifier {
     // A refusal sets no wait, even with `Retry-After`: the next start,
     // foreground, reconnect or join is what reads again, and access that
     // came back is read at once.
-    if (!_transient(error)) {
+    if (!isTransientActivityFailure(error)) {
       _retryAt = null;
       _failures = 0;
+      if (error is BuzzV1Exception) _onRefused?.call();
       return;
     }
     _failures++;
-    final wait = _retryDelay(error);
+    final wait = activityRetryDelay(_failures, _random, error);
     _retryAt = clock.now().add(wait);
+    _retryAsked = activityRetryAsked(error);
     _retryTimer = Timer(wait, () {
       _retryAt = null;
       unawaited(sync());
@@ -374,8 +403,11 @@ class ActivityStore extends ChangeNotifier {
       _list = list;
       _failures = 0;
       _retryAt = null;
+      _retryTimer?.cancel();
       _status = ActivityStatus.ready;
       if (changed || _markerDue) _persist();
+      _answered = true;
+      _queue.gateChanged();
       return changed || before != _status;
     } on Object catch (error) {
       if (dropped()) return false;
@@ -399,13 +431,22 @@ class ActivityStore extends ChangeNotifier {
     } while (_again && !_closed);
   }
 
-  /// Reads `since` (or page one with no marker). Concurrent calls share one
-  /// read, plus one more after it when asked meanwhile. Waits out a backoff.
-  Future<void> sync() {
+  /// Reads `since` (or page one with no marker), as a start, resume,
+  /// reconnect or join asks. Concurrent calls share one read, plus one more
+  /// after it when asked meanwhile. It reads at once after a failure of the
+  /// network or the relay, since whatever called may mean they are back, but
+  /// still waits out a wait the relay asked for (429, `Retry-After`).
+  Future<void> sync() => _sync(trigger: true);
+
+  /// [trigger] false (the retry timer, a read after a write) waits out any
+  /// backoff.
+  Future<void> _sync({required bool trigger}) {
     final retryAt = _retryAt;
-    if (_closed || (retryAt != null && clock.now().isBefore(retryAt))) {
-      return Future.value();
-    }
+    final waiting =
+        retryAt != null &&
+        clock.now().isBefore(retryAt) &&
+        (!trigger || _retryAsked);
+    if (_closed || waiting) return Future.value();
     if (_reading case final reading?) {
       _again = true;
       return reading;
@@ -424,10 +465,13 @@ class ActivityStore extends ChangeNotifier {
     return done.future;
   }
 
-  /// Access changed: forget the list, saved copy included. A read in flight
-  /// is dropped when it lands, and the next read starts from page one.
+  /// Access changed: forget the list, saved copy included, and every mark
+  /// not yet answered (they complete as unknown). A read in flight is
+  /// dropped when it lands, and the next read starts from page one.
   void clear() {
     _epoch++;
+    _answered = false;
+    _queue.drop();
     _list = _ActivityList();
     _status = ActivityStatus.empty;
     _storage.clear();
@@ -442,6 +486,10 @@ class ActivityStore extends ChangeNotifier {
     if (_closed) return;
     _closed = true;
     _retryTimer?.cancel();
+    for (final gate in _gates) {
+      gate.removeListener(_queue.gateChanged);
+    }
+    _queue.close();
     super.dispose();
   }
 }

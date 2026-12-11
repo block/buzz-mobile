@@ -83,6 +83,12 @@ class ReadStateState {
       syncError = null,
       failedClears = const {};
 
+  /// Whether NIP-RS has settled: its snapshot read succeeded, or the relay
+  /// refused it for the session. A failed or timed-out read, a load still
+  /// pending and a standing [syncError] are not settled.
+  bool get nipRsSettled =>
+      isReady && (syncUnsupported || (!loadPending && syncError == null));
+
   /// Channels that should surface as unread because of a forced-unread flag —
   /// either forced directly, or containing a forced message.
   Set<String> get locallyForcedChannelIds =>
@@ -495,6 +501,12 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
 
 final readStateProvider = NotifierProvider<ReadStateNotifier, ReadStateState>(
   ReadStateNotifier.new,
+);
+
+/// [ReadStateState.nipRsSettled], watched alone so a read-state change
+/// elsewhere does not rebuild what waits on it.
+final nipRsSettledProvider = Provider<bool>(
+  (ref) => ref.watch(readStateProvider.select((state) => state.nipRsSettled)),
 );
 
 String? _normalizePubkey(String? value) {

@@ -6,6 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../hosted/hosted_relay_auth.dart'
     show hostedHttpClientFactoryProvider;
+import '../../read_state/read_state_provider.dart' show nipRsSettledProvider;
 import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import '../app_lifecycle_provider.dart';
 import '../nip11_document.dart';
@@ -86,11 +87,16 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     final origin = Uri.parse(base.origin);
 
     final random = ref.read(buzzV1RandomProvider);
+    // Marks wait for NIP-RS, whose unread state the relay's first list read
+    // would otherwise start counting from.
+    final settled = ValueNotifier(ref.read(nipRsSettledProvider));
+    ref.onDispose(settled.dispose);
+    ref.listen(nipRsSettledProvider, (_, next) => settled.value = next);
     late final _ActivityBinding binding;
     binding = _ActivityBinding(
       random: random,
       discover: () => ref.read(buzzV1DiscoveryProvider)(origin),
-      connect: () {
+      connect: (onRefused) {
         final client = BuzzV1Client(
           relayOrigin: origin,
           nsec: nsec,
@@ -101,6 +107,9 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         );
         final store = ActivityStore(
           read: client.activity,
+          write: client.readState,
+          gates: [settled],
+          onRefused: onRefused,
           storage: PrefsActivityStorage(
             ref.read(savedPrefsProvider),
             activityStorageKey(pubkey, config.baseUrl),
@@ -140,6 +149,13 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   /// Brings the list up to date now: a `since` read, or page one. Shares a
   /// read already running. Does nothing while relay unreads are off.
   Future<void> syncActivity() => _binding?.sync() ?? Future.value();
+
+  /// Queues read-state marks for the relay: see [ActivityStore.send]. Each
+  /// outcome is [IntentOutcome.unknown] while relay unreads are off, and
+  /// nothing is sent.
+  Future<List<IntentOutcome>> sendReadState(List<ReadIntent> intents) =>
+      _binding?.send(intents) ??
+      Future.value([for (final _ in intents) IntentOutcome.unknown]);
 }
 
 /// Discovery, the store and the triggers for one person on one relay.
@@ -152,13 +168,25 @@ class _ActivityBinding {
   });
 
   final Future<bool> Function() discover;
-  final ({ActivityStore store, void Function() close}) Function() connect;
-  final void Function(ActivityState) onState;
+  final ({ActivityStore store, void Function() close}) Function(
+    VoidCallback onRefused,
+  )
+  connect;
+
+  /// Null when the list goes dark.
+  final void Function(ActivityState?) onState;
   final math.Random random;
 
   ActivityStore? _store;
   void Function()? _close;
+  VoidCallback? _listener;
   Future<ActivityStore?>? _opening;
+
+  /// A list read was refused for good, so the relay may no longer offer
+  /// `buzz_v1` to this person: discovery runs again, at the latest on the
+  /// next trigger.
+  bool _recheck = false;
+  bool _rechecking = false;
 
   /// The relay doesn't advertise `buzz_v1` version 2: nothing to read until
   /// it reconnects or the provider rebuilds.
@@ -189,7 +217,7 @@ class _ActivityBinding {
     }
     final ({ActivityStore store, void Function() close}) opened;
     try {
-      opened = connect();
+      opened = connect(_refused);
     } on Object catch (error) {
       // Discovery answered; the next trigger builds the store again.
       debugPrint('buzz_v1 activity store failed to open: $error');
@@ -199,16 +227,64 @@ class _ActivityBinding {
     final (:store, :close) = opened;
     _store = store;
     _close = close;
-    store.addListener(() => onState(store.state));
+    void listener() => onState(store.state);
+    _listener = listener;
+    store.addListener(listener);
     onState(store.state);
     return store;
   }();
 
   Future<void> sync() async {
+    if (_recheck) await _recheckAccess();
     if (_closed || _absent) return;
     final store = _store ?? await _open();
     if (_closed) return;
     await store?.sync();
+  }
+
+  Future<List<IntentOutcome>> send(List<ReadIntent> intents) async {
+    final store = _closed || _absent ? null : _store ?? await _open();
+    return store?.send(intents) ??
+        [for (final _ in intents) IntentOutcome.unknown];
+  }
+
+  void _refused() {
+    _recheck = true;
+    unawaited(_recheckAccess());
+  }
+
+  /// Discovery again after a refusal. A relay that no longer advertises
+  /// `buzz_v1` is dark: the list and its saved copy go, so nothing stale
+  /// lingers. One that still does keeps its list, stale, for the next
+  /// trigger to read. A discovery that fails waits for the next trigger.
+  Future<void> _recheckAccess() async {
+    if (_rechecking || _closed) return;
+    _rechecking = true;
+    try {
+      final advertised = await discover();
+      if (_closed) return;
+      _recheck = false;
+      if (!advertised) _goDark();
+    } on Object catch (error) {
+      debugPrint('buzz_v1 discovery after a refusal failed: $error');
+    } finally {
+      _rechecking = false;
+    }
+  }
+
+  void _goDark() {
+    final store = _store;
+    if (store == null) return;
+    if (_listener case final listener?) store.removeListener(listener);
+    store.clear();
+    store.dispose();
+    _close?.call();
+    _store = null;
+    _close = null;
+    _listener = null;
+    _opening = null;
+    _absent = true;
+    onState(null);
   }
 
   void _retryDiscovery() {

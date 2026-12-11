@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_manager.dart';
+import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/read_state/read_state_storage.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
 import 'package:buzz/shared/relay/read_state_snapshot.dart';
@@ -121,6 +122,65 @@ void main() {
         if (permanent) 'unmarked': 1990,
       });
       expect(session.fetchCount, 1);
+      manager.dispose(flushPending: false);
+    });
+  }
+
+  // Relay marks wait for NIP-RS: a snapshot that read, or a relay that
+  // refused read state outright, settles it; a failed one does not.
+  for (final (name, error, settled) in <(String, Object?, bool)>[
+    ('reads', null, true),
+    (
+      'is refused for good',
+      const FormatException('Atomic read-state snapshot not discovered'),
+      true,
+    ),
+    ('times out', TimeoutException('offline'), false),
+  ]) {
+    test('NIP-RS is settled only once its snapshot $name', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final keys = nostr.Keys.generate();
+      final manager = ReadStateManager(
+        pubkey: keys.public,
+        relayUrl: _relayUrl,
+        prefs: prefs,
+        crypto: ReadStateCrypto.tryCreate(
+          nsec: keys.nsec,
+          pubkey: keys.public,
+        )!,
+        relaySession: _FakeRelaySession()..fetchError = error,
+        signedEventRelay: _FakeSignedEventRelay(),
+        remoteEnabled: true,
+        onChanged: () {},
+        now: () => 2000,
+      );
+      ReadStateState state({required bool ready}) => ReadStateState(
+        isReady: ready,
+        pubkey: keys.public,
+        contexts: manager.effectiveContexts,
+        version: 1,
+        syncError: manager.syncError,
+        syncUnsupported: manager.remoteUnsupported,
+        loadPending: manager.loadPending,
+      );
+
+      expect(state(ready: false).nipRsSettled, isFalse);
+      // No signing key: nothing loads, and nothing is settled either.
+      expect(const ReadStateState.inert().nipRsSettled, isFalse);
+      await manager.initialize();
+      expect(state(ready: true).nipRsSettled, settled);
+      // A later failure to publish unsettles it again.
+      expect(
+        ReadStateState(
+          isReady: true,
+          pubkey: keys.public,
+          contexts: const {},
+          version: 1,
+          syncError: StateError('publish failed'),
+        ).nipRsSettled,
+        isFalse,
+      );
       manager.dispose(flushPending: false);
     });
   }

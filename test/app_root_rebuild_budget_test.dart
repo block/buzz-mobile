@@ -3,6 +3,7 @@ import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:flutter/material.dart';
@@ -63,6 +64,8 @@ void main() {
     // Both providers stay held, so the socket and observer stay alive.
     expect(container.exists(relaySessionProvider), isTrue);
     expect(container.exists(appLifecycleProvider), isTrue);
+    // Relay unreads are held too, so they keep reading while signed in.
+    expect(container.exists(buzzV1ActivityProvider), isTrue);
     expect(appBuilds, 0);
 
     debugOnRebuildDirtyWidget = previous;

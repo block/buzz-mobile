@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
+import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/http/app_http_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -31,6 +33,7 @@ void main() {
   late _Lifecycle lifecycle;
   late _Session session;
   late _Config config;
+  late _Settled settled;
   late List<Uri> discovered;
   late int transports;
   late bool failNextTransport;
@@ -44,6 +47,7 @@ void main() {
     lifecycle = _Lifecycle();
     session = _Session();
     config = _Config(_keys.nsec);
+    settled = _Settled();
     discovered = [];
     transports = 0;
     failNextTransport = false;
@@ -59,6 +63,8 @@ void main() {
         relayConfigProvider.overrideWith(() => config),
         appLifecycleProvider.overrideWith(() => lifecycle),
         relaySessionProvider.overrideWith(() => session),
+        nipRsSettledProvider.overrideWith((ref) => ref.watch(_settledProvider)),
+        _settledProvider.overrideWith(() => settled),
         buzzV1RandomProvider.overrideWithValue(_TopRandom()),
         buzzV1DiscoveryProvider.overrideWithValue((origin) async {
           discovered.add(origin);
@@ -288,6 +294,82 @@ void main() {
     expect(queries(), ['limit=500']);
   });
 
+  test('marks wait for NIP-RS to settle, then go to the relay', () async {
+    final container = start();
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+
+    final sent = notifier.sendReadState([
+      ReadIntent.markThrough('general', hex('1')),
+    ]);
+    await pumpEventQueue();
+    expect(relay.requests.where((r) => r.method == 'POST'), isEmpty);
+
+    settled.set(true);
+    expect(await sent, [IntentOutcome.applied]);
+    expect(relay.intents, hasLength(1));
+  });
+
+  test('a refusal of the list read asks discovery again, and a relay that '
+      'dropped buzz_v1 goes dark', () {
+    fakeAsync((async) {
+      final container = start();
+      async.flushMicrotasks();
+      final listKey = activityStorageKey(
+        _keys.public,
+        'https://relay.example.org',
+      );
+      expect(prefs.getString(listKey), isNotNull);
+
+      void foreground() {
+        lifecycle.set(AppLifecycleState.paused);
+        lifecycle.set(AppLifecycleState.resumed);
+        async.flushMicrotasks();
+      }
+
+      // Still advertised: the list stays, stale, for the next read.
+      relay.queued.add(http.Response('', 403));
+      foreground();
+      expect(discovered, hasLength(2));
+      expect(
+        container.read(buzzV1ActivityProvider)!.status,
+        ActivityStatus.stale,
+      );
+
+      // A discovery that can't answer is asked again by the next trigger.
+      advertised = Exception('offline');
+      relay.queued.add(http.Response('', 403));
+      foreground();
+      expect(discovered, hasLength(3));
+      advertised = false;
+      foreground();
+      expect(discovered, hasLength(4));
+
+      // No longer advertised: nothing stale lingers, and nothing is read.
+      expect(container.read(buzzV1ActivityProvider), isNull);
+      expect(prefs.getString(listKey), isNull);
+      final requests = relay.requests.length;
+      foreground();
+      expect(relay.requests, hasLength(requests));
+      List<IntentOutcome>? outcomes;
+      container
+          .read(buzzV1ActivityProvider.notifier)
+          .sendReadState([ReadIntent.markThrough('general', hex('1'))])
+          .then((value) => outcomes = value);
+      async.flushMicrotasks();
+      expect(outcomes, [IntentOutcome.unknown]);
+
+      // It may come back at the next reconnect.
+      advertised = true;
+      session.set(SessionStatus.reconnecting);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 10));
+      expect(container.read(buzzV1ActivityProvider)!.rows.keys, {
+        'channel:general',
+      });
+    });
+  });
+
   test('another relay gets its own discovery and saved list', () async {
     final container = start();
     await pumpEventQueue();
@@ -321,6 +403,16 @@ void main() {
       isNull,
     );
   });
+}
+
+final _settledProvider = NotifierProvider<_Settled, bool>(_Settled.new);
+
+/// NIP-RS as settled or not, set by the test.
+class _Settled extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool next) => state = next;
 }
 
 class _Lifecycle extends AppLifecycleNotifier {
