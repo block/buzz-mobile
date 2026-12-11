@@ -47,6 +47,7 @@ import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -2419,6 +2420,26 @@ void main() {
     tester.widget<MessagesNavigationBar>(rail).selectTab(MobileTab.messages);
     await tester.pumpAndSettle();
     expect(find.text('Personal workspace'), findsOneWidget);
+    // On the cover the title rises into the actions row, and the chips rise
+    // with it, so they sit right above Search instead of covering it.
+    final chipsBottom = tester
+        .getRect(find.byWidgetPredicate((w) => w is FilterChipBar))
+        .bottom;
+    final searchTop = tester
+        .getRect(
+          find.ancestor(
+            of: find.text('Search...'),
+            matching: find.byType(InkWell),
+          ),
+        )
+        .top;
+    expect(chipsBottom, lessThanOrEqualTo(searchTop));
+    // The whole Search pill sits below the see-through header, which takes
+    // taps, so none of it is covered.
+    final headerBottom = tester
+        .getRect(find.byType(FrostedAppBar).first)
+        .bottom;
+    expect(headerBottom, lessThanOrEqualTo(searchTop));
     final pane = ConversationPaneScope.maybeOf(
       tester.element(find.text('Personal workspace')),
     )!;

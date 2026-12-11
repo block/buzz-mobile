@@ -125,9 +125,7 @@ engine all come from the same Flutter version.
 Use Xcode 27.1 for iOS development and build validation on an Apple silicon
 Mac running macOS Tahoe 26.6 or later, as required by the
 [Xcode 27 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes).
-On Intel Macs or hosts that cannot meet those requirements, use a compatible
-Xcode 26 version, which remains supported. Activate the repository's pinned
-Flutter SDK with Hermit as described above.
+Activate the repository's pinned Flutter SDK with Hermit as described above.
 
 When multiple Xcode versions are installed, select the intended version for
 the command with `DEVELOPER_DIR`, for example:
@@ -139,13 +137,12 @@ DEVELOPER_DIR=/Applications/Xcode-27.1.0.app/Contents/Developer xcodebuild -vers
 Adjust the path to your installation. Keep the compiler and SDK from the same
 Xcode installation. The pinned Flutter native-assets tooling can discover the
 globally selected SDK even when `DEVELOPER_DIR` selects another compiler, so
-use a build machine with a matching default Xcode when validating either
-Xcode 26 or Xcode 27.
+validate on a build machine whose default Xcode matches.
 
 The native cryptography dependency is pinned upstream C source in
 `ios/BuzzPushKit/Sources/CSecp256k1`; it requires no Swift build-plugin approval.
-GitHub's mobile CI currently uses the Xcode default of its `macos-latest`
-runner. Release builds configure their toolchain separately.
+GitHub's mobile CI uses Xcode 27.2 on its `xcode-27` runner. Release builds
+configure their toolchain separately.
 
 ## Run
 
@@ -313,6 +310,15 @@ the shared sheet header and checked list rows. On iPhone Duo, select **Filter…
 from the native section menu, which also retains its quick-sort actions. Show offers All, Unreads, and
 Active; Active reveals inline 1-, 7-, 30-, and 90-day choices. Apply commits the
 draft; Cancel discards it. A failed filter save keeps the draft for Retry.
+
+On Messages, the All, Unreads, Favorites and project chips narrow the list in
+place, and there is no Unread section: a row that looks unread (bold, dot or
+count) stays in its own section past the preview and the active window, pinned
+or not, and Next Unread visits each such row once. A collapsed Solo section is
+skipped. Messages' View offers All chats and Active only; a section saved as
+Unreads elsewhere lists as Active here, and changing just its window saves the
+window beside the stored Unreads, which mobile overwrites only when a view is
+picked. See all saves sorts against the sections live when it applies them.
 
 Filtered sections offer **Show more** in the main list, expanding
 the original sorted roster without changing the saved filter. Filtered-empty

@@ -15,6 +15,10 @@ class _MessageList extends HookConsumerWidget {
   final ChannelMessageTarget? pendingTarget;
   final bool focusComposer;
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
+
+  /// Replaces the whole channel page with the initial thread, for
+  /// [InitialThreadRouteBehavior.inPlace].
+  final ValueChanged<Widget>? showThreadInPlace;
   final Set<String> initialOrdinaryUnreadMessageIds;
   final String? initialOldestOrdinaryUnreadMessageId;
   final Set<String> initialForcedUnreadMessageIds;
@@ -53,6 +57,7 @@ class _MessageList extends HookConsumerWidget {
     this.messageTarget,
     this.pendingTarget,
     required this.initialThreadRouteBehavior,
+    this.showThreadInPlace,
     required this.initialOrdinaryUnreadMessageIds,
     required this.initialOldestOrdinaryUnreadMessageId,
     required this.initialForcedUnreadMessageIds,
@@ -86,6 +91,7 @@ class _MessageList extends HookConsumerWidget {
       () => groupMembershipTimelineEntries(entries),
       [entries],
     );
+    final typingRow = _useTypingRow(this, displayEntries, displayedTyping);
     final slotIndexById = useMemoized(
       () => _timelineSlotIndexes(displayEntries),
       [displayEntries],
@@ -711,7 +717,7 @@ class _MessageList extends HookConsumerWidget {
         notifier.clearForcedUnread(channelId);
       }
       for (final mark in marks.entries) {
-        notifier.markContextRead(mark.key, mark.value);
+        notifier.markContextRead(mark.key, mark.value, fromReadingDwell: true);
       }
     }
 
@@ -1032,6 +1038,7 @@ class _MessageList extends HookConsumerWidget {
                     chronIdx,
                     unreadDividerId,
                   );
+                  final joinsTyping = index == 0 && typingRow.joined;
                   final animate = isRecentLocalMessageSendAnimation(
                     localSendAnimations,
                     message.id,
@@ -1046,7 +1053,7 @@ class _MessageList extends HookConsumerWidget {
                     showDayDivider,
                     showUnreadDivider,
                     showAuthor,
-                    showAvatar,
+                    showAvatar && !joinsTyping,
                     endsDay,
                     animate,
                     isHandoff,
@@ -1111,9 +1118,9 @@ class _MessageList extends HookConsumerWidget {
                               message: message,
                               startsDay: showDayDivider,
                               endsDay: endsDay,
-                              showAuthor: showAuthor || isHandoff,
+                              showAuthor: showAuthor,
                               typingHandoff: isHandoff,
-                              showAvatar: showAvatar,
+                              showAvatar: showAvatar && !joinsTyping,
                               hasReplies: entry.summary != null,
                               replyFooter:
                                   entry.summary == null &&
@@ -1144,17 +1151,7 @@ class _MessageList extends HookConsumerWidget {
                               restoreComposerFocus: restoreComposerFocus,
                             ),
                           ],
-                          if (index == 0 &&
-                              (displayedTyping.isNotEmpty ||
-                                  TypingMotionPreview.enabled))
-                            if (TypingMotionPreview.enabled)
-                              TypingMotionPreview(channelId: channelId)
-                            else
-                              InlineAgentTyping(
-                                channelId: channelId,
-                                entries: displayedTyping,
-                                knownAgents: workingAgents,
-                              ),
+                          if (index == 0) ?typingRow.row,
                         ],
                       ),
                     ),
