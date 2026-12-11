@@ -7,6 +7,7 @@ import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/local_message_send_animation_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/text_outbox_delivery.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -236,6 +237,39 @@ void main() {
       expect(rows.single.signedEvent, isNull);
     },
   );
+
+  group('a queued send finds its conversation', () {
+    final agent = 'a' * 64;
+    Future<Channel?> resolve({
+      required List<Channel>? loaded,
+      Map<String, Channel> openedAhead = const {},
+      Future<List<Channel>> Function()? load,
+    }) => resolveQueuedChannel(
+      'channel',
+      loaded: loaded,
+      load: load ?? () async => loaded ?? const [],
+      byId: (id) =>
+          loaded?.where((c) => c.id == id).firstOrNull ?? openedAhead[id],
+      isCurrent: () => true,
+      wait: const Duration(milliseconds: 10),
+    );
+
+    test('a DM opened ahead of the list still settles its partners', () async {
+      final dm = dmWith(agent);
+      expect(await resolve(loaded: const [], openedAhead: {dm.id: dm}), dm);
+    });
+
+    test('a loaded list without it sends with the queued recipients', () async {
+      expect(await resolve(loaded: const []), isNull);
+    });
+
+    test('a list that never loads leaves the row to retry', () async {
+      await expectLater(
+        resolve(loaded: null, load: () => Completer<List<Channel>>().future),
+        throwsStateError,
+      );
+    });
+  });
 
   test('offline text survives restart, waits for the orphan sweep, and signs '
       'in compose order', () async {
