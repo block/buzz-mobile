@@ -3565,9 +3565,11 @@ void main() {
         final scroll = tester
             .widget<CustomScrollView>(find.byType(CustomScrollView).first)
             .controller!;
+        // The title collapses over the first scroll of its own rest height;
+        // the chips scroll on after that.
         final collapseHeight = tester
-            .widget<FrostedAppBar>(find.byType(FrostedAppBar))
-            .bottomHeight;
+            .widget<FrostedCollapsingTitle>(find.byType(FrostedCollapsingTitle))
+            .restHeight;
         final title = find.descendant(
           of: find.byType(FrostedAppBar),
           matching: find.text('Messages'),
@@ -3606,8 +3608,13 @@ void main() {
         }
         // Fully collapsed, the header draws its own title. The rising one
         // ends exactly there, so there's no jump at the hand-over.
+        expect(find.byType(FrostedCollapsingTitle), findsNothing);
+        // Back off first: the header skips changes under a thousandth.
+        scroll.jumpTo(collapseHeight * 0.9);
+        await tester.pumpAndSettle();
         scroll.jumpTo(collapseHeight * 0.999);
         await tester.pumpAndSettle();
+        expect(find.byType(FrostedCollapsingTitle), findsOneWidget);
         final almost = tester.getRect(title);
         expect(almost.left, closeTo(last!.left, 0.5));
         expect(almost.right, closeTo(last.right, 0.5));

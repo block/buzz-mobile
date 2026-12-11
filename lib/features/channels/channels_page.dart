@@ -328,7 +328,12 @@ class ChannelsPage extends HookConsumerWidget {
                           : _kHeaderFrostScrollDistance))
                   .clamp(0.0, 1.0)
                   .toDouble();
-        if ((headerFrost.value - next).abs() > 0.001) headerFrost.value = next;
+        // Skip tiny changes, but always land on the ends: at 1 the header
+        // takes over drawing the title.
+        if ((headerFrost.value - next).abs() > 0.001 ||
+            (next != headerFrost.value && (next == 0 || next == 1))) {
+          headerFrost.value = next;
+        }
       }
 
       channelsScrollController.addListener(updateHeaderFrost);
