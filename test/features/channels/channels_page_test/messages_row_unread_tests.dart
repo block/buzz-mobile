@@ -316,6 +316,32 @@ void _messagesRowUnreadTests(
     expect(rowY(tester, solo), greaterThan(soloHeading));
   });
 
+  testWidgets('a plain DM message that arrived before a mute stays quiet', (
+    tester,
+  ) async {
+    final dmPlain = Channel(
+      id: 'row-dm-muted-plain',
+      name: 'Muted plain DM',
+      channelType: 'dm',
+      visibility: 'open',
+      description: '',
+      createdBy: 'alice',
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      participants: const ['Alice', 'Test'],
+      participantPubkeys: const ['alice', 'aabb'],
+      isMember: true,
+    );
+    await pumpMessages(
+      tester,
+      more: [dmPlain],
+      muted: {dmPlain.id},
+      activity: [event('dm-muted-plain-event', dmPlain, 10)],
+    );
+    expect(isBold(tester, dmPlain), isFalse);
+    expect(tester.getSemantics(rowOf(dmPlain)).value, isEmpty);
+  });
+
   testWidgets('a mention or reply to you is bold with a dot in its section', (
     tester,
   ) async {
