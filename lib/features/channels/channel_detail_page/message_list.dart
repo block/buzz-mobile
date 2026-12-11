@@ -112,6 +112,8 @@ class _MessageList extends HookConsumerWidget {
         context,
         titleContentHeight: appBarTitleContentHeight,
       );
+    final stickyHeaderHeight = useRef(0.0)
+      ..value = StickyDateHeader.heightOf(context);
     final stickyDayLabel = useRef<String Function(int)>(formatDayHeading)
       ..value = useMemoized(() {
         int? day;
@@ -418,12 +420,11 @@ class _MessageList extends HookConsumerWidget {
         nextHeaderTop = top;
       }
 
-      final stickyHeaderHeight = StickyDateHeader.heightOf(context);
       final rawTranslateY = nextHeaderTop == null
           ? 0.0
-          : min(0.0, nextHeaderTop - stickyTop - stickyHeaderHeight - 5);
+          : min(0.0, nextHeaderTop - stickyTop - stickyHeaderHeight.value - 5);
       final translateY = rawTranslateY
-          .clamp(-(stickyHeaderHeight + 5), 0.0)
+          .clamp(-(stickyHeaderHeight.value + 5), 0.0)
           .toDouble();
       setStickyDateHeader(
         StickyDateHeaderState(

@@ -85,12 +85,21 @@ void main() {
         expect(summaryPublishes, 1);
         final shown = container.read(provider).value;
 
-        // Opening the thread again runs the same scan.
+        // Opening the thread again runs the same scan, and the relay answers
+        // with its own copy of the reply.
         messagePublishes = 0;
         notifier.cacheCompleteThreadQuery(
           threadIdRoot,
           {threadIdReplyZero},
-          [reply],
+          [
+            _event(
+              id: threadIdReplyZero,
+              createdAt: 20,
+              extraTags: const [
+                ['e', threadIdRoot, '', 'reply'],
+              ],
+            ),
+          ],
         );
         await _pumpEventQueue();
 

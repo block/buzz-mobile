@@ -965,7 +965,8 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       final shown = current.value;
       var unchanged = shown.length == events.length;
       for (var index = 0; unchanged && index < events.length; index += 1) {
-        unchanged = identical(shown[index], events[index]);
+        // Equal by id: a relay answer carries new copies of signed events.
+        unchanged = shown[index] == events[index];
       }
       if (unchanged) {
         _lastKnownMessages = shown;
