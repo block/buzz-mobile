@@ -382,8 +382,10 @@ class IntentResponse {
   final List<ActivityRow> rows;
 }
 
+/// The relay sends each outcome as `{"status": ...}`; anything else, a bare
+/// string included, is unreadable and so [IntentOutcome.unknown].
 IntentOutcome _outcome(Object? value) {
-  final status = value is Map ? value['status'] : value;
+  final status = value is Map ? value['status'] : null;
   return switch (status) {
     'applied' => IntentOutcome.applied,
     'blocked' => IntentOutcome.blocked,

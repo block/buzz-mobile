@@ -198,17 +198,19 @@ void main() {
     test('outcomes come back in request order; missing ones are unknown', () {
       final response = parseIntentResponse({
         'outcomes': [
-          'applied',
+          {'status': 'applied'},
           {'status': 'blocked'},
+          {'status': 'invalid'},
         ],
         'rows': [
           channelRow('general', at: 1),
           {'kind': 'channel'},
         ],
-      }, 3);
+      }, 4);
       expect(response.outcomes, [
         IntentOutcome.applied,
         IntentOutcome.blocked,
+        IntentOutcome.invalid,
         IntentOutcome.unknown,
       ]);
       expect(response.rows.single.key, 'channel:general');
@@ -216,9 +218,23 @@ void main() {
 
     test('more outcomes than intents are all unknown', () {
       final response = parseIntentResponse({
-        'outcomes': ['applied', 'applied'],
+        'outcomes': [
+          {'status': 'applied'},
+          {'status': 'applied'},
+        ],
       }, 1);
       expect(response.outcomes, [IntentOutcome.unknown]);
+    });
+
+    test('an outcome not in the relay\'s tagged shape is unknown', () {
+      final response = parseIntentResponse({
+        'outcomes': [
+          'applied',
+          {'status': 'retired'},
+          {'state': 'applied'},
+        ],
+      }, 3);
+      expect(response.outcomes, List.filled(3, IntentOutcome.unknown));
     });
   });
 }

@@ -69,8 +69,12 @@ class FakeBuzzV1Relay {
     if (request.method == 'POST' && path == '/buzz/v1/me/read-state') {
       final sent = (jsonDecode(request.body) as Map)['intents'] as List;
       intents.addAll(sent);
+      // The relay tags each outcome: `{"status": "applied"}`, never a bare
+      // string (block/buzz `personal_read/model.rs` `IntentOutcome`).
       return _json(200, {
-        'outcomes': [for (final _ in sent) 'applied'],
+        'outcomes': [
+          for (final _ in sent) {'status': 'applied'},
+        ],
       });
     }
     return _json(404, {
