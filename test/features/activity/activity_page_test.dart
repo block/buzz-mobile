@@ -3,6 +3,7 @@ import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -1608,20 +1609,29 @@ void main() {
     await tester.pumpAndSettle();
 
     final first = reminders.saved.single;
-    expect(first.target.eventId, 'm1');
-    expect(first.target.channelId, 'ch1');
-    expect(first.target.preview, 'Hey check this out');
-    expect(first.dTag, isNull);
+    expect(first.content['target'], {
+      'eventId': 'm1',
+      'channelId': 'ch1',
+      'preview': 'Hey check this out',
+      'authorPubkey':
+          'a11ce00000000000000000000000000000000000000000000000000000000000',
+    });
+    expect(first.content['status'], 'pending');
+    expect(first.content.containsKey('label'), isFalse);
+    // A new reminder gets a fresh random `d` tag.
+    expect(first.dTag, matches(RegExp(r'^[0-9a-f]{32}$')));
     expect(find.text('Reminder set'), findsOneWidget);
     expect(remindersNotifier.refreshes, 1);
   });
 
   testWidgets('long-press reschedules an existing reminder instead of adding '
-      'one', (tester) async {
+      'one, keeping its note and label', (tester) async {
     final reminders = _CapturingReminderService();
-    final existing = Reminder(
+    // An undated saved item another client labeled, and a dated reminder
+    // with a note and no label.
+    final bookmark = Reminder(
       id: 'reminder-d1',
-      notBefore: now + 600,
+      notBefore: null,
       status: 'pending',
       target: const ReminderTarget(
         eventId: 'm1',
@@ -1631,12 +1641,31 @@ void main() {
             'a11ce00000000000000000000000000000000000000000000000000000000000',
       ),
       note: 'Reply after standup',
+      label: 'bookmark',
       createdAt: now - 60,
       eventId: 'reminder-event-1',
     );
+    final unlabeled = Reminder(
+      id: 'reminder-d2',
+      notBefore: now + 600,
+      status: 'pending',
+      target: const ReminderTarget(
+        eventId: 'a1',
+        channelId: 'ch2',
+        preview: 'Deployed the fix',
+        authorPubkey: 'bob_pk',
+      ),
+      note: 'Check the dashboards',
+      createdAt: now - 60,
+      eventId: 'reminder-event-2',
+    );
+    final remindersNotifier = _FakeRemindersNotifier(
+      [bookmark, unlabeled],
+      heads: {'reminder-d1': 'bookmark'},
+    );
     await tester.pumpWidget(
       await buildTestable(
-        reminders: [existing],
+        remindersNotifier: () => remindersNotifier,
         overrides: [
           reminder.reminderServiceProvider.overrideWithValue(reminders),
         ],
@@ -1644,17 +1673,99 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.longPress(find.byKey(const ValueKey('inbox-row-m1')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Remind me'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('In 1 hour'));
-    await tester.pumpAndSettle();
+    Future<void> remindInAnHour(String rowId) async {
+      await tester.longPress(find.byKey(ValueKey('inbox-row-$rowId')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remind me'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('In 1 hour'));
+      await tester.pumpAndSettle();
+    }
 
+    await remindInAnHour('m1');
     final saved = reminders.saved.single;
     expect(saved.dTag, 'reminder-d1');
-    expect(saved.note, 'Reply after standup');
+    expect(saved.notBefore, greaterThan(now));
+    expect(saved.content['note'], 'Reply after standup');
+    expect(saved.content['status'], 'pending');
+    expect(saved.content['label'], 'bookmark');
     expect(find.text('Reminder updated'), findsOneWidget);
+
+    await remindInAnHour('a1');
+    final second = reminders.saved.last;
+    expect(second.dTag, 'reminder-d2');
+    expect(second.content['note'], 'Check the dashboards');
+    expect(second.content.containsKey('label'), isFalse);
+    expect(remindersNotifier.currentLabelCalls, ['reminder-d1']);
+  });
+
+  group('rescheduling a labeled reminder keeps the relay head label', () {
+    Reminder bookmarked() => Reminder(
+      id: 'reminder-d1',
+      notBefore: null,
+      status: 'pending',
+      target: const ReminderTarget(
+        eventId: 'm1',
+        channelId: 'ch1',
+        preview: 'Hey check this out',
+        authorPubkey:
+            'a11ce00000000000000000000000000000000000000000000000000000000000',
+      ),
+      note: 'Reply after standup',
+      label: 'bookmark',
+      createdAt: now - 60,
+      eventId: 'reminder-event-1',
+    );
+
+    Future<_CapturingReminderService> rescheduleWithHead(
+      WidgetTester tester,
+      Object? head,
+    ) async {
+      final reminders = _CapturingReminderService();
+      await tester.pumpWidget(
+        await buildTestable(
+          remindersNotifier: () => _FakeRemindersNotifier(
+            [bookmarked()],
+            heads: {'reminder-d1': head},
+          ),
+          overrides: [
+            reminder.reminderServiceProvider.overrideWithValue(reminders),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.longPress(find.byKey(const ValueKey('inbox-row-m1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remind me'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('In 1 hour'));
+      await tester.pumpAndSettle();
+      return reminders;
+    }
+
+    testWidgets('a label removed elsewhere stays removed', (tester) async {
+      final reminders = await rescheduleWithHead(tester, null);
+      final saved = reminders.saved.single;
+      expect(saved.dTag, 'reminder-d1');
+      expect(saved.content['note'], 'Reply after standup');
+      expect(saved.content.containsKey('label'), isFalse);
+    });
+
+    testWidgets('a label changed elsewhere keeps the new label', (
+      tester,
+    ) async {
+      final reminders = await rescheduleWithHead(tester, 'read-later');
+      expect(reminders.saved.single.content['label'], 'read-later');
+    });
+
+    testWidgets('a failed head read publishes nothing', (tester) async {
+      final reminders = await rescheduleWithHead(
+        tester,
+        Exception('relay unavailable'),
+      );
+      expect(reminders.saved, isEmpty);
+      expect(find.text('Couldn’t set reminder. Try again.'), findsOneWidget);
+    });
   });
 
   testWidgets('long-press omits Follow in a Solo chat', (tester) async {
@@ -2139,9 +2250,22 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
 
 class _FakeRemindersNotifier extends RemindersNotifier {
   final List<Reminder> _reminders;
-  _FakeRemindersNotifier(this._reminders);
+  _FakeRemindersNotifier(this._reminders, {this.heads = const {}});
 
   int refreshes = 0;
+
+  /// The relay's current head label per `d` tag; an [Exception] value makes
+  /// [currentLabel] throw it. A missing key reads as no head.
+  final Map<String, Object?> heads;
+  final currentLabelCalls = <String>[];
+
+  @override
+  Future<String?> currentLabel(String dTag) async {
+    currentLabelCalls.add(dTag);
+    final head = heads[dTag];
+    if (head is Exception) throw head;
+    return head as String?;
+  }
 
   @override
   Future<List<Reminder>> build() async => _reminders;
@@ -2158,29 +2282,62 @@ class _FakeComposeDraftsNotifier extends ComposeDraftsNotifier {
   List<ComposeDraft> build() => _drafts;
 }
 
+/// The real [reminder.ReminderService] over a relay that records what it
+/// would publish, so tests read back the decrypted reminder it wrote.
 class _CapturingReminderService extends reminder.ReminderService {
-  _CapturingReminderService._(nostr.Keys keys)
-    : super(
-        signedEventRelay: SignedEventRelay(
-          session: RelaySessionNotifier(),
-          nsec: keys.nsec,
+  final _RecordingReminderRelay _relay;
+  final reminder.ReminderCrypto _crypto;
+
+  _CapturingReminderService._(this._relay, this._crypto)
+    : super(signedEventRelay: _relay, crypto: _crypto);
+
+  factory _CapturingReminderService() {
+    final keys = nostr.Keys.generate();
+    return _CapturingReminderService._(
+      _RecordingReminderRelay(keys.nsec),
+      reminder.ReminderCrypto(keys.nsec, keys.public),
+    );
+  }
+
+  /// Each published reminder: its tags and decrypted JSON content.
+  List<({String dTag, int notBefore, Map<String, dynamic> content})>
+  get saved => [
+    for (final event in _relay.submitted)
+      (
+        dTag: event.tags.firstWhere((tag) => tag.first == 'd')[1],
+        notBefore: int.parse(
+          event.tags.firstWhere((tag) => tag.first == 'not_before')[1],
         ),
-        crypto: reminder.ReminderCrypto(keys.nsec, keys.public),
-      );
+        content:
+            jsonDecode(_crypto.decrypt(event.content)) as Map<String, dynamic>,
+      ),
+  ];
+}
 
-  factory _CapturingReminderService() =>
-      _CapturingReminderService._(nostr.Keys.generate());
+class _RecordingReminderRelay extends SignedEventRelay {
+  _RecordingReminderRelay(String nsec)
+    : super(session: RelaySessionNotifier(), nsec: nsec);
 
-  final saved =
-      <({reminder.ReminderTarget target, String? note, String? dTag})>[];
+  final submitted = <({String content, List<List<String>> tags})>[];
 
   @override
-  Future<void> createReminder({
-    required reminder.ReminderTarget target,
-    required int notBefore,
-    String? note,
-    String? replacingDTag,
+  Future<NostrEvent> submit({
+    required int kind,
+    required String content,
+    required List<List<String>> tags,
+    int? createdAt,
+    FutureOr<void> Function(NostrEvent event)? onSigned,
+    Future<bool> Function()? mayPublish,
   }) async {
-    saved.add((target: target, note: note, dTag: replacingDTag));
+    submitted.add((content: content, tags: tags));
+    return NostrEvent(
+      id: 'ok',
+      pubkey: '',
+      createdAt: 0,
+      kind: kind,
+      tags: const [],
+      content: '',
+      sig: '',
+    );
   }
 }
