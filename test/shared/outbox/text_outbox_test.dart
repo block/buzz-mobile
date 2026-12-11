@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/local_message_send_animation_provider.dart';
@@ -54,6 +55,7 @@ NostrEvent _sign(
       ['h', draft.channelId],
       ['e', draft.rootId!, '', 'root'],
       ['e', draft.parentId!, '', 'reply'],
+      for (final recipient in draft.recipients) ['p', recipient],
       ['mention', _reference],
       ...identity,
     ],
@@ -142,7 +144,8 @@ void main() {
     List<NostrEvent>? accepted,
     List<ChannelMember> members = const [],
     Future<void> Function(TextOutboxMessage)? prepare,
-    Future<List<String>> Function(TextOutboxMessage)? resolveRecipients,
+    Future<Channel?> Function(TextOutboxMessage)? resolveChannel,
+    Future<Set<String>?> Function()? resolveKnownAgentPubkeys,
   }) => TextOutboxDelivery(
     store: store,
     releaseDraft: (_) async => true,
@@ -150,53 +153,89 @@ void main() {
       signedEventRelay: SignedEventRelay(session: relay, nsec: _keys.nsec),
       fetchMembers: (_) async => members,
       readUserCache: () => const {},
+      resolveKnownAgentPubkeys: resolveKnownAgentPubkeys,
       addLocalMessage: (_, _) {},
       completeLocalMessage: (_, _) {},
       removeLocalMessage: (_, _) {},
     ),
     prepare: prepare,
-    resolveRecipients: resolveRecipients,
+    resolveChannel: resolveChannel,
     showAccepted: (_, event) => accepted?.add(event!),
   );
 
-  test('unsigned text settles its recipients when it drains, and a saved '
-      'event keeps the ones it was signed with', () async {
+  Channel dmWith(String partner) => Channel(
+    id: 'channel',
+    name: '',
+    channelType: 'dm',
+    visibility: 'private',
+    description: '',
+    createdBy: _keys.public,
+    createdAt: DateTime(2026),
+    memberCount: 2,
+    participantPubkeys: [_keys.public, partner],
+    isMember: true,
+  );
+
+  test('unsigned DM text settles its partners through the live send rule '
+      'when it drains, and a retry republishes that signed event', () async {
     // Queued offline before the agent directory loaded: no agent tag yet.
     await store.enqueue(_scope, 'send', _draft('hi agent'));
     final agent = 'a' * 64;
     var resolved = 0;
-    Future<List<String>> resolve(TextOutboxMessage message) async {
+    Future<Channel?> resolve(TextOutboxMessage message) async {
       resolved++;
-      return [...message.draft.recipients, agent];
+      return dmWith(agent);
     }
 
     final relay = _Relay([RelayAckLostError()]);
     final members = [
+      ChannelMember(
+        pubkey: _keys.public,
+        role: 'member',
+        joinedAt: DateTime(2026),
+      ),
       ChannelMember(pubkey: agent, role: 'member', joinedAt: DateTime(2026)),
     ];
-    expect(
-      await delivery(
-        relay,
-        members: members,
-        resolveRecipients: resolve,
-      ).drain(_scope, () => true),
-      isTrue,
+    TextOutboxDelivery send() => delivery(
+      relay,
+      members: members,
+      resolveChannel: resolve,
+      // The directory is still unread after its bounded wait: a partner
+      // counts as an agent, as on a live send.
+      resolveKnownAgentPubkeys: () async => null,
     );
+    expect(await send().drain(_scope, () => true), isTrue);
     expect(relay.published.single.tags, contains(equals(['p', agent])));
     expect(resolved, 1);
 
     // The retry republishes the saved bytes without settling them again.
-    expect(
-      await delivery(
-        relay,
-        members: members,
-        resolveRecipients: resolve,
-      ).drain(_scope, () => true),
-      isFalse,
-    );
+    expect(await send().drain(_scope, () => true), isFalse);
     expect(resolved, 1);
+    expect(relay.published, hasLength(2));
     expect(relay.published.last.toJson(), relay.published.first.toJson());
+    expect(relay.stored.map((event) => event.id), [relay.published.first.id]);
+    expect(await store.list(_scope), isEmpty);
   });
+
+  test(
+    'unsigned text stays unsigned while its conversation is unknown',
+    () async {
+      await store.enqueue(_scope, 'send', _draft('hi agent'));
+      final relay = _Relay();
+      expect(
+        await delivery(
+          relay,
+          resolveChannel: (_) async =>
+              throw StateError('Conversations not loaded'),
+        ).drain(_scope, () => true),
+        isTrue,
+      );
+      expect(relay.published, isEmpty);
+      final rows = await store.list(_scope);
+      expect(rows.single.status, TextOutboxStatus.pending);
+      expect(rows.single.signedEvent, isNull);
+    },
+  );
 
   test('offline text survives restart, waits for the orphan sweep, and signs '
       'in compose order', () async {
