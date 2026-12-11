@@ -316,9 +316,7 @@ void _messagesRowUnreadTests(
     expect(rowY(tester, solo), greaterThan(soloHeading));
   });
 
-  testWidgets('a plain DM message that arrived before a mute stays quiet', (
-    tester,
-  ) async {
+  testWidgets('a plain message in a muted DM stays quiet', (tester) async {
     final dmPlain = Channel(
       id: 'row-dm-muted-plain',
       name: 'Muted plain DM',
@@ -340,6 +338,44 @@ void _messagesRowUnreadTests(
     );
     expect(isBold(tester, dmPlain), isFalse);
     expect(tester.getSemantics(rowOf(dmPlain)).value, isEmpty);
+  });
+
+  testWidgets('a DM row opens its plain message over a newer thread reply', (
+    tester,
+  ) async {
+    final dmMixed = Channel(
+      id: 'row-dm-mixed',
+      name: 'Mixed DM',
+      channelType: 'dm',
+      visibility: 'open',
+      description: '',
+      createdBy: 'alice',
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      participants: const ['Alice', 'Test'],
+      participantPubkeys: const ['alice', 'aabb'],
+      isMember: true,
+    );
+    final plain = event('dm-mixed-plain', dmMixed, 12);
+    final pane = await pumpMessages(
+      tester,
+      more: [dmMixed],
+      activity: [
+        plain,
+        event(
+          'dm-mixed-reply',
+          dmMixed,
+          6,
+          tags: const [
+            ['e', threadIdRoot, '', 'root'],
+            ['e', threadIdParent, '', 'reply'],
+          ],
+        ),
+      ],
+    );
+    await tester.tap(rowOf(dmMixed));
+    await tester.pumpAndSettle();
+    expectDestination(tester, pane, dmMixed, plain.id, null);
   });
 
   testWidgets('a mention or reply to you is bold with a dot in its section', (
