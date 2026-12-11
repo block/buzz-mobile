@@ -156,12 +156,21 @@ void agentPrefillTests() {
     var scope = [head, message('r1', agent, 20)];
     var whole = true;
     var owned = [OwnedAgentDirectoryEntry(pubkey: agent)];
+    var reconnecting = false;
     Widget build() => _buildComposeBar(
       uploadService: _testUploadService(nostr.Keys.generate().nsec),
       currentPubkey: viewer,
       channels: [_makeCurrentChannel()],
       threadHeadId: head.id,
-      ownedAgents: owned,
+      overrides: [
+        // A reconnect reloads the directory, which stays pending meanwhile.
+        ownedAgentDirectoryProvider.overrideWith((ref) {
+          ref.watch(_sessionProvider);
+          return reconnecting
+              ? Completer<List<OwnedAgentDirectoryEntry>>().future
+              : Future.value(owned);
+        }),
+      ],
       members: [
         ChannelMember(
           pubkey: agent,
@@ -182,6 +191,15 @@ void agentPrefillTests() {
     }
 
     expect(await shown(), '@Scout ');
+
+    // A reconnect reloading the viewer's agents keeps the untouched prefill.
+    reconnecting = true;
+    ProviderScope.containerOf(
+      tester.element(find.byType(ComposeBar)),
+    ).read(_sessionProvider.notifier).reconnect();
+    await tester.pumpAndSettle();
+    expect(find.text('Scout'), findsOneWidget);
+    reconnecting = false;
 
     // The agent's next reply keeps the key: a removed tag stays removed.
     await tester.tap(_collapsedInput);
@@ -386,4 +404,14 @@ void agentPrefillTests() {
       '@Scout hi',
     );
   });
+}
+
+/// Stands in for the relay session the owned agent directory watches.
+final _sessionProvider = NotifierProvider<_Session, int>(_Session.new);
+
+class _Session extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void reconnect() => state++;
 }

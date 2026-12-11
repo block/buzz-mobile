@@ -88,9 +88,11 @@ void _useAgentMentionPrefill({
   required bool hasAttachments,
 }) {
   final viewer = ref.watch(currentPubkeyProvider);
+  // `value` keeps the last list while a reconnect reloads it, so an untouched
+  // prefill isn't taken back meanwhile.
   final ownAgents = threadHeadId == null
       ? null
-      : ref.watch(ownedAgentDirectoryProvider).asData?.value;
+      : ref.watch(ownedAgentDirectoryProvider).value;
   final ownAgentsKey = ownAgents
       ?.map((agent) => agent.pubkey.toLowerCase())
       .join(',');
