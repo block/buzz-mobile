@@ -149,37 +149,36 @@ touches, say in the PR description how the change meets it.
 
 - **Kept behavior.** Before you restyle, move or replace a screen, list every
   control, gesture, screen-reader action, haptic and keyboard path it has on
-  `main`. Each one still works afterwards, or it is listed under "Removed or
-  changed on purpose" in the PR description. Check compact iPhone in portrait
-  and landscape, iPad split view, Duo folded and unfolded, and Android with
+  `main`. Each still works afterwards, or is listed under "Removed or changed
+  on purpose" in the PR description. Check compact iPhone in portrait and
+  landscape, iPad split view, Duo folded and unfolded, and Android with
   three-button navigation. Present native sheets and players as sheets or
   `.overFullScreen`, never `.fullScreen`, which detaches the Flutter view and
   pauses the app.
-- **User work.** Clear a draft, attachment or recording only once it is saved
-  on this device (the outbox) or shown as a pending row that restores it if
-  the send fails. Any path that pops or replaces a page, switches tab,
-  community or identity, or covers the composer keeps unsaved work, unless the
-  flow's spec says otherwise: a covered voice recording is cancelled, and a
-  notification reply that may have sent keeps no draft. Make that a journey
-  step: stage the work, take the path, and assert the outcome.
+- **User work.** Clear a draft, attachment or recording only once its send
+  has succeeded, it is saved in the outbox, or it shows as a pending row that
+  restores it if the send fails. Popping or replacing a page, switching tab,
+  community or identity, and covering the composer keep unsaved work, unless
+  the flow's spec says otherwise (a covered voice recording is cancelled; a
+  notification reply that may have sent keeps no draft). Make that a journey
+  step: stage the work, take the path, assert the outcome.
 - **Frames.** Nothing you add rebuilds a page, a list, or a hidden or covered
   tab when what it shows hasn't changed, including on keyboard frames,
   animation frames, resume and incoming events. Decoding, crypto, parsing,
-  ranking, big sorts and store writes run off the UI isolate. Size each new
-  loop, regex, sort and store write at its worst case (thousands of members, a
-  long catch-up) and say what bounds it. The
+  ranking, big sorts and store writes run off the UI isolate. Say what bounds
+  each new loop, regex, sort and store write at its worst case (thousands of
+  members, a long catch-up). The
   [Live-Path Performance Rules](#live-path-performance-rules) cover the live
   message paths.
 - **Network.** For each new request, the description says what triggers it
-  (render, scroll, reconnect, resume, send) and how many fire per client. A
-  new request never delays the user action it supports: the send, open or
-  save goes first. Background work yields to user actions and is bounded.
-  Retries back off. One that can't succeed (rejected, unauthorized, not found)
-  stops in a visible failed state. Connection and queued-send retries continue
-  until the network returns. Superseded searches abort. Downloads and decodes
-  have a size bound. Within one community and account, two URLs for the same
-  file share one cache entry. Never share entries across communities or
-  accounts.
+  (render, scroll, reconnect, resume, send) and how many fire per client.
+  Keep optional lookups and background work off the critical path of send,
+  open and save, and bound background work. Retries back off. One that can't
+  succeed (rejected, unauthorized, not found) stops in a visible failed
+  state; connection and queued-send retries continue until the network
+  returns. Superseded searches abort. Downloads and decodes have a size
+  bound. Two URLs for the same file share one cache entry, but never across
+  communities or accounts.
 - **Failure paths.** For each saved, synced or retried state, walk these
   cases: retry after partial success, app killed mid-write, disk full,
   reconnect, and community or identity switch while work is in flight. A
@@ -191,32 +190,30 @@ touches, say in the PR description how the change meets it.
 - **Synced records and older builds.** A saved or synced choice wins over a
   new default. Update synced records read-modify-write, keeping fields you
   don't recognize. Drafts, the outbox, settings and synced records load data
-  written by older builds, and their new fields are optional. The derived
-  message cache is not migrated: change its version so it is discarded and
-  rebuilt. The description says how the change behaves against older relays
-  and app versions still in use.
+  written by older builds, and their new fields are optional. Don't write
+  migrations for the derived message cache: rebuild it when a change makes
+  its format incompatible. The description says how the change behaves
+  against older relays and app versions still in use.
 - **Every entry point.** A flow reached from cold launch, a notification
   action, Siri or Shortcuts, a widget, a deep link, the share sheet or a
   background engine start passes the same gates (age, sign-in, community) and
   checks (event signatures, path checks after resolving symlinks). Exercise a
-  new entry point through that entry point, on a simulator or a device. Use a
+  new entry point through that entry point. A simulator will do; use a
   physical device only for what a simulator can't do (Siri, real push
   delivery), and say in Testing if you couldn't.
 - **Accessibility.** Text fits with the longest real values (names, titles,
   counts) at the largest accessibility text size, with no fixed-height text
-  boxes. Reduce Motion is honored on both platforms:
-  `MediaQuery.disableAnimationsOf` (Android) and
-  `accessibilityFeatures.reduceMotion` (iOS). Headings set `headingLevel`;
-  `header: true` alone isn't announced. Buttons and selected state carry their
-  traits. Every gesture-only action has a screen-reader action, and content
-  behind a modal is hidden from the screen reader. Changed colors keep
-  contrast: 4.5:1 for text, 3:1 for controls.
+  boxes. Honor Reduce Motion through both `MediaQuery.disableAnimationsOf`
+  (Android) and `accessibilityFeatures.reduceMotion` (iOS). Headings set
+  `headingLevel`; `header: true` alone isn't announced. Buttons and selected
+  state carry their traits. Every gesture-only action has a screen-reader
+  action, and content behind a modal is hidden from the screen reader.
+  Changed colors keep contrast: 4.5:1 for text, 3:1 for controls.
 - **Specs.** Read the surface's section of [VISION_MOBILE.md](VISION_MOBILE.md),
   any spec in [docs/](docs/) and the NIPs in block/buzz that it uses. Follow
   their rules, timeouts and wording. To depart from VISION_MOBILE.md or a
-  `docs/` spec on purpose, change that doc in the same PR; a VISION_MOBILE.md
-  change needs its owner's review. To depart from a NIP, link the block/buzz
-  change to it.
+  `docs/` spec, change that doc in the same PR, with its owner's review for
+  VISION_MOBILE.md. To depart from a NIP, link the block/buzz change to it.
 - **Description matches the diff.** Every change the description claims is in
   the diff, and every removal in the diff is in the description.
 
