@@ -33,6 +33,10 @@ extension ReadStateRetry on ReadStateManager {
       !_followsLoaded &&
       !_remoteUnsupported;
 
+  /// Whether the newest snapshot read succeeded. Unlike [syncError], which
+  /// publish and capacity failures set too, only a snapshot moves it.
+  bool get snapshotRead => _lastSnapshotSucceeded;
+
   /// Retry now after a failed sync: the remote snapshot again if the last one
   /// failed, else any unpublished state. Does nothing while in sync.
   Future<void> retrySync() async {

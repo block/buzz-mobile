@@ -404,6 +404,60 @@ void main() {
     expect(state().locallyForcedChannelIds, isEmpty);
   });
 
+  // Relay marks wait for NIP-RS: a snapshot that read, or a relay that
+  // refused read state outright, settles it; a failed one does not, and a
+  // publish failure after a good snapshot says nothing about it.
+  for (final (name, error, settled) in <(String, Object?, bool)>[
+    ('reads', null, true),
+    (
+      'is refused for good',
+      const FormatException('Atomic read-state snapshot not discovered'),
+      true,
+    ),
+    ('times out', TimeoutException('offline'), false),
+  ]) {
+    test('NIP-RS is settled only once its snapshot $name', () async {
+      final notifier = await pumpNotifier();
+      expect(state().nipRsSettled, isTrue);
+
+      session.snapshotError = error;
+      container.invalidate(readStateProvider);
+      expect(state().nipRsSettled, isFalse);
+      await settle();
+      await flushMicrotasks();
+      expect(state().nipRsSettled, settled);
+
+      session.snapshotError = null;
+      session.failPublishes = true;
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+      notifier.markContextRead(channelId, now);
+      await notifier.flush();
+      await flushMicrotasks();
+      if (error == null) {
+        expect(state().syncError, isNotNull);
+        expect(state().nipRsSettled, isTrue);
+      }
+    });
+  }
+
+  test('a snapshot that fails after a good one unsettles NIP-RS until it '
+      'reads again', () async {
+    final notifier = await pumpNotifier();
+    expect(state().nipRsSettled, isTrue);
+
+    session.snapshotError = TimeoutException('offline');
+    session.setStatus(SessionStatus.connected);
+    await flushMicrotasks();
+    expect(state().syncError, isNotNull);
+    expect(state().nipRsSettled, isFalse);
+
+    session.snapshotError = null;
+    await notifier.retrySync();
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isTrue);
+  });
+
   test('a legacy channel catch-up ends only a force it covers', () async {
     final notifier = await pumpNotifier();
     notifier.markContextRead(activityContextKey(channelId), now - 10);
@@ -584,6 +638,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
   }) async {
     fetchCount++;
     if (failSnapshots) throw TimeoutException('offline');
+    if (snapshotError case final error?) throw error;
     return retained.values.toList();
   }
 
@@ -594,12 +649,19 @@ class _FakeRelaySession extends RelaySessionNotifier {
   /// Makes every snapshot read fail, as offline.
   bool failSnapshots = false;
 
+  /// Fails every snapshot read with this error.
+  Object? snapshotError;
+
+  /// Makes every publish fail.
+  bool failPublishes = false;
+
   @override
   Future<NostrEvent> publish(
     NostrEvent event, {
     Duration timeout = const Duration(seconds: 8),
     Future<bool> Function()? mayPublish,
   }) async {
+    if (failPublishes) throw StateError('publish refused');
     retained[event.tags.firstWhere((tag) => tag.first == 'd')[1]] = event;
     return event;
   }
