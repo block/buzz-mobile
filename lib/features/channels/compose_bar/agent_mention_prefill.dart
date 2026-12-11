@@ -25,6 +25,27 @@ part of '../compose_bar.dart';
   return (messageId: latest.id, pubkeys: pubkeys);
 }
 
+/// The viewer's own agent that alone wrote the thread [messages] show,
+/// keyed by its head [headId] so the agent's later replies keep the key.
+///
+/// [messages] must be the whole thread, head first. Any other author,
+/// including another agent, means no agent: the viewer's latest message, if
+/// any, decides instead.
+({String messageId, List<String> pubkeys})? agentOnlyThreadMentions(
+  List<TimelineMessage> messages, {
+  required String headId,
+  required Set<String> ownAgents,
+}) {
+  final head = messages.firstOrNull;
+  if (head == null || head.id != headId) return null;
+  final agent = head.pubkey.toLowerCase();
+  if (!ownAgents.contains(agent)) return null;
+  if (messages.any((message) => message.pubkey.toLowerCase() != agent)) {
+    return null;
+  }
+  return (messageId: head.id, pubkeys: [agent]);
+}
+
 /// Messages [latestOwnTimelineMessage] has checked, counted in debug builds
 /// only, so tests can confirm when the scan runs.
 @visibleForTesting
@@ -47,6 +68,9 @@ TimelineMessage? latestOwnTimelineMessage(
 
 /// Prefills an empty composer with the agents the viewer's latest message in
 /// this conversation notified, matching desktop's "remember mentioned agents".
+/// With [threadHeadId], [scopeMessages] are that whole thread, and a thread
+/// the viewer hasn't written in prefills their agent if it alone wrote there
+/// (see [agentOnlyThreadMentions]).
 ///
 /// The prefill is not a draft: [prefillText] holds it so the draft saver skips
 /// it until the viewer edits. Any edit ends the prefill for that message, so a
@@ -56,6 +80,7 @@ void _useAgentMentionPrefill({
   required WidgetRef ref,
   required String channelId,
   required List<TimelineMessage>? scopeMessages,
+  required String? threadHeadId,
   required String draftKey,
   required _MarkdownEditingController controller,
   required ObjectRef<String?> prefillText,
@@ -63,14 +88,26 @@ void _useAgentMentionPrefill({
   required bool hasAttachments,
 }) {
   final viewer = ref.watch(currentPubkeyProvider);
+  final ownAgents = threadHeadId == null
+      ? null
+      : ref.watch(ownedAgentDirectoryProvider).asData?.value;
+  final ownAgentsKey = ownAgents
+      ?.map((agent) => agent.pubkey.toLowerCase())
+      .join(',');
   // The composer rebuilds on every keystroke; rescan only when the loaded
-  // messages or the viewer change.
-  final source = useMemoized(
-    () => scopeMessages == null
-        ? null
-        : latestOwnMessageMentions(scopeMessages, viewer: viewer),
-    [scopeMessages, viewer],
-  );
+  // messages, the viewer or their agents change.
+  final source = useMemoized(() {
+    if (scopeMessages == null) return null;
+    final own = latestOwnMessageMentions(scopeMessages, viewer: viewer);
+    if (own != null || threadHeadId == null || ownAgentsKey == null) {
+      return own;
+    }
+    return agentOnlyThreadMentions(
+      scopeMessages,
+      headId: threadHeadId,
+      ownAgents: ownAgentsKey.split(',').toSet(),
+    );
+  }, [scopeMessages, viewer, threadHeadId, ownAgentsKey]);
   // Current members only: an agent that has left is not carried forward.
   final members = source == null || source.pubkeys.isEmpty
       ? null
