@@ -14,12 +14,10 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   /// are read like messages, so an unfollow quiets them only while the DM is
   /// muted, as on desktop.
   Set<String> _unfollowedRootIdsIn(
-    String channelId,
-    Set<String> muted,
+    bool isDm,
+    bool muted,
     Set<String> unfollowed,
-  ) => !muted.contains(channelId) && (channelById(channelId)?.isDm ?? false)
-      ? const {}
-      : unfollowed;
+  ) => isDm && !muted ? const {} : unfollowed;
 
   /// Records the user's own thread interest and the thread's channel.
   void _noteThreadEvent(NostrEvent event, String channelId, String? myPk) {
@@ -67,43 +65,106 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     String myPk,
     Set<String> muted,
     Set<String> followed,
-    Set<String> unfollowed,
-  ) => shouldNotifyForEvent(
+    Set<String> unfollowed, {
+    required bool isDm,
+  }) => shouldNotifyForEvent(
     event,
     myPk,
     participatedRootIds: _participatedRootIds,
     followedRootIds: followed,
     authoredRootIds: _authoredRootIds,
-    mutedRootIds: _unfollowedRootIdsIn(channelId, muted, unfollowed),
+    mutedRootIds: _unfollowedRootIdsIn(
+      isDm,
+      muted.contains(channelId),
+      unfollowed,
+    ),
     mutedChannelIds: muted,
     channelId: channelId,
   );
 
   /// The rules every reader of retained evidence judges it by.
-  _UnreadAdmissionRules _admissionRules() => (
-    myPk: ref.read(myPubkeyProvider),
-    muted: _mutedChannelIds(),
-    followed: _followedRootIds(),
-    unfollowed: _unfollowedRootIds(),
-  );
+  _UnreadAdmissionRules _admissionRules() {
+    final mutes = ref.read(channelMutesProvider);
+    final follows = ref.read(threadFollowsProvider);
+    return (
+      myPk: ref.read(myPubkeyProvider),
+      muted: mutedChannelIdsOf(mutes),
+      followed: follows.followedRootIds,
+      unfollowed: follows.unfollowedRootIds,
+      // A new mutes or follows state is a new version of the rules.
+      version: (mutes, follows, ref.read(myPubkeyProvider)),
+    );
+  }
+
+  /// [observedUnreadEventsByChannel], filtered per channel only when read,
+  /// behind the highlights memo.
+  ObservedUnreadSnapshot _observedSnapshot() {
+    final rules = _admissionRules();
+    return ObservedUnreadSnapshot(
+      _observedUnreadEventsByChannel,
+      _observedUnreadRevisions.of,
+      admit: (channelId, events) => _admittedObserved(
+        channelId,
+        events,
+        rules,
+        isDm: channelById(channelId)?.isDm ?? false,
+      ),
+    );
+  }
 
   /// The retained evidence in [channelId] that the current mutes and thread
   /// follows admit (see [shouldNotifyForEvent]). A mute or unfollow drops
   /// nothing, so undoing it brings the unread state back; the row, Unreads,
   /// the badge and Activity all read through here instead. Markers that
-  /// carry no event were admitted when they arrived and stay.
+  /// carry no event were admitted when they arrived and stay. An unmuted DM
+  /// is never filtered, as on main and desktop. Each channel's outcome is
+  /// reused until its events or the rules change.
   Map<String, ObservedUnreadEvent> _admittedObserved(
     String channelId,
     Map<String, ObservedUnreadEvent> events,
-    _UnreadAdmissionRules rules,
-  ) {
+    _UnreadAdmissionRules rules, {
+    required bool isDm,
+  }) {
     final myPk = rules.myPk;
     final muted = rules.muted.contains(channelId);
-    if (myPk == null || (!muted && rules.unfollowed.isEmpty)) return events;
-    final kept = <String, ObservedUnreadEvent>{};
-    for (final MapEntry(key: id, value: observed) in events.entries) {
+    if (myPk == null || (!muted && (isDm || rules.unfollowed.isEmpty))) {
+      return events;
+    }
+    final key = (
+      revision: _observedUnreadRevisions.of(channelId),
+      rules: rules.version,
+      participated: _participatedRootIds.length,
+      authored: _authoredRootIds.length,
+      isDm: isDm,
+    );
+    final cached = _admittedCache[channelId];
+    if (cached != null &&
+        cached.key == key &&
+        identical(cached.participatedSet, _participatedRootIds) &&
+        identical(cached.authoredSet, _authoredRootIds)) {
+      return cached.admitted;
+    }
+    final admitted = _judgeObserved(channelId, events, rules, myPk, isDm);
+    _admittedCache[channelId] = (
+      key: key,
+      participatedSet: _participatedRootIds,
+      authoredSet: _authoredRootIds,
+      admitted: admitted,
+    );
+    return admitted;
+  }
+
+  Map<String, ObservedUnreadEvent> _judgeObserved(
+    String channelId,
+    Map<String, ObservedUnreadEvent> events,
+    _UnreadAdmissionRules rules,
+    String myPk,
+    bool isDm,
+  ) {
+    final muted = rules.muted.contains(channelId);
+    bool keeps(ObservedUnreadEvent observed) {
       final event = observed.activityEvent ?? observed.recapEvent;
-      if (event == null ||
+      return event == null ||
           (!muted &&
               !rules.unfollowed.contains(event.threadReference.rootId)) ||
           _admits(
@@ -113,11 +174,16 @@ extension _ChannelThreadFollows on ChannelsNotifier {
             rules.muted,
             rules.followed,
             rules.unfollowed,
-          )) {
-        kept[id] = observed;
-      }
+            isDm: isDm,
+          );
     }
-    return kept.length == events.length ? events : kept;
+
+    // Copies only when something is left out.
+    if (events.values.every(keeps)) return events;
+    return {
+      for (final MapEntry(key: id, value: observed) in events.entries)
+        if (keeps(observed)) id: observed,
+    };
   }
 
   /// Re-evaluates retained unread evidence after merged follow choices
@@ -176,7 +242,9 @@ extension _ChannelThreadFollows on ChannelsNotifier {
 extension UnreadAdmission on ChannelsNotifier {
   /// Whether [event] in [channelId] counts as unread under the current mutes
   /// and thread follows, as it would if the channel list received it now.
-  bool admitsUnread(NostrEvent event, String channelId) {
+  /// Pass [isDm] for a conversation the channel list doesn't hold, such as
+  /// a hidden DM.
+  bool admitsUnread(NostrEvent event, String channelId, {bool? isDm}) {
     final rules = _admissionRules();
     final myPk = rules.myPk;
     if (myPk == null) return true;
@@ -187,6 +255,7 @@ extension UnreadAdmission on ChannelsNotifier {
       rules.muted,
       rules.followed,
       rules.unfollowed,
+      isDm: isDm ?? channelById(channelId)?.isDm ?? false,
     );
   }
 }
@@ -196,4 +265,12 @@ typedef _UnreadAdmissionRules = ({
   Set<String> muted,
   Set<String> followed,
   Set<String> unfollowed,
+  Object version,
+});
+
+typedef _AdmittedEntry = ({
+  ({int revision, Object rules, int participated, int authored, bool isDm}) key,
+  Set<String> participatedSet,
+  Set<String> authoredSet,
+  Map<String, ObservedUnreadEvent> admitted,
 });

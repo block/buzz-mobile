@@ -5,7 +5,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
-import '../../shared/relay/thread_reference.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
@@ -289,8 +288,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null || !isIncomingChannelMessageFromOther(event, myPk)) return;
     final channelId = event.channelId;
+    // Only a mute quiets a hidden DM: any message in an unmuted one
+    // resurfaces it, as on main. Hidden DMs are off the channel list, so the
+    // rule is told this one is a DM.
     if (channelId != null &&
-        !ref.read(channelsProvider.notifier).admitsUnread(event, channelId)) {
+        mutedChannelIdsOf(ref.read(channelMutesProvider)).contains(channelId) &&
+        !ref
+            .read(channelsProvider.notifier)
+            .admitsUnread(event, channelId, isDm: true)) {
       return;
     }
     _scheduleLiveRefresh(generation);
@@ -416,16 +421,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         try {
           final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
-          // A read that missed a source would drop what it holds, so a
-          // refresh keeps the feed it has until a read completes.
-          if (!next.complete && state.hasValue) {
-            debugPrint(
-              '[ActivityNotifier] inbox refresh incomplete; '
-              'retaining feed',
-            );
-            continue;
-          }
-          state = AsyncData(next);
+          // A read that missed a source still publishes what loaded, marked
+          // incomplete, and keeps what that source held before.
+          final previous = state.value;
+          state = AsyncData(
+            next.complete || previous == null
+                ? next
+                : _keepingMissed(next, previous),
+          );
         } catch (error) {
           if (generation != _subscriptionGeneration) return;
           debugPrint(
@@ -765,6 +768,27 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 }
 
+/// [next], an incomplete read, plus the items [previous] held that it lacks,
+/// newest first. Still marked incomplete, so the badge and catch-up know.
+HomeFeedResponse _keepingMissed(
+  HomeFeedResponse next,
+  HomeFeedResponse previous,
+) {
+  final seen = {for (final item in next.all) item.id};
+  List<FeedItem> merged(List<FeedItem> fresh, List<FeedItem> held) => [
+    ...fresh,
+    for (final item in held)
+      if (!seen.contains(item.id)) item,
+  ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  return HomeFeedResponse(
+    mentions: merged(next.mentions, previous.mentions),
+    needsAction: merged(next.needsAction, previous.needsAction),
+    activity: merged(next.activity, previous.activity),
+    agentActivity: merged(next.agentActivity, previous.agentActivity),
+    complete: false,
+  );
+}
+
 /// A generation-owned, in-flight hidden-DM resurface attempt. `generation` ties
 /// the entry to the subscription that started it so a follower on a rebuilt
 /// subscription never coalesces into a suspended attempt that will never
@@ -815,21 +839,17 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
 final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   final feed = ref.watch(activityProvider).value;
   final channelsNotifier = ref.read(channelsProvider.notifier);
-  // A mute or an unfollow applies to DM traffic the feed already read, as
-  // the channel list applies it to what it received. Mentions still count.
+  // A mute applies to DM traffic the feed already read, as the channel list
+  // applies it to what it received; unfollows count only while it's muted.
+  // Mentions still count.
   ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
   ref.watch(threadFollowsProvider.select(_unfollowedKey));
-  // Only DM traffic is fetched as plain activity; it goes when the channel
-  // list would no longer count it, so a reply in your thread still does.
   final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
-  final unfollowed = ref.read(threadFollowsProvider).unfollowedRootIds;
   bool quieted(FeedItem item) {
     final channelId = item.channelId;
     if (item.category != 'activity' || channelId == null) return false;
-    if (!muted.contains(channelId) &&
-        !unfollowed.contains(parseThreadReference(item.tags).rootId)) {
-      return false;
-    }
+    // Plain activity is DM traffic, and an unmuted DM is never filtered.
+    if (!muted.contains(channelId)) return false;
     return !channelsNotifier.admitsUnread(
       NostrEvent(
         id: item.id,
@@ -841,6 +861,7 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
         sig: '',
       ),
       channelId,
+      isDm: true,
     );
   }
 

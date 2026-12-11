@@ -768,6 +768,7 @@ extension ObservedActivity on ChannelsNotifier {
         channel.id,
         events,
         rules,
+        isDm: channel.isDm,
       ).values) {
         if (observed.activityEvent case final event?) yield event;
       }

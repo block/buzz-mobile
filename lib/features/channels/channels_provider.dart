@@ -133,6 +133,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   _observedUnreadEventsByChannel = {};
   // Touched wherever the two maps above change; highlights memoize on it.
   final _observedUnreadRevisions = ObservedUnreadRevisions();
+  final Map<String, _AdmittedEntry> _admittedCache = {};
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
   Set<String> _participatedRootIds = {};
@@ -229,13 +230,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Map<String, Map<String, ObservedUnreadEvent>>
   get observedUnreadEventsByChannel {
     // Judged under the current mutes and follows; see [_admittedObserved].
-    final rules = _admissionRules();
-    return ObservedUnreadSnapshot({
-      for (final entry in _observedUnreadEventsByChannel.entries)
-        entry.key: UnmodifiableMapView(
-          _admittedObserved(entry.key, entry.value, rules),
-        ),
-    }, _observedUnreadRevisions.of);
+    return _observedSnapshot();
   }
 
   @override
@@ -928,8 +923,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           followedRootIds: _followedRootIds(),
           authoredRootIds: _authoredRootIds,
           mutedRootIds: _unfollowedRootIdsIn(
-            channel.id,
-            mutedChannelIds,
+            channel.isDm,
+            mutedChannelIds.contains(channel.id),
             _unfollowedRootIds(),
           ),
           mutedChannelIds: mutedChannelIds,

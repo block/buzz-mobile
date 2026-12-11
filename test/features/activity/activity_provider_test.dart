@@ -14,6 +14,7 @@ import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -30,6 +31,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   bool failNextQueryRelay = false;
   // Both history transports fail while set, as when the relay is unreachable.
   bool failHistory = false;
+
+  /// Fails only DM (`#h`) reads, so a refresh loads everything else.
+  bool failDmHistory = false;
   int mentionFetchCount = 0;
   int activeMentionFetches = 0;
   int maxActiveMentionFetches = 0;
@@ -53,6 +57,7 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     if (failHistory) throw StateError('relay unavailable');
     final h = filter.tags['#h'];
+    if (h != null && failDmHistory) throw StateError('DM read failed');
     if (h != null) dmQueries.add(h);
     final isMentionFetch =
         filter.tags.containsKey('#p') && filter.kinds.contains(40002);
@@ -83,6 +88,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     queryFilterCounts.add(filters.length);
     if (failHistory) throw StateError('relay unavailable');
+    if (failDmHistory && filters.any((f) => f.tags.containsKey('#h'))) {
+      throw StateError('DM read failed');
+    }
     if (failNextQueryRelay) {
       failNextQueryRelay = false;
       throw StateError('transient HTTP query failure');
@@ -1363,6 +1371,69 @@ void main() {
     },
   );
 
+  test('an unmuted hidden DM resurfaces for a reply in a thread you '
+      'unfollowed, as on main', () async {
+    final root = 'f' * 64;
+    final session = _RecordingSessionNotifier();
+    final reopened = <List<String>>[];
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue(_hexMe),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(
+            const <Channel>[],
+            hiddenDmIds: const {'hidden-open'},
+          ),
+        ),
+        channelMutesProvider.overrideWith(() => _MutedDms(const {})),
+        threadFollowsProvider.overrideWith(() => _UnfollowedRoots({root})),
+        channelMembersProvider('hidden-open').overrideWith(
+          (ref) async => [
+            ChannelMember(
+              pubkey: _hexMe,
+              role: 'member',
+              joinedAt: DateTime(2026),
+            ),
+            ChannelMember(
+              pubkey: _hexAlice,
+              role: 'member',
+              joinedAt: DateTime(2026),
+            ),
+          ],
+        ),
+        dmResurfaceActionProvider.overrideWithValue((pubkeys) async {
+          reopened.add(pubkeys);
+          return 'hidden-open';
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await _waitFor(() => session.hiddenDmSubscriptionBatches.isNotEmpty);
+
+    session.emit(
+      NostrEvent(
+        id: 'unfollowed-reply',
+        pubkey: _hexAlice,
+        createdAt: 1_700_000_000,
+        kind: EventKind.streamMessageV2,
+        tags: [
+          ['h', 'hidden-open'],
+          ['e', root, '', 'root'],
+          ['e', root, '', 'reply'],
+        ],
+        content: 'hi',
+        sig: '',
+      ),
+    );
+    await _waitFor(() => reopened.isNotEmpty);
+    expect(reopened.single, [_hexAlice]);
+  });
+
   test('a mute quiets Activity without reading it again, unmuting brings it '
       'back, and a failed read while connected keeps it', () async {
     final session = _RecordingSessionNotifier();
@@ -1422,6 +1493,25 @@ void main() {
     } catch (_) {}
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(inbox(), {'kept', 'dm-plain'});
+    expect(container.read(activityProvider).value?.complete, isFalse);
+
+    // A read that fails only in part publishes what loaded, keeps what the
+    // failed source held, and says it is incomplete.
+    session
+      ..failHistory = false
+      ..failDmHistory = true
+      ..seed(_mentionEvent('fresh', 1_700_000_002));
+    await container.read(activityProvider.notifier).refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(inbox(), {'fresh', 'kept', 'dm-plain'});
+    expect(container.read(activityProvider).value?.complete, isFalse);
+
+    // The next full read is complete again.
+    session.failDmHistory = false;
+    await container.read(activityProvider.notifier).refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(inbox(), {'fresh', 'kept', 'dm-plain'});
+    expect(container.read(activityProvider).value?.complete, isTrue);
   });
 
   group('hidden-DM subscription batching', () {
@@ -1762,4 +1852,13 @@ class _MutedDms extends ChannelMutesNotifier {
       },
     ),
   );
+}
+
+class _UnfollowedRoots extends ThreadFollowsNotifier {
+  _UnfollowedRoots(this.rootIds);
+  final Set<String> rootIds;
+
+  @override
+  ThreadFollowsState build() =>
+      ThreadFollowsState(unfollowedRootIds: rootIds, incomplete: false);
 }

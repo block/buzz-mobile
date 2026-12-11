@@ -525,30 +525,37 @@ void main() {
       expect(fixture.badge, UnreadBadge.clear);
     });
 
-    test('an unfollowed thread leaves DM replies Activity read', () async {
+    test('an unfollowed thread quiets replies only in a muted DM', () async {
       final root = 'f' * 64;
-      _Fixture fixtureFor(Set<String> unfollowed) => _Fixture(
-        channels: [_channel(id: 'dm-a', type: 'dm')],
-        items: [
-          _item(
-            id: 'reply',
-            channelId: 'dm-a',
-            category: 'activity',
-            tags: [
-              ['h', 'dm-a'],
-              ['e', root, '', 'root'],
-              ['e', root, '', 'reply'],
+      _Fixture fixtureFor(Set<String> unfollowed, {bool muted = false}) =>
+          _Fixture(
+            channels: [_channel(id: 'dm-a', type: 'dm')],
+            items: [
+              _item(
+                id: 'reply',
+                channelId: 'dm-a',
+                category: 'activity',
+                tags: [
+                  ['h', 'dm-a'],
+                  ['e', root, '', 'root'],
+                  ['e', root, '', 'reply'],
+                ],
+              ),
             ],
-          ),
-        ],
-        unfollowed: unfollowed,
-      );
+            unfollowed: unfollowed,
+            mutes: () => _SettableMutes(muted ? const {'dm-a'} : const {}),
+          );
       final followed = fixtureFor(const {});
       await followed.load();
       expect(followed.badge, UnreadBadge.unread);
-      final unfollowed = fixtureFor({root});
-      await unfollowed.load();
-      expect(unfollowed.badge, UnreadBadge.clear);
+      // Desktop parity: an unmuted DM counts every thread, unfollowed or not.
+      final unmuted = fixtureFor({root});
+      await unmuted.load();
+      expect(unmuted.badge, UnreadBadge.unread);
+      // A muted DM honors the unfollow, so the reply stays quiet.
+      final muted = fixtureFor({root}, muted: true);
+      await muted.load();
+      expect(muted.badge, UnreadBadge.clear);
     });
 
     test('a typed mention still lights the badge', () async {

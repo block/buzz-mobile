@@ -71,8 +71,9 @@ class _ChannelTile extends ConsumerWidget {
                   ? () => _showChannelActions(context, ref)
                   : null,
               selected: selected,
-              // A quiet muted row says nothing; otherwise main's rule.
-              value: isMuted && !unread.bold
+              // A muted row that looks read says nothing; otherwise main's
+              // rule.
+              value: isMuted && !unread.looksUnread
                   ? null
                   : unread.attention || unread.target != null
                   ? 'Needs your attention'

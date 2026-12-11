@@ -156,6 +156,7 @@ void _messagesRowUnreadTests(
     Set<String> soloUnread = const {},
     Set<String> pinned = const {},
     Set<String> muted = const {},
+    Set<String> unconfirmed = const {},
     Map<String, List<ObservedUnreadEvent>> observed = const {},
     ConversationStepperSlot? stepper,
   }) async {
@@ -202,7 +203,11 @@ void _messagesRowUnreadTests(
             () => _RowSoloUnread(soloUnread),
           ),
           channelMutesProvider.overrideWith(
-            () => _RowMutes({mutedMention.id, mutedBacklog.id, ...muted}),
+            () => _RowMutes({
+              mutedMention.id,
+              mutedBacklog.id,
+              ...muted,
+            }, unconfirmed: unconfirmed),
           ),
           channelPinsProvider.overrideWith(() => pins),
           channelsProvider.overrideWith(
@@ -472,6 +477,32 @@ void _messagesRowUnreadTests(
     expect(tester.getSemantics(rowOf(mutedDm)).value, isEmpty);
   });
 
+  testWidgets('a muted row still showing its dot says it needs you', (
+    tester,
+  ) async {
+    // Until the relay confirms a mute, live attention still dots the row, so
+    // a screen reader hears it as on main.
+    final pending = stream('row-muted-pending', 'muted-pending');
+    await pumpMessages(
+      tester,
+      more: [pending],
+      muted: {pending.id},
+      unconfirmed: {pending.id},
+      observed: {
+        pending.id: [
+          _observed(
+            id: 'muted-pending-post',
+            createdAt: now - 5,
+            highPriority: true,
+          ),
+        ],
+      },
+    );
+    expect(hasDot(pending), isTrue);
+    expect(isBold(tester, pending), isFalse);
+    expect(tester.getSemantics(rowOf(pending)).value, 'Needs your attention');
+  });
+
   testWidgets('Unreads lists exactly the rows that look unread', (
     tester,
   ) async {
@@ -722,9 +753,12 @@ void _messagesRowUnreadTests(
 }
 
 class _RowMutes extends ChannelMutesNotifier {
-  _RowMutes(this.ids);
+  _RowMutes(this.ids, {this.unconfirmed = const {}});
 
   final Set<String> ids;
+
+  /// Muted here but not yet confirmed by the relay, as after an offline toggle.
+  final Set<String> unconfirmed;
 
   @override
   ChannelMutesState build() => ChannelMutesState(
@@ -734,7 +768,7 @@ class _RowMutes extends ChannelMutesNotifier {
         for (final id in ids) id: ChannelMuteEntry(muted: true, updatedAt: 40),
       },
     ),
-    confirmedMutedChannelIds: ids,
+    confirmedMutedChannelIds: ids.difference(unconfirmed),
   );
 }
 
