@@ -375,10 +375,15 @@ class _ThreadMessageList extends HookWidget {
                             !isSameDay(reply.createdAt, nextReply.createdAt);
                         final showsTyping =
                             nextReply == null && inlineTyping.isNotEmpty;
+                        // A joined typing row is the group's last row, so it
+                        // takes the group's avatar from this reply.
+                        final joinsTyping =
+                            showsTyping &&
+                            typingJoinsMessageGroup(reply, inlineTyping);
                         final inputs = [
                           showDayDivider,
                           showAuthor,
-                          showAvatar,
+                          showAvatar && !joinsTyping,
                           endsDay,
                           reply.id == highlightedMessageId,
                           saved,
@@ -441,7 +446,7 @@ class _ThreadMessageList extends HookWidget {
                                       channelId: channelId,
                                       currentPubkey: currentPubkey,
                                       showAuthor: showAuthor,
-                                      showAvatar: showAvatar,
+                                      showAvatar: showAvatar && !joinsTyping,
                                       isHighlighted:
                                           reply.id == highlightedMessageId,
                                       readAllMessages: saved
@@ -468,6 +473,8 @@ class _ThreadMessageList extends HookWidget {
                                         channelId: channelId,
                                         entries: inlineTyping,
                                         knownAgents: knownAgents,
+                                        joined: joinsTyping,
+                                        viewerPubkey: currentPubkey,
                                       ),
                                   ],
                                 ),

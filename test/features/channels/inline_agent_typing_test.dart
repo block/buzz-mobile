@@ -3,6 +3,7 @@ import 'package:buzz/features/channels/agent_typing_bubble.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/features/channels/channel_typing_provider.dart';
 import 'package:buzz/features/channels/inline_agent_typing.dart';
+import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/channels/typing_motion_preview.dart';
 import 'package:buzz/features/channels/typing_dots.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
@@ -73,6 +74,102 @@ Widget surface({
   ),
 );
 void main() {
+  test('a typing row joins a group only as a further message would', () {
+    // Local times, so the day break does not depend on the time zone.
+    int at(int hour, int minute, [int second = 0, int day = 10]) =>
+        DateTime(2026, 3, day, hour, minute, second).millisecondsSinceEpoch ~/
+        1000;
+    final noon = at(12, 0);
+    TimelineMessage message({
+      int? createdAt,
+      List<List<String>> tags = const [],
+      bool isSystem = false,
+    }) => TimelineMessage(
+      id: 'above',
+      pubkey: agent,
+      createdAt: createdAt ?? noon,
+      content: 'Above',
+      tags: tags,
+      isSystem: isSystem,
+    );
+    TypingEntry typed(String pubkey, int typedAt, {String? thread}) =>
+        TypingEntry(
+          pubkey: pubkey,
+          threadHeadId: thread,
+          expiresAtMs: typedAt * 1000 + 8000,
+        );
+    final cases = <(String, TimelineMessage, List<TypingEntry>, {bool joins})>[
+      ('its author types', message(), [typed(agent, noon + 1)], joins: true),
+      (
+        'pubkey case differs',
+        message(),
+        [typed(agent.toUpperCase(), noon + 1)],
+        joins: true,
+      ),
+      (
+        'its author types in two scopes',
+        message(),
+        [typed(agent, noon + 1), typed(agent, noon + 2, thread: 'root')],
+        joins: true,
+      ),
+      (
+        'typed exactly 300 seconds later',
+        message(),
+        [typed(agent, noon + 300)],
+        joins: true,
+      ),
+      (
+        'typed 301 seconds later',
+        message(),
+        [typed(agent, noon + 301)],
+        joins: false,
+      ),
+      (
+        'an older entry does not hide a later one',
+        message(),
+        [typed(agent, noon + 301), typed(agent, noon + 1, thread: 'root')],
+        joins: false,
+      ),
+      (
+        'typed the next day',
+        message(createdAt: at(23, 59)),
+        [typed(agent, at(0, 0, 30, 11))],
+        joins: false,
+      ),
+      ('nobody types', message(), <TypingEntry>[], joins: false),
+      (
+        'someone else types',
+        message(),
+        [typed('other', noon + 1)],
+        joins: false,
+      ),
+      (
+        'its author and someone else type',
+        message(),
+        [typed(agent, noon + 1), typed('other', noon + 1)],
+        joins: false,
+      ),
+      (
+        'the message has an attachment',
+        message(
+          tags: [
+            ['imeta', 'url https://example.org/a.png', 'm image/png'],
+          ],
+        ),
+        [typed(agent, noon + 1)],
+        joins: false,
+      ),
+      (
+        'the message is a system row',
+        message(isSystem: true),
+        [typed(agent, noon + 1)],
+        joins: false,
+      ),
+    ];
+    for (final (name, above, entries, :joins) in cases) {
+      expect(typingJoinsMessageGroup(above, entries), joins, reason: name);
+    }
+  });
   testWidgets('one to two keeps the gentle straight repositioning', (
     tester,
   ) async {
