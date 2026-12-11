@@ -8,12 +8,15 @@ import 'thread_replies_provider.dart';
 import 'timeline_message.dart';
 import 'unread_badge/observed_unread_event.dart';
 
+typedef ThreadUnreadBoundary = ({String replyId, bool beforeNestedSummary});
+
 /// Captures unread evidence on entry so reading replies cannot move the line.
-(bool, String?) useThreadUnreadDivider(
+(bool, ThreadUnreadBoundary?) useThreadUnreadDivider(
   WidgetRef ref,
   ({ThreadRepliesArgs scope, String headId}) thread,
-  List<TimelineMessage>? confirmedReplies,
-) {
+  Map<String, List<TimelineMessage>>? confirmedChildren, {
+  required Set<String> savedOnlyIds,
+}) {
   final args = thread.scope;
   final readStateReady = ref.watch(
     readStateProvider.select((state) => state.isReady),
@@ -41,15 +44,47 @@ import 'unread_badge/observed_unread_event.dart';
           entry.key.substring(msgContextPrefix.length),
     };
   }, [thread, readStateReady]);
-  final repliesReady = confirmedReplies != null;
+  final repliesReady = confirmedChildren != null;
+  // Freeze the boundary at the first confirmed tree for this entry.
   final boundary = useMemoized(() {
-    if (confirmedReplies == null || unreadIds == null || unreadIds.isEmpty) {
+    if (confirmedChildren == null || unreadIds == null || unreadIds.isEmpty) {
       return null;
     }
-    return confirmedReplies
-        .where((reply) => unreadIds.contains(reply.id))
-        .firstOrNull
-        ?.id;
+    return _findBoundary(
+      thread.headId,
+      confirmedChildren,
+      unreadIds,
+      savedOnlyIds,
+    );
   }, [thread, repliesReady, unreadIds]);
   return (readStateReady, boundary);
+}
+
+ThreadUnreadBoundary? _findBoundary(
+  String headId,
+  Map<String, List<TimelineMessage>> childrenByParent,
+  Set<String> unreadIds,
+  Set<String> savedOnlyIds,
+) {
+  final visited = <String>{headId};
+  final pending = <TimelineMessage>[];
+  for (final reply in childrenByParent[headId] ?? const <TimelineMessage>[]) {
+    if (unreadIds.contains(reply.id)) {
+      return (replyId: reply.id, beforeNestedSummary: false);
+    }
+    if (savedOnlyIds.contains(reply.id)) continue;
+    visited.add(reply.id);
+    pending.addAll(childrenByParent[reply.id] ?? const []);
+    // A nested branch appears after its parent reply as a single summary.
+    // Traverse its loaded descendants once, even if references form a cycle.
+    while (pending.isNotEmpty) {
+      final child = pending.removeLast();
+      if (savedOnlyIds.contains(child.id) || !visited.add(child.id)) continue;
+      if (unreadIds.contains(child.id)) {
+        return (replyId: reply.id, beforeNestedSummary: true);
+      }
+      pending.addAll(childrenByParent[child.id] ?? const []);
+    }
+  }
+  return null;
 }
