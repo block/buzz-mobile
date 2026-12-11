@@ -253,6 +253,9 @@ class _ThreadDetailView extends HookConsumerWidget {
     final screenSize = MediaQuery.sizeOf(context);
     final statusBarHeight = MediaQuery.viewPaddingOf(context).top;
     final headerHeight = _threadHeaderHeight(context);
+    // Position callbacks run on every scrolled frame; they read this instead
+    // of resolving the header height again.
+    final scrollHeaderHeight = useRef(headerHeight)..value = headerHeight;
     double linkedReplyTop() =>
         FrostedScaffold.yieldsHeaderToKeyboard(screenSize, geometry.keyboard)
         ? statusBarHeight
@@ -283,7 +286,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       final update = stickyDateIndex.resolve(
         positions: positions,
         viewportHeight: viewportHeight(),
-        stickyTop: _threadHeaderHeight(context) + Grid.twelve,
+        stickyTop: scrollHeaderHeight.value + Grid.twelve,
         stickyHeaderHeight: StickyDateHeader.heightOf(context),
       );
       stickyDateHeaderState.value = update.state;
