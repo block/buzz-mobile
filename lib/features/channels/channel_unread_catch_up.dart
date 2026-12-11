@@ -426,7 +426,11 @@ extension _UnreadCatchUp on ChannelsNotifier {
           participatedRootIds: _participatedRootIds,
           followedRootIds: follows.followedRootIds,
           authoredRootIds: _authoredRootIds,
-          mutedRootIds: follows.unfollowedRootIds,
+          mutedRootIds: _unfollowedRootIdsIn(
+            channel.id,
+            mutedChannelIds,
+            follows.unfollowedRootIds,
+          ),
           mutedChannelIds: mutedChannelIds,
           channelId: channel.id,
         )) {
@@ -720,7 +724,11 @@ extension _UnreadCatchUp on ChannelsNotifier {
               participatedRootIds: _participatedRootIds,
               followedRootIds: _followedRootIds(),
               authoredRootIds: _authoredRootIds,
-              mutedRootIds: _unfollowedRootIds(),
+              mutedRootIds: _unfollowedRootIdsIn(
+                channel.id,
+                _mutedChannelIds(),
+                _unfollowedRootIds(),
+              ),
               mutedChannelIds: _mutedChannelIds(),
               channelId: channel.id,
             )) {

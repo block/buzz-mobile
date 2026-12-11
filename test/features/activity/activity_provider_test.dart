@@ -1256,7 +1256,7 @@ void main() {
     );
   });
 
-  test('a muted DM leaves the DM history read and live feeds', () async {
+  test('a muted DM stays in the DM history read and live feeds', () async {
     final session = _RecordingSessionNotifier();
     final container = ProviderContainer(
       overrides: [
@@ -1280,11 +1280,13 @@ void main() {
     await container.read(activityProvider.future);
     await _waitFor(() => session.hiddenDmSubscriptionBatches.isNotEmpty);
 
+    // Muting is judged where Activity is read, so the feed keeps holding a
+    // muted DM's messages and unmuting needs no new read.
     expect(session.dmQueries, [
-      ['dm-open'],
+      ['dm-open', 'dm-muted'],
     ]);
     expect(session.visibleDmSubscriptionBatches, [
-      ['dm-open'],
+      ['dm-open', 'dm-muted'],
     ]);
     // A muted hidden DM stays subscribed, so a mention can still resurface it
     // on a relay that sends no visibility snapshot for a new message.
@@ -1361,7 +1363,8 @@ void main() {
     },
   );
 
-  test('muting reads Activity again only for a DM, and only online', () async {
+  test('a mute quiets Activity without reading it again, unmuting brings it '
+      'back, and a failed read while connected keeps it', () async {
     final session = _RecordingSessionNotifier();
     final mutes = _MutedDms(const {});
     final container = ProviderContainer(
@@ -1376,34 +1379,49 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
-    session.seed(_mentionEvent('kept', 1_700_000_000));
+    session
+      ..seed(_mentionEvent('kept', 1_700_000_000))
+      ..seed(
+        NostrEvent(
+          id: 'dm-plain',
+          pubkey: 'other_pk',
+          createdAt: 1_700_000_001,
+          kind: 9,
+          tags: const [
+            ['h', 'dm-1'],
+          ],
+          content: 'plain DM',
+          sig: '',
+        ),
+      );
 
     await container.read(channelsProvider.future);
     container.listen(activityProvider, (_, _) {});
     container.listen(inboxItemsProvider, (_, _) {});
     await container.read(activityProvider.future);
+    Set<String> inbox() =>
+        container.read(inboxItemsProvider).map((item) => item.id).toSet();
+    expect(inbox(), {'kept', 'dm-plain'});
     final reads = session.mentionFetchCount;
+    final dmReads = session.dmQueries.length;
 
-    // A channel that isn't a DM: nothing to read again.
-    mutes.set(const {'channel-1'});
+    mutes.set(const {'dm-1'});
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(session.mentionFetchCount, reads);
+    expect(inbox(), {'kept'});
 
-    // Offline, a DM mute keeps what Activity already holds.
-    session.setStatus(const SessionState(status: SessionStatus.disconnected));
+    mutes.set(const {});
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(inbox(), {'kept', 'dm-plain'});
+    expect(session.mentionFetchCount, reads);
+    expect(session.dmQueries, hasLength(dmReads));
+
+    // A read that fails while connected keeps what Activity holds.
     session.failHistory = true;
-    mutes.set(const {'channel-1', 'dm-1'});
+    try {
+      await container.read(activityProvider.notifier).refresh();
+    } catch (_) {}
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(session.mentionFetchCount, reads);
-    expect(container.read(inboxItemsProvider).map((item) => item.id), ['kept']);
-
-    // Online, a DM mute reads again.
-    session.failHistory = false;
-    session.setStatus(const SessionState(status: SessionStatus.connected));
-    await _waitFor(() => session.mentionFetchCount > reads);
-    final online = session.mentionFetchCount;
-    mutes.set(const {'channel-1'});
-    await _waitFor(() => session.mentionFetchCount > online);
+    expect(inbox(), {'kept', 'dm-plain'});
   });
 
   group('hidden-DM subscription batching', () {

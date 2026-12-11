@@ -559,7 +559,8 @@ void main() {
       await fixture.load();
       final feed = fixture.container.read(activityProvider).value!;
       expect(feed.mentions.map((item) => item.id), ['mention']);
-      expect(feed.activity, isEmpty);
+      // The plain message is still held, judged quiet where it is read.
+      expect(feed.activity.map((item) => item.id), contains('plain'));
       expect(fixture.badge, UnreadBadge.unread);
     });
   });

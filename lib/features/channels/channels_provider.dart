@@ -227,10 +227,16 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool hasCompleteUnreadWindow(String id) => _windowStillCovers(id);
 
   Map<String, Map<String, ObservedUnreadEvent>>
-  get observedUnreadEventsByChannel => ObservedUnreadSnapshot({
-    for (final entry in _observedUnreadEventsByChannel.entries)
-      entry.key: UnmodifiableMapView(entry.value),
-  }, _observedUnreadRevisions.of);
+  get observedUnreadEventsByChannel {
+    // Judged under the current mutes and follows; see [_admittedObserved].
+    final rules = _admissionRules();
+    return ObservedUnreadSnapshot({
+      for (final entry in _observedUnreadEventsByChannel.entries)
+        entry.key: UnmodifiableMapView(
+          _admittedObserved(entry.key, entry.value, rules),
+        ),
+    }, _observedUnreadRevisions.of);
+  }
 
   @override
   FutureOr<List<Channel>> build() {
@@ -921,7 +927,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           participatedRootIds: _participatedRootIds,
           followedRootIds: _followedRootIds(),
           authoredRootIds: _authoredRootIds,
-          mutedRootIds: _unfollowedRootIds(),
+          mutedRootIds: _unfollowedRootIdsIn(
+            channel.id,
+            mutedChannelIds,
+            _unfollowedRootIds(),
+          ),
           mutedChannelIds: mutedChannelIds,
           channelId: channel.id,
         )) {
