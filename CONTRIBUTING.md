@@ -27,7 +27,8 @@ you own and must have reviewed the final code.
 
 [VISION_MOBILE.md](VISION_MOBILE.md) describes the intended behavior and
 architecture, and [CONTEXT.md](CONTEXT.md) defines the domain terms. Read the
-parts relevant to your change before starting.
+parts relevant to your change before starting. Then walk the
+[Before opening a PR](AGENTS.md#before-opening-a-pr) checklist.
 
 ### Sign your commits
 
@@ -89,8 +90,7 @@ A good PR is:
    If a test is impractical, explain why in the description.
 3. **Clear**: the description explains the problem, the approach and its
    trade-offs, how you verified it, and anything that worked on `main` and
-   now works differently or is gone. Walk the
-   [Before opening a PR](AGENTS.md#before-opening-a-pr) checklist first.
+   now works differently or is gone.
 4. **Visual**: any UI change includes before and after screenshots, or a short
    recording for an interaction. We can't build every branch locally, and
    screenshots let us review UI changes quickly.

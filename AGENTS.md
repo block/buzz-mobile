@@ -144,58 +144,79 @@ maintain, so each one must protect a distinct user outcome or invariant.
 
 ### Before opening a PR
 
-These are the problems review most often sends back. Check each one that your
-change touches, and say in the PR description how the change meets it, or why
-it doesn't apply.
+These are the problems review most often sends back. For each one your change
+touches, say in the PR description how the change meets it.
 
 - **Kept behavior.** Before you restyle, move or replace a screen, list every
   control, gesture, screen-reader action, haptic and keyboard path it has on
   `main`. Each one still works afterwards, or it is listed under "Removed or
-  changed on purpose" in the PR description. Check compact iPhone, iPad split
-  view, Duo folded and unfolded, and Android with three-button navigation.
-  Native sheets and players keep the Flutter view attached and running.
-- **User work.** Clear a draft, attachment or recording only after the action
-  it feeds has been durably accepted. Any path that pops or replaces a page,
-  switches tab, community or identity, or covers the composer keeps unsaved
-  work. Make that a journey step: stage the work, take the path, and assert
-  that the work survives.
+  changed on purpose" in the PR description. Check compact iPhone in portrait
+  and landscape, iPad split view, Duo folded and unfolded, and Android with
+  three-button navigation. Present native sheets and players as sheets or
+  `.overFullScreen`, never `.fullScreen`, which detaches the Flutter view and
+  pauses the app.
+- **User work.** Clear a draft, attachment or recording only once it is saved
+  on this device (the outbox) or shown as a pending row that restores it if
+  the send fails. Any path that pops or replaces a page, switches tab,
+  community or identity, or covers the composer keeps unsaved work, unless the
+  flow's spec says otherwise: a covered voice recording is cancelled, and a
+  notification reply that may have sent keeps no draft. Make that a journey
+  step: stage the work, take the path, and assert the outcome.
 - **Frames.** Nothing you add rebuilds a page, a list, or a hidden or covered
-  tab on keyboard frames, animation frames, resume or per incoming event.
-  Decoding, parsing, ranking and big sorts run off the UI isolate. The
+  tab when what it shows hasn't changed, including on keyboard frames,
+  animation frames, resume and incoming events. Decoding, crypto, parsing,
+  ranking, big sorts and store writes run off the UI isolate. Size each new
+  loop, regex, sort and store write at its worst case (thousands of members, a
+  long catch-up) and say what bounds it. The
   [Live-Path Performance Rules](#live-path-performance-rules) cover the live
   message paths.
 - **Network.** For each new request, the description says what triggers it
   (render, scroll, reconnect, resume, send) and how many fire per client. A
-  request runs after the user action it supports, never ahead of it. Retries
-  back off and end in a terminal state. Superseded searches abort. Downloads
-  and decodes have a size bound. Cache keys identify the content, so two URLs
-  for the same file share one entry.
+  new request never delays the user action it supports: the send, open or
+  save goes first. Background work yields to user actions and is bounded.
+  Retries back off. One that can't succeed (rejected, unauthorized, not found)
+  stops in a visible failed state. Connection and queued-send retries continue
+  until the network returns. Superseded searches abort. Downloads and decodes
+  have a size bound. Within one community and account, two URLs for the same
+  file share one cache entry. Never share entries across communities or
+  accounts.
 - **Failure paths.** For each saved, synced or retried state, walk these
   cases: retry after partial success, app killed mid-write, disk full,
   reconnect, and community or identity switch while work is in flight. A
-  failed or partial load shows as failed, never as empty or "all caught up".
-  Cache a transient failure no longer than its retry. Handle the exact error:
-  "expired" and "missing" are different outcomes. One unreadable record or
-  relay leaves unrelated actions working.
+  failed or partial load shows as failed, never as empty or "all caught up",
+  and content already loaded stays visible. Cache a transient failure no
+  longer than its retry. Handle the exact error: "expired" and "missing" are
+  different outcomes. One unreadable record or relay leaves unrelated actions
+  working.
 - **Synced records and older builds.** A saved or synced choice wins over a
   new default. Update synced records read-modify-write, keeping fields you
-  don't recognize. New persisted fields are optional, and data saved by older
-  builds still loads. The description says how the change behaves against
-  older relays and app versions still in use.
+  don't recognize. Drafts, the outbox, settings and synced records load data
+  written by older builds, and their new fields are optional. The derived
+  message cache is not migrated: change its version so it is discarded and
+  rebuilt. The description says how the change behaves against older relays
+  and app versions still in use.
 - **Every entry point.** A flow reached from cold launch, a notification
   action, Siri or Shortcuts, a widget, a deep link, the share sheet or a
   background engine start passes the same gates (age, sign-in, community) and
-  checks (event signatures, path checks after resolving symlinks). Validate a
-  new entry point through that entry point on a physical device.
-- **Accessibility.** Text fits at the largest accessibility text size, with
-  no fixed-height text boxes. Reduce Motion is honored. Headings, buttons and
-  selected state carry their traits. Every gesture-only action has a
-  screen-reader action, and content behind a modal is hidden from the screen
-  reader. Changed colors keep contrast: 4.5:1 for text, 3:1 for controls.
+  checks (event signatures, path checks after resolving symlinks). Exercise a
+  new entry point through that entry point, on a simulator or a device. Use a
+  physical device only for what a simulator can't do (Siri, real push
+  delivery), and say in Testing if you couldn't.
+- **Accessibility.** Text fits with the longest real values (names, titles,
+  counts) at the largest accessibility text size, with no fixed-height text
+  boxes. Reduce Motion is honored on both platforms:
+  `MediaQuery.disableAnimationsOf` (Android) and
+  `accessibilityFeatures.reduceMotion` (iOS). Headings set `headingLevel`;
+  `header: true` alone isn't announced. Buttons and selected state carry their
+  traits. Every gesture-only action has a screen-reader action, and content
+  behind a modal is hidden from the screen reader. Changed colors keep
+  contrast: 4.5:1 for text, 3:1 for controls.
 - **Specs.** Read the surface's section of [VISION_MOBILE.md](VISION_MOBILE.md),
   any spec in [docs/](docs/) and the NIPs in block/buzz that it uses. Follow
-  their rules, timeouts and wording, or say in the description where and why
-  the change differs.
+  their rules, timeouts and wording. To depart from VISION_MOBILE.md or a
+  `docs/` spec on purpose, change that doc in the same PR; a VISION_MOBILE.md
+  change needs its owner's review. To depart from a NIP, link the block/buzz
+  change to it.
 - **Description matches the diff.** Every change the description claims is in
   the diff, and every removal in the diff is in the description.
 
