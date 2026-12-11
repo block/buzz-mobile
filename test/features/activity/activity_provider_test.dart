@@ -238,6 +238,15 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
       const RelayConfig(baseUrl: 'https://relay.example', nsec: null);
 }
 
+class _SwitchableRelayConfigNotifier extends RelayConfigNotifier {
+  @override
+  RelayConfig build() =>
+      const RelayConfig(baseUrl: 'https://a.example', nsec: null);
+
+  void switchTo(String baseUrl) =>
+      state = RelayConfig(baseUrl: baseUrl, nsec: null);
+}
+
 const _hexMe =
     '1111111111111111111111111111111111111111111111111111111111111111';
 const _hexAlice =
@@ -1595,6 +1604,61 @@ void main() {
       expect(container.read(activityProvider).value?.complete, isTrue);
     },
   );
+
+  test('a slow read from the last community never becomes the next one\'s '
+      'kept feed', () async {
+    final session = _RecordingSessionNotifier();
+    final relay = _SwitchableRelayConfigNotifier();
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(() => relay),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(const <Channel>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    session.seed(
+      NostrEvent(
+        id: 'approval-a',
+        pubkey: 'other_pk',
+        createdAt: 1_700_000_002,
+        kind: 46010,
+        tags: const [
+          ['p', 'me_pk'],
+        ],
+        content: 'approve?',
+        sig: '',
+      ),
+    );
+
+    await container.read(channelsProvider.future);
+    container.listen(activityProvider, (_, _) {});
+    container.listen(inboxItemsProvider, (_, _) {});
+    await container.read(activityProvider.future);
+    Set<String> inbox() =>
+        container.read(inboxItemsProvider).map((item) => item.id).toSet();
+    expect(inbox(), {'approval-a'});
+
+    // A slow refresh in community A, then a switch to B, where reads fail.
+    final gate = session.mentionFetchGate = Completer<void>();
+    final slowRefresh = container.read(activityProvider.notifier).refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    session.mentionFetchGate = null;
+    session.failHistory = true;
+    relay.switchTo('https://b.example');
+    await container.read(activityProvider.future);
+    expect(inbox(), isEmpty);
+
+    // A's read lands late, then B refreshes and still loads nothing.
+    gate.complete();
+    await slowRefresh;
+    await container.read(activityProvider.notifier).refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(inbox(), isEmpty);
+  });
 
   test(
     'following a thread in a muted DM lets its reply into Activity',

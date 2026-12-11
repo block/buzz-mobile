@@ -95,9 +95,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ref.watch(channelsProvider.select(_dmChannelKey));
 
     final generation = ++_subscriptionGeneration;
-    final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
-    final currentScope =
-        '${ref.read(relayConfigProvider).baseUrl}\u0000$currentPubkey';
+    final currentScope = _scope();
     if (_dmResurfaceScope != currentScope) {
       _dmResurfaceScope = currentScope;
       _pendingDmResurfaceRetry.clear();
@@ -481,9 +479,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// published as is, marked incomplete. A read where no source loaded at all
   /// returns the feed last read for the same relay and account instead, so a
   /// refresh or a reconnect keeps what Activity holds rather than emptying
-  /// it. Only a change of relay or account starts from nothing.
+  /// it. Only a change of relay or account starts from nothing. A read keeps
+  /// the relay and account it started under, and is saved for later only if
+  /// they are still current when it finishes, so a slow read from one
+  /// community never becomes another's kept feed.
   Future<HomeFeedResponse> _fetch() async {
     final myPk = ref.read(myPubkeyProvider);
+    final scope = _scope();
     if (myPk == null) {
       return HomeFeedResponse(
         mentions: const [],
@@ -543,8 +545,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // Quiet agent messages (`audience: agents`) are coordination between
     // agents and never become Activity items, even when they tag the reader.
     final fetched = await _queryWithWebSocketFallback(session, filters);
-    final scope =
-        '${ref.read(relayConfigProvider).baseUrl}\u0000${myPk.toLowerCase()}';
     final kept = _feed;
     if (!fetched.loadedAny && kept != null && _feedScope == scope) {
       // Marked incomplete: this read could not confirm it.
@@ -641,10 +641,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ],
       complete: fetched.complete && refill.complete,
     );
-    _feed = feed;
-    _feedScope = scope;
+    if (_scope() == scope) {
+      _feed = feed;
+      _feedScope = scope;
+    }
     return feed;
   }
+
+  /// The relay and account a read belongs to.
+  String _scope() =>
+      '${ref.read(relayConfigProvider).baseUrl}\u0000'
+      '${ref.read(myPubkeyProvider)?.toLowerCase()}';
 
   /// Quiet agent messages still count against each filter's relay limit, so a
   /// window full of them can hide older items. For each filter, rebuilds its
