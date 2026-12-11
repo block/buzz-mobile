@@ -3575,7 +3575,13 @@ void main() {
         Rect control(String tooltip) =>
             tester.getRect(find.byTooltip(tooltip).hitTestable());
         Rect? last;
-        for (final fraction in [0.25, 0.5, 0.75, 0.9, 0.999, 1.0]) {
+        // From rest to collapsed in small steps: the title never jumps
+        // sideways as it rises into the row.
+        for (final fraction in [
+          for (var step = 0; step <= 50; step++) step / 50,
+          0.999,
+          1.0,
+        ]..sort()) {
           scroll.jumpTo(collapseHeight * fraction);
           await tester.pumpAndSettle();
           final rect = tester.getRect(title);
@@ -3584,6 +3590,16 @@ void main() {
               rect.overlaps(control(tooltip)),
               isFalse,
               reason: '$tooltip at collapse fraction $fraction, $scenario',
+            );
+          }
+          if (last != null) {
+            // About 2dp of scroll per step. Rising from just under the
+            // avatar, the title has to clear it quickly, but never in one
+            // leap.
+            expect(
+              (rect.left - last.left).abs(),
+              lessThan(12),
+              reason: 'step to collapse fraction $fraction, $scenario',
             );
           }
           last = rect;

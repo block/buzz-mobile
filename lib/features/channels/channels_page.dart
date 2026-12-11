@@ -860,6 +860,7 @@ class ChannelsPage extends HookConsumerWidget {
                       progress: frostProgress,
                       top: toolbarHeight * (1 - frostProgress),
                       toolbarHeight: toolbarHeight,
+                      restHeight: expandedTitleHeight,
                       child: Semantics(
                         header: true,
                         child: Text(
