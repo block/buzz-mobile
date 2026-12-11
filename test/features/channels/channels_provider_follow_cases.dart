@@ -323,6 +323,32 @@ void _threadFollowCases() {
       expect(observed(container), isEmpty);
     });
 
+    test('in a muted DM, dropping a follow back to automatic quiets its '
+        'reply', () async {
+      final (container, session, follows) = await start(
+        channelType: 'dm',
+        muted: {_channelA},
+      );
+      follows.choose(followed: {root});
+      session.emit(reply);
+      await _settle();
+      expect(observed(container), contains(reply.id));
+
+      // No unfollow is added: the follow just goes back to automatic. The
+      // list republishes, so surfaces built from it (the Activity inbox)
+      // judge the reply again.
+      var published = 0;
+      final subscription = container.listen(
+        channelsProvider,
+        (_, _) => published++,
+      );
+      addTearDown(subscription.close);
+      follows.choose();
+      await _settle();
+      expect(observed(container), isNot(contains(reply.id)));
+      expect(published, greaterThan(0));
+    });
+
     for (final muted in [false, true]) {
       // Desktop parity: an unmuted DM counts every thread, as on main; a
       // muted one honors your unfollow.

@@ -9,7 +9,6 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
-import '../channels/thread_follows/thread_follows_provider.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
@@ -69,10 +68,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   // coalescing into a suspended old-generation attempt that will never resume.
   final Map<String, _PendingResurface> _pendingDmResurfaceRetry = {};
   String? _dmResurfaceScope;
-  // The feed last read and who it belongs to, kept for a read where no
-  // source loads (see [_fetch]).
-  HomeFeedResponse? _feed;
-  String? _feedScope;
 
   @override
   Future<HomeFeedResponse> build() async {
@@ -95,7 +90,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ref.watch(channelsProvider.select(_dmChannelKey));
 
     final generation = ++_subscriptionGeneration;
-    final currentScope = _scope();
+    final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
+    final currentScope =
+        '${ref.read(relayConfigProvider).baseUrl}\u0000$currentPubkey';
     if (_dmResurfaceScope != currentScope) {
       _dmResurfaceScope = currentScope;
       _pendingDmResurfaceRetry.clear();
@@ -475,17 +472,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return ids.join(',');
   }
 
-  /// The inbox as the relay has it now. A read that missed a source is
-  /// published as is, marked incomplete. A read where no source loaded at all
-  /// returns the feed last read for the same relay and account instead, so a
-  /// refresh or a reconnect keeps what Activity holds rather than emptying
-  /// it. Only a change of relay or account starts from nothing. A read keeps
-  /// the relay and account it started under, and is saved for later only if
-  /// they are still current when it finishes, so a slow read from one
-  /// community never becomes another's kept feed.
   Future<HomeFeedResponse> _fetch() async {
     final myPk = ref.read(myPubkeyProvider);
-    final scope = _scope();
     if (myPk == null) {
       return HomeFeedResponse(
         mentions: const [],
@@ -545,17 +533,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // Quiet agent messages (`audience: agents`) are coordination between
     // agents and never become Activity items, even when they tag the reader.
     final fetched = await _queryWithWebSocketFallback(session, filters);
-    final kept = _feed;
-    if (!fetched.loadedAny && kept != null && _feedScope == scope) {
-      // Marked incomplete: this read could not confirm it.
-      return HomeFeedResponse(
-        mentions: kept.mentions,
-        needsAction: kept.needsAction,
-        activity: kept.activity,
-        agentActivity: kept.agentActivity,
-        complete: false,
-      );
-    }
     final refill = await _refillPastQuiet(session, filters, fetched.events);
     final events = [
       for (final event in fetched.events)
@@ -622,7 +599,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final items = byId.values.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-    final feed = HomeFeedResponse(
+    return HomeFeedResponse(
       mentions: [
         for (final i in items)
           if (i.category == 'mention') i,
@@ -641,17 +618,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ],
       complete: fetched.complete && refill.complete,
     );
-    if (_scope() == scope) {
-      _feed = feed;
-      _feedScope = scope;
-    }
-    return feed;
   }
-
-  /// The relay and account a read belongs to.
-  String _scope() =>
-      '${ref.read(relayConfigProvider).baseUrl}\u0000'
-      '${ref.read(myPubkeyProvider)?.toLowerCase()}';
 
   /// Quiet agent messages still count against each filter's relay limit, so a
   /// window full of them can hide older items. For each filter, rebuilds its
@@ -736,17 +703,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   /// The events for [filters], and whether every filter was read. A filter
   /// whose HTTP and websocket reads both fail contributes no events.
-  Future<({List<NostrEvent> events, bool complete, bool loadedAny})>
+  Future<({List<NostrEvent> events, bool complete})>
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
   ) async {
     try {
-      return (
-        events: await session.queryRelay(filters),
-        complete: true,
-        loadedAny: true,
-      );
+      return (events: await session.queryRelay(filters), complete: true);
     } catch (error) {
       debugPrint(
         '[ActivityNotifier] batched history query failed; '
@@ -757,7 +720,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const fallbackConcurrency = 4;
     final events = <NostrEvent>[];
     var complete = true;
-    var loadedAny = false;
     for (var start = 0; start < filters.length; start += fallbackConcurrency) {
       final end = start + fallbackConcurrency < filters.length
           ? start + fallbackConcurrency
@@ -765,9 +727,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       final results = await Future.wait(
         filters.sublist(start, end).map((filter) async {
           try {
-            final events = await session.fetchHistory(filter);
-            loadedAny = true;
-            return events;
+            return await session.fetchHistory(filter);
           } catch (_) {
             complete = false;
             return const <NostrEvent>[];
@@ -778,7 +738,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         events.addAll(result);
       }
     }
-    return (events: events, complete: complete, loadedAny: loadedAny);
+    return (events: events, complete: complete);
   }
 
   FeedItem _feedItem(NostrEvent event, {required String category}) {
@@ -851,10 +811,10 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   final feed = ref.watch(activityProvider).value;
   final channelsNotifier = ref.read(channelsProvider.notifier);
   // A mute applies to DM traffic the feed already read, as the channel list
-  // applies it to what it received; follows count only while it's muted.
-  // Mentions still count.
+  // applies it to what it received; follows count only while it's muted, and
+  // a follow change rebuilds this through the channel list. Mentions still
+  // count.
   ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
-  ref.watch(threadFollowsProvider.select(_followsKey));
   final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
   bool quieted(FeedItem item) {
     final channelId = item.channelId;
@@ -888,13 +848,6 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   };
   return _inboxRows(ref, byId.values);
 });
-
-/// Stable identity for both follow sets: a follow and an unfollow each
-/// change what a muted DM admits.
-String _followsKey(ThreadFollowsState follows) => [
-  (follows.followedRootIds.toList()..sort()).join(','),
-  (follows.unfollowedRootIds.toList()..sort()).join(','),
-].join('|');
 
 /// Inbox rows for only the events the channel list received. The icon reads
 /// these while the feed loads, because a loading feed can still hold the

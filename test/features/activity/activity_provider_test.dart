@@ -238,15 +238,6 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
       const RelayConfig(baseUrl: 'https://relay.example', nsec: null);
 }
 
-class _SwitchableRelayConfigNotifier extends RelayConfigNotifier {
-  @override
-  RelayConfig build() =>
-      const RelayConfig(baseUrl: 'https://a.example', nsec: null);
-
-  void switchTo(String baseUrl) =>
-      state = RelayConfig(baseUrl: baseUrl, nsec: null);
-}
-
 const _hexMe =
     '1111111111111111111111111111111111111111111111111111111111111111';
 const _hexAlice =
@@ -404,8 +395,7 @@ void main() {
     expect(feed.mentions.map((item) => item.id), ['fallback-mention']);
   });
 
-  test('a feed whose history reads fail is marked incomplete and keeps what '
-      'it had', () async {
+  test('a feed whose history reads fail is marked incomplete', () async {
     final session = _RecordingSessionNotifier()
       ..seed(_mentionEvent('mention', 1_700_000_001));
     final container = ProviderContainer(
@@ -433,7 +423,7 @@ void main() {
     final failed = await container.read(activityProvider.future);
 
     expect(failed.complete, isFalse);
-    expect(failed.mentions.map((item) => item.id), ['mention']);
+    expect(failed.isEmpty, isTrue);
   });
 
   test('a workflow owner attribution is not a mention of the owner', () async {
@@ -1447,8 +1437,8 @@ void main() {
     expect(reopened.single, [_hexAlice]);
   });
 
-  test('a mute quiets Activity without reading it again, unmuting brings it '
-      'back, and a failed read while connected keeps it', () async {
+  test('a mute quiets Activity without reading it again, and unmuting brings '
+      'it back', () async {
     final session = _RecordingSessionNotifier();
     final mutes = _MutedDms(const {});
     final container = ProviderContainer(
@@ -1499,33 +1489,22 @@ void main() {
     expect(session.mentionFetchCount, reads);
     expect(session.dmQueries, hasLength(dmReads));
 
-    // A read that fails while connected keeps what Activity holds.
-    session.failHistory = true;
-    try {
-      await container.read(activityProvider.notifier).refresh();
-    } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    // Nothing loaded at all, so the feed it had stays, as on a thrown read.
-    expect(inbox(), {'kept', 'dm-plain'});
-
-    // A read that fails only in part publishes what it returned, as main
-    // does, marked incomplete. An approval you acted on (the relay no longer
+    // A read that fails in part publishes what it returned, as main does,
+    // marked incomplete. An approval you acted on (the relay no longer
     // returns it) does not come back, and nothing accumulates.
-    session
-      ..failHistory = false
-      ..seed(
-        NostrEvent(
-          id: 'approval',
-          pubkey: 'other_pk',
-          createdAt: 1_700_000_002,
-          kind: 46010,
-          tags: const [
-            ['p', 'me_pk'],
-          ],
-          content: 'approve?',
-          sig: '',
-        ),
-      );
+    session.seed(
+      NostrEvent(
+        id: 'approval',
+        pubkey: 'other_pk',
+        createdAt: 1_700_000_002,
+        kind: 46010,
+        tags: const [
+          ['p', 'me_pk'],
+        ],
+        content: 'approve?',
+        sig: '',
+      ),
+    );
     await container.read(activityProvider.notifier).refresh();
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(inbox(), {'approval', 'kept', 'dm-plain'});
@@ -1549,119 +1528,6 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(inbox(), {'kept', 'dm-plain'});
     expect(container.read(activityProvider).value?.complete, isTrue);
-  });
-
-  test(
-    'a reconnect where no source loads keeps the pending approval',
-    () async {
-      final session = _RecordingSessionNotifier();
-      final container = ProviderContainer(
-        overrides: [
-          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
-          myPubkeyProvider.overrideWithValue('me_pk'),
-          relaySessionProvider.overrideWith(() => session),
-          channelsProvider.overrideWith(
-            () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
-      session.seed(
-        NostrEvent(
-          id: 'approval',
-          pubkey: 'other_pk',
-          createdAt: 1_700_000_002,
-          kind: 46010,
-          tags: const [
-            ['p', 'me_pk'],
-          ],
-          content: 'approve?',
-          sig: '',
-        ),
-      );
-
-      await container.read(channelsProvider.future);
-      container.listen(activityProvider, (_, _) {});
-      container.listen(inboxItemsProvider, (_, _) {});
-      await container.read(activityProvider.future);
-      Set<String> inbox() =>
-          container.read(inboxItemsProvider).map((item) => item.id).toSet();
-      expect(inbox(), {'approval'});
-
-      session.setStatus(const SessionState(status: SessionStatus.disconnected));
-      session.failHistory = true;
-      session.setStatus(const SessionState(status: SessionStatus.connected));
-      await container.read(activityProvider.future);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(inbox(), {'approval'});
-      expect(container.read(activityProvider).value?.complete, isFalse);
-
-      // The next read that loads replaces it as usual.
-      session.failHistory = false;
-      await container.read(activityProvider.notifier).refresh();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(inbox(), {'approval'});
-      expect(container.read(activityProvider).value?.complete, isTrue);
-    },
-  );
-
-  test('a slow read from the last community never becomes the next one\'s '
-      'kept feed', () async {
-    final session = _RecordingSessionNotifier();
-    final relay = _SwitchableRelayConfigNotifier();
-    final container = ProviderContainer(
-      overrides: [
-        relayConfigProvider.overrideWith(() => relay),
-        myPubkeyProvider.overrideWithValue('me_pk'),
-        relaySessionProvider.overrideWith(() => session),
-        channelsProvider.overrideWith(
-          () => _FixedChannelsNotifier(const <Channel>[]),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    session.seed(
-      NostrEvent(
-        id: 'approval-a',
-        pubkey: 'other_pk',
-        createdAt: 1_700_000_002,
-        kind: 46010,
-        tags: const [
-          ['p', 'me_pk'],
-        ],
-        content: 'approve?',
-        sig: '',
-      ),
-    );
-
-    await container.read(channelsProvider.future);
-    container.listen(activityProvider, (_, _) {});
-    container.listen(inboxItemsProvider, (_, _) {});
-    await container.read(activityProvider.future);
-    Set<String> inbox() =>
-        container.read(inboxItemsProvider).map((item) => item.id).toSet();
-    expect(inbox(), {'approval-a'});
-
-    // A slow refresh in community A, then a switch to B, where reads fail.
-    final gate = session.mentionFetchGate = Completer<void>();
-    final slowRefresh = container.read(activityProvider.notifier).refresh();
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-    session.mentionFetchGate = null;
-    session.failHistory = true;
-    relay.switchTo('https://b.example');
-    await container.read(activityProvider.future);
-    expect(inbox(), isEmpty);
-
-    // A's read lands late, then B refreshes and still loads nothing.
-    gate.complete();
-    await slowRefresh;
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    // A's late result never reaches B's visible feed.
-    expect(container.read(activityProvider).value?.mentions, isEmpty);
-    expect(inbox(), isEmpty);
-    await container.read(activityProvider.notifier).refresh();
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(inbox(), isEmpty);
   });
 
   test(
@@ -1707,7 +1573,11 @@ void main() {
           container.read(inboxItemsProvider).map((item) => item.id).toSet();
       expect(inbox(), isEmpty);
 
+      // The real channel list republishes on a follow change (see
+      // channels_provider_follow_cases); this fixed list does it by hand.
       follows.follow(root);
+      (container.read(channelsProvider.notifier) as _FixedChannelsNotifier)
+          .republish();
       await Future<void>.delayed(Duration.zero);
       expect(inbox(), {'thread-reply'});
     },
@@ -1996,6 +1866,9 @@ class _FixedChannelsNotifier extends ChannelsNotifier {
 
   @override
   Future<List<Channel>> build() async => channels;
+
+  /// Publishes the same list again, as a follow change does.
+  void republish() => state = state.whenData(List<Channel>.of);
 }
 
 class _DeferredChannelsNotifier extends ChannelsNotifier {
