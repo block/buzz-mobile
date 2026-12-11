@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/shared/read_state/read_state_format.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_heal.dart';
 import 'package:buzz/shared/read_state/read_state_manager.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/read_state/read_state_time.dart';
@@ -567,6 +569,87 @@ void main() {
     expect(state().isForcedUnread(msgKey), isTrue);
     expect(state().locallyForcedChannelIds, {channelId});
   });
+
+  test('the relay heal reads only this device\'s own reads, and honors its '
+      'own hand marks', () async {
+    final notifier = await pumpNotifier();
+    session.setStatus(SessionStatus.connected);
+    await flushMicrotasks();
+    const dm = 'dm-1';
+    const root = 'root-1';
+    // Mobile reads a conversation on open, so a DM opened shows read.
+    notifier.markContextRead(dm, 1000);
+    notifier.markContextRead(channelId, 1000);
+    notifier.markContextRead(threadContextKey(root), 1000);
+    // A first-landing baseline is not a read this device made.
+    notifier.seedContextRead(otherChannelId, 1000);
+    notifier.markContextRead(msgContextKey('open'), 1000);
+
+    ActivityRow row(String id, {String? rootId, String channel = ''}) =>
+        ActivityRow(
+          kind: rootId == null
+              ? ActivityRowKind.channel
+              : ActivityRowKind.thread,
+          id: rootId ?? id,
+          channelId: rootId == null ? id : channel,
+          rootId: rootId,
+          at: 1001,
+          unread: true,
+          muted: false,
+          preview: const ActivityPreview(id: 'p', pubkey: 'k', createdAt: 1000),
+        );
+    final rows = [
+      row(dm),
+      row(channelId),
+      row(otherChannelId),
+      row(root, rootId: root, channel: channelId),
+    ];
+    final source = _NotifierHealSource(notifier);
+    List<String> healed() => [
+      for (final intent in healIntents(rows, source))
+        intent.rootId ?? intent.channelId,
+    ];
+
+    expect(healed(), [dm, channelId, root]);
+    expect(notifier.ownContexts, isNot(contains(otherChannelId)));
+
+    // A message marked unread in the channel holds the channel row and
+    // the thread row only when it is in that thread.
+    notifier.markContextUnread(msgKey, channelId: channelId);
+    expect(healed(), [dm, root]);
+    notifier.markContextUnread(
+      otherMsgKey,
+      channelId: channelId,
+      threadRootId: root,
+    );
+    expect(healed(), [dm]);
+    notifier.markContextRead(channelId, now, clearForcedMessages: true);
+    expect(healed(), [dm, channelId, root]);
+
+    // A synced channel unread holds the channel row, not its thread row,
+    // until a read passes it.
+    expect(notifier.markContextUnread(channelId, channelId: channelId), isTrue);
+    expect(healed(), [dm, root]);
+    notifier.markContextRead(channelId, now + 5);
+    expect(healed(), [dm, channelId, root]);
+  });
+}
+
+/// The heal's own-reads and hand-mark inputs, straight from the notifier.
+class _NotifierHealSource implements HealSource {
+  _NotifierHealSource(this._notifier);
+
+  final ReadStateNotifier _notifier;
+
+  @override
+  bool get settled => true;
+
+  @override
+  Map<String, int> own() => _notifier.ownContexts;
+
+  @override
+  bool marked(String channelId, String? rootId) =>
+      _notifier.hasHandMarkedUnread(channelId, threadRootId: rootId);
 }
 
 class _FakeRelayConfig extends RelayConfigNotifier {

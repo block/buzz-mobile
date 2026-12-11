@@ -479,6 +479,57 @@ void main() {
     }
   });
 
+  test('the carryover and heal flags load unset from an older record, are kept '
+      'through an access change and a list too large to save, and go with the '
+      'record when the community is removed', () async {
+    Object? saved() => jsonDecode(prefs.getString(key)!);
+    await prefs.setString(
+      key,
+      jsonEncode({'v': 1, 'marker': '1.0', 'rows': [], 'totals': null}),
+    );
+    final older = open();
+    expect(older.state.status, ActivityStatus.ready);
+    expect(
+      [older.carriedBefore, older.carried, older.healed],
+      [false, false, false],
+    );
+
+    relay.put(channelRow('general', at: 1));
+    await older.sync();
+    older.settleCarryover();
+    older.settleHeal();
+    // Settled in this start: only the next start sees the carryover as done.
+    expect(
+      [older.carriedBefore, older.carried, older.healed],
+      [false, true, true],
+    );
+    expect(saved(), containsPair('marker', relay.marker));
+    expect(saved(), containsPair('healed', true));
+
+    older.clear();
+    expect(saved(), {'v': 1, 'carried': true, 'healed': true});
+    final restarted = open();
+    expect(restarted.state.status, ActivityStatus.empty);
+    expect([restarted.carriedBefore, restarted.healed], [true, true]);
+
+    for (var i = 0; i < 5; i++) {
+      relay.put(channelRow('c$i', at: i));
+    }
+    final large = ActivityStore(
+      read: client().activity,
+      write: client().readState,
+      storage: PrefsActivityStorage(prefs, key, maxBytes: 1000),
+    );
+    addTearDown(large.dispose);
+    await large.sync();
+    expect(large.state.rows, hasLength(6));
+    expect(saved(), {'v': 1, 'carried': true, 'healed': true});
+
+    // Removing the community or account is what runs them again.
+    await removeOrphanActivityLists(prefs, {});
+    expect(prefs.getString(key), isNull);
+  });
+
   test('a trigger reads through a network or relay failure, never a wait the '
       'relay asked for', () {
     fakeAsync((async) {

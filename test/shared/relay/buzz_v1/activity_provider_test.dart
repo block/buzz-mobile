@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
+import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/http/app_http_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
@@ -35,6 +37,7 @@ void main() {
   late _Session session;
   late _Config config;
   late _Settled settled;
+  late Map<String, int> ownReads;
   late List<Uri> discovered;
   late int transports;
   late bool failNextTransport;
@@ -50,6 +53,7 @@ void main() {
     session = _Session();
     config = _Config(_keys.nsec);
     settled = _Settled();
+    ownReads = {};
     discovered = [];
     transports = 0;
     failNextTransport = false;
@@ -68,6 +72,7 @@ void main() {
         relaySessionProvider.overrideWith(() => session),
         nipRsSettledProvider.overrideWith((ref) => ref.watch(_settledProvider)),
         _settledProvider.overrideWith(() => settled),
+        readStateProvider.overrideWith(() => _ReadState(() => ownReads)),
         buzzV1RandomProvider.overrideWithValue(_TopRandom()),
         buzzV1DiscoveryProvider.overrideWithValue((origin) async {
           discovered.add(origin);
@@ -315,6 +320,58 @@ void main() {
     expect(relay.intents, hasLength(1));
   });
 
+  test(
+    'the heal runs from the binding once the list answered and NIP-RS '
+    'settled, from this device\'s own reads and not past its Inbox marks',
+    () async {
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      await prefs.setString(
+        key,
+        jsonEncode({'v': 1, 'carried': true, 'healed': false}),
+      );
+      relay
+        ..put(channelRow('news', at: 1, unread: true))
+        ..put(channelRow('held', at: 1, unread: true))
+        ..put(channelRow('unread-elsewhere', at: 1, unread: true))
+        ..put({
+          ...threadRow(hex('a'), 'general', at: 1, unread: true),
+          'preview': {'id': hex('e'), 'pubkey': hex('b'), 'created_at': 1},
+        });
+      ownReads = {
+        'general': 5,
+        'news': 5,
+        'held': 5,
+        threadContextKey(hex('a')): 5,
+      };
+      fakeAsync((async) {
+        final container = start();
+        async.flushMicrotasks();
+        final inbox = container.read(inboxLocalStateProvider.notifier)
+          ..markUnread(['item'], baseline: 0, scope: 'held');
+        // A thread's Inbox mark is on its thread scope, not its channel's.
+        inbox.markUnread(
+          ['reply'],
+          baseline: 0,
+          scope: threadContextKey(hex('a')),
+        );
+        async.elapse(const Duration(seconds: 20));
+        expect(relay.intents, isEmpty, reason: 'NIP-RS has not settled');
+
+        settled.set(true);
+        async.flushMicrotasks();
+        // Settling is a trigger; the jitter (here at its top) comes first.
+        async.elapse(const Duration(seconds: 9));
+        expect(relay.intents, isEmpty);
+        async.elapse(const Duration(seconds: 1));
+        expect(relay.intents.map((i) => (i as Map)['target']), [
+          {'channel_id': 'general'},
+          {'channel_id': 'news'},
+        ]);
+        expect(jsonDecode(prefs.getString(key)!), containsPair('healed', true));
+      });
+    },
+  );
+
   test('a refusal of the list read asks discovery again, and a relay that '
       'dropped buzz_v1 goes dark', () {
     fakeAsync((async) {
@@ -469,6 +526,22 @@ class _Settled extends Notifier<bool> {
   bool build() => false;
 
   void set(bool next) => state = next;
+}
+
+/// Read state with only the reads this device made, as the heal asks.
+class _ReadState extends ReadStateNotifier {
+  _ReadState(this._reads);
+
+  final Map<String, int> Function() _reads;
+
+  @override
+  ReadStateState build() => const ReadStateState.inert();
+
+  @override
+  Map<String, int> get ownContexts => _reads();
+
+  @override
+  bool hasHandMarkedUnread(String channelId, {String? threadRootId}) => false;
 }
 
 class _Lifecycle extends AppLifecycleNotifier {
