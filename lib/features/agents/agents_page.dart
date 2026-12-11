@@ -394,6 +394,9 @@ class _AgentsNavigation extends HookConsumerWidget {
                         showRailCloseButton: true,
                         padHorizontal: false,
                         padBottom: false,
+                        // The artwork paints edge to edge; clip it to the
+                        // sheet's rounded top as the surface color would be.
+                        clipBehavior: Clip.antiAlias,
                         builder: (_) => profile(),
                       );
                       if (channel != null && context.mounted) {
