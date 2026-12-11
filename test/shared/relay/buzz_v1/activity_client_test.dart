@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show gzip;
 
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
+import 'package:buzz/shared/relay/relay_query_response.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
 import 'fake_buzz_v1_relay.dart';
@@ -130,15 +133,61 @@ void main() {
             200,
           ),
         )
-        ..add(http.Response('<html>', 200));
+        ..add(http.Response('<html>', 200))
+        ..add(
+          http.Response.bytes(
+            gzip.encode(List.filled(buzzV1MaxResponseBytes + 1, 0x20)),
+            200,
+          ),
+        );
       final api = client();
       expect((await api.activity()).marker, '1.0');
       await expectLater(
         api.activity(),
         throwsA(isA<ActivityFormatException>()),
       );
+      await expectLater(api.activity(), throwsA(isA<RelayResponseTooLarge>()));
     },
   );
+
+  // A zero timer queued as the response is handed over runs before the result
+  // only if decoding leaves the calling isolate's event loop free.
+  for (final (name, call) in [
+    ('activity', (BuzzV1Client api) => api.activity()),
+    (
+      'readState',
+      (BuzzV1Client api) =>
+          api.readState([const ReadIntent.markThrough('general', 'm1')]),
+    ),
+  ]) {
+    test('$name decodes its response off the calling isolate', () async {
+      final order = <String>[];
+      final api = BuzzV1Client(
+        relayOrigin: Uri.parse(_relayUrl),
+        nsec: _keys.nsec,
+        pubkey: _keys.public,
+        http: RelayHttpQueryClient(
+          client: MockClient((request) async {
+            Timer.run(() => order.add('event loop'));
+            return http.Response(
+              jsonEncode({
+                'rows': [],
+                'marker': '1.0',
+                'outcomes': [
+                  {'status': 'applied'},
+                ],
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }),
+        ),
+      );
+      await call(api);
+      order.add('decoded');
+      expect(order, ['event loop', 'decoded']);
+    });
+  }
 
   test('read-state takes 1 to 100 intents', () async {
     final api = client();
