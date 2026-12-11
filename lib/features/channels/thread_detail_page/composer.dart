@@ -11,6 +11,7 @@ class _ThreadComposer extends ConsumerWidget {
     required this.onFocusRestorerChanged,
     required this.onFocusRequested,
     required this.prefillScopeMessages,
+    required this.prefillWholeThread,
   });
 
   final String channelId;
@@ -22,6 +23,10 @@ class _ThreadComposer extends ConsumerWidget {
   final ValueChanged<VoidCallback> onFocusRestorerChanged;
   final VoidCallback onFocusRequested;
   final List<TimelineMessage> prefillScopeMessages;
+
+  /// Whether [prefillScopeMessages] are the whole thread: the complete relay
+  /// scan has landed, not a saved preview.
+  final bool prefillWholeThread;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -49,6 +54,7 @@ class _ThreadComposer extends ConsumerWidget {
           prefillScopeMessages: channel?.isDm ?? true
               ? null
               : prefillScopeMessages,
+          prefillWholeThread: prefillWholeThread,
           onFocusRequested: onFocusRequested,
           onQueueText: enabled
               ? (id, text, content, recipients, tags, {possiblySent}) =>

@@ -136,6 +136,80 @@ void agentPrefillTests() {
     expect(text(), isEmpty);
   });
 
+  testWidgets('prefills the viewer\'s agent in a whole thread only it wrote', (
+    tester,
+  ) async {
+    final viewer = 'f' * 64;
+    final agent = 'a' * 64;
+    final person = 'b' * 64;
+    TimelineMessage message(String id, String author, int at) =>
+        TimelineMessage(
+          id: id,
+          pubkey: author,
+          createdAt: at,
+          content: '',
+          tags: const [
+            ['h', 'channel-1'],
+          ],
+        );
+    final head = message('head', agent, 10);
+    var scope = [head, message('r1', agent, 20)];
+    var whole = true;
+    var owned = [OwnedAgentDirectoryEntry(pubkey: agent)];
+    Widget build() => _buildComposeBar(
+      uploadService: _testUploadService(nostr.Keys.generate().nsec),
+      currentPubkey: viewer,
+      channels: [_makeCurrentChannel()],
+      threadHeadId: head.id,
+      ownedAgents: owned,
+      members: [
+        ChannelMember(
+          pubkey: agent,
+          displayName: 'Scout',
+          role: 'bot',
+          joinedAt: DateTime(2025),
+        ),
+      ],
+      prefillScopeMessages: scope,
+      prefillWholeThread: whole,
+      onSend: (_, _, {mediaTags = const []}) async {},
+    );
+    Future<String> shown() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+      return find.text('Scout').evaluate().isNotEmpty ? '@Scout ' : '';
+    }
+
+    expect(await shown(), '@Scout ');
+
+    // The agent's next reply keeps the key: a removed tag stays removed.
+    await tester.tap(_collapsedInput);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+    scope = [...scope, message('r2', agent, 30)];
+    await tester.pumpWidget(build());
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+
+    // Any other author, someone else's agent, or a thread not yet fully
+    // read, prefills nothing.
+    for (final (otherScope, otherOwned, otherWhole) in [
+      ([head, message('r1', person, 20)], owned, true),
+      ([head, message('r1', agent, 20)], <OwnedAgentDirectoryEntry>[], true),
+      ([head, message('r1', agent, 20)], owned, false),
+    ]) {
+      scope = otherScope;
+      owned = otherOwned;
+      whole = otherWhole;
+      expect(await shown(), isEmpty);
+    }
+  });
+
   testWidgets('prefills same-name agents as qualified chips over plain text', (
     tester,
   ) async {
