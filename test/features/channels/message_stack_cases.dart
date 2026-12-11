@@ -8,7 +8,6 @@ void stackJourneyTests() {
       final messenger = tester.binding.defaultBinaryMessenger;
       final presented = Completer<Object?>();
       messenger.setMockMethodCallHandler(zoom, (call) {
-        if (call.method == 'isSupported') return Future.value(true);
         if (call.method == 'present') return presented.future;
         return Future.value();
       });

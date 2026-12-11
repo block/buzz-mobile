@@ -5,9 +5,9 @@ class _FeedCard extends HookConsumerWidget {
     required super.key,
     required this.item,
     this.anchor,
+    this.openOnStack = false,
     required this.strokeColor,
     required this.cardColor,
-    this.openOnStack = false,
   });
 
   /// Held by the [_VisibleHomeValue] above while Home is hidden, so a post
@@ -26,14 +26,17 @@ class _FeedCard extends HookConsumerWidget {
                       CenteredConversationColumn
                     >() !=
                 null);
-    void openDuoRoute(WidgetBuilder builder) {
-      Navigator.of(context).push(CenteredConversationRoute(builder: builder));
-    }
-
     final item = this.item;
     if (item == null) return const SizedBox.shrink();
+    final cached = _HomeVisibility.cachedOf(context);
     final community = ref.watch(relayConfigProvider);
     final viewer = ref.watch(myPubkeyProvider);
+    const previewLimit = 3;
+    final allMessages = item.channelMessages;
+    final hasMore = allMessages.length > previewLimit;
+    final messages = hasMore
+        ? allMessages.sublist(allMessages.length - previewLimit)
+        : allMessages;
     final entrance = useState<_ReactionEntrance?>(null);
     final selected = useState<String?>(null);
     useEffect(() {
@@ -48,7 +51,9 @@ class _FeedCard extends HookConsumerWidget {
         context: context,
         message: message,
         onPicked: (emoji) {
-          if (!context.mounted || MediaQuery.disableAnimationsOf(context)) {
+          if (cached ||
+              !context.mounted ||
+              MediaQuery.disableAnimationsOf(context)) {
             return;
           }
           final existing = ref.read(
@@ -74,7 +79,7 @@ class _FeedCard extends HookConsumerWidget {
           }
         },
         onAdded: (emoji) {
-          if (!context.mounted) return;
+          if (cached || !context.mounted) return;
           ref.invalidate(
             catchUpReactionHistoryProvider((
               channelId: channelId,
@@ -95,9 +100,18 @@ class _FeedCard extends HookConsumerWidget {
           ref.read(relayConfigProvider).baseUrl != community.baseUrl) {
         return;
       }
+      final hiddenMentions = item.mentionIds.difference({
+        for (final message in messages) message.id,
+        if (allMessages.isEmpty || item.messageId == item.replyRootId)
+          item.messageId,
+      });
+      final marks = hiddenMentions.isEmpty
+          ? item.marks
+          : (Map.of(item.marks)
+              ..removeWhere((id, _) => hiddenMentions.contains(id)));
       ref.read(inboxLocalStateProvider.notifier).clearUnread([
-        item.id,
-        ...item.marks.keys,
+        if (hiddenMentions.isEmpty) item.id,
+        ...marks.keys,
       ]);
       final source = item.id == 'source:${item.channel.id}';
       final ordinaryRecap = source && !item.channel.isDm;
@@ -116,7 +130,7 @@ class _FeedCard extends HookConsumerWidget {
       } else if (source) {
         frontier = item.channel.id;
       }
-      final current = ref.read(catchUpFeedProvider);
+      final current = ref.read(homeVisibleFeedProvider);
       final overlapping = current
           .where(
             (entry) =>
@@ -132,7 +146,8 @@ class _FeedCard extends HookConsumerWidget {
             (mark) =>
                 mark.value <= item.at && !item.marks.containsKey(mark.key),
           );
-      if (frontier != null &&
+      if (hiddenMentions.isEmpty &&
+          frontier != null &&
           !overlapping &&
           ref
               .read(channelsProvider.notifier)
@@ -143,7 +158,7 @@ class _FeedCard extends HookConsumerWidget {
             .markContextRead(frontier, item.at, explicit: true);
         return;
       }
-      for (final entry in item.marks.entries) {
+      for (final entry in marks.entries) {
         ref
             .read(readStateProvider.notifier)
             .markContextRead(
@@ -159,10 +174,12 @@ class _FeedCard extends HookConsumerWidget {
       bool focusComposer = false,
       String? selectedId,
       String? threadRootId,
+      NostrEvent? reply,
     }) {
-      final thread = threadRootId ?? item.threadId;
-      final messageId = selectedId ?? item.messageId;
-      final pane = ConversationPaneScope.maybeOf(context);
+      final thread = reply == null
+          ? threadRootId ?? item.threadId
+          : reply.parentEventId;
+      final messageId = reply?.id ?? selectedId ?? item.messageId;
       final compactThread =
           thread != null &&
           !usesConversationPanes(
@@ -184,48 +201,54 @@ class _FeedCard extends HookConsumerWidget {
                 View.of(context).physicalSize /
                 View.of(context).devicePixelRatio,
           );
-      Widget destination(BuildContext _) => ChannelDetailPage(
-        channel: item.channel,
-        initialMessageId: messageId,
-        focusComposer: focusComposer || phoneThread,
-        initialThreadRootId: forumReply
-            ? threadRootId ?? item.replyRootId
-            : thread ?? (openOnStack ? item.replyHeadId : null),
-        initialThreadRouteBehavior:
-            openOnStack || compactThread || duoRoute || pane == null
-            ? InitialThreadRouteBehavior.replaceCurrentRoute
-            : InitialThreadRouteBehavior.push,
+      final inCenteredRoute = duoRoute && !openOnStack;
+      openConversation(
+        context,
+        ConversationTarget(
+          channel: item.channel,
+          messageId: messageId,
+          focusComposer: focusComposer || phoneThread,
+          threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
+        ),
+        selectionId: messageId,
+        // Phone and Duo navigation stack above Home, not in its pane.
+        usePane: !(inCenteredRoute || openOnStack || compactThread),
+        routeBuilder: inCenteredRoute
+            ? (builder) => CenteredConversationRoute(builder: builder)
+            : null,
       );
-      if (duoRoute && !openOnStack) {
-        openDuoRoute(destination);
-      } else if (openOnStack || compactThread) {
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: destination));
-      } else {
-        openConversationPane(context, messageId, destination, reopen: true);
-      }
     }
 
+    final standaloneMention =
+        item.section == 'Mentions' &&
+        item.threadId == null &&
+        item.channelMessages.isEmpty;
+    final threadCard =
+        item.section == 'Thread replies' ||
+        (item.section == 'Mentions' && !standaloneMention) ||
+        (item.section == 'DMs' && item.threadId != null);
     Widget reactionBubble(
       String channelId,
       NostrEvent event,
       Widget Function(double, TimelineMessage) child, {
       Widget Function(Widget)? wrapMessage,
+      Widget Function(Widget?)? layout,
       Widget? trailing,
       double avatarGutter = 0,
     }) => _VisibleHomeValue<List<NostrEvent>>(
       key: ValueKey((channelId, event.id)),
       initial: const [],
       equals: listEquals,
-      read: (ref) => ref.watch(
-        (openOnStack
-            ? channelThreadPreviewAuxProvider
-            : catchUpMessageAuxProvider)((
-          channelId: channelId,
-          messageId: event.id,
-        )),
-      ),
+      read: (ref) => cached
+          ? const []
+          : ref.watch(
+              (openOnStack
+                  ? channelThreadPreviewAuxProvider
+                  : catchUpMessageAuxProvider)((
+                channelId: channelId,
+                messageId: event.id,
+              )),
+            ),
       builder: (aux) => HookConsumer(
         builder: (context, ref, _) {
           final hasEdit = aux.any((e) => e.kind == EventKind.streamMessageEdit);
@@ -242,13 +265,15 @@ class _FeedCard extends HookConsumerWidget {
                   relayPubkey: authority.relayKey,
                 ).where((m) => m.id == event.id).firstOrNull
               : null;
-          if (openOnStack && formatted == null) return const SizedBox.shrink();
+          if (openOnStack && formatted == null) {
+            return layout?.call(null) ?? const SizedBox.shrink();
+          }
           final message = formatted ?? _originalMessage(event);
-          return _ReactionBubble(
+          final bubble = _ReactionBubble(
             live: catchUpMessageReactions(aux, event.id, viewer),
             wrapMessage: wrapMessage,
-            avatarGutter: avatarGutter,
             trailing: trailing,
+            avatarGutter: avatarGutter,
             strokeColor: strokeColor,
             channelId: channelId,
             message: message,
@@ -290,12 +315,14 @@ class _FeedCard extends HookConsumerWidget {
                   .where((m) => m.id == message.id)
                   .firstOrNull;
               final selected = resolved ?? message;
-              final reactions = ref.read(
-                catchUpReactionsProvider((
-                  channelId: channelId,
-                  messageId: message.id,
-                )),
-              );
+              final reactions = cached
+                  ? null
+                  : ref.read(
+                      catchUpReactionsProvider((
+                        channelId: channelId,
+                        messageId: message.id,
+                      )),
+                    );
               showMessageActions(
                 context: context,
                 ref: ref,
@@ -306,7 +333,7 @@ class _FeedCard extends HookConsumerWidget {
                   selectedId: message.id,
                   threadRootId: item.channel.isForum
                       ? parseThreadReference(event.tags).rootId ?? event.id
-                      : null,
+                      : event.parentEventId ?? (threadCard ? event.id : null),
                 ),
                 channelId: channelId,
                 canManageMessage: readCanManageMessage(
@@ -318,7 +345,7 @@ class _FeedCard extends HookConsumerWidget {
                 currentPubkey: viewer,
                 isMember: channel?.isMember ?? false,
                 isArchived: channel?.isArchived ?? false,
-                reactions: reactions,
+                reactions: reactions ?? const [],
                 allMessages: [
                   ...timeline,
                   if (!timeline.any((m) => m.id == message.id)) selected,
@@ -334,10 +361,15 @@ class _FeedCard extends HookConsumerWidget {
             entrance: entrance.value?.id == message.id ? entrance.value : null,
             child: (inset) => child(inset, message),
           );
+          return layout?.call(bubble) ?? bubble;
         },
       ),
     );
-    Widget senderAvatar(String author, {double size = 64}) {
+    Widget senderAvatar(
+      String author, {
+      double size = 64,
+      bool alignWithHeading = false,
+    }) {
       return ExcludeSemantics(
         child: Consumer(
           builder: (context, ref, _) {
@@ -349,6 +381,7 @@ class _FeedCard extends HookConsumerWidget {
             final fallback = Center(
               child: Text(
                 (profile?.label ?? shortPubkey(author)).characters.first,
+                textScaler: TextScaler.noScaling,
                 style: _recapSpacing.copyWith(fontSize: size * .4),
               ),
             );
@@ -375,13 +408,20 @@ class _FeedCard extends HookConsumerWidget {
                   preferPosterThumbnail: false,
                 );
               }
-              return SizedBox.square(
+              final portrait = SizedBox.square(
                 dimension: size,
                 child: Padding(
                   padding: const EdgeInsets.all(inset),
                   child: artwork,
                 ),
               );
+              // The portrait canvas includes transparent space around the character.
+              return alignWithHeading
+                  ? Transform.translate(
+                      offset: const Offset(-Grid.xxs, 0),
+                      child: portrait,
+                    )
+                  : portrait;
             }
             return AvatarImage(
               imageUrl: profile?.avatarUrl,
@@ -405,21 +445,103 @@ class _FeedCard extends HookConsumerWidget {
               .where((p) => p != viewer?.toLowerCase())
               .toSet()
         : const <String>{};
-    final groupAvatar =
-        item.section == 'DMs' && item.threadId == null && peers.length > 1;
-    final shownPeers = groupAvatar
-        ? peers.take(peers.length > 4 ? 3 : 4).toList()
-        : const <String>[];
+    void openCard() => openMessage(
+      item,
+      threadRootId: (openOnStack || item.section == 'Mentions') && threadCard
+          ? item.threadId ?? item.replyHeadId
+          : null,
+    );
+    final directMessage = item.section == 'DMs' && item.threadId == null;
+    final mentionAuthor = standaloneMention
+        ? ref.watch(userCacheProvider.select((p) => p[item.author]?.label)) ??
+              shortPubkey(item.author)
+        : null;
+    final groupAvatar = directMessage && peers.length > 1;
+    final shownPeers = groupAvatar ? peers.take(4).toList() : const <String>[];
     ref.read(userCacheProvider.notifier).requestLinked({
       item.author,
       ...shownPeers,
-      ...item.channelMessages.map((event) => event.pubkey),
+      ...messages.map((event) => event.pubkey),
     });
+    final content = GestureDetector(
+      excludeFromSemantics: true,
+      behavior: HitTestBehavior.opaque,
+      onTap: openCard,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Grid.sm,
+          vertical: Grid.md,
+        ),
+        child: _ChannelRecap(
+          messages: messages,
+          showSenderAvatars: groupAvatar,
+          exchange: threadCard && item.channelMessages.isNotEmpty
+              ? _UnreadThreadExchange(
+                  replies: messages,
+                  cachedPreview: openOnStack,
+                  item: item,
+                  avatar: senderAvatar,
+                  openThread: (id) =>
+                      openMessage(item, selectedId: id, threadRootId: id),
+                  openReply: (event) => openMessage(item, reply: event),
+                  reactionBubble: reactionBubble,
+                )
+              : null,
+          sender: threadCard
+              ? null
+              : groupAvatar
+              ? _PreviewAuthors(
+                  authors: shownPeers,
+                  size: 64,
+                  avatar: senderAvatar,
+                )
+              : senderAvatar(item.author, alignWithHeading: true),
+          senderTitle: directMessage
+              ? item.source
+              : mentionAuthor != null
+              ? '$mentionAuthor mentioned you'
+              : null,
+          source: switch ((threadCard, openOnStack)) {
+            (true, true) => 'Thread reply',
+            (true, false) => 'Thread in ${item.source}',
+            _ => openOnStack || directMessage ? null : item.source,
+          },
+          item: item,
+          avatar: senderAvatar,
+          reactionBubble: reactionBubble,
+          footer: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (hasMore && !threadCard)
+                TextButton(
+                  onPressed: () =>
+                      openMessage(item, selectedId: allMessages.first.id),
+                  child: const Text('View full conversation'),
+                ),
+              _ReplyFooter(
+                onReact: reactTo(
+                  item.channel.id,
+                  _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
+                ),
+                onReply: () => openMessage(
+                  item,
+                  focusComposer: true,
+                  selectedId: threadCard ? messages.lastOrNull?.id : null,
+                  threadRootId: threadCard
+                      ? messages.lastOrNull?.parentEventId ?? item.replyHeadId
+                      : null,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
     return Semantics(
       key: anchor,
       container: true,
       explicitChildNodes: true,
-      onTap: () => openMessage(item),
+      onTap: openCard,
       customSemanticsActions: {
         const CustomSemanticsAction(label: 'Mark as read'): () =>
             markRead(item),
@@ -435,77 +557,7 @@ class _FeedCard extends HookConsumerWidget {
             color: cardColor,
             shape: cardShape,
             clipBehavior: Clip.antiAlias,
-            child: GestureDetector(
-              excludeFromSemantics: true,
-              behavior: HitTestBehavior.opaque,
-              onTap: () => openMessage(item),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Grid.sm,
-                  vertical: Grid.md,
-                ),
-                child: _ChannelRecap(
-                  exchange:
-                      (item.section == 'Thread replies' ||
-                          item.section == 'Channels' ||
-                          (item.section == 'DMs' && item.threadId != null))
-                      ? _ThreadExchange(
-                          cachedPreview: openOnStack,
-                          item: item,
-                          avatar: senderAvatar,
-                          openThread: (id) => openMessage(
-                            item,
-                            selectedId: id,
-                            threadRootId: id,
-                          ),
-                          reactionBubble: reactionBubble,
-                        )
-                      : null,
-                  sender:
-                      (item.section == 'Thread replies' ||
-                          item.section == 'Channels' ||
-                          (item.section == 'DMs' && item.threadId != null))
-                      ? null
-                      : groupAvatar
-                      ? ExcludeSemantics(
-                          child: SizedBox.square(
-                            dimension: 64,
-                            child: FittedBox(
-                              child: TypingAvatarCluster(
-                                count: peers.length,
-                                avatars: {
-                                  for (final pk in shownPeers)
-                                    pk: senderAvatar(
-                                      pk,
-                                      size: messageAvatarSize,
-                                    ),
-                                },
-                              ),
-                            ),
-                          ),
-                        )
-                      : senderAvatar(item.author),
-                  senderTitle: item.section == 'Mentions'
-                      ? ref.watch(
-                              userCacheProvider.select(
-                                (p) => p[item.author]?.label,
-                              ),
-                            ) ??
-                            shortPubkey(item.author)
-                      : null,
-                  source: item.source,
-                  item: item,
-                  reactionBubble: reactionBubble,
-                  footer: _ReplyFooter(
-                    onReact: reactTo(
-                      item.channel.id,
-                      _originalMessage(_recapEvent(item)),
-                    ),
-                    onReply: () => openMessage(item, focusComposer: true),
-                  ),
-                ),
-              ),
-            ),
+            child: content,
           ),
         ),
       ),
@@ -516,11 +568,13 @@ class _FeedCard extends HookConsumerWidget {
 typedef _FeedRow = ({String id, String section});
 
 final _feedIndexProvider = Provider(
-  (ref) => {for (final item in ref.watch(catchUpFeedProvider)) item.id: item},
+  (ref) => {
+    for (final item in ref.watch(homeVisibleFeedProvider)) item.id: item,
+  },
 );
 final _feedLayoutProvider = Provider(
   (ref) => _FeedLayout([
-    for (final item in ref.watch(catchUpFeedProvider))
+    for (final item in ref.watch(homeVisibleFeedProvider))
       (id: item.id, section: item.section),
   ]),
 );
@@ -560,6 +614,7 @@ class _SelectedEntry {
             a.at == b.at &&
             _sameTags(a.tags, b.tags) &&
             mapEquals(a.marks, b.marks) &&
+            setEquals(a.mentionIds, b.mentionIds) &&
             a.channelMessages.length == b.channelMessages.length &&
             Iterable<int>.generate(a.channelMessages.length).every((i) {
               final x = a.channelMessages[i], y = b.channelMessages[i];

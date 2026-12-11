@@ -8,11 +8,15 @@ bool _androidMediaPickerOpen(_AttachmentSurface surface) =>
 /// Height of the conversation fade behind the composer with the keyboard up.
 const _keyboardUpBackdropHeight = 100.0;
 
+/// Compact offset the recording composer's side gutters are derived from.
+const _recordingGutterVerticalOffset = Grid.twelve + Grid.quarter;
+
 class _ComposerDockFrame extends HookWidget {
   final Animation<double> expansionAnimation;
   final bool forceFullWidth;
   final bool hasDraft;
   final bool mediaPickerOpen;
+  final bool reducedMotion;
   final Widget child;
 
   const _ComposerDockFrame({
@@ -20,12 +24,12 @@ class _ComposerDockFrame extends HookWidget {
     required this.forceFullWidth,
     required this.hasDraft,
     required this.mediaPickerOpen,
+    required this.reducedMotion,
     required this.child,
   });
 
   @override
   Widget build(BuildContext context) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final expandDock = forceFullWidth || mediaPickerOpen;
     final widthTransition = useAnimationController(
       duration: reducedMotion
@@ -36,6 +40,23 @@ class _ComposerDockFrame extends HookWidget {
           : const Duration(milliseconds: 140),
       initialValue: expandDock ? 1 : 0,
     );
+    // A draft that arrives at rest, such as an agent prefill once the
+    // members load, widens the composer instead of jumping it.
+    final draftWidth = useAnimationController(
+      duration: reducedMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 200),
+      initialValue: hasDraft ? 1 : 0,
+    );
+    useEffect(() {
+      // An expanded composer is already full width: snap, don't tick.
+      if (expansionAnimation.value >= 1) {
+        draftWidth.value = hasDraft ? 1 : 0;
+      } else {
+        hasDraft ? draftWidth.forward() : draftWidth.reverse();
+      }
+      return null;
+    }, [hasDraft, reducedMotion]);
     useEffect(() {
       if (expandDock) {
         widthTransition.value = math.max(
@@ -48,15 +69,28 @@ class _ComposerDockFrame extends HookWidget {
       }
       return null;
     }, [expandDock, reducedMotion]);
-    const compactVerticalOffset = Grid.twelve + Grid.quarter;
+    // The compact composer settles part of the way into the bottom safe
+    // area. On iOS that is the home indicator's empty band; on Android it is
+    // the navigation bar (buttons or a gesture handle), so there the composer
+    // drops only through its own gutter and stays clear of it.
+    final compactVerticalOffset =
+        defaultTargetPlatform == TargetPlatform.android
+        ? Grid.xxs
+        : Grid.twelve + Grid.quarter;
+    final appView = View.of(context);
+    // The recorder's side gutters follow the screen's rounded corners, so
+    // they come from the device's own bottom inset. A tab bar under the
+    // composer also widens the dock's padding and would crowd the recorder.
+    final cornerInset = math.min(
+      MediaQuery.viewPaddingOf(context).bottom,
+      appView.viewPadding.bottom / appView.devicePixelRatio,
+    );
+    // Uses the shared offset so the recording composer keeps its width on Android.
     final visibleBottomGutter = math.max(
       Grid.twelve,
-      MediaQuery.viewPaddingOf(context).bottom +
-          Grid.xxs -
-          compactVerticalOffset,
+      cornerInset + Grid.xxs - _recordingGutterVerticalOffset,
     );
     final recordingGutterDelta = visibleBottomGutter - Grid.twelve;
-    final appView = View.of(context);
     final restingBackdropHeight = mobileTabFooterBackdropHeight(context);
     // The fade gives up one point per point of keyboard travel until it
     // reaches its keyboard-up height, so it is continuous while the keyboard
@@ -66,7 +100,12 @@ class _ComposerDockFrame extends HookWidget {
     double fadeInset(double physicalInset) =>
         math.min(physicalInset / appView.devicePixelRatio, fadeTravel);
     final keyboardFadeInset = useState(fadeInset(appView.viewInsets.bottom));
+    // Hidden behind another tab, the dock stops following the keyboard and
+    // catches up when it shows again.
+    final shown = ConversationPaneScope.isShownOf(context);
     useEffect(() {
+      if (!shown) return null;
+      keyboardFadeInset.value = fadeInset(appView.viewInsets.bottom);
       final observer = _ComposerKeyboardMetricsObserver(
         view: appView,
         onKeyboardShown: () {},
@@ -80,7 +119,7 @@ class _ComposerDockFrame extends HookWidget {
         WidgetsBinding.instance.removeObserver(observer);
         observer.dispose();
       };
-    }, [appView, fadeTravel]);
+    }, [appView, fadeTravel, shown]);
     final backdropHeight = restingBackdropHeight - keyboardFadeInset.value;
     return Stack(
       clipBehavior: Clip.none,
@@ -108,6 +147,7 @@ class _ComposerDockFrame extends HookWidget {
               animation: Listenable.merge([
                 expansionAnimation,
                 widthTransition,
+                draftWidth,
               ]),
               child: child,
               builder: (context, child) {
@@ -120,6 +160,9 @@ class _ComposerDockFrame extends HookWidget {
                   1.0,
                 );
                 final compactPositionProgress = 1 - expansionProgress;
+                final draftProgress = Curves.easeOutCubic.transform(
+                  draftWidth.value,
+                );
                 return Transform.translate(
                   key: const ValueKey('composer-position-transition'),
                   offset: Offset(
@@ -131,20 +174,18 @@ class _ComposerDockFrame extends HookWidget {
                     padding: EdgeInsets.symmetric(
                       horizontal: forceFullWidth
                           ? recordingGutterDelta * compactPositionProgress
-                          : hasDraft
-                          ? 0
                           : closedComposerExtraInset *
+                                (1 - draftProgress) *
                                 (defaultTargetPlatform == TargetPlatform.android
                                     ? 1 - widthProgress
                                     : compactPositionProgress),
                     ),
                     child: FractionallySizedBox(
                       key: const ValueKey('composer-width-transition'),
-                      widthFactor: hasDraft
-                          ? 1
-                          : collapsedComposerWidthFactor +
-                                (1 - collapsedComposerWidthFactor) *
-                                    widthProgress,
+                      widthFactor:
+                          collapsedComposerWidthFactor +
+                          (1 - collapsedComposerWidthFactor) *
+                              math.max(widthProgress, draftProgress),
                       child: child,
                     ),
                   ),

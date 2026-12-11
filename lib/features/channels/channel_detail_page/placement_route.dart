@@ -4,7 +4,7 @@ part of '../channel_detail_page.dart';
 enum ChannelRoutePlacement { lookup, ordinary, solo, unresolved }
 
 /// Resolves Solo placement at the destination, including Activity/deep links.
-class ChannelDetailPage extends ConsumerWidget {
+class ChannelDetailPage extends HookConsumerWidget {
   final Channel channel;
   final bool personalChat;
 
@@ -35,10 +35,34 @@ class ChannelDetailPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final groups = ref.watch(meGroupsProvider).value;
     final details = ref.watch(channelDetailsProvider(channel.id)).value;
     final current = details == null ? channel : channel.mergeDetails(details);
-    if (current.isForum && focusComposer && initialThreadRootId != null) {
+    // A forum reply opened from Home shows the post's thread, not the channel.
+    final forumThread =
+        current.isForum && focusComposer && initialThreadRootId != null;
+    final (
+      :messageTarget,
+      :pendingTarget,
+      :timelineHosted,
+    ) = useOpenChannelRoute(
+      ref,
+      channel.id,
+      registers: !forumThread,
+      initialMessageId: initialMessageId,
+      initialThreadRootId: initialThreadRootId,
+    );
+    // A resolved initial thread takes over this page, keeping its route. The
+    // channel is unmounted, so it stops following and formatting its timeline.
+    final inPlaceThread = useState<Widget?>(null);
+    final thread = inPlaceThread.value;
+    // Keeps the channel's huddle stream while a thread shows in place, so
+    // opening the channel from the thread's title reads no history again. A
+    // Home forum reply never shows the channel, so it opens no stream.
+    if (!forumThread) {
+      ref.listen(huddleLifecycleProvider(channel.id), (_, _) {});
+    }
+    if (thread != null) return CoveredRouteKeyboardInsets(child: thread);
+    if (forumThread) {
       return CoveredRouteKeyboardInsets(
         child: ForumThreadPage(
           channelId: current.id,
@@ -50,6 +74,9 @@ class ChannelDetailPage extends ConsumerWidget {
         ),
       );
     }
+    final groups = ref.watch(meGroupsProvider).value;
+    // A forum shows its posts, not a timeline, so it places no target.
+    if (current.isForum) pendingTarget?.placed = true;
     final placed =
         current.isPersonalChat(
           ref.watch(myPubkeyProvider),
@@ -82,10 +109,35 @@ class ChannelDetailPage extends ConsumerWidget {
         initialAssistant: initialAssistant,
         initialMessageId: initialMessageId,
         initialThreadRootId: initialThreadRootId,
+        messageTarget: messageTarget,
+        pendingTarget: pendingTarget,
+        showThreadInPlace: (thread) {
+          timelineHosted.value = false;
+          inPlaceThread.value = thread;
+        },
         targetsAwaitWindow: targetsAwaitWindow,
         initialThreadRouteBehavior: initialThreadRouteBehavior,
         focusComposer: focusComposer,
       ),
     );
   }
+}
+
+Channel? _watchListedChannel(
+  WidgetRef ref,
+  String channelId, {
+  required bool ignoreStreamActivity,
+}) {
+  Channel? findChannel(AsyncValue<List<Channel>> channels) =>
+      channels.value?.where((channel) => channel.id == channelId).firstOrNull;
+
+  if (!ignoreStreamActivity) {
+    return ref.watch(channelsProvider.select(findChannel));
+  }
+  ref.watch(
+    channelsProvider.select(
+      (channels) => findChannel(channels)?.detailPageMetadata,
+    ),
+  );
+  return findChannel(ref.read(channelsProvider));
 }

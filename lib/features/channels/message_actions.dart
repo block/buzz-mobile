@@ -441,17 +441,10 @@ String downloadedImageFilename(String imageUrl, String? contentType) {
 const _photoLibrarySaver = MethodChannel('buzz/photo_library_saver');
 
 Future<void> _saveImageToPhotos(WidgetRef ref, String imageUrl) async {
-  final needsPhotoLibraryPermission =
-      defaultTargetPlatform == TargetPlatform.iOS ||
-      await requiresLegacyMediaStoragePermission();
-  if (needsPhotoLibraryPermission) {
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
     final permission = await PhotoManager.requestPermissionExtend(
       requestOption: const PermissionRequestOption(
         iosAccessLevel: IosAccessLevel.addOnly,
-        androidPermission: AndroidPermission(
-          type: RequestType.image,
-          mediaLocation: false,
-        ),
       ),
     );
     if (!permission.isAuth) {
@@ -775,16 +768,15 @@ class _MessageQuickActionsRow extends ConsumerWidget {
               onReply!();
               return;
             }
-            Navigator.of(pageContext).push(
-              MaterialPageRoute<void>(
-                builder: (_) => ThreadDetailPage(
-                  threadHead: message,
-                  allMessages: messages,
-                  channelId: channelId,
-                  currentPubkey: currentPubkey,
-                  isMember: isMember,
-                  isArchived: isArchived,
-                ),
+            pushThreadPage(
+              pageContext,
+              ThreadDetailPage(
+                threadHead: message,
+                allMessages: messages,
+                channelId: channelId,
+                currentPubkey: currentPubkey,
+                isMember: isMember,
+                isArchived: isArchived,
               ),
             );
           },

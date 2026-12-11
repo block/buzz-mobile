@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/semantics.dart' show OrdinalSortKey;
 import 'ios_navigation_bar.dart';
 import 'duo_toolbar.dart';
 import 'ios_scroll_to_top.dart';
@@ -32,11 +34,22 @@ class FrostedScaffold extends HookWidget {
     );
   }
 
+  /// Whether the page around [context] has hidden its header for a
+  /// landscape keyboard, leaving only the status bar above its body.
+  static bool headerYieldedOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_HeaderVisibility>()?.hidden ??
+      false;
+
+  /// Whether a page with [yieldHeaderToLandscapeKeyboard] hides its header
+  /// at this route [size] with this [keyboard] inset.
+  static bool yieldsHeaderToKeyboard(Size size, double keyboard) =>
+      size.width > size.height && keyboard > 0 && size.height - keyboard < 260;
+
   /// The frosted app bar displayed at the top of the screen.
   final FrostedAppBar appBar;
 
   /// Keeps header overlays mounted but out of the way while editing on a
-  /// landscape iPhone.
+  /// landscape phone.
   final bool yieldHeaderToLandscapeKeyboard;
 
   /// The primary content of the scaffold. Must handle its own top spacing
@@ -73,6 +86,9 @@ class FrostedScaffold extends HookWidget {
   /// Lets a conversation header span the rail while its body stays inset.
   final bool extendHeaderUnderRail;
 
+  /// The body places its own rail insets around individual sections.
+  final bool extendBodyUnderRail;
+
   const FrostedScaffold({
     super.key,
     required this.appBar,
@@ -87,6 +103,7 @@ class FrostedScaffold extends HookWidget {
     this.nativePinnedBody = false,
     this.navigationScrollOffset,
     this.extendHeaderUnderRail = false,
+    this.extendBodyUnderRail = false,
   });
 
   @override
@@ -216,9 +233,53 @@ class FrostedScaffold extends HookWidget {
               : metrics.viewportDimension;
           final next = finiteDepth.clamp(0.0, double.infinity);
           if (next.isFinite && (scrollOffset.value - next).abs() > 0.1) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (context.mounted) scrollOffset.value = next;
-            });
+            // A drag or fling reports outside build and layout: move the
+            // header in the same frame as the list so the title tracks the
+            // finger. Layout-time metrics changes still wait a frame.
+            final phase = SchedulerBinding.instance.schedulerPhase;
+            if (phase == SchedulerPhase.persistentCallbacks) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) scrollOffset.value = next;
+              });
+            } else {
+              scrollOffset.value = next;
+            }
+          }
+          // Like UIKit, never leave a large title half collapsed: once the
+          // scroll settles inside the collapse range, finish it either way.
+          if (notification is ScrollEndNotification &&
+              appBar.nativeLargeTitle &&
+              defaultTargetPlatform == TargetPlatform.iOS &&
+              metrics.axisDirection == AxisDirection.down &&
+              sourceContext != null) {
+            final range = IosNavigationMetrics.of(context).largeTitleHeight;
+            final pixels = metrics.pixels;
+            // A list too short to scroll the whole range ends inside it, so a
+            // snap would fight the list's end. Leave short lists where they are.
+            if (metrics.maxScrollExtent >= range &&
+                pixels > 0.5 &&
+                pixels < range - 0.5) {
+              final position = Scrollable.maybeOf(sourceContext)?.position;
+              final target = pixels < range / 2 ? 0.0 : range;
+              if (position != null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!context.mounted ||
+                      position.isScrollingNotifier.value ||
+                      (position.pixels - pixels).abs() > 0.5) {
+                    return;
+                  }
+                  if (MediaQuery.disableAnimationsOf(context)) {
+                    position.jumpTo(target);
+                  } else {
+                    position.animateTo(
+                      target,
+                      duration: BuzzMotion.headerSettle,
+                      curve: BuzzMotion.headerSettleCurve,
+                    );
+                  }
+                });
+              }
+            }
           }
         }
         final next = topContentDepth > 0.5;
@@ -266,23 +327,21 @@ class FrostedScaffold extends HookWidget {
         ),
       ),
     );
-    final page = defaultTargetPlatform == TargetPlatform.iOS
-        ? Builder(
-            builder: (context) {
-              // Read the route's insets before Scaffold consumes them for its body.
-              final size = MediaQuery.sizeOf(context);
-              final keyboard =
-                  yieldHeaderToLandscapeKeyboard && size.width > size.height
-                  ? MediaQuery.viewInsetsOf(context).bottom
-                  : 0.0;
-              return _HeaderVisibility(
-                bar: appBar,
-                hidden: keyboard > 0 && size.height - keyboard < 260,
-                child: scaffold,
-              );
-            },
-          )
-        : scaffold;
+    final page = Builder(
+      builder: (context) {
+        // Read the route's insets before Scaffold consumes them for its body.
+        return _HeaderVisibility(
+          bar: appBar,
+          hidden:
+              yieldHeaderToLandscapeKeyboard &&
+              yieldsHeaderToKeyboard(
+                MediaQuery.sizeOf(context),
+                MediaQuery.viewInsetsOf(context).bottom,
+              ),
+          child: scaffold,
+        );
+      },
+    );
     if (!useUtilitySurfaceTheme) return page;
     return Theme(data: utilitySurfaceThemeData(Theme.of(context)), child: page);
   }
@@ -340,11 +399,24 @@ class FrostedScaffold extends HookWidget {
           ),
         ),
     ];
+    // The body fills the screen behind the header, so screen readers would
+    // sort it first by position on wide screens. Read the header first.
     return [
       ...backdrop,
-      Padding(padding: bodyInsets, child: bodyMotion),
-      if (defaultTargetPlatform == TargetPlatform.iOS)
-        Positioned.fill(
+      Semantics(
+        sortKey: const OrdinalSortKey(1),
+        container: true,
+        explicitChildNodes: true,
+        child: Padding(
+          padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
+          child: bodyMotion,
+        ),
+      ),
+      Positioned.fill(
+        child: Semantics(
+          sortKey: const OrdinalSortKey(0),
+          container: true,
+          explicitChildNodes: true,
           child: Builder(
             builder: (context) {
               final visibility = context
@@ -355,9 +427,8 @@ class FrostedScaffold extends HookWidget {
               );
             },
           ),
-        )
-      else
-        ...overlays,
+        ),
+      ),
     ];
   }
 }

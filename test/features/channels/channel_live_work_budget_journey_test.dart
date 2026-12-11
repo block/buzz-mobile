@@ -8,18 +8,24 @@ import 'package:buzz/features/channels/message_content/linked_message_author.dar
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
+import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
@@ -387,14 +393,20 @@ void main() {
         ['p', bob.public],
       ],
     );
-    final metadata = relay.sign(
+    NostrEvent streamMetadata(
+      String name,
+      int createdAt, {
+      bool archived = false,
+    }) => relay.sign(
       kind: 39000,
-      createdAt: baseTime,
+      createdAt: createdAt,
+      author: alice,
       tags: [
         ['d', _channelId],
-        ['name', 'general'],
+        ['name', name],
         ['t', 'stream'],
         ['public'],
+        if (archived) ['archived', 'true'],
       ],
     );
 
@@ -432,7 +444,7 @@ void main() {
 
     relay.seed([
       membership,
-      metadata,
+      streamMetadata('general', baseTime),
       otherMembership,
       otherMetadata,
       ...deleteTargets,
@@ -448,6 +460,12 @@ void main() {
           ...relay.overrides,
           savedPrefsProvider.overrideWithValue(prefs),
           appLifecycleProvider.overrideWith(_Resumed.new),
+          textOutboxSupportedProvider.overrideWithValue(true),
+          textOutboxScopeProvider.overrideWithValue((
+            communityId: 'test-community',
+            pubkey: relay.pubkey,
+          )),
+          textOutboxDirectoryProvider.overrideWith((_) async => null),
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
@@ -460,6 +478,7 @@ void main() {
     expect(find.text('thread root'), findsOneWidget);
     expect(find.text('1 reply'), findsOneWidget);
     expect(find.text('untouched sibling'), findsOneWidget);
+    expect(find.byType(TextOutboxRows), findsOneWidget);
 
     final container = ProviderScope.containerOf(
       tester.element(find.byType(ChannelDetailPage)),
@@ -497,6 +516,15 @@ void main() {
             .reduce((maxTs, ts) => ts > maxTs ? ts : maxTs) +
         10;
 
+    var openerDeletionChanges = 0;
+    final openerDeletion = container.listen(
+      catchUpParentDeletedProvider((
+        channelId: _channelId,
+        messageId: 'untouched-opener',
+      )),
+      (_, _) => openerDeletionChanges++,
+    );
+    addTearDown(openerDeletion.close);
     var previewIndexBuilds = 0;
     final preview = container.listen(
       channelThreadPreviewSnapshotProvider(_channelId),
@@ -506,6 +534,10 @@ void main() {
     var timelinePublishes = 0;
     var channelsPublishes = 0;
     var composeBuilds = 0;
+    var headerBuilds = 0;
+    var messageListBuilds = 0;
+    var channelPageBuilds = 0;
+    var timelineBuilds = 0;
 
     final timelineSub = container.listen(
       channelMessagesProvider(_channelId),
@@ -526,6 +558,15 @@ void main() {
       if (element.widget is ComposeBar) {
         composeBuilds++;
       }
+      if (element.widget is FrostedAppBar) {
+        headerBuilds++;
+      }
+      if (element.widget.key == const ValueKey('channel-message-list')) {
+        messageListBuilds++;
+      }
+      final widgetType = element.widget.runtimeType.toString();
+      if (widgetType == '_ResolvedChannelDetailPage') channelPageBuilds++;
+      if (widgetType == '_MessageList') timelineBuilds++;
       previousRebuildHook?.call(element, builtOnce);
     };
 
@@ -699,6 +740,11 @@ void main() {
         expectUntouchedRowReuse: true,
         verifyVisible: (_) {
           expect(find.text('live-msg-11'), findsOneWidget);
+          expect(
+            (headerBuilds, composeBuilds, messageListBuilds),
+            (0, 0, 1),
+            reason: 'a live flush builds the list once with no chrome builds',
+          );
         },
       ),
       (
@@ -787,10 +833,13 @@ void main() {
           ? tester.widget(find.byKey(untouchedKey))
           : null;
 
+      openerDeletionChanges = 0;
       previewIndexBuilds = 0;
       timelinePublishes = 0;
       channelsPublishes = 0;
       composeBuilds = 0;
+      headerBuilds = 0;
+      messageListBuilds = 0;
 
       for (final event in scenario.buildEvents()) {
         relay.deliver(event);
@@ -805,6 +854,11 @@ void main() {
         timelinePublishes,
         lessThanOrEqualTo(scenario.maxTimelinePublishes),
         reason: '${scenario.name}: timeline publishes per flush',
+      );
+      expect(
+        openerDeletionChanges,
+        0,
+        reason: 'Unrelated bursts preserve the opener state',
       );
       expect(
         previewIndexBuilds,
@@ -871,6 +925,28 @@ void main() {
       scenario.verifyVisible?.call(tester);
     }
 
+    // A published read timestamp does not dirty the conversation layout.
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    headerBuilds = composeBuilds = messageListBuilds = 0;
+    final readAt = container
+        .read(readStateProvider)
+        .effectiveTimestamp(_channelId);
+    final nextReadAt = (readAt ?? liveTs) + 1;
+    container
+        .read(readStateProvider.notifier)
+        .markContextRead(_channelId, nextReadAt);
+    await tester.pump();
+    expect(
+      container.read(readStateProvider).effectiveTimestamp(_channelId),
+      nextReadAt,
+    );
+    expect(
+      (headerBuilds, composeBuilds, messageListBuilds),
+      (0, 0, 0),
+      reason: 'an ordinary channel read advances without rebuilding the page',
+    );
+
     // Composer growth rebuilds must not recompute main timeline entries or
     // membership grouping.
     var mainEntryBuilds = 0;
@@ -892,8 +968,25 @@ void main() {
 
     await tester.tap(find.text('Message'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'one\ntwo\nthree\nfour');
+    final editor = find.byType(TextField);
+    await tester.enterText(editor, 'one');
     await tester.pumpAndSettle();
+    double bottomPadding() => tester
+        .widget<ScrollablePositionedList>(
+          find.byKey(const ValueKey('channel-message-list')),
+        )
+        .padding!
+        .bottom;
+    final initialBottomPadding = bottomPadding();
+    channelPageBuilds = timelineBuilds = 0;
+    await tester.enterText(editor, 'one\ntwo\nthree\nfour');
+    await tester.pumpAndSettle(const Duration(milliseconds: 16));
+    expect(bottomPadding(), greaterThan(initialBottomPadding));
+    expect(
+      (channelPageBuilds, timelineBuilds),
+      (0, 0),
+      reason: 'composer growth must leave the channel page and timeline clean',
+    );
     expect(
       mainEntryBuilds,
       0,
@@ -989,6 +1082,43 @@ void main() {
       isEmpty,
       reason: 'live replies in an open thread must not open new thread REQs',
     );
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final header = find.byKey(const ValueKey('channel-header-name'));
+    final composer = find.byType(ComposeBar);
+    expect(tester.widget<Text>(header).data, 'general');
+    expect(composer, findsOneWidget);
+
+    Future<void> refreshChannelMetadata({bool archived = false}) async {
+      relay.stored.removeWhere(
+        (event) => event.kind == 39000 && event.getTagValue('d') == _channelId,
+      );
+      relay.seed([streamMetadata('renamed', liveTs++, archived: archived)]);
+      await container.read(channelsProvider.notifier).refresh();
+      await tester.pumpAndSettle();
+    }
+
+    await refreshChannelMetadata();
+    expect(tester.widget<Text>(header).data, 'renamed');
+    expect(tester.widget<ComposeBar>(composer).channelName, 'renamed');
+
+    await refreshChannelMetadata(archived: true);
+    expect(tester.widget<Text>(header).data, 'renamed');
+    expect(composer, findsNothing);
+    expect(
+      find.text('This conversation is archived and read-only on mobile.'),
+      findsOneWidget,
+    );
+
+    // With no composer, arrivals must not scan the timeline for the viewer's
+    // latest message, which only feeds the composer's agent prefill.
+    final ownMessageChecks = debugLatestOwnMessageChecks;
+    relay.deliver(post('arrival while read-only', liveTs++, author: bob));
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+    expect(find.text('arrival while read-only'), findsOneWidget);
+    expect(debugLatestOwnMessageChecks, ownMessageChecks);
   });
 
   testWidgets('long scroll reuses LRU-cached rows past 400 and huddle end '
@@ -1277,6 +1407,209 @@ void main() {
           '(reused $nearReused/${nearRevisited.length})',
     );
   });
+
+  testWidgets(
+    'stable row keys keep existing row elements mounted on live arrivals',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final relay = FakeRelay();
+      final alice = nostr.Keys('a' * 64);
+      final bob = nostr.Keys('b' * 64);
+      const baseTime = 1700000000;
+
+      NostrEvent post(String text, int createdAt, nostr.Keys author) =>
+          relay.sign(
+            kind: EventKind.streamMessageV2,
+            content: text,
+            createdAt: createdAt,
+            author: author,
+            tags: [
+              ['h', _channelId],
+            ],
+          );
+
+      final seeded = [
+        for (var i = 0; i < 45; i++)
+          post('seed message $i', baseTime + i * 400, i.isEven ? alice : bob),
+      ];
+      relay.seed([
+        relay.sign(
+          kind: 39002,
+          createdAt: baseTime,
+          tags: [
+            ['d', _channelId],
+            ['p', relay.pubkey],
+            ['p', alice.public],
+            ['p', bob.public],
+          ],
+        ),
+        relay.sign(
+          kind: 39000,
+          createdAt: baseTime,
+          tags: [
+            ['d', _channelId],
+            ['name', 'general'],
+            ['t', 'stream'],
+            ['public'],
+          ],
+        ),
+        ...seeded,
+      ]);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+            appLifecycleProvider.overrideWith(_Resumed.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: ChannelDetailPage(channel: _channel),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+      );
+      await container.read(channelsProvider.future);
+      await container.read(channelsProvider.notifier).waitForUnreadCatchUp();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+
+      final liveTs =
+          relay.reqs
+              .expand((req) => req.skip(2).cast<Map<String, dynamic>>())
+              .where((filter) => filter['since'] is int)
+              .map((filter) => filter['since'] as int)
+              .reduce((a, b) => a > b ? a : b) +
+          10;
+
+      final tracked = List<NostrEvent>.of(seeded);
+      Map<String, (Element, Widget)> builtRows() {
+        final rows = <String, (Element, Widget)>{};
+        for (final event in tracked) {
+          final elements = find
+              .byKey(
+                ValueKey('channel-message-send-${event.id}'),
+                skipOffstage: false,
+              )
+              .evaluate()
+              .toList();
+          if (elements.isEmpty) continue;
+          rows[event.id] = (elements.single, elements.single.widget);
+        }
+        return rows;
+      }
+
+      // Default 2-viewport pre-build mounts the visible window plus offscreen
+      // cache rows; stable keys keep those surviving elements mounted on arrival.
+      final initialBuilt = builtRows();
+      expect(
+        initialBuilt.length,
+        greaterThanOrEqualTo(20),
+        reason:
+            'default 2-viewport pre-build should mount the full cached window '
+            'before measuring element reuse; got ${initialBuilt.length}',
+      );
+      expect(
+        initialBuilt.containsKey(seeded.last.id),
+        isTrue,
+        reason: 'newest seeded row must be mounted at rest',
+      );
+
+      // Single live arrivals: only the row crossing out of the center sliver
+      // may remount (<= 1); every other surviving row keeps its Element.
+      for (var round = 0; round < 3; round++) {
+        final before = builtRows();
+        final incoming = post('live message $round', liveTs + round, alice);
+        tracked.add(incoming);
+
+        relay.deliver(incoming);
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.pump();
+        await tester.pump();
+
+        final after = builtRows();
+        expect(
+          after.containsKey(incoming.id),
+          isTrue,
+          reason:
+              'round $round: delivered message ${incoming.id} must mount in '
+              'the message list',
+        );
+        expect(
+          find.text('live message $round'),
+          findsOneWidget,
+          reason: 'round $round: delivered message text must render on screen',
+        );
+        var survivors = 0;
+        var sameElement = 0;
+        var sameWidget = 0;
+        var remounted = 0;
+        for (final entry in before.entries) {
+          final now = after[entry.key];
+          if (now == null) continue;
+          survivors++;
+          if (identical(now.$1, entry.value.$1)) {
+            sameElement++;
+          } else {
+            remounted++;
+          }
+          if (identical(now.$2, entry.value.$2)) {
+            sameWidget++;
+          }
+        }
+        final dropped = before.length - survivors;
+
+        expect(
+          survivors,
+          greaterThanOrEqualTo(15),
+          reason:
+              'round $round: cached window must stay populated across live '
+              'arrival (survivors=$survivors, before=${before.length}, '
+              'dropped=$dropped, remounted=$remounted)',
+        );
+        expect(
+          remounted,
+          lessThanOrEqualTo(1),
+          reason:
+              'round $round: at most the center-sliver row may remount on a '
+              'live arrival (remounted=$remounted, sameElement=$sameElement, '
+              'survivors=$survivors, before=${before.length}, '
+              'dropped=$dropped)',
+        );
+        expect(
+          sameElement,
+          greaterThanOrEqualTo(survivors - 1),
+          reason:
+              'round $round: surviving rows must reuse their existing Element '
+              '(sameElement=$sameElement, survivors=$survivors, '
+              'before=${before.length}, dropped=$dropped, '
+              'remounted=$remounted)',
+        );
+        expect(
+          sameWidget,
+          greaterThanOrEqualTo(survivors - 2),
+          reason:
+              'round $round: untouched rows must keep cached Widget identity '
+              '(sameWidget=$sameWidget, survivors=$survivors, '
+              'before=${before.length}, dropped=$dropped, '
+              'remounted=$remounted)',
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+      }
+    },
+  );
 }
 
 class _Resumed extends AppLifecycleNotifier {

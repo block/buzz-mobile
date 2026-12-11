@@ -5,6 +5,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/community/community_provider.dart';
+import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_event_order.dart';
 import 'channel_open_timing.dart';
@@ -140,12 +141,17 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   RelaySessionNotifier get _summarySession =>
       ref.read(relaySessionProvider.notifier);
 
+  // The channels notifier prunes Home itself, once per catch-up response.
   void _pruneSavedTargets(
     SavedMessageScope scope,
     Set<String> targets, {
     required bool edited,
-  }) =>
-      pruneSavedMessageTargets(ref, scope, channelId, targets, edited: edited);
+  }) {
+    if (scope == ref.read(savedMessageScopeProvider)) {
+      pruneHomeFeedTargets(ref, targets);
+    }
+    pruneSavedMessageTargets(ref, scope, channelId, targets, edited: edited);
+  }
 
   void _foldLiveThreadReplies(String root, List<NostrEvent> replies) {
     final args = ThreadRepliesArgs(channelId: channelId, rootId: root);

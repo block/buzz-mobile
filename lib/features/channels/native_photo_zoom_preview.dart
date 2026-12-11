@@ -86,9 +86,7 @@ class NativePhotoZoomPreview {
         : const <ModalRoute<dynamic>>[];
     _PhotoWindow? window;
     try {
-      final supported = await channel.invokeMethod<bool>('isSupported');
       if (!context.mounted || !_routesAreCurrent(sourceRoutes)) return false;
-      if (supported != true) return true;
       if (isVideo) {
         final path = await _loadTappedVideo(
           context,

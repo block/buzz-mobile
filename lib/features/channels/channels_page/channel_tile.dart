@@ -2,15 +2,10 @@ part of '../channels_page.dart';
 
 class _ChannelTile extends ConsumerWidget {
   final Channel channel;
-  final bool isUnread;
-  final bool boldUnread;
-  final int threadCount;
 
-  /// Whether unread thread replies or mentions need attention, including
-  /// replies also sent to the channel from the reader's threads. They show as
-  /// a dot without bolding the label.
-  final bool hasAttention;
-  final bool hasActivityTarget;
+  /// The row's unread state, decided once by [messagesRowUnread]. The bold
+  /// label, the dot, the count and the read actions all follow it.
+  final MessagesRowUnread unread;
   final bool isMuted;
   final String? currentPubkey;
   final VoidCallback onTap;
@@ -21,12 +16,8 @@ class _ChannelTile extends ConsumerWidget {
   const _ChannelTile({
     super.key,
     required this.channel,
-    required this.isUnread,
-    required this.boldUnread,
+    required this.unread,
     required this.currentPubkey,
-    this.hasAttention = false,
-    this.threadCount = 0,
-    this.hasActivityTarget = false,
     required this.onTap,
     this.isMuted = false,
     this.sectionId,
@@ -35,16 +26,10 @@ class _ChannelTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final messages = MessagesSectionOptions.active(context);
-    final showAttention =
-        hasAttention &&
-        !hasActivityTarget &&
-        (!isMuted ||
-            !ref.watch(
-              channelMutesProvider.select(
-                (state) => state.confirmedMutedChannelIds.contains(channel.id),
-              ),
-            ));
-    final hasStatus = threadCount > 1 || showAttention;
+    final boldUnread = unread.bold;
+    final showAttention = unread.dot;
+    final unreadCount = unread.count;
+    final hasStatus = unreadCount > 1 || showAttention;
     final contentColor = isMuted
         ? navigationMetadataForeground(context)
         : channelNavigationForeground(context, unread: boldUnread);
@@ -55,6 +40,16 @@ class _ChannelTile extends ConsumerWidget {
     // still opens the channel and its actions.
     final nativeHold =
         usesIosConversationMenu && (!channel.isDm || channel.isSolo);
+    final outerPadding = EdgeInsets.only(
+      left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
+      right: Grid.gutter - Grid.xxs,
+    );
+    final innerPadding = EdgeInsets.only(
+      left: Grid.xxs,
+      right: hasStatus ? 0 : Grid.xxs + Grid.half,
+      top: _kChannelRowVerticalPadding,
+      bottom: _kChannelRowVerticalPadding,
+    );
     final row = markMessagesRow(
       context,
       GestureDetector(
@@ -65,10 +60,7 @@ class _ChannelTile extends ConsumerWidget {
             ? null
             : () => _showChannelActions(context, ref),
         child: Padding(
-          padding: EdgeInsets.only(
-            left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
-            right: Grid.gutter - Grid.xxs,
-          ),
+          padding: outerPadding,
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: selected ? context.colors.primaryContainer : null,
@@ -79,8 +71,10 @@ class _ChannelTile extends ConsumerWidget {
                   ? () => _showChannelActions(context, ref)
                   : null,
               selected: selected,
-              value: hasAttention || hasActivityTarget
+              value: unread.attention || unread.target != null
                   ? 'Needs your attention'
+                  : unread.unread
+                  ? 'Unread'
                   : null,
               child: InkWell(
                 borderRadius: BorderRadius.circular(Radii.container),
@@ -89,12 +83,7 @@ class _ChannelTile extends ConsumerWidget {
                     ? null
                     : () => _showChannelActions(context, ref),
                 child: Padding(
-                  padding: EdgeInsets.only(
-                    left: Grid.xxs,
-                    right: hasStatus ? 0 : Grid.xxs + Grid.half,
-                    top: _kChannelRowVerticalPadding,
-                    bottom: _kChannelRowVerticalPadding,
-                  ),
+                  padding: innerPadding,
                   child: Row(
                     children: [
                       if (channel.isDm) ...[
@@ -183,10 +172,10 @@ class _ChannelTile extends ConsumerWidget {
                                 ),
                               ),
                             ],
-                            if (threadCount > 1)
+                            if (unreadCount > 1)
                               InventoryStatusSlot(
                                 trailingInset: Grid.gutter - Grid.xxs,
-                                child: ThreadCountBadge(count: threadCount),
+                                child: UnreadCountBadge(count: unreadCount),
                               )
                             else if (showAttention) ...[
                               const SizedBox(width: Grid.xxs),
@@ -243,10 +232,32 @@ class _ChannelTile extends ConsumerWidget {
         ),
       ),
     );
-    if (channel.isDm && !channel.isSolo) return row;
+    final needsYou = unread.needsYou;
+    // Messages rows share Activity's swipe to toggle read state. The surface
+    // fill keeps the action hidden until the row slides.
+    final swipeRow = messages
+        ? SwipeReadAction(
+            contentPadding: outerPadding + innerPadding,
+            isRead: !needsYou,
+            onMarkRead: () => toggleChannelReadState(
+              context,
+              ref,
+              channel.id,
+              isUnread: true,
+            ),
+            onMarkUnread: () => toggleChannelReadState(
+              context,
+              ref,
+              channel.id,
+              isUnread: false,
+            ),
+            child: ColoredBox(color: context.colors.surface, child: row),
+          )
+        : row;
+    if (channel.isDm && !channel.isSolo) return swipeRow;
     return IosConversationMenuRow(
       onMenu: (session) => _showChannelActions(context, ref, session),
-      child: row,
+      child: swipeRow,
     );
   }
 
@@ -260,7 +271,7 @@ class _ChannelTile extends ConsumerWidget {
         context,
         channel,
         currentPubkey,
-        isUnread: isUnread || hasAttention || hasActivityTarget,
+        isUnread: unread.needsYou,
         sectionId: sectionId,
         nativeSession: session,
         personal:
@@ -273,7 +284,7 @@ class _ChannelTile extends ConsumerWidget {
       channel: channel,
       showDmReadAction: MessagesSectionOptions.active(context),
       // Mark read also clears the dot: the channel mark reads every reply.
-      isUnread: isUnread || hasAttention || hasActivityTarget,
+      isUnread: unread.needsYou,
       sectionId: sectionId,
     );
   }
@@ -341,7 +352,7 @@ class _DmAvatar extends HookConsumerWidget {
 
     // Trigger fetches if not cached yet.
     if (otherPubkey != null && profile == null) {
-      ref.read(userCacheProvider.notifier).preload([otherPubkey]);
+      ref.read(userCacheProvider.notifier).requestLinked([otherPubkey]);
     }
 
     final avatarUrl = profile?.avatarUrl;

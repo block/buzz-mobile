@@ -141,6 +141,7 @@ class IosNavigationBar extends HookConsumerWidget {
     this.titlePresenceColor,
     this.titleRefreshing = false,
     this.onTitlePressed,
+    this.titleAccessibilityLabel,
     this.largeTitle = false,
     this.externalExpandedTitle = false,
     this.alwaysFrosted = false,
@@ -153,6 +154,7 @@ class IosNavigationBar extends HookConsumerWidget {
     this.alignCollapsedTitleToLeading = false,
     this.prefersSoftTopEdge = false,
     this.leadingTitleRowTop,
+    this.leadingTitleRowLift = 0,
     this.compactTitleClearance,
     this.leadingTitleTopPadding = 24,
     this.leading,
@@ -177,6 +179,7 @@ class IosNavigationBar extends HookConsumerWidget {
   /// Shows a refresh bar along the bottom of the subtitled title capsule.
   final bool titleRefreshing;
   final VoidCallback? onTitlePressed;
+  final String? titleAccessibilityLabel;
   final bool largeTitle;
   final bool externalExpandedTitle;
 
@@ -201,6 +204,10 @@ class IosNavigationBar extends HookConsumerWidget {
   final bool alignCollapsedTitleToLeading;
   final bool prefersSoftTopEdge;
   final double? leadingTitleRowTop;
+
+  /// How far Flutter shifts this view while the large title is expanded,
+  /// easing to zero as it collapses. The leading compact title cancels it.
+  final double leadingTitleRowLift;
 
   /// Space Flutter's controls take at each side of the compact title row.
   final double? compactTitleClearance;
@@ -403,6 +410,8 @@ class IosNavigationBar extends HookConsumerWidget {
       'titleRefreshing': titleRefreshing,
       'titleRefreshColor': ChatColors.of(context).outgoing.toARGB32(),
       'titleEnabled': onTitlePressed != null,
+      if (titleAccessibilityLabel != null)
+        'titleAccessibilityLabel': titleAccessibilityLabel,
       'largeTitle': largeTitle,
       'externalExpandedTitle': externalExpandedTitle,
       'alwaysFrosted': alwaysFrosted,
@@ -416,6 +425,7 @@ class IosNavigationBar extends HookConsumerWidget {
       'alignCollapsedTitleToLeading': alignCollapsedTitleToLeading,
       'prefersSoftTopEdge': prefersSoftTopEdge,
       'leadingTitleRowTop': leadingTitleRowTop,
+      'leadingTitleRowLift': leadingTitleRowLift,
       'compactTitleClearance': compactTitleClearance,
       'leadingTitleTopPadding': leadingTitleTopPadding,
       'back': onBack != null,
@@ -542,6 +552,8 @@ class IosNavigationBar extends HookConsumerWidget {
             report(true);
           } on PlatformException catch (error) {
             debugPrint('Native navigation configuration failed: $error');
+          } on MissingPluginException {
+            // The native view went away while the call was in flight.
           }
         }());
       }
@@ -555,10 +567,13 @@ class IosNavigationBar extends HookConsumerWidget {
         final current = channel.value;
         if (current != null) {
           unawaited(
-            current.invokeMethod<void>(
-              'scroll',
-              (offset?.value ?? 0).clamp(0.0, double.infinity),
-            ),
+            current
+                .invokeMethod<void>(
+                  'scroll',
+                  (offset?.value ?? 0).clamp(0.0, double.infinity),
+                )
+                // The native view can go away while the call is in flight.
+                .onError<MissingPluginException>((_, _) {}),
           );
         }
       }
@@ -591,6 +606,8 @@ class IosNavigationBar extends HookConsumerWidget {
           await current.invokeMethod<void>('prepareForReveal');
         } on PlatformException catch (error) {
           debugPrint('Native navigation reveal failed: $error');
+        } on MissingPluginException {
+          // The native view went away while the call was in flight.
         }
       }
 

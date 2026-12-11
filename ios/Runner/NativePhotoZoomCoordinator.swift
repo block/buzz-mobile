@@ -15,13 +15,8 @@ final class NativePhotoZoomCoordinator {
     parent = parentViewController
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self else { result("unavailable"); return }
-      if call.method == "isSupported" {
-        if #available(iOS 18.0, *) { result(true) } else { result(false) }
-        return
-      }
       if call.method == "imageFrame" {
-        if #available(iOS 18.0, *),
-          let args = call.arguments as? [String: Any],
+        if let args = call.arguments as? [String: Any],
           let session = args["session"] as? Int, session == self.activeSession,
           let index = args["index"] as? Int,
           let bytes = args["bytes"] as? FlutterStandardTypedData,
@@ -43,7 +38,7 @@ final class NativePhotoZoomCoordinator {
         controller.player = AVPlayer(url: URL(fileURLWithPath: path))
         let lifetime = VideoPresentationLifetime()
         var thumbnail: UIImageView?
-        if #available(iOS 18.0, *), args["reduceMotion"] as? Bool != true, !UIAccessibility.isReduceMotionEnabled,
+        if args["reduceMotion"] as? Bool != true, !UIAccessibility.isReduceMotionEnabled,
            let window = presenter.view.window, let bytes = args["bytes"] as? FlutterStandardTypedData,
            let image = UIImage(data: bytes.data), let x = args["x"] as? Double, let y = args["y"] as? Double,
            let width = args["width"] as? Double, let height = args["height"] as? Double,
@@ -74,7 +69,7 @@ final class NativePhotoZoomCoordinator {
         return
       }
       guard call.method == "present" else { result(FlutterMethodNotImplemented); return }
-      guard #available(iOS 18.0, *), self.active == nil, self.activeVideo == nil,
+      guard self.active == nil, self.activeVideo == nil,
         let args = call.arguments as? [String: Any],
         let bytes = args["bytes"] as? FlutterStandardTypedData,
         let image = UIImage(data: bytes.data),
@@ -214,7 +209,6 @@ private final class VideoPresentationLifetime: UIViewController {
   deinit { onClose?() }
 }
 
-@available(iOS 18.0, *)
 private final class NativePhotoZoomViewController: UIViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
   private let pager = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal)
   private let indicator = UIPageControl()
@@ -612,7 +606,6 @@ private final class NativePhotoZoomViewController: UIViewController, UIPageViewC
   override func accessibilityPerformEscape() -> Bool { closePhoto(); return true }
 }
 
-@available(iOS 18.0, *)
 private final class NativePhotoPage: UIViewController, UIScrollViewDelegate {
   let index: Int
   let isVideo: Bool

@@ -59,6 +59,7 @@ part 'channels_provider_follow_cases.dart';
 part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
 part 'channels_provider_unread_revision_cases.dart';
+part 'channels_provider_saved_page_cases.dart';
 
 /// Tests for [ChannelsNotifier] in the pure-Nostr world.
 ///
@@ -82,6 +83,7 @@ void main() {
   _confirmedJoinCases();
   _threadFollowCases();
   _savedDirectoryCases();
+  _savedPageCatchUpCases();
   _threadInterestCases();
   const myPk = 'me';
 

@@ -160,55 +160,64 @@ void _reviewRegressionTests() {
     },
   );
 
-  testWidgets('20 unread channels of 50 messages build bounded previews', (
-    tester,
-  ) async {
-    final relay = _ReactionRelay();
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          savedPrefsProvider.overrideWithValue(prefs),
-          relaySessionProvider.overrideWith(() => relay),
-          myPubkeyProvider.overrideWithValue('reader'),
-          channelsProvider.overrideWith(_BusyChannels.new),
-          readStateProvider.overrideWith(_Reads.new),
-          userCacheProvider.overrideWith(_Profiles.new),
-          inboxItemsProvider.overrideWithValue(const []),
-          observedInboxItemsProvider.overrideWithValue(const []),
-          catchUpCountProvider.overrideWithValue(20),
-          catchUpCountReadyProvider.overrideWithValue(true),
-        ],
-        child: MaterialApp(theme: AppTheme.light(), home: const CatchUpPage()),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(CatchUpPage)),
-      listen: false,
-    );
-    final entries = container.read(catchUpFeedProvider);
-    expect(entries, hasLength(20));
-    for (final entry in entries) {
-      expect(entry.channelMessages, hasLength(3));
-      expect(entry.marks, hasLength(50));
-    }
-    expect(
-      find.byType(Card, skipOffstage: false).evaluate().length,
-      lessThan(8),
-    );
-    final auxCalls = relay.queries
-        .where((filters) => filters.any((f) => f.tags.containsKey('#e')))
-        .length;
-    expect(auxCalls, inInclusiveRange(1, 12));
-  });
+  testWidgets(
+    'ordinary unread channels do not build previews or fetch reactions',
+    (tester) async {
+      final relay = _ReactionRelay();
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            relaySessionProvider.overrideWith(() => relay),
+            myPubkeyProvider.overrideWithValue('reader'),
+            channelsProvider.overrideWith(_BusyChannels.new),
+            readStateProvider.overrideWith(_Reads.new),
+            userCacheProvider.overrideWith(_Profiles.new),
+            inboxItemsProvider.overrideWithValue(const []),
+            observedInboxItemsProvider.overrideWithValue(const []),
+            activityProvider.overrideWithBuild(
+              (ref, notifier) async => HomeFeedResponse(
+                mentions: [],
+                needsAction: [],
+                activity: [],
+                agentActivity: [],
+              ),
+            ),
+            catchUpCountProvider.overrideWithValue(0),
+            catchUpCountReadyProvider.overrideWithValue(true),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const CatchUpPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+        listen: false,
+      );
+      final entries = container.read(catchUpFeedProvider);
+      expect(entries, isEmpty);
+      final auxCalls = relay.queries
+          .where((filters) => filters.any((f) => f.tags.containsKey('#e')))
+          .length;
+      expect(auxCalls, 0);
+    },
+  );
 
   testWidgets(
     'HomePage tab switches reuse both inventories and visible message bodies',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.viewPadding = FakeViewPadding(
+        bottom: 34 * tester.view.devicePixelRatio,
+      );
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
       await _openHome(
         tester,
         page: HomePage(
@@ -217,6 +226,25 @@ void _reviewRegressionTests() {
           openBestieConversation: (_, _, _) async {},
         ),
       );
+      final feed = find
+          .descendant(
+            of: find.byType(CatchUpPage),
+            matching: find.byType(CustomScrollView),
+          )
+          .first;
+      final controller = tester.widget<CustomScrollView>(feed).controller!;
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final lastCard = find
+          .descendant(of: feed, matching: find.byType(Card))
+          .last;
+      expect(
+        tester.getTopLeft(find.byType(MessagesNavigationBar)).dy -
+            tester.getBottomLeft(lastCard).dy,
+        closeTo(16, 0.01),
+      );
+      controller.jumpTo(0);
+      await tester.pumpAndSettle();
       const types = {
         '_FeedCard',
         '_ChannelRecap',
@@ -271,7 +299,7 @@ void _reviewRegressionTests() {
       find.byKey(const ValueKey(('card', 'source:Walkthrough prep'))),
     );
     final unchanged = tester.element(
-      find.byKey(const ValueKey(('card', 'source:mobile'))),
+      find.byKey(const ValueKey(('card', 'mention'))),
     );
     final built = <Element>{};
     final previous = debugOnRebuildDirtyWidget;
@@ -376,7 +404,7 @@ void _reviewRegressionTests() {
     (false, false),
   ]) {
     testWidgets(
-      'swiping a channel recap preserves its mention and thread reply (history ready: $ready, complete channel: $complete)',
+      'channel activity shows only its mention and thread reply (history ready: $ready, complete channel: $complete)',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(500, 1200));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -385,15 +413,6 @@ void _reviewRegressionTests() {
           tester.element(find.byType(CatchUpPage)),
           listen: false,
         );
-        final before = container.read(catchUpFeedProvider);
-        expect(before.singleWhere((e) => e.id == 'source:mobile').marks.keys, [
-          'mobile',
-        ]);
-        await tester.tap(find.text('1 unread channel'));
-        await tester.pumpAndSettle();
-        final card = find.byKey(const ValueKey('source:mobile'));
-        await tester.drag(card, Offset(-tester.getSize(card).width * .8, 0));
-        await tester.pumpAndSettle();
         final after = container
             .read(catchUpFeedProvider)
             .where((e) => e.channel.id == 'mobile');
@@ -401,9 +420,7 @@ void _reviewRegressionTests() {
           after.map((e) => e.section),
           unorderedEquals(['Mentions', 'Thread replies']),
         );
-        expect(container.read(readStateProvider).contexts, {
-          (ready && complete ? 'activity:mobile' : 'msg:mobile'): 100,
-        });
+        expect(container.read(readStateProvider).contexts, isEmpty);
       },
     );
   }

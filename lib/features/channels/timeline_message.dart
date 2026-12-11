@@ -287,14 +287,20 @@ bool _isGroupableMembership(MainTimelineEntry entry) {
 /// leave out [isHiddenMembershipNotice] entries first.
 ///
 /// Each inner list is one renderable timeline item. Non-grouped entries are
-/// returned as single-item lists.
+/// returned as single-item lists. A repeated message id keeps only its first
+/// entry, since the list keys rendered items by message id.
 List<List<MainTimelineEntry>> groupMembershipTimelineEntries(
-  List<MainTimelineEntry> entries,
+  List<MainTimelineEntry> timeline,
 ) {
   assert(() {
     debugOnGroupMembershipEntries?.call();
     return true;
   }());
+  final seenIds = <String>{};
+  final entries = [
+    for (final entry in timeline)
+      if (seenIds.add(entry.message.id)) entry,
+  ];
   final groupsByStart = <int, int>{};
 
   for (var end = entries.length - 1; end >= 0;) {

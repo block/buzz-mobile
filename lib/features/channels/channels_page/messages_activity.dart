@@ -5,31 +5,17 @@ import '../../../shared/read_state/read_state_format.dart';
 import '../../../shared/read_state/read_state_provider.dart';
 import '../../../shared/relay/nostr_models.dart';
 import '../../activity/activity_provider.dart';
+import '../../../shared/activity/feed_item.dart';
 import '../../activity/inbox_item.dart';
 import '../../activity/inbox_local_state_provider.dart';
 import '../../activity/inbox_read_state.dart';
 
-/// The fixed order of the activity sections at the top of Messages.
-enum MessagesActivitySection {
-  mentions('Mentions'),
-  threads('Threads'),
-  unread('Unread');
-
-  const MessagesActivitySection(this.label);
-
-  final String label;
-
-  /// The persisted collapse-state key for this section.
-  String get key => 'activity-$label';
-}
-
 /// The message and (when applicable) thread head that a promoted row opens.
 typedef MessagesActivityTarget = ({
-  MessagesActivitySection section,
+  int unreadCount,
   String messageId,
   String? threadHeadId,
   int at,
-  int threadCount,
 });
 
 final messagesActivityItemsProvider = Provider.autoDispose((ref) {
@@ -54,81 +40,90 @@ class _MessagesActivityTargets
 
   @override
   Map<String, MessagesActivityTarget> build() {
-    final read = ref.watch(readStateProvider);
-    if (!read.isReady) return const {};
-    final local = ref.watch(inboxLocalStateProvider);
-    final items = ref.watch(messagesActivityItemsProvider);
-    final targets = <String, MessagesActivityTarget>{};
-    final conversations = <String, Set<String>>{};
-    for (final row in items) {
-      late final rawReadAt = inboxItemReadAt(
-        row,
-        markerOf: (id) => read.contexts[id],
-      );
-      // The inbox includes its representative event in groupItems.
-      for (final event in row.groupItems) {
-        final channelId = event.channelId;
-        if (channelId == null ||
-            (event.kind != EventKind.streamMessage &&
-                event.kind != EventKind.streamMessageV2)) {
-          continue;
-        }
-        final section = switch (event.category) {
-          'mention' => MessagesActivitySection.mentions,
-          'activity'
-              when isThreadReply(event.tags) ||
-                  isChannelSentReply(event.tags) =>
-            MessagesActivitySection.threads,
-          _ => null,
-        };
-        if (section == null) continue;
-        final baseline = local.unreadBaselines[event.id];
-        if (!read.isForcedUnread(msgContextKey(event.id)) &&
-            isInboxEventRead(event, markerOf: read.effectiveTimestamp) &&
-            (baseline == null || rawReadAt > baseline)) {
-          continue;
-        }
-        if (section == MessagesActivitySection.threads) {
-          (conversations[channelId] ??= {}).add(
-            inboxConversationId(event.tags, event.id),
-          );
-        }
-        final previous = targets[channelId];
-        if (previous != null) {
-          final priority = section.index.compareTo(previous.section.index);
-          if (priority > 0) continue;
-          if (priority == 0) {
-            if (event.createdAt < previous.at) continue;
-            if (event.createdAt == previous.at &&
-                event.id.compareTo(previous.messageId) >= 0) {
-              continue;
-            }
-          }
-        }
-        targets[channelId] = (
-          section: section,
-          messageId: event.id,
-          // Broadcast replies are visible in the channel's own timeline.
-          threadHeadId: isThreadReply(event.tags)
-              ? threadReferenceOf(event.tags).parentId
+    final groups = ref.watch(
+      messagesUnreadGroupsProvider(MessagesUnreadView.row),
+    );
+    return {
+      for (final channel in groups.entries)
+        channel.key: (
+          unreadCount: channel.value.length,
+          messageId: channel.value.first.first.id,
+          threadHeadId: isThreadReply(channel.value.first.first.tags)
+              ? channel.value.first.first.threadHeadId
               : null,
-          at: event.createdAt,
-          threadCount: 0,
-        );
-      }
-    }
-    for (final entry in conversations.entries) {
-      final target = targets[entry.key]!;
-      if (target.section == MessagesActivitySection.threads) {
-        targets[entry.key] = (
-          section: target.section,
-          messageId: target.messageId,
-          threadHeadId: target.threadHeadId,
-          at: target.at,
-          threadCount: entry.value.length,
-        );
-      }
-    }
-    return targets;
+          at: channel.value.first.first.createdAt,
+        ),
+    };
   }
 }
+
+enum MessagesUnreadView { row, cards }
+
+/// The Messages row can combine a DM containing a mention into one destination.
+/// The open Unreads page always groups its cards by thread.
+final messagesUnreadGroupsProvider = Provider.autoDispose
+    .family<Map<String, List<List<FeedItem>>>, MessagesUnreadView>((ref, view) {
+      final read = ref.watch(readStateProvider);
+      if (!read.isReady) return const <String, List<List<FeedItem>>>{};
+      final local = ref.watch(inboxLocalStateProvider);
+      final items = ref.watch(messagesActivityItemsProvider);
+      final groups = <String, Map<String, Map<String, FeedItem>>>{};
+      for (final row in items) {
+        late final rawReadAt = inboxItemReadAt(
+          row,
+          markerOf: (id) => read.contexts[id],
+        );
+        final unread = <FeedItem>[];
+        // The inbox includes its representative event in groupItems.
+        for (final event in row.groupItems) {
+          final channelId = event.channelId;
+          if (channelId == null ||
+              (event.kind != EventKind.streamMessage &&
+                  event.kind != EventKind.streamMessageV2)) {
+            continue;
+          }
+          if (event.category != 'mention' &&
+              !(event.category == 'activity' &&
+                  (isThreadReply(event.tags) ||
+                      isChannelSentReply(event.tags)))) {
+            continue;
+          }
+          final baseline = local.unreadBaselines[event.id];
+          if (!read.isForcedUnread(msgContextKey(event.id)) &&
+              isInboxEventRead(event, markerOf: read.effectiveTimestamp) &&
+              (baseline == null || rawReadAt > baseline)) {
+            continue;
+          }
+          unread.add(event);
+        }
+        // Ordinary DM messages share a recipient mention. When only thread
+        // activity remains, each thread needs its own destination in Unreads.
+        final splitThreads =
+            row.conversationId.startsWith('dm:') &&
+            (view == MessagesUnreadView.cards ||
+                !unread.any((event) => event.category == 'mention'));
+        for (final event in unread) {
+          final key = splitThreads
+              ? inboxConversationId(event.tags, event.id)
+              : row.conversationId;
+          ((groups[event.channelId!] ??= {})[key] ??= {})[event.id] = event;
+        }
+      }
+      int newest(FeedItem a, FeedItem b) {
+        final time = b.createdAt.compareTo(a.createdAt);
+        return time == 0 ? a.id.compareTo(b.id) : time;
+      }
+
+      int representative(FeedItem a, FeedItem b) {
+        if (a.category != b.category) return a.category == 'mention' ? -1 : 1;
+        return newest(a, b);
+      }
+
+      return <String, List<List<FeedItem>>>{
+        for (final channel in groups.entries)
+          channel.key: [
+            for (final events in channel.value.values)
+              events.values.toList()..sort(representative),
+          ]..sort((a, b) => newest(a.first, b.first)),
+      };
+    });

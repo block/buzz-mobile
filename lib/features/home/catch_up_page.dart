@@ -1,8 +1,10 @@
+import '../../shared/widgets/use_scroll_to_top_on.dart';
 import 'dart:async';
 
 import 'package:duo_kit/duo_kit.dart';
 
 import '../../shared/widgets/duo_toolbar.dart';
+import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/pause_when_hidden.dart';
 import '../../shared/widgets/skeleton.dart';
 
@@ -13,9 +15,12 @@ import '../channels/message_actions.dart';
 import '../channels/edit_authority.dart';
 import '../channels/channels_provider.dart';
 import '../channels/channel_messages_provider.dart';
+import '../../shared/channels/cached_thread_summary.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/message_mention_pill.dart';
 import '../channels/channel_identity_names_provider.dart';
+import '../channels/dm_channel_labels.dart';
+import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
 import '../profile/user_profile_sheet.dart';
@@ -23,6 +28,7 @@ import '../channels/reaction_row.dart';
 import '../channels/message_footer_layout.dart';
 import '../channels/timeline_message.dart';
 import '../../shared/channels/thread_events.dart';
+
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -50,7 +56,7 @@ import '../../shared/widgets/progressive_animated_avatar.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';
@@ -64,8 +70,9 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 
 part 'catch_up_page/cards.dart';
-part 'catch_up_page/channel_threads.dart';
 part 'catch_up_page/feed_card.dart';
+part 'catch_up_page/channel_unreads.dart';
+part 'catch_up_page/unread_thread_exchange.dart';
 part 'catch_up_page/motion.dart';
 
 final _recapSpacing = TextStyle(
@@ -86,6 +93,12 @@ final _recapSpacing = TextStyle(
   );
 }
 
+// Dark neutral 4 sits one palette step above the neutral 3 Home card.
+Color _homeMessageSurface(BuildContext context) =>
+    context.theme.brightness == Brightness.dark
+    ? const Color(0xFF232323)
+    : context.colors.surface;
+
 const _caughtUpHeadline = 'You’re all caught up.';
 TextStyle _catchUpHeading(BuildContext context) =>
     messageBodyTextStyle.copyWith(
@@ -104,15 +117,23 @@ class CatchUpPage extends HookConsumerWidget {
     super.key,
     this.visible = true,
     this.fullWidth = false,
+    this.tabBarTopInset,
     this.communityName = '',
     this.communityIcon,
     this.communityRelay,
     this.communityAvatarKey,
     this.communityActions = const [],
     this.creationActions = const [],
+    this.headerActions = const [],
+    this.mayOpenMenu,
+    this.tabReselection,
   });
+
+  /// Fires when the tab already showing this page is tapped again.
+  final ValueListenable<int>? tabReselection;
   final bool visible;
   final bool fullWidth;
+  final double? tabBarTopInset;
   final String communityName;
   final String? communityIcon;
   final String? communityRelay;
@@ -122,8 +143,18 @@ class CatchUpPage extends HookConsumerWidget {
   final List<({String label, String symbol, VoidCallback? onPressed})>
   creationActions;
 
+  /// Global header controls drawn before New, such as Search.
+  final List<Widget> headerActions;
+
+  /// Asked before an Android header menu opens over the page.
+  final bool Function()? mayOpenMenu;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    useHomeFeedSnapshotWriter(
+      ref,
+      visible: visible && TickerMode.valuesOf(context).enabled,
+    );
     final viewer = ref.watch(myPubkeyProvider);
     final viewerName = ref.watch(
       userCacheProvider.select((profiles) => profiles[viewer]?.displayName),
@@ -139,17 +170,23 @@ class CatchUpPage extends HookConsumerWidget {
         : 'Hey, ${name.split(RegExp(r'\s+')).first}';
     // While hidden, hold what Home last showed instead of rebuilding for
     // each post that arrives, and catch up when it shows again.
-    final (digest, total, ready, incomplete) = _useWhileVisible(ref, visible, (
-      get,
-    ) {
-      final ready = get(catchUpCountReadyProvider);
-      return (
-        get(_feedLayoutProvider).rows,
-        get(catchUpCountProvider),
-        ready,
-        !ready && get(catchUpIncompleteProvider),
-      );
-    });
+    final (digest, total, ready, incomplete, cached) = _useWhileVisible(
+      ref,
+      visible,
+      (get) {
+        final ready = get(catchUpCountReadyProvider);
+        final cached = get(
+          homeCachedFeedProvider.select((entries) => entries != null),
+        );
+        return (
+          get(_feedLayoutProvider).rows,
+          get(catchUpCountProvider),
+          ready,
+          !ready && !cached && get(catchUpIncompleteProvider),
+          cached,
+        );
+      },
+    );
     // Hold the feed for the first load only. After that, a reconnect or
     // refresh keeps showing what Home already has.
     final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
@@ -159,6 +196,7 @@ class CatchUpPage extends HookConsumerWidget {
         viewer != null &&
         !ready &&
         !incomplete &&
+        !cached &&
         (settledScope.value != scope || digest.isEmpty);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final reveal = useAnimationController(
@@ -167,7 +205,7 @@ class CatchUpPage extends HookConsumerWidget {
     );
     final showLoadingHeader = useState(feedPending);
     useEffect(() {
-      if (feedPending || reducedMotion) {
+      if (feedPending || reducedMotion || cached) {
         showLoadingHeader.value = feedPending;
         reveal.value = feedPending ? 0 : 1;
         return null;
@@ -180,7 +218,7 @@ class CatchUpPage extends HookConsumerWidget {
         reveal.forward();
       });
       return () => active = false;
-    }, [feedPending, reducedMotion]);
+    }, [feedPending, reducedMotion, cached]);
     final cardsInteractive = useListenableSelector(
       reveal,
       () => reveal.value == 1,
@@ -188,22 +226,26 @@ class CatchUpPage extends HookConsumerWidget {
     final phraseIndex = useState(0);
     final hasShownLoader = useRef(false);
     if (feedPending && visible) hasShownLoader.value = true;
-    final sessionStatus = ref.watch(
-      relaySessionProvider.select((s) => s.status),
+    final (sessionStatus, retrying) = ref.watch(
+      relaySessionProvider.select((s) => (s.status, s.reconnectAttempt > 0)),
     );
     final offline =
         sessionStatus == SessionStatus.disconnected ||
         sessionStatus == SessionStatus.reconnecting;
+    final waiting = cached ? sessionStatus != SessionStatus.connected : offline;
     final waitingForConnection = useState(false);
     useEffect(() {
       waitingForConnection.value = false;
-      if (!offline || !visible) return null;
+      if (!waiting || !visible) return null;
       final timer = Timer(
         const Duration(seconds: 3),
         () => waitingForConnection.value = true,
       );
       return timer.cancel;
-    }, [offline, visible]);
+    }, [waiting, visible]);
+    // A retry may transition through connecting again before it succeeds.
+    final showStaleNotice =
+        cached && waiting && (retrying || waitingForConnection.value);
     useEffect(() {
       if (!feedPending || !visible || waitingForConnection.value) return null;
       final timer = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -226,13 +268,9 @@ class CatchUpPage extends HookConsumerWidget {
       color: context.colors.onSurface,
     );
     final sections = <String, List<_FeedRow>>{};
-    for (final item in displayed.where((item) => item.section != 'Channels')) {
+    for (final item in displayed) {
       (sections[item.section] ??= []).add(item);
     }
-    final digestChannels = displayed
-        .where((item) => item.section == 'Channels')
-        .toList();
-    if (digestChannels.isNotEmpty) sections['Channels'] = digestChannels;
     final ordered = sections.values.expand((items) => items).toList();
     final cardKeys = useMemoized(() => <String, GlobalKey>{});
     final ids = digest.map((item) => item.id).toSet();
@@ -277,6 +315,7 @@ class CatchUpPage extends HookConsumerWidget {
     final dark = theme.brightness == Brightness.dark;
     final colors = _catchUpColors(theme);
     final controller = useScrollController(keepScrollOffset: false);
+    useScrollToTopOn(tabReselection, controller);
     final feedKey = useMemoized(GlobalKey.new);
     final fold = FoldGeometry.of(context);
     final strip = DuoToolbarScope.maybeStripOf(context) ?? fold.strip;
@@ -314,7 +353,6 @@ class CatchUpPage extends HookConsumerWidget {
     cards.removeWhere((id, _) => !ids.contains(id));
     Widget buildCard(_FeedRow row) => cards.putIfAbsent(row.id, () {
       final anchor = cardKeys[row.id]!;
-      final strokeColor = context.colors.surface;
       return _VisibleHomeValue<CatchUpEntry?>(
         key: ValueKey(('card', row.id)),
         initial: null,
@@ -330,13 +368,19 @@ class CatchUpPage extends HookConsumerWidget {
           key: ValueKey(('card-body', row.id)),
           item: item,
           anchor: anchor,
-          strokeColor: strokeColor,
+          strokeColor: theme.brightness == Brightness.dark
+              ? colors.card
+              : context.colors.surface,
           cardColor: colors.card,
         ),
       );
     });
+    // Each card already contributes Grid.half below its painted edge.
+    final feedBottomPadding = tabBarTopInset == null
+        ? 190.0
+        : tabBarTopInset! + Grid.xs - Grid.half;
     final content = Padding(
-      padding: const EdgeInsets.fromLTRB(Grid.half, 0, Grid.half, 190),
+      padding: EdgeInsets.fromLTRB(Grid.half, 0, Grid.half, feedBottomPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -396,10 +440,33 @@ class CatchUpPage extends HookConsumerWidget {
     final pushed = route?.isFirst == false;
     final messageMenuOpen = isMessageActionsSheetOpen(route);
     final sharedHeader = defaultTargetPlatform == TargetPlatform.iOS && !pushed;
-    final androidButtonColor =
-        defaultTargetPlatform == TargetPlatform.android && !dark
-        ? Colors.white
-        : null;
+    final Widget communityMenu = sharedHeader
+        ? IosMessageCreateButton(
+            key: communityAvatarKey,
+            keepVisibleBehindSheet: messageMenuOpen,
+            actions: communityActions,
+            avatarUrl: communityIcon,
+            avatarInitial: communityName.isEmpty
+                ? '?'
+                : communityName.characters.first.toUpperCase(),
+            accessibilityLabel: 'Community menu',
+            width: 44,
+            height: 44,
+            plain: false,
+          )
+        : AndroidExpandingMenuButton(
+            key: communityAvatarKey,
+            label: 'Community menu',
+            width: androidNavigationActionSize,
+            height: androidNavigationActionSize,
+            actions: communityActions,
+            mayOpen: mayOpenMenu,
+            trigger: CommunityAvatar(
+              name: communityName,
+              relayUrl: communityRelay,
+              size: buzzNavigationAvatarSize,
+            ),
+          );
     Widget summaryScaffold(Widget body) => FrostedScaffold(
       useUtilitySurfaceTheme: !dark,
       backgroundColor: colors.background,
@@ -428,37 +495,13 @@ class CatchUpPage extends HookConsumerWidget {
                     children: creationActions.map(menuItem).toList(),
                   ),
               ],
+        leading: pushed || communityActions.isEmpty ? null : communityMenu,
         actions: [
-          if (sharedHeader && communityActions.isNotEmpty)
-            IosMessageCreateButton(
-              key: communityAvatarKey,
-              keepVisibleBehindSheet: messageMenuOpen,
-              actions: communityActions,
-              avatarUrl: communityIcon,
-              avatarInitial: communityName.isEmpty
-                  ? '?'
-                  : communityName.characters.first.toUpperCase(),
-              accessibilityLabel: 'Community menu',
-              width: 44,
-              height: 44,
-              plain: false,
-            )
-          else if (communityActions.isNotEmpty)
-            AndroidExpandingMenuButton(
-              backgroundColor: androidButtonColor,
-              key: communityAvatarKey,
-              label: 'Community menu',
-              width: 48,
-              height: 48,
-              actions: communityActions,
-              trigger: CommunityAvatar(
-                name: communityName,
-                relayUrl: communityRelay,
-                size: 36,
-              ),
-            ),
+          if (pushed && communityActions.isNotEmpty) communityMenu,
+          ...headerActions,
           if (creationActions.isNotEmpty) ...[
-            if (communityActions.isNotEmpty) const SizedBox(width: Grid.xs),
+            if (pushed && communityActions.isNotEmpty)
+              const SizedBox(width: Grid.xs),
             if (sharedHeader)
               IosMessageCreateButton(
                 keepVisibleBehindSheet: messageMenuOpen,
@@ -471,12 +514,12 @@ class CatchUpPage extends HookConsumerWidget {
               )
             else
               AndroidExpandingMenuButton(
-                backgroundColor: androidButtonColor,
                 label: 'New',
                 actions: creationActions,
+                mayOpen: mayOpenMenu,
                 dividerBefore: const {3},
-                width: 48,
-                height: 48,
+                width: androidNavigationActionSize,
+                height: androidNavigationActionSize,
                 trigger: const Icon(BuzzIcons.plus),
               ),
           ],
@@ -504,7 +547,7 @@ class CatchUpPage extends HookConsumerWidget {
                   child: _ScrollFade(
                     offset: ordered.isEmpty ? 0 : constraints.scrollOffset,
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Semantics(
                           header: true,
@@ -553,6 +596,16 @@ class CatchUpPage extends HookConsumerWidget {
                                   ),
                           ),
                         ),
+                        if (showStaleNotice) ...[
+                          const SizedBox(height: Grid.xs),
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              'Showing saved updates. They may be out of date.',
+                              style: _catchUpEmptyBody(context),
+                            ),
+                          ),
+                        ],
                         if (!caughtUp) const SizedBox(height: Grid.md),
                         if (!showLoadingHeader.value)
                           for (final section in sections.entries)
@@ -743,7 +796,7 @@ class CatchUpPage extends HookConsumerWidget {
           ),
       ],
       if (!feedPending && !caughtUp)
-        const SliverToBoxAdapter(child: SizedBox(height: 190)),
+        SliverToBoxAdapter(child: SizedBox(height: feedBottomPadding)),
     ];
     final feed = CustomScrollView(
       // Rotation swaps the wrapper; the key moves the feed with its scroll.
@@ -769,6 +822,7 @@ class CatchUpPage extends HookConsumerWidget {
           : Theme(data: utilitySurfaceThemeData(theme), child: feed);
       return _HomeVisibility(
         visible: visible,
+        cached: cached,
         child: ColoredBox(
           color: colors.background,
           child: CenteredConversationColumn(
@@ -782,7 +836,11 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       );
     }
-    return _HomeVisibility(visible: visible, child: summaryScaffold(feed));
+    return _HomeVisibility(
+      visible: visible,
+      cached: cached,
+      child: summaryScaffold(feed),
+    );
   }
 }
 
@@ -803,14 +861,38 @@ T _useWhileVisible<T>(
   return held.value!.$1;
 }
 
-class _HomeVisibility extends InheritedWidget {
-  const _HomeVisibility({required this.visible, required super.child});
+enum _HomeAspect { visibility, cache }
+
+class _HomeVisibility extends InheritedModel<_HomeAspect> {
+  const _HomeVisibility({
+    required this.visible,
+    this.cached = false,
+    required super.child,
+  });
   final bool visible;
+  final bool cached;
   static bool of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_HomeVisibility>()!.visible;
+      InheritedModel.inheritFrom<_HomeVisibility>(
+        context,
+        aspect: _HomeAspect.visibility,
+      )!.visible;
+  static bool cachedOf(BuildContext context) =>
+      InheritedModel.inheritFrom<_HomeVisibility>(
+        context,
+        aspect: _HomeAspect.cache,
+      )!.cached;
   @override
   bool updateShouldNotify(_HomeVisibility oldWidget) =>
-      oldWidget.visible != visible;
+      oldWidget.visible != visible || oldWidget.cached != cached;
+
+  @override
+  bool updateShouldNotifyDependent(
+    _HomeVisibility oldWidget,
+    Set<_HomeAspect> aspects,
+  ) =>
+      (aspects.contains(_HomeAspect.visibility) &&
+          oldWidget.visible != visible) ||
+      (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached);
 }
 
 /// Only this leaf watches visibility. Preserve the rendered child when
