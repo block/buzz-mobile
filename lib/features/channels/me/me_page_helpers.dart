@@ -292,17 +292,21 @@ class _MeSectionEmpty extends StatelessWidget {
   final String label;
 
   @override
+  // Line up with the section heading and match the other sections' empty
+  // labels.
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(
-      horizontal: Grid.xxs * 2,
-      vertical: Grid.half,
+    padding: EdgeInsets.only(
+      left: MessagesSectionOptions.leadingInset(context),
+      right: Grid.gutter,
+      top: Grid.half,
+      bottom: Grid.half,
     ),
     child: Align(
       alignment: Alignment.centerLeft,
       child: Text(
         label,
         style: contentListBodyTextStyle.copyWith(
-          color: context.colors.onSurfaceVariant,
+          color: context.colors.onSurfaceVariant.withValues(alpha: 0.65),
         ),
       ),
     ),
