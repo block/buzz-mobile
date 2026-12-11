@@ -395,7 +395,8 @@ void main() {
     expect(feed.mentions.map((item) => item.id), ['fallback-mention']);
   });
 
-  test('a feed whose history reads fail is marked incomplete', () async {
+  test('a feed whose history reads fail is marked incomplete and keeps what '
+      'it had', () async {
     final session = _RecordingSessionNotifier()
       ..seed(_mentionEvent('mention', 1_700_000_001));
     final container = ProviderContainer(
@@ -423,7 +424,7 @@ void main() {
     final failed = await container.read(activityProvider.future);
 
     expect(failed.complete, isFalse);
-    expect(failed.isEmpty, isTrue);
+    expect(failed.mentions.map((item) => item.id), ['mention']);
   });
 
   test('a workflow owner attribution is not a mention of the owner', () async {
@@ -1540,6 +1541,60 @@ void main() {
     expect(inbox(), {'kept', 'dm-plain'});
     expect(container.read(activityProvider).value?.complete, isTrue);
   });
+
+  test(
+    'a reconnect where no source loads keeps the pending approval',
+    () async {
+      final session = _RecordingSessionNotifier();
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      session.seed(
+        NostrEvent(
+          id: 'approval',
+          pubkey: 'other_pk',
+          createdAt: 1_700_000_002,
+          kind: 46010,
+          tags: const [
+            ['p', 'me_pk'],
+          ],
+          content: 'approve?',
+          sig: '',
+        ),
+      );
+
+      await container.read(channelsProvider.future);
+      container.listen(activityProvider, (_, _) {});
+      container.listen(inboxItemsProvider, (_, _) {});
+      await container.read(activityProvider.future);
+      Set<String> inbox() =>
+          container.read(inboxItemsProvider).map((item) => item.id).toSet();
+      expect(inbox(), {'approval'});
+
+      session.setStatus(const SessionState(status: SessionStatus.disconnected));
+      session.failHistory = true;
+      session.setStatus(const SessionState(status: SessionStatus.connected));
+      await container.read(activityProvider.future);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(inbox(), {'approval'});
+      expect(container.read(activityProvider).value?.complete, isFalse);
+
+      // The next read that loads replaces it as usual.
+      session.failHistory = false;
+      await container.read(activityProvider.notifier).refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(inbox(), {'approval'});
+      expect(container.read(activityProvider).value?.complete, isTrue);
+    },
+  );
 
   group('hidden-DM subscription batching', () {
     const self =

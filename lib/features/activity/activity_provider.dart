@@ -69,6 +69,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   // coalescing into a suspended old-generation attempt that will never resume.
   final Map<String, _PendingResurface> _pendingDmResurfaceRetry = {};
   String? _dmResurfaceScope;
+  // The feed last read and who it belongs to, kept for a read where no
+  // source loads (see [_fetch]).
+  HomeFeedResponse? _feed;
+  String? _feedScope;
 
   @override
   Future<HomeFeedResponse> build() async {
@@ -419,8 +423,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       do {
         _refreshQueued = false;
         try {
-          // A read where no source loaded throws, so the feed it has stays.
-          final next = await _fetch(keepOnTotalFailure: true);
+          final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
           state = AsyncData(next);
         } catch (error) {
@@ -475,10 +478,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   /// The inbox as the relay has it now. A read that missed a source is
-  /// published as is, marked incomplete. With [keepOnTotalFailure], a read
-  /// where no source loaded at all throws instead, so a refresh keeps the
-  /// feed it has rather than publishing an empty one.
-  Future<HomeFeedResponse> _fetch({bool keepOnTotalFailure = false}) async {
+  /// published as is, marked incomplete. A read where no source loaded at all
+  /// returns the feed last read for the same relay and account instead, so a
+  /// refresh or a reconnect keeps what Activity holds rather than emptying
+  /// it. Only a change of relay or account starts from nothing.
+  Future<HomeFeedResponse> _fetch() async {
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null) {
       return HomeFeedResponse(
@@ -539,8 +543,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // Quiet agent messages (`audience: agents`) are coordination between
     // agents and never become Activity items, even when they tag the reader.
     final fetched = await _queryWithWebSocketFallback(session, filters);
-    if (keepOnTotalFailure && !fetched.loadedAny) {
-      throw StateError('No Activity source loaded.');
+    final scope =
+        '${ref.read(relayConfigProvider).baseUrl}\u0000${myPk.toLowerCase()}';
+    final kept = _feed;
+    if (!fetched.loadedAny && kept != null && _feedScope == scope) {
+      // Marked incomplete: this read could not confirm it.
+      return HomeFeedResponse(
+        mentions: kept.mentions,
+        needsAction: kept.needsAction,
+        activity: kept.activity,
+        agentActivity: kept.agentActivity,
+        complete: false,
+      );
     }
     final refill = await _refillPastQuiet(session, filters, fetched.events);
     final events = [
@@ -608,7 +622,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final items = byId.values.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-    return HomeFeedResponse(
+    final feed = HomeFeedResponse(
       mentions: [
         for (final i in items)
           if (i.category == 'mention') i,
@@ -627,6 +641,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ],
       complete: fetched.complete && refill.complete,
     );
+    _feed = feed;
+    _feedScope = scope;
+    return feed;
   }
 
   /// Quiet agent messages still count against each filter's relay limit, so a
