@@ -363,6 +363,29 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
         true;
   }
 
+  /// The read positions this device wrote itself, keyed as [ReadStateState]
+  /// keys them; never a peer's. Empty before the manager exists.
+  Map<String, int> get ownContexts => _manager?.ownContexts ?? const {};
+
+  /// Whether a hand-made unread is in force on a channel, or with
+  /// [threadRootId] on that thread: a live synced channel mark (channels
+  /// only), or a `msg:` force on this device in that channel (any thread of
+  /// it for a channel; that thread for a thread). `msg:` forces are
+  /// session-local (cleared when the notifier builds), so after a restart only
+  /// the synced channel mark and Inbox marks protect a row: an accepted
+  /// window, as the relay heal's spec notes.
+  bool hasHandMarkedUnread(String channelId, {String? threadRootId}) {
+    if (threadRootId == null &&
+        (_manager?.activeChannelOverrides.contains(channelId) ?? false)) {
+      return true;
+    }
+    return _forcedUnreadContexts.values.any(
+      (force) =>
+          force.channelId == channelId &&
+          (threadRootId == null || force.threadRootId == threadRootId),
+    );
+  }
+
   /// Record an explicit follow or unfollow; see [ReadStateManager]. Returns
   /// false when it could not be recorded.
   Future<bool> setThreadFollow(String channelId, String rootId, bool follow) =>

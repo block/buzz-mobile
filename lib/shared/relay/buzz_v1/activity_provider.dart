@@ -4,9 +4,12 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../../features/activity/inbox_local_state_provider.dart';
 import '../../hosted/hosted_relay_auth.dart'
     show hostedHttpClientFactoryProvider;
-import '../../read_state/read_state_provider.dart' show nipRsSettledProvider;
+import '../../read_state/read_state_format.dart' show threadContextKey;
+import '../../read_state/read_state_provider.dart'
+    show nipRsSettledProvider, readStateProvider;
 import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import '../app_lifecycle_provider.dart';
 import '../nip11_document.dart';
@@ -16,6 +19,7 @@ import '../relay_session.dart' show relaySessionProvider;
 import '../relay_session_types.dart' show SessionStatus;
 import 'activity_api.dart';
 import 'activity_client.dart';
+import 'activity_heal.dart';
 import 'activity_store.dart';
 
 /// Relay unreads are built in only with `--dart-define=BUZZ_V1_ACTIVITY=true`.
@@ -91,8 +95,11 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     // would otherwise start counting from.
     final settled = ValueNotifier(ref.read(nipRsSettledProvider));
     ref.onDispose(settled.dispose);
-    ref.listen(nipRsSettledProvider, (_, next) => settled.value = next);
     late final _ActivityBinding binding;
+    ref.listen(nipRsSettledProvider, (_, next) {
+      settled.value = next;
+      binding.healTrigger();
+    });
     binding = _ActivityBinding(
       random: random,
       discover: () => ref.read(buzzV1DiscoveryProvider)(origin),
@@ -116,7 +123,12 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           ),
           random: random,
         );
-        return (store: store, close: client.close);
+        final heal = ActivityHeal(
+          store: store,
+          source: _ReadStateHealSource(ref, settled),
+          random: random,
+        );
+        return (store: store, heal: heal, close: client.close);
       },
       onState: (next) {
         if (_binding == binding) state = next;
@@ -168,9 +180,8 @@ class _ActivityBinding {
   });
 
   final Future<bool> Function() discover;
-  final ({ActivityStore store, void Function() close}) Function(
-    VoidCallback onRefused,
-  )
+  final ({ActivityStore store, ActivityHeal heal, void Function() close})
+  Function(VoidCallback onRefused)
   connect;
 
   /// Null when the list goes dark.
@@ -178,6 +189,7 @@ class _ActivityBinding {
   final math.Random random;
 
   ActivityStore? _store;
+  ActivityHeal? _heal;
   void Function()? _close;
   VoidCallback? _listener;
   Future<ActivityStore?>? _opening;
@@ -216,7 +228,8 @@ class _ActivityBinding {
       _absent = true;
       return null;
     }
-    final ({ActivityStore store, void Function() close}) opened;
+    final ({ActivityStore store, ActivityHeal heal, void Function() close})
+    opened;
     try {
       opened = connect(_refused);
     } on Object catch (error) {
@@ -225,10 +238,15 @@ class _ActivityBinding {
       _opening = null;
       return null;
     }
-    final (:store, :close) = opened;
+    final (:store, :heal, :close) = opened;
     _store = store;
+    _heal = heal;
     _close = close;
-    void listener() => onState(store.state);
+    void listener() {
+      onState(store.state);
+      unawaited(heal.run());
+    }
+
     _listener = listener;
     store.addListener(listener);
     onState(store.state);
@@ -241,6 +259,12 @@ class _ActivityBinding {
     final store = _store ?? await _open();
     if (_closed) return;
     await store?.sync();
+    healTrigger();
+  }
+
+  /// The heal may be due: the list answered, or NIP-RS settled.
+  void healTrigger() {
+    if (!_closed) unawaited(_heal?.run() ?? Future.value());
   }
 
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) async {
@@ -285,8 +309,10 @@ class _ActivityBinding {
     if (store == null) return;
     if (_listener case final listener?) store.removeListener(listener);
     store.clear();
+    _heal?.dispose();
     store.dispose();
     _close?.call();
+    _heal = null;
     _store = null;
     _close = null;
     _listener = null;
@@ -333,7 +359,37 @@ class _ActivityBinding {
     _closed = true;
     _jitter?.cancel();
     _rediscover?.cancel();
+    _heal?.dispose();
     _store?.dispose();
     _close?.call();
+  }
+}
+
+/// The heal's view of this device's NIP-RS state, read when it asks.
+class _ReadStateHealSource implements HealSource {
+  _ReadStateHealSource(this._ref, this._settled);
+
+  final Ref _ref;
+  final ValueListenable<bool> _settled;
+
+  @override
+  bool get settled => _settled.value;
+
+  @override
+  Map<String, int> own() => _ref.read(readStateProvider.notifier).ownContexts;
+
+  /// A synced channel unread or a `msg:` force on this device, or an Inbox
+  /// mark unread on the scope. An Inbox mark saved before scopes existed
+  /// names none, so it can't be matched to a row. An Inbox entry counts as
+  /// in force whenever it exists: stale ones are pruned only while the inbox
+  /// provider is watched, so this errs toward not healing.
+  @override
+  bool marked(String channelId, String? rootId) {
+    final readState = _ref.read(readStateProvider.notifier);
+    if (readState.hasHandMarkedUnread(channelId, threadRootId: rootId)) {
+      return true;
+    }
+    final scope = rootId == null ? channelId : threadContextKey(rootId);
+    return _ref.read(inboxLocalStateProvider).unreadScopes.containsValue(scope);
   }
 }
