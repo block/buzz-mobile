@@ -141,10 +141,8 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
   /// All starter work is fenced to the community and identity that started it.
   /// A partial setup remains recoverable, so a failed operation deliberately
   /// propagates to the invite flow instead of being reported as success. The
-  /// one exception is a starter whose name or id the relay reports as taken
-  /// by a channel the directory shows cannot serve as the starter, or an
-  /// archived channel at the starter's own id: both
-  /// are permanent, so the starter is skipped instead of blocking the join.
+  /// exception is an occupied starter whose holder is unusable or cannot be
+  /// opened. Skip that optional starter so the member can enter the community.
   @override
   Future<String?> ensureStarterChannels() async {
     _ensureScopeCurrent();
@@ -189,17 +187,16 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
             // its duplicate check, and keeps that id, so the starter can never
             // be created there.
             if (archivedAtId) continue;
-            // The relay keeps the id (desktop uses the same one), so a
-            // duplicate with no match in the reload may be an archived
-            // starter whose metadata the reload did not return. Read that id
-            // directly.
+            // A duplicate confirms the relay has reserved the id. If a direct
+            // read still cannot open it, it may be private. When it can be
+            // opened, retain the existing recovery for a settling starter.
             if (!nameTaken && _isDuplicateChannelError(error)) {
               final atId = await _fetchChannel(channelId);
               _ensureScopeCurrent();
-              if (atId != null && atId.isArchived) continue;
+              if (atId == null || atId.isArchived) continue;
             }
-            // A holder not visible yet may still be usable, so keep the setup
-            // recoverable.
+            // A holder missing from the directory may still become usable.
+            // Keep recovery available for the remaining cases.
             rethrow;
           }
           // The relay keeps a channel's id and a listed channel's name, archived
