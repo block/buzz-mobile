@@ -32,6 +32,8 @@ class SendMessage {
   final void Function(String channelId, String eventId) _completeLocalMessage;
   final void Function(String channelId, String eventId) _removeLocalMessage;
   final bool Function()? _isDeliveryValid;
+  final bool Function(String channelId) _isNewDm;
+  final void Function(String channelId) _sentToNewDm;
 
   SendMessage({
     required SignedEventRelay signedEventRelay,
@@ -46,7 +48,11 @@ class SendMessage {
     completeLocalMessage,
     required void Function(String channelId, String eventId) removeLocalMessage,
     bool Function()? isDeliveryValid,
-  }) : _signedEventRelay = signedEventRelay,
+    bool Function(String channelId)? isNewDm,
+    void Function(String channelId)? sentToNewDm,
+  }) : _isNewDm = isNewDm ?? ((_) => false),
+       _sentToNewDm = sentToNewDm ?? ((_) {}),
+       _signedEventRelay = signedEventRelay,
        _fetchMembers = fetchMembers,
        _readUserCache = readUserCache,
        _resolveKnownAgentPubkeys =
@@ -96,11 +102,15 @@ class SendMessage {
             senderPubkey: authorPubkey,
             explicitMentions: explicitMentions,
             dmRecipientPubkeys: dm.pubkeys,
-            isAgent: dmAgentPredicate(
-              knownAgentPubkeys: await _resolveKnownAgentPubkeys(),
-              profiles: _readUserCache(),
-              members: dm.members,
-            ),
+            // The first message in a DM made here tags every partner (see
+            // newDmIdsProvider).
+            isAgent: _isNewDm(channelId)
+                ? (_) => true
+                : dmAgentPredicate(
+                    knownAgentPubkeys: await _resolveKnownAgentPubkeys(),
+                    profiles: _readUserCache(),
+                    members: dm.members,
+                  ),
           )
         : explicitMentions;
 
@@ -199,6 +209,7 @@ class SendMessage {
       }
       final event = localMessage;
       if (event != null) _completeLocalMessage(channelId, event.id);
+      _sentToNewDm(channelId);
     } catch (error) {
       final event = localMessage;
       try {
@@ -441,6 +452,9 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
         ref.read(channelMembersProvider(channelId).future),
     readUserCache: () => ref.read(userCacheProvider),
     resolveKnownAgentPubkeys: () => resolveKnownAgentPubkeys(ref),
+    isNewDm: (channelId) => ref.read(newDmIdsProvider).contains(channelId),
+    sentToNewDm: (channelId) =>
+        ref.read(newDmIdsProvider.notifier).sent(channelId),
     addLocalMessage: (channelId, event) {
       if (timeline) {
         ref.read(messages(channelId).notifier).addLocalMessage(event);

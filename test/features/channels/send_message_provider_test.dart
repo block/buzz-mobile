@@ -464,6 +464,51 @@ void main() {
     await second;
   });
 
+  test('the first message in a DM made here tags the person it is with, '
+      'and later ones do not', () async {
+    final signingKey = nostr.Keys.generate().nsec;
+    final sender = nostr.Keys(
+      nostr.Nip19.decode(payload: signingKey).data,
+    ).public;
+    final human = 'b' * 64;
+    final fresh = {_channelId};
+    Future<List<String>> send(String content) async {
+      final session = _PendingPublishRelaySession();
+      final result =
+          SendMessage(
+            signedEventRelay: SignedEventRelay(
+              session: session,
+              nsec: signingKey,
+            ),
+            fetchMembers: (_) async => [_member(sender), _member(human)],
+            readUserCache: () => const {},
+            isNewDm: fresh.contains,
+            sentToNewDm: fresh.remove,
+            addLocalMessage: (_, _) {},
+            completeLocalMessage: (_, _) {},
+            removeLocalMessage: (_, _) {},
+          )(
+            channelId: _channelId,
+            content: content,
+            channel: _dmChannel([sender, human]),
+            mentionPubkeys: const [],
+          );
+      await session.published;
+      final tagged = [
+        for (final tag in session.event.tags)
+          if (tag.first == 'p') tag[1],
+      ];
+      session.accept();
+      await result;
+      return tagged;
+    }
+
+    // Their push lease can't list a DM made while their app was closed.
+    expect(await send('first'), [human]);
+    expect(fresh, isEmpty);
+    expect(await send('second'), isEmpty);
+  });
+
   test(
     'falls back to metadata DM recipients when membership is empty',
     () async {

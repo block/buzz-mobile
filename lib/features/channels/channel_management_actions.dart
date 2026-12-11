@@ -216,6 +216,9 @@ class ChannelActions {
     if (channelId == null || channelId.isEmpty) {
       throw Exception('Relay did not return a DM channel id');
     }
+    if (response?['created'] == true) {
+      _ref.read(newDmIdsProvider.notifier).add(channelId);
+    }
     if (waitForChannelList) return _refreshChannelsAndRead(channelId);
     unawaited(_ref.read(channelsProvider.notifier).refresh());
     // Reopening a hidden DM unhides it, but the relay still accepts the open
@@ -854,6 +857,25 @@ class ChannelActions {
   }
 
   static final Random _random = Random.secure();
+}
+
+/// DMs this device created whose first message hasn't been sent yet. The
+/// partner's push lease doesn't list a DM made while their app was closed, so
+/// that first message tags every partner, a person too: only a tag reaches
+/// them, and a DM made a moment ago can't be muted yet.
+final newDmIdsProvider = NotifierProvider<NewDmIds, Set<String>>(NewDmIds.new);
+
+class NewDmIds extends Notifier<Set<String>> {
+  @override
+  Set<String> build() => const {};
+
+  void add(String channelId) => state = {...state, channelId};
+
+  void sent(String channelId) {
+    if (state.contains(channelId)) {
+      state = {...state}..remove(channelId);
+    }
+  }
 }
 
 final channelActionsProvider = Provider<ChannelActions>((ref) {
