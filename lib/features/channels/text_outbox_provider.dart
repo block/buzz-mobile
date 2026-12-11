@@ -216,7 +216,11 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
           } catch (_) {
             // The DM's own participant list still names its partners.
           }
-          final known = await resolveKnownAgentPubkeys(ref);
+          // The first message in a DM made here tags every partner (see
+          // newDmIdsProvider); null known agents means every one.
+          final known = ref.read(newDmIdsProvider).contains(channel.id)
+              ? null
+              : await resolveKnownAgentPubkeys(ref);
           return _dmRecipients(
             ref,
             channel: channel,
