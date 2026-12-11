@@ -498,11 +498,10 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool visible(String group, Channel channel) {
       final unread = unreadOf(channel);
       // Favorites and Project already narrow the list to one section, so they
-      // list every row in it, old ones too. A muted chat stays hidden unless
-      // something names you in it, as under All.
+      // list every row in it, old ones too, a muted one included.
       if (quickFilter == _QuickFilter.favorites ||
           quickFilter == _QuickFilter.project) {
-        return !(mutedChannelIds.contains(channel.id) && unread.target == null);
+        return true;
       }
       // Pins only show under All, so their rows only leave their own sections
       // there, and only while they look read: Pins shows no unread, so an
