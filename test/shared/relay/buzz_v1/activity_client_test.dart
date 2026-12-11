@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show gzip;
+import 'dart:isolate';
 
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
@@ -34,6 +35,8 @@ void main() {
   test(
     'every request carries fresh NIP-98 over the exact URL and method',
     () async {
+      // On a real isolate, so a row with its preview and an outcome cross it.
+      _decodeInIsolate();
       relay.put(channelRow('general', at: 1));
       final api = client();
       final page = await api.activity();
@@ -126,6 +129,8 @@ void main() {
   test(
     'a gzip page is inflated; a body that is not JSON is malformed',
     () async {
+      // On a real isolate, so the page and both error types cross it intact.
+      _decodeInIsolate();
       relay.queued
         ..add(
           http.Response.bytes(
@@ -161,6 +166,7 @@ void main() {
     ),
   ]) {
     test('$name decodes its response off the calling isolate', () async {
+      _decodeInIsolate();
       final order = <String>[];
       final api = BuzzV1Client(
         relayOrigin: Uri.parse(_relayUrl),
@@ -183,6 +189,7 @@ void main() {
           }),
         ),
       );
+      addTearDown(api.close);
       await call(api);
       order.add('decoded');
       expect(order, ['event loop', 'decoded']);
@@ -199,4 +206,12 @@ void main() {
     );
     expect(relay.requests, isEmpty);
   });
+}
+
+/// Puts decoding back on its own isolate for one test; the test config runs
+/// it in place so fake time can deliver it.
+void _decodeInIsolate() {
+  final prior = debugRunBuzzV1Decode;
+  debugRunBuzzV1Decode = Isolate.run;
+  addTearDown(() => debugRunBuzzV1Decode = prior);
 }

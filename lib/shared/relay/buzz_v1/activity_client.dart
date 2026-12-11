@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 
 import '../relay_call_error.dart';
@@ -106,6 +107,11 @@ Object? _decodeJson(Uint8List bytes, String? contentType) {
   }
 }
 
+/// Runs a response decode off the calling isolate. Tests run it in place,
+/// since fake time never delivers another isolate's result.
+@visibleForTesting
+Future<T> Function<T>(T Function() decode) debugRunBuzzV1Decode = Isolate.run;
+
 // A page is up to 1 MiB and 500 rows, read on start, reconnect and
 // foreground, so inflating, UTF-8 decoding, JSON parsing and row checks run
 // off the calling isolate, as `decodeRelayQueryResponse` does. Takes only the
@@ -113,13 +119,15 @@ Object? _decodeJson(Uint8List bytes, String? contentType) {
 Future<ActivityPage> _decodeActivityPage(
   Uint8List bytes,
   String? contentType,
-) => Isolate.run(() => parseActivityPage(_decodeJson(bytes, contentType)));
+) => debugRunBuzzV1Decode(
+  () => parseActivityPage(_decodeJson(bytes, contentType)),
+);
 
 Future<IntentResponse> _decodeIntentResponse(
   Uint8List bytes,
   String? contentType,
   int count,
-) => Isolate.run(
+) => debugRunBuzzV1Decode(
   () => parseIntentResponse(_decodeJson(bytes, contentType), count),
 );
 
