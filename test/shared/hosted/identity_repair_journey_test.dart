@@ -12,6 +12,7 @@ import 'package:buzz/shared/hosted/account_identity_store.dart';
 import 'package:buzz/shared/hosted/browser_auth.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_environment.dart';
+import 'package:buzz/shared/hosted/hosted_community_connection.dart';
 import 'package:buzz/shared/hosted/hosted_flow.dart';
 import 'package:buzz/shared/hosted/hosted_flow_problem_message.dart';
 import 'package:buzz/shared/hosted/hosted_identity_service.dart';
@@ -28,8 +29,10 @@ import 'package:nostr/nostr.dart' as nostr;
 import '../../helpers/test_assertion.dart';
 import '../../helpers/hosted_journey_fixture.dart';
 import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 
 part 'identity_repair_regressions.dart';
+part 'identity_repair_community_regressions.dart';
 
 // Replace only the OS link subscription; the real browser state/PKCE handler,
 // account client, signing, secure-store owner and flow all run in this journey.
@@ -59,6 +62,7 @@ class _Fixture {
   String? bound;
   String activeRelay = 'https://team.${HostedEnvironment.communitySuffix}';
   Future<void> Function()? beforeCurrent;
+  Future<void> Function()? beforeMe;
   int eligibilityStatus = 429;
   String retryCode = 'identity_repair_cooldown';
   int retrySeconds = 30;
@@ -111,6 +115,7 @@ class _Fixture {
             });
           }
           if (path.endsWith('/me')) {
+            await beforeMe?.call();
             return response({
               'subject': 'owner',
               'email': 'owner@example.org',
@@ -380,6 +385,7 @@ class _Fixture {
 
 void main() {
   repairRegressionJourneys();
+  repairCommunityRegressionJourneys();
   test('repair wait durations round up in readable units', () {
     for (final (seconds, expected) in [
       (1, '1 second'),

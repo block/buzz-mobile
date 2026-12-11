@@ -8,15 +8,7 @@ class _RepairProbe {
 }
 
 typedef _RepairRelay = ({bool secure, String host, int port});
-typedef _RepairProbeKey = ({
-  String subject,
-  String pubkey,
-  _RepairRelay relay,
-  int session,
-  int generation,
-  int revision,
-  int bindingRevision,
-});
+typedef _RepairProbeKey = ({String subject, String pubkey, int session});
 
 _RepairRelay? _repairRelay(String? value) =>
     value == null ? null : relayIdentity(value);
@@ -49,11 +41,15 @@ class _RepairProbeContext {
       flow.account.account?.subject == subject &&
       epoch == flow.account.sessionChanges.value;
 
-  bool current(HostedFlow flow) =>
-      flow._isCurrent(generation)() &&
+  bool validAnswer(HostedFlow flow) =>
+      !flow._disposed &&
       sameSession(flow) &&
       revision == flow._repairOffers.revision &&
-      bindingRevision == flow._repairOffers.bindingRevision(subject, pubkey) &&
+      bindingRevision == flow._repairOffers.bindingRevision(subject, pubkey);
+
+  bool current(HostedFlow flow) =>
+      flow._isCurrent(generation)() &&
+      validAnswer(flow) &&
       stage == flow.stage &&
       (!pinRelay || relay == _repairRelay(flow.activeRelay?.call()));
 }
@@ -72,7 +68,7 @@ class _RepairOffers {
   int? _session;
   int revision = 0;
   final _hidden = <({String subject, String pubkey})>{};
-  final pending = <_RepairProbeKey, Future<void>>{};
+  final pending = <_RepairProbeKey, Future<IdentityRepairEligibility>>{};
   final _bindings = <({String subject, String pubkey}), int>{};
 
   int bindingRevision(String subject, String pubkey) =>
@@ -98,11 +94,13 @@ class _RepairOffers {
     _sync(session);
     final key = (subject: subject, pubkey: pubkey);
     _hidden.remove(key);
+    pending.remove((subject: subject, pubkey: pubkey, session: session));
     _bindings[key] = (_bindings[key] ?? 0) + 1;
   }
 
   void clear() {
     _hidden.clear();
+    pending.clear();
     _bindings.clear();
     revision++;
   }
@@ -113,6 +111,19 @@ class _RepairOffers {
 extension HostedFlowRepair on HostedFlow {
   /// An explicit retry permits advisory discovery again, without starting it.
   void retryRepairOffers() => _repairOffers.clear();
+
+  /// Switching community is not a user decline. A passive automatic offer is
+  /// owned by its relay only until the user starts an account-level action.
+  void activeRelayChanged(String? relay) {
+    final offeredFor = _automaticOfferRelay;
+    if (_disposed || offeredFor == null || offeredFor == _repairRelay(relay)) {
+      return;
+    }
+    _automaticOfferRelay = null;
+    if (stage != HostedFlowStage.blocked) return;
+    _abandon();
+    _set(HostedFlowStage.idle);
+  }
 
   /// A completed binding or successful foreground assertion is positive proof
   /// that a prior decline/unavailable result no longer describes this key.
@@ -171,48 +182,51 @@ extension HostedFlowRepair on HostedFlow {
       pubkey,
       pinRelay: true,
     );
-    final key = (
-      subject: subject,
-      pubkey: pubkey,
-      relay: identity,
-      session: context.epoch,
-      generation: context.generation,
-      revision: context.revision,
-      bindingRevision: context.bindingRevision,
-    );
+    return () async {
+      try {
+        final saved = await store.forSubject(subject).read();
+        if (!context.current(this) || saved?.pubkey != pubkey) return;
+        final result = await _sharedEligibility(context, subject, pubkey);
+        // Eligibility is account/key data even if its community went away.
+        // Only presentation, not negative caching, is pinned to the relay.
+        if (!result.offered) {
+          _rememberUnavailable(context, subject, pubkey);
+          return;
+        }
+        await _enqueue(() async {
+          // Reads stay independent, but presentation shares the mutation queue
+          // with passive restores so neither can overwrite the other's state.
+          if (!context.current(this)) return;
+          _clearCommunityBatch();
+          _pairedPubkey = null;
+          pairedSensitiveActionPolicy = null;
+          _rejectedBinding = null;
+          reconnecting = true;
+          accountOnly = true;
+          _target = null;
+          _presentRepair(result, subject, pubkey, automaticRelay: identity);
+        });
+      } catch (_) {
+        _rememberUnavailable(context, subject, pubkey);
+      }
+    }();
+  }
+
+  Future<IdentityRepairEligibility> _sharedEligibility(
+    _RepairProbeContext context,
+    String subject,
+    String pubkey,
+  ) {
+    final key = (subject: subject, pubkey: pubkey, session: context.epoch);
     final existing = _repairOffers.pending[key];
     if (existing != null) return existing;
-    late final Future<void> pending;
+    late final Future<IdentityRepairEligibility> pending;
+    // Install the shared read before invoking the transport. Retry/binding
+    // resets can then retire it without an old completion removing its replacement.
     pending =
-        () async {
-          try {
-            final saved = await store.forSubject(subject).read();
-            if (!context.current(this) || saved?.pubkey != pubkey) return;
-            final result = await account.repairEligibility(
-              pubkey,
-              expectedSubject: subject,
-            );
-            if (!context.current(this)) return;
-            if (!result.offered) {
-              _rememberUnavailable(context, subject, pubkey);
-              return;
-            }
-            // A completed Add/account flow must not lend its old batch or pairing
-            // affordances to this unrelated reconnect presentation.
-            _clearCommunityBatch();
-            _pairedPubkey = null;
-            pairedSensitiveActionPolicy = null;
-            _rejectedBinding = null;
-            reconnecting = true;
-            accountOnly = true;
-            _target = null;
-            _presentRepair(result, subject, pubkey);
-          } catch (_) {
-            if (context.current(this)) {
-              _rememberUnavailable(context, subject, pubkey);
-            }
-          }
-        }().whenComplete(() {
+        Future<IdentityRepairEligibility>.microtask(
+          () => account.repairEligibility(pubkey, expectedSubject: subject),
+        ).whenComplete(() {
           if (identical(_repairOffers.pending[key], pending)) {
             _repairOffers.pending.remove(key);
           }
@@ -226,7 +240,7 @@ extension HostedFlowRepair on HostedFlow {
     String subject,
     String pubkey,
   ) {
-    if (context.current(this)) {
+    if (context.validAnswer(this)) {
       _repairOffers.hide(context.epoch, subject, pubkey);
     }
   }
@@ -263,11 +277,13 @@ extension HostedFlowRepair on HostedFlow {
   bool _presentRepair(
     IdentityRepairEligibility result,
     String subject,
-    String pubkey,
-  ) {
+    String pubkey, {
+    _RepairRelay? automaticRelay,
+  }) {
     if (!result.offered) {
       return false;
     }
+    _automaticOfferRelay = automaticRelay;
     _repair = _IdentityRepair(subject, pubkey);
     repairRetryAfterSeconds = result.retryAfterSeconds;
     repairWaitCode = result.code;
@@ -319,6 +335,7 @@ extension HostedFlowRepair on HostedFlow {
   Future<void> repairIdentity() {
     final repair = _repair;
     if (!canRepairIdentity || repair == null) return Future.value();
+    _automaticOfferRelay = null;
     retryRepairOffers();
     final waiting = problem == HostedFlowProblem.repairWaiting;
     final generation = _generation;

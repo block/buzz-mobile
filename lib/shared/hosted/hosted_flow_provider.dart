@@ -168,6 +168,14 @@ HostedFlow createHostedFlow(
 
   relayAuth.onUnboundSavedIdentity = onUnboundSavedIdentity;
   relayAuth.onIdentityBound = onIdentityBound;
+  // The repair route covers the normal provider-watching widgets. Keep this
+  // app-owner subscription active even while those widgets are paused.
+  final relayChanges = ref.container.listen(
+    relayConfigProvider.select((config) => config.baseUrl),
+    (_, relay) {
+      flow.activeRelayChanged(relay);
+    },
+  );
   void onCompleted() {
     if (flow.reconnecting && flow.stage == HostedFlowStage.complete) {
       unawaited(ref.read(relaySessionProvider.notifier).reconnect());
@@ -176,6 +184,7 @@ HostedFlow createHostedFlow(
 
   flow.addListener(onCompleted);
   ref.onDispose(() {
+    relayChanges.close();
     if (relayAuth.onUnboundSavedIdentity == onUnboundSavedIdentity) {
       relayAuth.onUnboundSavedIdentity = null;
     }

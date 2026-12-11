@@ -391,7 +391,7 @@ class HostedRelayAuth extends ChangeNotifier {
     int? Function() clockHint,
   ) async {
     final started = ++_sequence;
-    BuilderlabAccount? unboundSavedSession;
+    ({String subject, int epoch})? unboundSavedSession;
     try {
       if (account.account == null && await account.restore() == null) {
         // A push stop pending at sign-out still gets a few attempts.
@@ -401,8 +401,12 @@ class HostedRelayAuth extends ChangeNotifier {
         return _token(value, pubkey).token;
       }
       final session = account.account!;
+      final epoch = account.sessionChanges.value;
+      bool currentSession() =>
+          account.account?.subject == session.subject &&
+          account.sessionChanges.value == epoch;
       final current = await account.currentIdentity(signer: pubkey);
-      if (!identical(session, account.account)) throw AccountFailure.denied;
+      if (!currentSession()) throw AccountFailure.denied;
       final identity = current['identity'];
       if (current['error'] != null) throw AccountFailure.invalidResponse;
       if (identity == null && background) {
@@ -423,10 +427,12 @@ class HostedRelayAuth extends ChangeNotifier {
         } on AccountIdentityFailure {
           throw AccountFailure.storage;
         }
-        if (_disposed || !identical(session, account.account)) {
+        if (_disposed || !currentSession()) {
           throw AccountFailure.denied;
         }
-        if (saved?.pubkey == pubkey) unboundSavedSession = session;
+        if (saved?.pubkey == pubkey) {
+          unboundSavedSession = (subject: session.subject, epoch: epoch);
+        }
         if (saved?.pubkey != pubkey ||
             !saved!.hasBackupFor(
               backend: BuilderlabAccountClient.origin.origin,
@@ -468,7 +474,7 @@ class HostedRelayAuth extends ChangeNotifier {
         if (_disposed) throw AccountFailure.unavailable;
       }
       final remaining = (deadline - receipt).inSeconds;
-      if (!identical(session, account.account)) {
+      if (!currentSession()) {
         return null;
       }
       // A background caller may be removing this community: it must not clear
@@ -484,7 +490,7 @@ class HostedRelayAuth extends ChangeNotifier {
       _cached[(relay: relay, pubkey: pubkey)] = (
         token: token,
         receipt: CachedReceipt(receipt, wall, refreshAt - receipt),
-        account: session,
+        account: account.account!,
       );
       if (_clockHint != null &&
           failedRelay == config.baseUrl &&
@@ -518,7 +524,8 @@ class HostedRelayAuth extends ChangeNotifier {
         final unbound = unboundSavedSession;
         if (error == AccountFailure.denied &&
             unbound != null &&
-            identical(unbound, account.account)) {
+            unbound.subject == account.account?.subject &&
+            unbound.epoch == account.sessionChanges.value) {
           onUnboundSavedIdentity?.call(unbound.subject, pubkey, config.baseUrl);
         }
       }

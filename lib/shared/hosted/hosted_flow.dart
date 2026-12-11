@@ -150,6 +150,7 @@ class HostedFlow extends ChangeNotifier {
   bool canCreateIdentity = false;
   _RejectedBinding? _rejectedBinding;
   _IdentityRepair? _repair;
+  _RepairRelay? _automaticOfferRelay;
   final _repairOffers = _RepairOffers();
   int? repairRetryAfterSeconds;
   String? repairWaitCode;
@@ -201,6 +202,7 @@ class HostedFlow extends ChangeNotifier {
   int _generation = 0;
 
   int _nextGeneration() {
+    _automaticOfferRelay = null;
     _repair = null;
     repairRetryAfterSeconds = null;
     repairWaitCode = null;

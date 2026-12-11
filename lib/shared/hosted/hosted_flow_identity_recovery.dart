@@ -166,7 +166,6 @@ extension HostedFlowIdentityRecovery on HostedFlow {
               }
               Error.throwWithStackTrace(failure, stackTrace);
             }
-            account.lastRejectedRequest = rejection;
             if (result.offered) {
               if (_pairedPubkey == null && rejection?.status == 409) {
                 _rejectedBinding = (

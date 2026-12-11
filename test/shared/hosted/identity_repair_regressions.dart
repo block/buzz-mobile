@@ -505,11 +505,23 @@ void repairRegressionJourneys() {
         'organization',
         'background',
         'changed session',
+        'same-session refresh',
+        'same-session refresh denied',
       ]) {
         final f = _Fixture();
         await f.initialize(backedUp: entry != 'no receipt');
         final signals = <({String subject, String pubkey})>[];
         final organization = entry == 'organization';
+        final succeeds =
+            entry == 'legacy' ||
+            entry == 'same-session refresh' ||
+            organization;
+        final refreshing = entry.startsWith('same-session refresh');
+        Completer<void>? readGate;
+        Future<void>? heldRead;
+        Future<void>? refreshed;
+        final epoch = f.account.sessionChanges.value;
+        final originalSession = f.account.account;
         final auth = HostedRelayAuth(
           f.account,
           enabled: true,
@@ -522,7 +534,7 @@ void repairRegressionJourneys() {
         try {
           f.assertionHttp = entry == 'unavailable'
               ? 503
-              : entry == 'legacy' || organization
+              : succeeds
               ? 200
               : 403;
           if (entry == 'different binding') f.bound = '0' * 64;
@@ -531,6 +543,18 @@ void repairRegressionJourneys() {
           if (entry == 'changed session') {
             f.beforeAssertion = f.account.clearLocalSession;
           }
+          if (refreshing) {
+            final gate = readGate = Completer<void>();
+            heldRead = f.store.withKeys<void>((_) => gate.future);
+            f.beforeCurrent = () async {
+              f.beforeCurrent = null;
+              refreshed = f.account.restore().then<void>((_) {}).whenComplete(
+                () {
+                  if (!gate.isCompleted) gate.complete();
+                },
+              );
+            };
+          }
           final config = RelayConfig(
             baseUrl: 'https://team.${HostedEnvironment.communitySuffix}',
             nsec: entry == 'different key'
@@ -538,8 +562,10 @@ void repairRegressionJourneys() {
                 : f.keys.nsec,
           );
           final background = entry == 'background';
-          if (entry == 'legacy' || organization || background) {
-            final headers = await auth.headers(config, background: background);
+          if (succeeds || background) {
+            final operation = auth.headers(config, background: background);
+            await expectLater(operation, completes);
+            final headers = await operation;
             expect(
               headers,
               background ? isEmpty : contains('Nostr-Federated-Identity'),
@@ -558,7 +584,9 @@ void repairRegressionJourneys() {
           }
           expect(
             signals,
-            entry == 'refused' || entry == 'no receipt'
+            entry == 'refused' ||
+                    entry == 'no receipt' ||
+                    entry == 'same-session refresh denied'
                 ? [(subject: 'owner', pubkey: f.keys.public)]
                 : isEmpty,
             reason: entry,
@@ -578,7 +606,22 @@ void repairRegressionJourneys() {
             reason: entry,
           );
           expect(f.count('/current'), 1, reason: entry);
-          if (entry == 'legacy' || organization) expect(f.bound, f.keys.public);
+          if (succeeds) expect(f.bound, f.keys.public);
+          if (refreshing) {
+            await refreshed;
+            await heldRead;
+            expect(identical(originalSession, f.account.account), isFalse);
+            expect(f.account.sessionChanges.value, epoch);
+          }
+          if (entry == 'same-session refresh') {
+            expect(auth.failure, isNull);
+            await auth.headers(config);
+            expect(
+              f.count('/identity/assertions'),
+              1,
+              reason: 'cache is attributed to the refreshed same session',
+            );
+          }
           expect(
             f.count('/repair-eligibility'),
             0,
@@ -586,6 +629,8 @@ void repairRegressionJourneys() {
           );
           expect(f.boundaryFailures, isEmpty);
         } finally {
+          if (readGate != null && !readGate.isCompleted) readGate.complete();
+          await heldRead;
           auth.dispose();
           await f.dispose();
         }
@@ -1010,6 +1055,88 @@ void repairRegressionJourneys() {
           auth?.dispose();
           await f.dispose();
         }
+      }
+    }
+  }, skip: !HostedEnvironment.enabled);
+
+  testWidgets('an automatic offer survives a passive restore already running', (
+    tester,
+  ) async {
+    for (final change in [
+      'none',
+      'relay changed while queued',
+      'session cleared while queued',
+    ]) {
+      final f = _Fixture();
+      await f.initialize();
+      HostedRelayAuth? auth;
+      final restoreHeld = Completer<void>();
+      final restoreStarted = Completer<void>();
+      final eligibilityHeld = Completer<void>();
+      final eligibilityStarted = Completer<void>();
+      try {
+        await f.flow.reconnectAccount();
+        await f.returnFromLogin(tester, repair: false);
+        await f.flow.leave();
+        await tester.pumpAndSettle();
+        f.eligibilityStatus = 200;
+        f.beforeEligibility = () async {
+          eligibilityStarted.complete();
+          await eligibilityHeld.future;
+        };
+        auth = HostedRelayAuth(
+          f.account,
+          enabled: true,
+          discover: (_) async => true,
+          onUnboundSavedIdentity: (subject, pubkey, relay) =>
+              unawaited(f.flow.offerReconnectRepair(subject, pubkey, relay)),
+        );
+        final denied = auth
+            .headers(RelayConfig(baseUrl: f.activeRelay, nsec: f.keys.nsec))
+            .then<void>((_) {}, onError: (Object _) {});
+        for (var i = 0; i < 6 && !eligibilityStarted.isCompleted; i++) {
+          await tester.pump();
+        }
+        expect(eligibilityStarted.isCompleted, isTrue);
+        f.beforeMe = () async {
+          if (!restoreStarted.isCompleted) restoreStarted.complete();
+          await restoreHeld.future;
+        };
+        // Mounting account entry restores without opening a browser.
+        final passive = f.flow.signInAccount(openBrowser: false);
+        for (var i = 0; i < 6 && !restoreStarted.isCompleted; i++) {
+          await tester.pump();
+        }
+        expect(restoreStarted.isCompleted, isTrue);
+        eligibilityHeld.complete();
+        await tester.pump();
+        await tester.pump();
+        if (change == 'relay changed while queued') {
+          f.activeRelay = 'https://other.${HostedEnvironment.communitySuffix}';
+        }
+        if (change == 'session cleared while queued') {
+          await f.account.clearLocalSession();
+        }
+        restoreHeld.complete();
+        await passive;
+        await denied;
+        await tester.pumpAndSettle();
+        expect(
+          f.flow.stage,
+          change == 'none' ? HostedFlowStage.blocked : HostedFlowStage.idle,
+          reason: change,
+        );
+        expect(
+          f.flow.problem,
+          change == 'none' ? HostedFlowProblem.repairConfirmation : isNull,
+          reason: change,
+        );
+        expect(f.flow.canRepairIdentity, change == 'none', reason: change);
+      } finally {
+        if (!restoreHeld.isCompleted) restoreHeld.complete();
+        if (!eligibilityHeld.isCompleted) eligibilityHeld.complete();
+        auth?.dispose();
+        await f.dispose();
       }
     }
   }, skip: !HostedEnvironment.enabled);
