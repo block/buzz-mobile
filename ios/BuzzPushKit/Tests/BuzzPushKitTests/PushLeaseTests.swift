@@ -23,6 +23,28 @@ final class PushLeaseTests: XCTestCase {
     XCTAssertEqual(query["since"] as? Int, 1_000)
   }
 
+  func testDMScopeIsQueriedAndRequiresAChannel() throws {
+    let filter = try JSONDecoder().decode(
+      PushLeaseFilter.self,
+      from: Data(#"{"kinds":[9],"channel_types":["dm"]}"#.utf8)
+    )
+    XCTAssertEqual(
+      filter.queryFilter(since: nil, limit: 10)["channel_types"] as? [String],
+      ["dm"]
+    )
+
+    let policy = PushResolutionPolicy(filter: filter)
+    XCTAssertTrue(
+      PushLeaseMatcher.matches(
+        event: makeEvent(kind: 9, tags: [["h", "channel"]]),
+        policy: policy
+      )
+    )
+    XCTAssertFalse(
+      PushLeaseMatcher.matches(event: makeEvent(kind: 9, tags: []), policy: policy)
+    )
+  }
+
   func testPushEligibleKindAbsentFromOldConstantMatchesLease() {
     let event = makeEvent(kind: 1059, tags: [["p", mine]])
     let policy = PushResolutionPolicy(

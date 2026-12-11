@@ -571,6 +571,16 @@ void main() {
     });
   });
 
+  test('descriptor reads the DM lease scope from the extension list', () {
+    expect(_descriptor(relay.public).dmScope, isFalse);
+    final information = _descriptorJson(relay.public)
+      ..['supported_extensions'] = ['buzz-push-v1', 'buzz-push-dm-scope'];
+    expect(
+      BuzzPushLeaseDescriptor.fromRelayInformation(information).dmScope,
+      isTrue,
+    );
+  });
+
   test('descriptor rejects canonical origin with a trailing slash', () {
     final information = _descriptorJson(relay.public);
     (information['push'] as Map<String, dynamic>)['origin'] =

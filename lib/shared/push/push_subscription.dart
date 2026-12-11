@@ -13,7 +13,11 @@ const buzzPushMaxIgnoreFilters = 8;
 const buzzPushHellthreadParticipantLimit = 20;
 
 const _supportedNotificationClasses = {'default'};
-const _filterKeys = {'kinds', 'authors', '#p', '#h', '#e'};
+const _filterKeys = {'kinds', 'authors', '#p', '#h', '#e', 'channel_types'};
+
+/// The relay's `channel_types` lease scope: every DM I'm a member of,
+/// including ones started after the lease was signed.
+const buzzPushDmChannelTypes = ['dm'];
 final _exactHexPattern = RegExp(r'^[0-9a-f]{64}$');
 // Channel IDs use canonical UUID text; starter channels are UUIDv5.
 // Match the relay's UUID parser without imposing a version or variant.
@@ -30,17 +34,23 @@ class BuzzPushFilter {
   final List<String>? hTags;
   final List<String>? eTags;
 
+  /// [buzzPushDmChannelTypes] or null. Only a relay advertising the scope
+  /// accepts it, in a lease and in the `/query` that re-reads it.
+  final List<String>? channelTypes;
+
   BuzzPushFilter({
     required Iterable<int> kinds,
     Iterable<String>? authors,
     Iterable<String>? pTags,
     Iterable<String>? hTags,
     Iterable<String>? eTags,
+    Iterable<String>? channelTypes,
   }) : kinds = List.unmodifiable(kinds),
        authors = _optionalList(authors),
        pTags = _optionalList(pTags),
        hTags = _optionalList(hTags),
-       eTags = _optionalList(eTags) {
+       eTags = _optionalList(eTags),
+       channelTypes = _optionalList(channelTypes) {
     _validate();
   }
 
@@ -50,6 +60,7 @@ class BuzzPushFilter {
     if (pTags != null) '#p': pTags,
     if (hTags != null) '#h': hTags,
     if (eTags != null) '#e': eTags,
+    if (channelTypes != null) 'channel_types': channelTypes,
   };
 
   factory BuzzPushFilter.fromJson(Map<String, dynamic> json) {
@@ -60,10 +71,18 @@ class BuzzPushFilter {
       pTags: _optionalStringList(json, '#p'),
       hTags: _optionalStringList(json, '#h'),
       eTags: _optionalStringList(json, '#e'),
+      channelTypes: _optionalStringList(json, 'channel_types'),
     );
   }
 
   void _validate() {
+    final types = channelTypes;
+    if (types != null &&
+        (types.length != 1 ||
+            types.single != buzzPushDmChannelTypes.single ||
+            hTags != null)) {
+      throw const FormatException('Push filter has an invalid channel scope.');
+    }
     if (kinds.isEmpty ||
         kinds.any((kind) => !buzzPushEligibleKinds.contains(kind))) {
       throw const FormatException('Push filter contains invalid kinds.');
@@ -119,8 +138,12 @@ class BuzzPushSubscription {
     }
     if (filter.authors == null &&
         filter.pTags == null &&
-        filter.hTags == null) {
+        filter.hTags == null &&
+        filter.channelTypes == null) {
       throw const FormatException('Push subscription filter is not narrowed.');
+    }
+    if (this.ignore.any((filter) => filter.channelTypes != null)) {
+      throw const FormatException('Push ignore filters cannot scope channels.');
     }
     if (this.ignore.length > buzzPushMaxIgnoreFilters) {
       throw const FormatException(
@@ -460,10 +483,16 @@ class BuzzPushLeaseSubscriptionState {
   }
 }
 
+/// The lease subscriptions for [myPubkey]: mentions, plus messages in
+/// [channelIds]. With [dmScope] (the relay advertises it) one subscription
+/// covers every DM I'm in instead, so a DM started while the app is closed
+/// still wakes it; [excludedChannelIds] (archived DMs) stay silent there.
 List<BuzzPushSubscription> buildDesiredBuzzPushSubscriptions({
   required String myPubkey,
   Iterable<String> channelIds = const [],
   Iterable<String> mutedChannelIds = const [],
+  bool dmScope = false,
+  Iterable<String> excludedChannelIds = const [],
 }) {
   final normalizedPubkey = myPubkey.toLowerCase();
   if (!_exactHexPattern.hasMatch(normalizedPubkey)) {
@@ -506,6 +535,36 @@ List<BuzzPushSubscription> buildDesiredBuzzPushSubscriptions({
       suppress: suppression,
     ),
   ];
+
+  if (dmScope) {
+    final excluded =
+        excludedChannelIds
+            .map(_normalizeChannelID)
+            .toSet()
+            .difference(activeMuted.toSet())
+            .toList()
+          ..sort();
+    final scopeIgnores = [
+      ...ignores,
+      for (final chunk in _chunks(excluded, buzzPushChannelChunkSize))
+        BuzzPushFilter(kinds: buzzPushChannelKinds, hTags: chunk),
+    ];
+    // Too many exclusions to fit: list the channels instead, as below.
+    if (scopeIgnores.length <= buzzPushMaxIgnoreFilters) {
+      return List.unmodifiable([
+        ...subscriptions,
+        BuzzPushSubscription(
+          filter: BuzzPushFilter(
+            kinds: buzzPushChannelKinds,
+            channelTypes: buzzPushDmChannelTypes,
+          ),
+          notificationClass: 'default',
+          ignore: scopeIgnores,
+          suppress: suppression,
+        ),
+      ]);
+    }
+  }
 
   final channels = normalizedChannelIds.difference(activeMuted.toSet()).toList()
     ..sort();

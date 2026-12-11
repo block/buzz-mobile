@@ -178,6 +178,89 @@ void main() {
     );
   });
 
+  test('the DM scope covers every DM I join, minus muted and archived', () {
+    const archived = '123e4567-e89b-42d3-a456-426614174002';
+    final subscriptions = buildDesiredBuzzPushSubscriptions(
+      myPubkey: me,
+      channelIds: [channelA, channelB],
+      mutedChannelIds: [channelB],
+      dmScope: true,
+      excludedChannelIds: [archived],
+    );
+
+    expect(subscriptions, hasLength(2));
+    expect(subscriptions.first.filter.pTags, [me]);
+    final dms = subscriptions.last;
+    expect(dms.filter.toJson(), {
+      'kinds': buzzPushChannelKinds,
+      'channel_types': ['dm'],
+    });
+    expect(
+      [for (final ignore in dms.ignore) ignore.hTags],
+      [
+        null,
+        [channelB],
+        [archived],
+      ],
+    );
+    expect(
+      BuzzPushSubscription.fromJson(
+        jsonDecode(jsonEncode(dms.toJson())) as Map<String, dynamic>,
+      ).toJson(),
+      dms.toJson(),
+    );
+  });
+
+  test('the DM scope lists channels when exclusions overflow ignores', () {
+    final archived = [
+      for (
+        var i = 0;
+        i < buzzPushChannelChunkSize * buzzPushMaxIgnoreFilters;
+        i++
+      )
+        '00000000-0000-4000-8000-${i.toString().padLeft(12, '0')}',
+    ];
+    final subscriptions = buildDesiredBuzzPushSubscriptions(
+      myPubkey: me,
+      channelIds: [channelA],
+      dmScope: true,
+      excludedChannelIds: archived,
+    );
+
+    expect(subscriptions, hasLength(2));
+    expect(subscriptions.last.filter.hTags, [channelA]);
+    expect(subscriptions.last.filter.channelTypes, isNull);
+  });
+
+  test('rejects a channel scope other than DMs, with #h or in ignores', () {
+    expect(
+      () =>
+          BuzzPushFilter(kinds: buzzPushChannelKinds, channelTypes: ['stream']),
+      throwsFormatException,
+    );
+    expect(
+      () => BuzzPushFilter(
+        kinds: buzzPushChannelKinds,
+        channelTypes: buzzPushDmChannelTypes,
+        hTags: [channelA],
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => BuzzPushSubscription(
+        filter: BuzzPushFilter(kinds: buzzPushChannelKinds, pTags: [me]),
+        notificationClass: 'default',
+        ignore: [
+          BuzzPushFilter(
+            kinds: buzzPushChannelKinds,
+            channelTypes: buzzPushDmChannelTypes,
+          ),
+        ],
+      ),
+      throwsFormatException,
+    );
+  });
+
   test('rejects malformed and unsupported subscription fields', () {
     final valid = buildDesiredBuzzPushSubscriptions(
       myPubkey: me,
