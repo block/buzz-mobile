@@ -1596,6 +1596,55 @@ void main() {
     },
   );
 
+  test(
+    'following a thread in a muted DM lets its reply into Activity',
+    () async {
+      final root = 'f' * 64;
+      final session = _RecordingSessionNotifier();
+      final follows = _SettableFollows();
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
+          ),
+          channelMutesProvider.overrideWith(() => _MutedDms(const {'dm-1'})),
+          threadFollowsProvider.overrideWith(() => follows),
+        ],
+      );
+      addTearDown(container.dispose);
+      session.seed(
+        NostrEvent(
+          id: 'thread-reply',
+          pubkey: 'other_pk',
+          createdAt: 1_700_000_001,
+          kind: 9,
+          tags: [
+            ['h', 'dm-1'],
+            ['e', root, '', 'root'],
+            ['e', root, '', 'reply'],
+          ],
+          content: 'reply',
+          sig: '',
+        ),
+      );
+
+      await container.read(channelsProvider.future);
+      container.listen(activityProvider, (_, _) {});
+      container.listen(inboxItemsProvider, (_, _) {});
+      await container.read(activityProvider.future);
+      Set<String> inbox() =>
+          container.read(inboxItemsProvider).map((item) => item.id).toSet();
+      expect(inbox(), isEmpty);
+
+      follows.follow(root);
+      await Future<void>.delayed(Duration.zero);
+      expect(inbox(), {'thread-reply'});
+    },
+  );
+
   group('hidden-DM subscription batching', () {
     const self =
         '1111111111111111111111111111111111111111111111111111111111111111';
@@ -1934,6 +1983,14 @@ class _MutedDms extends ChannelMutesNotifier {
       },
     ),
   );
+}
+
+class _SettableFollows extends ThreadFollowsNotifier {
+  @override
+  ThreadFollowsState build() => const ThreadFollowsState(incomplete: false);
+
+  void follow(String root) =>
+      state = ThreadFollowsState(followedRootIds: {root}, incomplete: false);
 }
 
 class _UnfollowedRoots extends ThreadFollowsNotifier {

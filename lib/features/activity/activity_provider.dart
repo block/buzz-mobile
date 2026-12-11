@@ -844,10 +844,10 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   final feed = ref.watch(activityProvider).value;
   final channelsNotifier = ref.read(channelsProvider.notifier);
   // A mute applies to DM traffic the feed already read, as the channel list
-  // applies it to what it received; unfollows count only while it's muted.
+  // applies it to what it received; follows count only while it's muted.
   // Mentions still count.
   ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
-  ref.watch(threadFollowsProvider.select(_unfollowedKey));
+  ref.watch(threadFollowsProvider.select(_followsKey));
   final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
   bool quieted(FeedItem item) {
     final channelId = item.channelId;
@@ -881,8 +881,12 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   return _inboxRows(ref, byId.values);
 });
 
-String _unfollowedKey(ThreadFollowsState follows) =>
-    (follows.unfollowedRootIds.toList()..sort()).join(',');
+/// Stable identity for both follow sets: a follow and an unfollow each
+/// change what a muted DM admits.
+String _followsKey(ThreadFollowsState follows) => [
+  (follows.followedRootIds.toList()..sort()).join(','),
+  (follows.unfollowedRootIds.toList()..sort()).join(','),
+].join('|');
 
 /// Inbox rows for only the events the channel list received. The icon reads
 /// these while the feed loads, because a loading feed can still hold the
