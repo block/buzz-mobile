@@ -18,6 +18,7 @@ final class TextOutboxDelivery {
     required this.releaseDraft,
     required this.sender,
     this.prepare,
+    this.resolveRecipients,
     required this.showAccepted,
   });
 
@@ -27,6 +28,11 @@ final class TextOutboxDelivery {
 
   /// Checks a row that has never been signed before its first signature.
   final Future<void> Function(TextOutboxMessage)? prepare;
+
+  /// Settles the recipients of a row that has never been signed, so an agent
+  /// partner the directory hadn't named when the text was queued is still
+  /// woken. Without it, the queued recipients are sent as they are.
+  final Future<List<String>> Function(TextOutboxMessage)? resolveRecipients;
 
   /// Reports the accepted event, or null when it was never signed here.
   final void Function(TextOutboxMessage, NostrEvent?) showAccepted;
@@ -73,13 +79,17 @@ final class TextOutboxDelivery {
         validateScope();
         final draft = message.draft;
         final saved = message.signedEvent;
-        // The recipients were settled when the text was queued. Passing no
-        // channel keeps a later member read from changing them, so a saved
-        // signature still matches the message it was made for.
+        // An unsigned row settles its recipients now, before its first
+        // signature. A saved one keeps those it was signed with, and passing
+        // no channel keeps the sender's own member read from changing them.
+        final recipients = saved == null
+            ? await resolveRecipients?.call(message) ?? draft.recipients
+            : draft.recipients;
+        validateScope();
         await sender.call(
           channelId: draft.channelId,
           content: draft.content,
-          mentionPubkeys: draft.recipients,
+          mentionPubkeys: recipients,
           parentEventId: draft.parentId,
           rootEventId: draft.rootId,
           mediaTags: [
