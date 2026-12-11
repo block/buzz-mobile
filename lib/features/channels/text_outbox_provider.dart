@@ -167,34 +167,13 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
             }
           }
         },
-        resolveChannel: (message) async {
-          final id = message.draft.channelId;
-          Channel? find(List<Channel>? channels) =>
-              channels?.where((c) => c.id == id).firstOrNull;
-          var channels = ref.read(channelsProvider).value;
-          if (channels == null) {
-            // A restart can drain before the conversation list loads. Wait a
-            // bounded time: signing now could miss a DM's agent partner.
-            try {
-              channels = await ref
-                  .read(channelsProvider.future)
-                  .timeout(const Duration(seconds: 5));
-            } catch (_) {
-              channels = ref.read(channelsProvider).value;
-            }
-            if (!isCurrent()) {
-              throw ActiveCommunityChangedError(
-                'Queued send changed communities.',
-              );
-            }
-          }
-          if (channels == null) {
-            throw StateError('Conversations not loaded; retry the send.');
-          }
-          // A loaded list without this conversation (a personal chat) sends
-          // with the queued recipients.
-          return find(channels);
-        },
+        resolveChannel: (message) => resolveQueuedChannel(
+          message.draft.channelId,
+          loaded: ref.read(channelsProvider).value,
+          load: () => ref.read(channelsProvider.future),
+          byId: ref.read(channelsProvider.notifier).channelById,
+          isCurrent: isCurrent,
+        ),
         showAccepted: (message, event) {
           final draft = message.draft;
           if (event != null) {
@@ -275,3 +254,36 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     if (!disposed) wake();
   });
 });
+
+/// The conversation queued text [channelId] drains into, so delivery can
+/// settle a DM's partners through the live send's rule. A restart can drain
+/// before the list loads, so this waits a bounded time; signing earlier could
+/// miss an agent partner, so a list still unknown throws and the row retries.
+/// [byId] checks the list, then conversations opened ahead of it (a fast new
+/// DM or a link tap). Null means a loaded list without it (a personal chat),
+/// which sends with the queued recipients.
+@visibleForTesting
+Future<Channel?> resolveQueuedChannel(
+  String channelId, {
+  required List<Channel>? loaded,
+  required Future<List<Channel>> Function() load,
+  required Channel? Function(String channelId) byId,
+  required bool Function() isCurrent,
+  Duration wait = const Duration(seconds: 5),
+}) async {
+  var channels = loaded;
+  if (channels == null) {
+    try {
+      channels = await load().timeout(wait);
+    } catch (_) {}
+    if (!isCurrent()) {
+      throw ActiveCommunityChangedError('Queued send changed communities.');
+    }
+  }
+  final channel = byId(channelId);
+  if (channel != null) return channel;
+  if (channels == null) {
+    throw StateError('Conversations not loaded; retry the send.');
+  }
+  return null;
+}
