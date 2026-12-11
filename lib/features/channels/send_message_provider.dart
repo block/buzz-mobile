@@ -25,7 +25,7 @@ class SendMessage {
   final SignedEventRelay _signedEventRelay;
   final Future<List<ChannelMember>> Function(String channelId) _fetchMembers;
   final Map<String, UserProfile> Function() _readUserCache;
-  final Set<String> Function() _readKnownAgentPubkeys;
+  final Future<Set<String>?> Function() _resolveKnownAgentPubkeys;
   final void Function(String channelId, NostrEvent event) _addLocalMessage;
   final void Function(String channelId, String eventId)
   _markLocalMessageForAnimation;
@@ -38,7 +38,7 @@ class SendMessage {
     required Future<List<ChannelMember>> Function(String channelId)
     fetchMembers,
     required Map<String, UserProfile> Function() readUserCache,
-    Set<String> Function()? readKnownAgentPubkeys,
+    Future<Set<String>?> Function()? resolveKnownAgentPubkeys,
     required void Function(String channelId, NostrEvent event) addLocalMessage,
     void Function(String channelId, String eventId)?
     markLocalMessageForAnimation,
@@ -49,7 +49,8 @@ class SendMessage {
   }) : _signedEventRelay = signedEventRelay,
        _fetchMembers = fetchMembers,
        _readUserCache = readUserCache,
-       _readKnownAgentPubkeys = readKnownAgentPubkeys ?? (() => const {}),
+       _resolveKnownAgentPubkeys =
+           resolveKnownAgentPubkeys ?? (() async => const {}),
        _addLocalMessage = addLocalMessage,
        _markLocalMessageForAnimation =
            markLocalMessageForAnimation ?? ((_, _) {}),
@@ -96,7 +97,7 @@ class SendMessage {
             explicitMentions: explicitMentions,
             dmRecipientPubkeys: dm.pubkeys,
             isAgent: dmAgentPredicate(
-              knownAgentPubkeys: _readKnownAgentPubkeys(),
+              knownAgentPubkeys: await _resolveKnownAgentPubkeys(),
               profiles: _readUserCache(),
               members: dm.members,
             ),
@@ -439,7 +440,7 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
     fetchMembers: (channelId) =>
         ref.read(channelMembersProvider(channelId).future),
     readUserCache: () => ref.read(userCacheProvider),
-    readKnownAgentPubkeys: () => ref.read(knownAgentPubkeysProvider),
+    resolveKnownAgentPubkeys: () => resolveKnownAgentPubkeys(ref),
     addLocalMessage: (channelId, event) {
       if (timeline) {
         ref.read(messages(channelId).notifier).addLocalMessage(event);

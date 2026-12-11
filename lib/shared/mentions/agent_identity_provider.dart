@@ -139,6 +139,28 @@ List<AgentDirectoryEntry> _heldAgentDirectory(Ref ref) =>
     ref.watch(_agentDirectoryMemoProvider).agents ??
     const [];
 
+/// The agent pubkeys, or null while no agent directory has been read in this
+/// community, so a caller can tell "no agents" from "not known yet".
+Set<String>? heldKnownAgentPubkeys(Ref ref) =>
+    ref.read(_agentDirectoryMemoProvider).agents == null
+    ? null
+    : ref.read(knownAgentPubkeysProvider);
+
+/// [heldKnownAgentPubkeys], waiting up to [timeout] for a first directory
+/// read. Still null when none lands in time.
+Future<Set<String>?> resolveKnownAgentPubkeys(
+  Ref ref, {
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  if (heldKnownAgentPubkeys(ref) case final known?) return known;
+  try {
+    await ref.read(agentDirectoryProvider.future).timeout(timeout);
+  } catch (_) {
+    // Unread in time: the caller decides what an unknown directory means.
+  }
+  return heldKnownAgentPubkeys(ref);
+}
+
 /// Pubkeys currently known to represent agents across the active relay.
 ///
 /// Message surfaces that do not own channel membership can use this shared

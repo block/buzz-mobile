@@ -83,20 +83,17 @@ final queueConversationTextProvider = Provider(
         }
         // A possibly delivered event is republished as signed, so its row
         // keeps the recipients it was signed with.
-        final members = ref.read(channelMembersProvider(channelId)).value;
         final resolved = possiblySent != null
             ? readMentionTags(possiblySent.tags).mentions
             : channel?.isDm == true
-            ? messageMentionPubkeys(
+            ? _dmRecipients(
+                ref,
                 channel: channel!,
                 senderPubkey: scope.pubkey,
                 explicitMentions: recipients,
-                dmRecipientPubkeys: dmParticipantPubkeys(channel, members),
-                isAgent: dmAgentPredicate(
-                  knownAgentPubkeys: ref.read(knownAgentPubkeysProvider),
-                  profiles: ref.read(userCacheProvider),
-                  members: members,
-                ),
+                members: ref.read(channelMembersProvider(channelId)).value,
+                // Delivery settles an unread directory before signing.
+                knownAgentPubkeys: heldKnownAgentPubkeys(ref) ?? const {},
               )
             : recipients;
         try {
@@ -118,6 +115,26 @@ final queueConversationTextProvider = Provider(
           );
         }
       },
+);
+
+/// A DM's recipients: the explicit mentions plus each agent partner.
+List<String> _dmRecipients(
+  Ref ref, {
+  required Channel channel,
+  required String senderPubkey,
+  required Iterable<String> explicitMentions,
+  required List<ChannelMember>? members,
+  required Set<String>? knownAgentPubkeys,
+}) => messageMentionPubkeys(
+  channel: channel,
+  senderPubkey: senderPubkey,
+  explicitMentions: explicitMentions,
+  dmRecipientPubkeys: dmParticipantPubkeys(channel, members),
+  isAgent: dmAgentPredicate(
+    knownAgentPubkeys: knownAgentPubkeys,
+    profiles: ref.read(userCacheProvider),
+    members: members,
+  ),
 );
 
 /// Runs the outbox across conversations while the signed-in app is active.
@@ -182,6 +199,32 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
               throw const MentionTagException(MentionTagError.notMember);
             }
           }
+        },
+        resolveRecipients: (message) async {
+          final draft = message.draft;
+          final channel = ref
+              .read(channelsProvider)
+              .value
+              ?.where((c) => c.id == draft.channelId)
+              .firstOrNull;
+          if (channel == null || !channel.isDm) return draft.recipients;
+          List<ChannelMember>? members;
+          try {
+            members = await ref.read(
+              channelMembersProvider(draft.channelId).future,
+            );
+          } catch (_) {
+            // The DM's own participant list still names its partners.
+          }
+          final known = await resolveKnownAgentPubkeys(ref);
+          return _dmRecipients(
+            ref,
+            channel: channel,
+            senderPubkey: scope.pubkey,
+            explicitMentions: draft.recipients,
+            members: members,
+            knownAgentPubkeys: known,
+          );
         },
         showAccepted: (message, event) {
           final draft = message.draft;

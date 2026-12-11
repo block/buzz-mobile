@@ -31,9 +31,11 @@ List<String> messageMentionPubkeys({
 }
 
 /// Whether a DM recipient is an agent: the relay's agent directory, a
-/// verified profile with an owner, or a `bot` membership role.
+/// verified profile with an owner, or a `bot` membership role. With no
+/// directory read yet ([knownAgentPubkeys] null), every recipient counts as
+/// one: a missed agent wake is worse than one stray tag on a person.
 bool Function(String pubkey) dmAgentPredicate({
-  required Set<String> knownAgentPubkeys,
+  required Set<String>? knownAgentPubkeys,
   required Map<String, UserProfile> profiles,
   Iterable<ChannelMember>? members,
 }) {
@@ -41,6 +43,7 @@ bool Function(String pubkey) dmAgentPredicate({
     for (final member in members ?? const <ChannelMember>[])
       if (member.isBot) member.pubkey.toLowerCase(),
   };
+  if (knownAgentPubkeys == null) return (_) => true;
   return (pubkey) {
     final key = pubkey.toLowerCase();
     return knownAgentPubkeys.contains(key) ||

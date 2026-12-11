@@ -383,7 +383,7 @@ void main() {
         readUserCache: () => {
           profileAgent: UserProfile(pubkey: profileAgent, ownerPubkey: human),
         },
-        readKnownAgentPubkeys: () => {directoryAgent},
+        resolveKnownAgentPubkeys: () async => {directoryAgent},
         addLocalMessage: (_, _) {},
         completeLocalMessage: (_, _) {},
         removeLocalMessage: (_, _) {},
@@ -406,6 +406,63 @@ void main() {
       await result;
     },
   );
+
+  test('a first DM send waits for the agent directory, and tags the partner '
+      'when none was read', () async {
+    final signingKey = nostr.Keys.generate().nsec;
+    final sender = nostr.Keys(
+      nostr.Nip19.decode(payload: signingKey).data,
+    ).public;
+    final agent = 'a' * 64;
+    final human = 'b' * 64;
+    // The relay's create_dm makes every participant a member, an agent too.
+    SendMessage sendWith(
+      _PendingPublishRelaySession session,
+      String partner,
+      Future<Set<String>?> Function() resolve,
+    ) => SendMessage(
+      signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
+      fetchMembers: (_) async => [_member(sender), _member(partner)],
+      readUserCache: () => const {},
+      resolveKnownAgentPubkeys: resolve,
+      addLocalMessage: (_, _) {},
+      completeLocalMessage: (_, _) {},
+      removeLocalMessage: (_, _) {},
+    );
+
+    // The directory lands while the send waits: only the agent is tagged.
+    final late = Completer<Set<String>?>();
+    final waited = _PendingPublishRelaySession();
+    final first = sendWith(waited, agent, () => late.future)(
+      channelId: _channelId,
+      content: 'hello agent',
+      channel: _dmChannel([sender, agent]),
+      mentionPubkeys: const [],
+    );
+    await Future<void>.delayed(Duration.zero);
+    late.complete({agent});
+    await waited.published;
+    expect(waited.event.tags.where((tag) => tag.first == 'p').toList(), [
+      ['p', agent],
+    ]);
+    waited.accept();
+    await first;
+
+    // No directory read at all: the partner is tagged rather than missed.
+    final unknown = _PendingPublishRelaySession();
+    final second = sendWith(unknown, human, () async => null)(
+      channelId: _channelId,
+      content: 'hello anyone',
+      channel: _dmChannel([sender, human]),
+      mentionPubkeys: const [],
+    );
+    await unknown.published;
+    expect(unknown.event.tags.where((tag) => tag.first == 'p').toList(), [
+      ['p', human],
+    ]);
+    unknown.accept();
+    await second;
+  });
 
   test(
     'falls back to metadata DM recipients when membership is empty',

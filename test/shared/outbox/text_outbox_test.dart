@@ -142,6 +142,7 @@ void main() {
     List<NostrEvent>? accepted,
     List<ChannelMember> members = const [],
     Future<void> Function(TextOutboxMessage)? prepare,
+    Future<List<String>> Function(TextOutboxMessage)? resolveRecipients,
   }) => TextOutboxDelivery(
     store: store,
     releaseDraft: (_) async => true,
@@ -154,8 +155,48 @@ void main() {
       removeLocalMessage: (_, _) {},
     ),
     prepare: prepare,
+    resolveRecipients: resolveRecipients,
     showAccepted: (_, event) => accepted?.add(event!),
   );
+
+  test('unsigned text settles its recipients when it drains, and a saved '
+      'event keeps the ones it was signed with', () async {
+    // Queued offline before the agent directory loaded: no agent tag yet.
+    await store.enqueue(_scope, 'send', _draft('hi agent'));
+    final agent = 'a' * 64;
+    var resolved = 0;
+    Future<List<String>> resolve(TextOutboxMessage message) async {
+      resolved++;
+      return [...message.draft.recipients, agent];
+    }
+
+    final relay = _Relay([RelayAckLostError()]);
+    final members = [
+      ChannelMember(pubkey: agent, role: 'member', joinedAt: DateTime(2026)),
+    ];
+    expect(
+      await delivery(
+        relay,
+        members: members,
+        resolveRecipients: resolve,
+      ).drain(_scope, () => true),
+      isTrue,
+    );
+    expect(relay.published.single.tags, contains(equals(['p', agent])));
+    expect(resolved, 1);
+
+    // The retry republishes the saved bytes without settling them again.
+    expect(
+      await delivery(
+        relay,
+        members: members,
+        resolveRecipients: resolve,
+      ).drain(_scope, () => true),
+      isFalse,
+    );
+    expect(resolved, 1);
+    expect(relay.published.last.toJson(), relay.published.first.toJson());
+  });
 
   test('offline text survives restart, waits for the orphan sweep, and signs '
       'in compose order', () async {
