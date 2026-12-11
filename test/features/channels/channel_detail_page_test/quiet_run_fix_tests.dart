@@ -1,6 +1,52 @@
 part of '../channel_detail_page_test.dart';
 
 void quietRunFixTests() {
+  testWidgets('an edit keeps a quiet update in its folded line', (
+    tester,
+  ) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    String id(int i) => i.toRadixString(16).padLeft(64, 'f');
+    final updates = [
+      for (var i = 0; i < 3; i++)
+        _textMsg(
+          id: id(i),
+          pubkey: 'alice',
+          content: 'Progress: step $i',
+          createdAt: now - 60 + i,
+          extraTags: const [
+            ['audience', 'agents'],
+          ],
+        ),
+    ];
+    final messages = _FakeMessagesNotifier(updates);
+    await tester.pumpWidget(
+      _buildTestable(
+        messages: updates,
+        messagesNotifier: messages,
+        disableAnimations: true,
+        knownAgentPubkeys: const {'alice'},
+        inventoryAgents: const {'alice'},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(QuietAgentMessage), findsOneWidget);
+
+    // An agent's edit carries only its `h` and `e` tags, not the audience.
+    messages.setMessages([
+      ...updates,
+      _edit(
+        id: id(10),
+        targetId: id(1),
+        content: 'Progress: step 1, revised',
+        createdAt: now - 10,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byType(QuietAgentMessage), findsOneWidget);
+    expect(find.byKey(ValueKey('quiet-agent-run-${id(2)}')), findsOneWidget);
+    expect(find.byKey(ValueKey('message-row-${id(1)}')), findsNothing);
+  });
+
   testWidgets('opening a run already in place scrolls to its last update '
       'once, and live replies leave it there', (tester) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
