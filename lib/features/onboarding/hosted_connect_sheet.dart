@@ -161,7 +161,12 @@ class HostedConnectSheet extends HookConsumerWidget {
         ),
         const SizedBox(height: Grid.twelve),
       ],
-      if (!fullScreen) Text(message, style: context.textTheme.bodyLarge),
+      if (!fullScreen)
+        Semantics(
+          container: stage == HostedFlowStage.blocked,
+          liveRegion: stage == HostedFlowStage.blocked,
+          child: Text(message, style: context.textTheme.bodyLarge),
+        ),
       const SizedBox(height: Grid.sm),
       if (stage == HostedFlowStage.confirmBackup) ...[
         Text(
@@ -380,6 +385,7 @@ class HostedConnectSheet extends HookConsumerWidget {
     return OnboardingStepPage(
       title: title,
       subtitle: message,
+      announceStatus: stage == HostedFlowStage.blocked,
       onBack: onBack ?? () {},
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

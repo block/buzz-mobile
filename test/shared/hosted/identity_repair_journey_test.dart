@@ -5,6 +5,7 @@ import 'package:buzz/shared/deeplink/deep_link.dart';
 
 import 'package:buzz/features/onboarding/hosted_connect_page.dart';
 import 'package:buzz/features/onboarding/hosted_connect_sheet.dart';
+import 'package:buzz/features/onboarding/hosted_reconnect_banner.dart';
 import 'package:buzz/shared/widgets/onboarding_route.dart';
 import 'package:buzz/shared/hosted/account_identity_store.dart';
 import 'package:buzz/shared/hosted/browser_auth.dart';
@@ -13,6 +14,8 @@ import 'package:buzz/shared/hosted/hosted_environment.dart';
 import 'package:buzz/shared/hosted/hosted_flow.dart';
 import 'package:buzz/shared/hosted/hosted_flow_problem_message.dart';
 import 'package:buzz/shared/hosted/hosted_identity_service.dart';
+import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
+import 'package:buzz/shared/relay/relay_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -21,6 +24,11 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
+import '../../helpers/test_assertion.dart';
+import '../../helpers/hosted_journey_fixture.dart';
+import 'package:buzz/shared/community/community.dart';
+
+part 'identity_repair_regressions.dart';
 
 // Replace only the OS link subscription; the real browser state/PKCE handler,
 // account client, signing, secure-store owner and flow all run in this journey.
@@ -30,13 +38,21 @@ class _Browser extends BrowserAuth {
   Future<void> initialize() async {}
 }
 
+class _RelayConfig extends RelayConfigNotifier {
+  _RelayConfig(this.config);
+  final RelayConfig config;
+  @override
+  RelayConfig build() => config;
+}
+
 class _Fixture {
   final keys = nostr.Keys('1'.padLeft(64, '0'));
   final store = AccountIdentityStore(subject: 'owner');
   static const actionId = '12345678-1234-1234-1234-123456789012';
   late final BuilderlabAccountClient account;
-  late final _Browser browser;
-  late final HostedFlow flow;
+  late _Browser browser;
+  late HostedFlow flow;
+  final entered = <BuzzDeepLink>[];
   final requests = <({String path, Map<String, dynamic> body})>[];
   Uri? login;
   String? bound;
@@ -48,6 +64,8 @@ class _Fixture {
   String actionState = 'verified';
   int statusHttp = 200;
   int currentHttp = 200;
+  int assertionHttp = 403;
+  Future<void> Function()? beforeAssertion;
   int listHttp = 200;
   int plainVerifyHttp = 403;
   String plainVerifyCode = 'unauthorized';
@@ -65,7 +83,7 @@ class _Fixture {
   int repairedVerifications = 0;
   final boundaryFailures = <Object>[];
 
-  Future<void> initialize() async {
+  Future<void> initialize({bool backedUp = true}) async {
     FlutterSecureStorage.setMockInitialValues({});
     final expiry = DateTime.now()
         .toUtc()
@@ -90,7 +108,11 @@ class _Fixture {
             });
           }
           if (path.endsWith('/me')) {
-            return response({'subject': 'owner', 'expires_at': expiry});
+            return response({
+              'subject': 'owner',
+              'email': 'owner@example.org',
+              'expires_at': expiry,
+            });
           }
           expectSync(
             request.headers['Origin'],
@@ -102,6 +124,35 @@ class _Fixture {
               'identity': bound == null ? null : {'pubkey_hex': bound},
             });
           }
+          if (path.endsWith('/identity/assertions')) {
+            await beforeAssertion?.call();
+            if (assertionHttp != 200) return response({}, assertionHttp);
+            bound = keys.public;
+            return response({
+              'assertion': testAssertion('saved-key'),
+              'nostr_pubkey': keys.public,
+              'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 120,
+            });
+          }
+          if (path.endsWith('/nsec-backups/enrollment')) {
+            return response({
+              'version': 1,
+              'suite': {'kem_id': 16, 'kdf_id': 1, 'aead_id': 2},
+              'recipient_key_id': 'example-key',
+              'service_namespace': 'backup/example',
+              'owner_id': 'owner',
+              'backup_id': actionId,
+              'nostr_pubkey': keys.public,
+              'recipient_public_key': base64UrlEncode([
+                4,
+                ...List.filled(64, 1),
+              ]).replaceAll('=', ''),
+            });
+          }
+          if (path.endsWith('/nsec-backups')) {
+            return response({'stored': true, 'backup_id': body['backup_id']});
+          }
+          if (path.endsWith('/known-communities/add')) return response({});
           if (path.endsWith('/nsec-backups/status')) {
             return response({
               'backup_nostr_pubkeys': [replacementBackupKey ?? keys.public],
@@ -146,6 +197,7 @@ class _Fixture {
                   headers: {'retry-after': '$retrySeconds'},
                 );
               }
+              if (startHttp != 200) return response({}, startHttp);
               expectSync(body, {
                 'purpose': 'REPAIR',
                 'pubkey_hex': keys.public,
@@ -175,6 +227,10 @@ class _Fixture {
             });
           }
           if (path.endsWith('/verify')) {
+            expectSync(
+              body.keys,
+              unorderedEquals(['challenge_id', 'nonce', 'signed_payload']),
+            );
             if (!repairChallenge) {
               return response({
                 'error': {'code': plainVerifyCode},
@@ -213,30 +269,47 @@ class _Fixture {
         }
       }),
     );
-    browser = _Browser(
-      openBrowser: (uri) async {
-        login = uri;
-        logins.add(uri);
-        return null;
-      },
-    );
+    browser = newBrowser();
     await account.exchange(code: 'initial-code', verifier: 'v' * 43);
     await store.create(keys.nsec);
-    await store.confirmBackup(
-      BackupReceipt(
-        backend: HostedEnvironment.origin.origin,
-        subject: 'owner',
-        pubkey: keys.public,
-        backupId: 'backup',
-      ),
-    );
-    flow = HostedFlow(
-      account: account,
-      browser: browser,
-      store: store,
-      identity: HostedIdentityService(account: account, store: store),
-      enterCommunity: (_, _, _, _) async => fail('No communities to enter'),
-    );
+    if (backedUp) {
+      await store.confirmBackup(
+        BackupReceipt(
+          backend: HostedEnvironment.origin.origin,
+          subject: 'owner',
+          pubkey: keys.public,
+          backupId: 'backup',
+        ),
+      );
+    }
+    flow = newFlow();
+    await flow.initialize();
+  }
+
+  _Browser newBrowser() => _Browser(
+    openBrowser: (uri) async {
+      login = uri;
+      logins.add(uri);
+      return null;
+    },
+  );
+
+  HostedFlow newFlow() => HostedFlow(
+    account: account,
+    browser: browser,
+    store: store,
+    identity: HostedIdentityService(account: account, store: store),
+    enterCommunity: (link, _, _, current) async {
+      expectSync(current(), isTrue);
+      entered.add(link);
+    },
+  );
+
+  Future<void> restart() async {
+    flow.dispose();
+    await browser.dispose();
+    browser = newBrowser();
+    flow = newFlow();
     await flow.initialize();
   }
 
@@ -301,6 +374,7 @@ class _Fixture {
 }
 
 void main() {
+  repairRegressionJourneys();
   test('repair wait durations round up in readable units', () {
     for (final (seconds, expected) in [
       (1, '1 second'),
@@ -329,8 +403,57 @@ void main() {
       await f.initialize();
       addTearDown(f.dispose);
       f.eligibilityStatus = 200;
+      final currentBefore = f.count('/current');
+      final eligibilityBefore = f.count('/repair-eligibility');
       await f.flow.reconnectAccount();
       await f.returnFromLogin(tester, repair: false);
+      expect(f.flow.stage, HostedFlowStage.complete);
+      expect(f.count('/current'), currentBefore);
+      expect(f.count('/repair-eligibility'), eligibilityBefore);
+      final auth = HostedRelayAuth(
+        f.account,
+        enabled: true,
+        discover: (_) async => true,
+        onUnboundSavedIdentity: (subject, pubkey) {
+          unawaited(f.flow.offerReconnectRepair(subject, pubkey));
+        },
+      );
+      addTearDown(auth.dispose);
+      final config = RelayConfig(
+        baseUrl: 'https://team.${HostedEnvironment.communitySuffix}',
+        nsec: f.keys.nsec,
+      );
+      await expectLater(auth.headers(config), throwsA(AccountFailure.denied));
+      await tester.pumpAndSettle();
+      expect(f.count('/current'), currentBefore + 1);
+      expect(f.count('/repair-eligibility'), eligibilityBefore + 1);
+      expect(auth.failure, AccountFailure.denied);
+      expect(f.flow.problem, HostedFlowProblem.repairConfirmation);
+      // Declining the advisory offer must leave relay recovery reachable.
+      await f.flow.leave();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            hostedRelayAuthProvider.overrideWithValue(auth),
+            relayConfigProvider.overrideWith(() => _RelayConfig(config)),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: HostedReconnectBanner(flow: f.flow)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Use a different account'), findsOneWidget);
+      expect((await f.store.read())!.pubkey, f.keys.public);
+      await tester.pumpWidget(const SizedBox.shrink());
+      final probesAfterDecline = f.count('/repair-eligibility');
+      await expectLater(auth.headers(config), throwsA(AccountFailure.denied));
+      await tester.pumpAndSettle();
+      expect(f.flow.stage, HostedFlowStage.idle);
+      expect(f.count('/repair-eligibility'), probesAfterDecline);
+      f.flow.retryRepairOffers();
+      await expectLater(auth.headers(config), throwsA(AccountFailure.denied));
+      await tester.pumpAndSettle();
       expect(f.flow.problem, HostedFlowProblem.repairConfirmation);
       await f.flow.repairIdentity();
       await f.returnFromLogin(tester);
@@ -342,6 +465,7 @@ void main() {
       );
       expect(await f.store.refusedKeys(), isEmpty);
     },
+    skip: !HostedEnvironment.enabled,
   );
 
   testWidgets('unverified or other-session actions cannot reach signing', (
@@ -433,7 +557,11 @@ void main() {
             observedReconnect = f.flow.reconnecting;
           }
         });
+        final currentBefore = f.count('/current');
+        final eligibilityBefore = f.count('/repair-eligibility');
         await f.returnFromLogin(tester, repair: false);
+        expect(f.count('/current'), currentBefore);
+        expect(f.count('/repair-eligibility'), eligibilityBefore);
         expect(f.flow.stage, HostedFlowStage.complete, reason: failure);
         expect(observedReconnect, isTrue, reason: failure);
         expect(f.logins, hasLength(1));
@@ -486,7 +614,9 @@ void main() {
           await f.flow.repairIdentity();
           expect(
             f.flow.problem,
-            HostedFlowProblem.invalidResponse,
+            row.label == 'ineligible'
+                ? HostedFlowProblem.denied
+                : HostedFlowProblem.invalidResponse,
             reason: row.label,
           );
           expect(f.logins, isEmpty, reason: row.label);
@@ -732,6 +862,7 @@ void main() {
       final f = _Fixture();
       await f.initialize();
       addTearDown(f.dispose);
+      final semantics = tester.ensureSemantics();
       final steps = GlobalKey<NavigatorState>();
       var closes = 0;
       await tester.pumpWidget(
@@ -753,6 +884,34 @@ void main() {
       ModalRoute<dynamic> route() =>
           ModalRoute.of(tester.element(find.byType(HostedConnectSheet).last))!;
 
+      void expectBlockedAnnouncement(String title) {
+        final label =
+            '$title\n${hostedFlowProblemMessage(f.flow.problem, repairWaitCode: f.flow.repairWaitCode)}';
+        final region = find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.liveRegion == true &&
+              widget.properties.label == label,
+        );
+        expect(region, findsOneWidget);
+        expect(tester.widget<Semantics>(region).container, isTrue);
+        expect(
+          tester.getSemantics(region),
+          matchesSemantics(label: label, isLiveRegion: true),
+        );
+        final routeName = find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.namesRoute == true &&
+              widget.properties.label == title,
+        );
+        expect(routeName, findsOneWidget);
+        expect(
+          tester.getSemantics(routeName),
+          matchesSemantics(label: title, isHeader: true, namesRoute: true),
+        );
+      }
+
       Future<void> tapWithPendingRequest(
         String label, {
         bool waitForList = false,
@@ -760,10 +919,13 @@ void main() {
       }) async {
         final before = page();
         final beforeRoute = route();
+        final eligibilityBefore = f.count('/repair-eligibility');
         expect(before.key, const ValueKey(HostedFlowStage.blocked));
         final response = Completer<void>();
         if (waitForList) {
           f.beforeList = () => response.future;
+        } else if (label == 'Re-pair identity' || label == 'Restart repair') {
+          f.beforeStart = () => response.future;
         } else {
           f.beforeEligibility = () => response.future;
         }
@@ -777,8 +939,12 @@ void main() {
         expect((beforeRoute as TransitionRoute).animation!.isCompleted, isTrue);
         response.complete();
         f.beforeEligibility = null;
+        f.beforeStart = null;
         f.beforeList = null;
         await tester.pumpAndSettle();
+        if (label == 'Re-pair identity' || label == 'Restart repair') {
+          expect(f.count('/repair-eligibility'), eligibilityBefore);
+        }
         expect(f.flow.stage, destination);
         if (destination == HostedFlowStage.blocked) {
           expect(page().key, before.key);
@@ -790,16 +956,19 @@ void main() {
       }
 
       // Ordinary retry and repair both load in place on their blocked page.
-      f.eligibilityStatus = 503;
+      f.currentHttp = 503;
       await f.flow.signInAccount();
       await tester.pumpAndSettle();
       expect(f.flow.problem, HostedFlowProblem.retry);
+      expectBlockedAnnouncement('Let’s try that again');
+      f.currentHttp = 200;
       f.eligibilityStatus = 429;
       await tapWithPendingRequest('Try again');
       expect(f.boundaryFailures, isEmpty);
       expect(f.flow.problem, HostedFlowProblem.repairWaiting);
       expect(find.text('Choose a different identity'), findsNothing);
       expect(find.text('Try again in 30 seconds.'), findsOneWidget);
+      expectBlockedAnnouncement('Waiting to re-pair');
       expect(
         f.account.lastIdentityActionFailure?.code,
         'identity_repair_cooldown',
@@ -853,6 +1022,7 @@ void main() {
       f.listHttp = 503;
       await f.returnFromLogin(tester);
       expect(f.repairedVerifications, 1);
+      expect(f.count('/actions/status'), 2);
       expect(f.bound, f.keys.public);
       expect(await f.store.refusedKeys(), isEmpty);
       expect((await f.store.read())!.pubkey, f.keys.public);
@@ -873,6 +1043,7 @@ void main() {
         f.requests.any((r) => r.path.endsWith('/agent-consents')),
         isFalse,
       );
+      semantics.dispose();
     },
   );
 

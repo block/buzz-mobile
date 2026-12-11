@@ -47,6 +47,8 @@ final class BrowserAuthBridgeTests: XCTestCase {
     for allowed in [
       "https://app.builderlab.xyz/auth/native?state=s",
       "https://app.builderlabstaging.xyz/auth/native",
+      "https://app.builderlab.xyz/api/goose/v1/auth/login?type=cli&product=buzz&nostr_identity_action_id=12345678-1234-1234-1234-123456789012",
+      "https://app.builderlabstaging.xyz/api/goose/v1/auth/login?type=cli&product=buzz&nostr_identity_action_id=12345678-1234-1234-1234-123456789012",
       "https://example-org.builderlab.xyz/api/goose/v1/auth/login?type=cli",
       "https://example-org.builderlabstaging.xyz/api/goose/v1/auth/login",
     ] {
@@ -59,6 +61,11 @@ final class BrowserAuthBridgeTests: XCTestCase {
       "https://example-org.builderlab.xyz.example.com/api/goose/v1/auth/login",
       "https://example-org.builderlab.xyz/api/goose/v1/auth/me",
       "https://app.builderlab.xyz/api/goose/v1/auth/login",
+      "https://app.builderlabstaging.xyz/api/goose/v1/auth/login",
+      "https://app.builderlab.xyz/api/goose/v1/auth/login?nostr_identity_action_id=",
+      "https://app.builderlabstaging.xyz/api/goose/v1/auth/login?nostr_identity_action_id=",
+      "https://app.builderlab.xyz/api/goose/v1/auth/login?nostr_identity_action_id=invalid",
+      "https://app.builderlab.xyz/api/goose/v1/auth/login?nostr_identity_action_id=12345678-1234-1234-1234-123456789012&nostr_identity_action_id=invalid",
       "https://example-org.builderlab.xyz/auth/native",
       "https://a.example-org.builderlab.xyz/api/goose/v1/auth/login",
       "https://app.builderlab.xyz:8443/auth/native",

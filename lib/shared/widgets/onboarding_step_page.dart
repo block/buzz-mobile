@@ -17,6 +17,7 @@ class OnboardingStepPage extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.announceStatus = false,
     this.onConnectionOptions,
     this.foregroundProgress = 0,
     this.keyboardBottomSpacing = Grid.sm,
@@ -27,6 +28,7 @@ class OnboardingStepPage extends StatelessWidget {
 
   final String title;
   final String? subtitle;
+  final bool announceStatus;
   final VoidCallback? onConnectionOptions;
   final double foregroundProgress;
   final double keyboardBottomSpacing;
@@ -172,56 +174,86 @@ class OnboardingStepPage extends StatelessWidget {
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.stretch,
                                               children: [
-                                                GestureDetector(
-                                                  key:
-                                                      onConnectionOptions ==
-                                                          null
-                                                      ? null
-                                                      : const Key(
-                                                          'developer-pairing-trigger',
-                                                        ),
-                                                  excludeFromSemantics: true,
+                                                Semantics(
+                                                  container: announceStatus,
+                                                  namesRoute: announceStatus,
+                                                  header: announceStatus,
+                                                  label: announceStatus
+                                                      ? title
+                                                      : null,
+                                                  explicitChildNodes:
+                                                      announceStatus,
                                                   child: Semantics(
-                                                    header: true,
-                                                    namesRoute: true,
-                                                    customSemanticsActions:
-                                                        onConnectionOptions ==
-                                                            null
-                                                        ? null
-                                                        : {
-                                                            const CustomSemanticsAction(
-                                                              label:
-                                                                  'More connection options',
-                                                            ): onConnectionOptions!,
-                                                          },
-                                                    child: Text(
-                                                      title,
-                                                      style:
-                                                          OnboardingTypography
-                                                              .title
-                                                              .copyWith(
-                                                                color: theme
-                                                                    .colorScheme
-                                                                    .onSurface,
-                                                              ),
+                                                    container: announceStatus,
+                                                    liveRegion: announceStatus,
+                                                    label: announceStatus
+                                                        ? [
+                                                            title,
+                                                            ?subtitle,
+                                                          ].join('\n')
+                                                        : null,
+                                                    excludeSemantics:
+                                                        announceStatus,
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .stretch,
+                                                      children: [
+                                                        GestureDetector(
+                                                          key:
+                                                              onConnectionOptions ==
+                                                                  null
+                                                              ? null
+                                                              : const Key(
+                                                                  'developer-pairing-trigger',
+                                                                ),
+                                                          excludeFromSemantics:
+                                                              true,
+                                                          child: Semantics(
+                                                            header: true,
+                                                            namesRoute: true,
+                                                            customSemanticsActions:
+                                                                onConnectionOptions ==
+                                                                    null
+                                                                ? null
+                                                                : {
+                                                                    const CustomSemanticsAction(
+                                                                      label:
+                                                                          'More connection options',
+                                                                    ): onConnectionOptions!,
+                                                                  },
+                                                            child: Text(
+                                                              title,
+                                                              style: OnboardingTypography
+                                                                  .title
+                                                                  .copyWith(
+                                                                    color: theme
+                                                                        .colorScheme
+                                                                        .onSurface,
+                                                                  ),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        if (subtitle !=
+                                                            null) ...[
+                                                          const SizedBox(
+                                                            height: Grid.xs,
+                                                          ),
+                                                          Text(
+                                                            subtitle!,
+                                                            style: OnboardingTypography
+                                                                .subtitle
+                                                                .copyWith(
+                                                                  color: theme
+                                                                      .colorScheme
+                                                                      .onSurfaceVariant,
+                                                                ),
+                                                          ),
+                                                        ],
+                                                      ],
                                                     ),
                                                   ),
                                                 ),
-                                                if (subtitle != null) ...[
-                                                  const SizedBox(
-                                                    height: Grid.xs,
-                                                  ),
-                                                  Text(
-                                                    subtitle!,
-                                                    style: OnboardingTypography
-                                                        .subtitle
-                                                        .copyWith(
-                                                          color: theme
-                                                              .colorScheme
-                                                              .onSurfaceVariant,
-                                                        ),
-                                                  ),
-                                                ],
                                                 const SizedBox(height: Grid.xs),
                                                 content,
                                                 const Spacer(),

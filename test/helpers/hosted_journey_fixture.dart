@@ -101,6 +101,8 @@ class HostedJourneyFixture {
   int discoveries = 0;
   bool expiredSession = false;
   bool denyAssertion = false;
+  int repairEligibilityStatus = 404;
+  Future<void> Function()? beforeRepairEligibilityReturn;
 
   /// The `Date` the issuer's refusal carries, when [denyAssertion] is set.
   DateTime? denialDate;
@@ -240,13 +242,19 @@ class HostedJourneyFixture {
             }
           : <Object>[];
     } else if (path.endsWith('/repair-eligibility')) {
-      // Legacy rejection journeys exercise the unavailable fallback. The full
-      // repair contract runs through the dedicated repair widget journey.
+      await beforeRepairEligibilityReturn?.call();
       return http.Response(
-        jsonEncode({
-          'error': {'code': 'identity_action_unavailable'},
-        }),
-        404,
+        jsonEncode(
+          repairEligibilityStatus == 200
+              ? {
+                  'state': 'eligible',
+                  'pubkey_hex': (jsonDecode(request.body) as Map)['pubkey_hex'],
+                }
+              : {
+                  'error': {'code': 'identity_action_unavailable'},
+                },
+        ),
+        repairEligibilityStatus,
       );
     } else if (path.endsWith('/current')) {
       if (expiredSession) return http.Response('{}', 401);

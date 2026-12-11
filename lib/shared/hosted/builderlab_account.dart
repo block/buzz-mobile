@@ -469,12 +469,25 @@ class BuilderlabAccountClient {
     String? signer,
   }) => _post(path, body, expectedSubject: expectedSubject, signer: signer);
 
+  /// Classifies repair verification failures without changing the verify wire
+  /// body. The challenge, not verify, carries the action identifier.
+  Future<Map<String, dynamic>> verifyIdentityAction(
+    Map<String, dynamic> body, {
+    required String expectedSubject,
+  }) => _post(
+    '/v1/buzz/nostr-identities/verify',
+    body,
+    expectedSubject: expectedSubject,
+    identityAction: true,
+  );
+
   Future<Map<String, dynamic>> _post(
     String path,
     Map<String, dynamic> body, {
     String? signingKey,
     String? signer,
     String? expectedSubject,
+    bool identityAction = false,
   }) {
     if (!RegExp(r'^/v1/buzz(/[a-z0-9_-]+)+$').hasMatch(path) &&
         !_beekeeperRoutes.contains(path)) {
@@ -499,6 +512,7 @@ class BuilderlabAccountClient {
           body: body,
           signingKey: signingKey,
           signer: signer,
+          identityAction: identityAction,
         );
       } on AccountFailure catch (failure) {
         if (failure == AccountFailure.denied &&
@@ -667,6 +681,7 @@ class BuilderlabAccountClient {
     Map<String, dynamic>? body,
     String? signingKey,
     String? signer,
+    bool identityAction = false,
   }) async {
     signer ??= signingKey == null
         ? null
@@ -729,7 +744,12 @@ class BuilderlabAccountClient {
             );
           }
           if ((status == 428 || status == 429) &&
-              path.startsWith('/v1/buzz/nostr-identities/')) {
+              (path == '/v1/buzz/nostr-identities/repair-eligibility' ||
+                  path.startsWith('/v1/buzz/nostr-identities/actions/') ||
+                  (path == '/v1/buzz/nostr-identities/challenge' &&
+                      body?.containsKey('nostr_identity_action_id') == true) ||
+                  (path == '/v1/buzz/nostr-identities/verify' &&
+                      identityAction))) {
             actionFailure = status == 428
                 ? AccountFailure.identityActionRequired
                 : AccountFailure.rateLimited;

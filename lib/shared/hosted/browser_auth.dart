@@ -121,6 +121,13 @@ class BrowserAuth {
     Map<String, String> intent, {
     String? nostrIdentityActionId,
   }) async {
+    if (nostrIdentityActionId != null &&
+        (nostrIdentityActionId.length != 36 ||
+            !RegExp(
+              r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$',
+            ).hasMatch(nostrIdentityActionId))) {
+      throw BrowserAuthFailure.unavailable;
+    }
     final generation = ++_generation;
     final uri = await _serial(() async {
       if (jsonEncode(intent).length > 16384) throw BrowserAuthFailure.storage;

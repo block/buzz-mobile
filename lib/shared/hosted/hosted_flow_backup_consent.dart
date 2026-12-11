@@ -38,7 +38,12 @@ extension HostedFlowBackupConsent on HostedFlow {
         return Future.value();
       }
       final importNsec = _pendingImport;
+      final repair = _repair;
       final generation = _nextGeneration();
+      if (repair?.subject == approved.subject &&
+          repair?.pubkey == approved.pubkey) {
+        _repair = repair;
+      }
       _set(HostedFlowStage.working);
       return _enqueue(
         () => _continue(

@@ -57,8 +57,9 @@ HostedFlow createHostedFlow(
   final browser = browserAuth ?? BrowserAuth();
   final store = AccountIdentityStore();
   late final HostedFlow flow;
+  final relayAuth = ref.read(hostedRelayAuthProvider);
   final admission = HostedAdmission(
-    relayAuth: ref.read(hostedRelayAuthProvider),
+    relayAuth: relayAuth,
     diagnostics: ref.read(diagnosticReporterProvider),
     account: account,
     store: store,
@@ -156,6 +157,16 @@ HostedFlow createHostedFlow(
       }
     },
   );
+  void onUnboundSavedIdentity(String subject, String pubkey) {
+    unawaited(flow.offerReconnectRepair(subject, pubkey));
+  }
+
+  void onIdentityBound(String subject, String pubkey) {
+    flow.identityBound(subject, pubkey);
+  }
+
+  relayAuth.onUnboundSavedIdentity = onUnboundSavedIdentity;
+  relayAuth.onIdentityBound = onIdentityBound;
   void onCompleted() {
     if (flow.reconnecting && flow.stage == HostedFlowStage.complete) {
       unawaited(ref.read(relaySessionProvider.notifier).reconnect());
@@ -164,6 +175,12 @@ HostedFlow createHostedFlow(
 
   flow.addListener(onCompleted);
   ref.onDispose(() {
+    if (relayAuth.onUnboundSavedIdentity == onUnboundSavedIdentity) {
+      relayAuth.onUnboundSavedIdentity = null;
+    }
+    if (relayAuth.onIdentityBound == onIdentityBound) {
+      relayAuth.onIdentityBound = null;
+    }
     flow.removeListener(onCompleted);
     flow.dispose();
     browser.dispose();

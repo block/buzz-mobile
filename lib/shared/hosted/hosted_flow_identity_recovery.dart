@@ -4,7 +4,12 @@ const _verifyPath = '/v1/buzz/nostr-identities/verify';
 
 /// Definitive rejection of binding an account's chosen key, valid only for
 /// the attempt that observed it.
-typedef _RejectedBinding = ({String subject, String pubkey, int generation});
+typedef _RejectedBinding = ({
+  String subject,
+  String pubkey,
+  int generation,
+  String? reason,
+});
 
 /// Verify refused the chosen key: for good (409 `pubkey_retired`, such as a
 /// key unpaired on the web), or for now (409 `pubkey_already_bound`).
@@ -42,14 +47,15 @@ extension HostedFlowIdentityRecovery on HostedFlow {
     final repair = canRepairIdentity ? _repair : null;
     final retryAfter = repairRetryAfterSeconds;
     final waitCode = repairWaitCode;
+    _rememberRepairDecline();
     final generation = _nextGeneration();
     _set(HostedFlowStage.working);
     return _enqueue(() async {
       var released = false;
       try {
-        if (repair != null) {
-          // Only the explicit choice to switch keys sets this repairable key
-          // aside; offering repair never records a refusal on its own.
+        if (repair != null && rejected.reason == _refusedKeyReason) {
+          // Only a lasting verify refusal can set a repairable key aside.
+          // A temporary conflict or an eligibility throttle is not a refusal.
           await identity.recordRefused(
             rejected.pubkey,
             subject: rejected.subject,
@@ -77,9 +83,41 @@ extension HostedFlowIdentityRecovery on HostedFlow {
         subject: rejected.subject,
         pubkey: rejected.pubkey,
         generation: generation,
+        reason: rejected.reason,
       );
       _set(HostedFlowStage.blocked, shown);
     });
+  }
+
+  Future<String> _verifyBinding({
+    required String subject,
+    required String challengeId,
+    required String nonce,
+    required String signedPayload,
+  }) async {
+    if (account.account?.subject != subject) {
+      throw AccountFailure.differentAccount;
+    }
+    final body = {
+      'challenge_id': challengeId,
+      'nonce': nonce,
+      'signed_payload': signedPayload,
+    };
+    final response = _repair?.subject == subject && _repair?.actionId != null
+        ? await account.verifyIdentityAction(body, expectedSubject: subject)
+        : await account.post(_verifyPath, body);
+    if (account.account?.subject != subject) {
+      throw AccountFailure.differentAccount;
+    }
+    final bound = response['identity'];
+    if (response['error'] != null ||
+        bound is! Map ||
+        bound['pubkey_hex'] is! String) {
+      throw AccountFailure.invalidResponse;
+    }
+    final pubkey = bound['pubkey_hex'] as String;
+    identityBound(subject, pubkey);
+    return pubkey;
   }
 
   /// Run [bind], recording only a definitive 4xx on verify for this attempt,
@@ -107,17 +145,30 @@ extension HostedFlowIdentityRecovery on HostedFlow {
           _isCurrent(generation)() &&
           _target is! NostrBindDeepLink) {
         final rejection = account.lastRejectedRequest;
-        if (await _offerRepair(subject, pubkey, generation)) {
+        var offered = false;
+        try {
+          offered = await _offerRepair(subject, pubkey, generation);
+        } catch (_) {
+          if (!_isCurrent(generation)() ||
+              account.account?.subject != subject) {
+            rethrow;
+          }
+          // Eligibility is advisory. Preserve verify's recovery path even if
+          // the probe times out, fails, or returns an unexpected response.
+          _repair = null;
+        }
+        account.lastRejectedRequest = rejection;
+        if (offered) {
           if (_pairedPubkey == null && rejection?.status == 409) {
             _rejectedBinding = (
               subject: subject,
               pubkey: pubkey,
               generation: generation,
+              reason: rejection?.reason,
             );
           }
           throw const _RepairPresented();
         }
-        account.lastRejectedRequest = rejection;
       }
       if (failure == AccountFailure.rejected &&
           account.lastRejectedRequest?.path == _verifyPath &&
@@ -126,6 +177,7 @@ extension HostedFlowIdentityRecovery on HostedFlow {
           subject: subject,
           pubkey: pubkey,
           generation: generation,
+          reason: account.lastRejectedRequest?.reason,
         );
         // A paired transfer pins its key and has no other identity to offer,
         // so it keeps the generic rejection.

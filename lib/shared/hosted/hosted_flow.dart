@@ -148,6 +148,7 @@ class HostedFlow extends ChangeNotifier {
   bool canCreateIdentity = false;
   _RejectedBinding? _rejectedBinding;
   _IdentityRepair? _repair;
+  final _repairOffers = _RepairOffers();
   int? repairRetryAfterSeconds;
   String? repairWaitCode;
 
@@ -363,6 +364,7 @@ class HostedFlow extends ChangeNotifier {
 
   /// Reauthenticate an existing community without enrollment, backup or discovery.
   Future<void> reconnectAccount({bool changeAccount = false}) async {
+    retryRepairOffers();
     await initialize();
     final generation = _nextGeneration();
     reconnecting = true;
@@ -489,6 +491,7 @@ class HostedFlow extends ChangeNotifier {
   }
 
   Future<void> retry() async {
+    retryRepairOffers();
     if (reconnecting) return reconnectAccount();
     final target = _target;
     if (target == null && !accountOnly) return;
@@ -646,7 +649,7 @@ class HostedFlow extends ChangeNotifier {
               resolved.pubkey!,
               generation,
             )) {
-              _set(HostedFlowStage.blocked, HostedFlowProblem.denied);
+              await _repairUnavailable(generation);
             }
             return;
           }
@@ -1002,32 +1005,6 @@ class HostedFlow extends ChangeNotifier {
     return true;
   }
 
-  Future<String> _verifyBinding({
-    required String subject,
-    required String challengeId,
-    required String nonce,
-    required String signedPayload,
-  }) async {
-    if (account.account?.subject != subject) {
-      throw AccountFailure.differentAccount;
-    }
-    final response = await account.post(_verifyPath, {
-      'challenge_id': challengeId,
-      'nonce': nonce,
-      'signed_payload': signedPayload,
-    });
-    if (account.account?.subject != subject) {
-      throw AccountFailure.differentAccount;
-    }
-    final bound = response['identity'];
-    if (response['error'] != null ||
-        bound is! Map ||
-        bound['pubkey_hex'] is! String) {
-      throw AccountFailure.invalidResponse;
-    }
-    return bound['pubkey_hex'] as String;
-  }
-
   bool Function() _isCurrent(int generation) =>
       () => !_disposed && generation == _generation;
 
@@ -1051,6 +1028,8 @@ class HostedFlow extends ChangeNotifier {
           if (error == AccountFailure.identityActionRequired &&
               _repair != null) {
             _repair = _repair!.withoutAction();
+            _set(HostedFlowStage.blocked, HostedFlowProblem.repairRestart);
+            return;
           }
           _set(HostedFlowStage.blocked, _problemFor(error));
         }
@@ -1069,7 +1048,6 @@ class HostedFlow extends ChangeNotifier {
     HostedInviteFailure.invalid => HostedFlowProblem.inviteInvalid,
     HostedInviteFailure.restricted => HostedFlowProblem.inviteRestricted,
     HostedInviteFailure.ownerMismatch => HostedFlowProblem.inviteOwnerMismatch,
-    AccountFailure.identityActionRequired => HostedFlowProblem.repairRestart,
     AccountFailure.denied => HostedFlowProblem.denied,
     AccountFailure.accountSetupRequired =>
       HostedFlowProblem.accountSetupRequired,
@@ -1165,6 +1143,7 @@ class HostedFlow extends ChangeNotifier {
   }
 
   Future<void> leave({bool noCommunities = false}) async {
+    _rememberRepairDecline();
     _abandon(noCommunities: noCommunities);
     final generation = _generation;
     try {
