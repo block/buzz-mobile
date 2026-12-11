@@ -187,6 +187,7 @@ class _ActivityBinding {
   /// next trigger.
   bool _recheck = false;
   bool _rechecking = false;
+  int _refusals = 0;
 
   /// The relay doesn't advertise `buzz_v1` version 2: nothing to read until
   /// it reconnects or the provider rebuilds.
@@ -249,6 +250,7 @@ class _ActivityBinding {
   }
 
   void _refused() {
+    _refusals++;
     _recheck = true;
     unawaited(_recheckAccess());
   }
@@ -261,10 +263,16 @@ class _ActivityBinding {
     if (_rechecking || _closed) return;
     _rechecking = true;
     try {
-      final advertised = await discover();
-      if (_closed) return;
-      _recheck = false;
-      if (!advertised) _goDark();
+      while (_recheck && !_closed) {
+        final store = _store;
+        final seen = _refusals;
+        final advertised = await discover();
+        if (_closed) return;
+        // A refusal since discovery began may postdate its answer: ask again.
+        if (seen != _refusals) continue;
+        _recheck = false;
+        if (!advertised && identical(_store, store)) _goDark();
+      }
     } on Object catch (error) {
       debugPrint('buzz_v1 discovery after a refusal failed: $error');
     } finally {

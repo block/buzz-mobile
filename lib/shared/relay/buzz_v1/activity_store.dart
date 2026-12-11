@@ -229,6 +229,7 @@ class ActivityStore extends ChangeNotifier {
       isOpen: () => _answered && _gates.every((gate) => gate.value),
       onRows: _applyEchoed,
       onApplied: () => unawaited(_sync(trigger: false)),
+      onRefused: () => _onRefused?.call(),
       retryDelay: (failures, error) =>
           activityRetryDelay(failures, _random, error),
     );
@@ -436,7 +437,10 @@ class ActivityStore extends ChangeNotifier {
   /// after it when asked meanwhile. It reads at once after a failure of the
   /// network or the relay, since whatever called may mean they are back, but
   /// still waits out a wait the relay asked for (429, `Retry-After`).
-  Future<void> sync() => _sync(trigger: true);
+  Future<void> sync() {
+    _queue.trigger();
+    return _sync(trigger: true);
+  }
 
   /// [trigger] false (the retry timer, a read after a write) waits out any
   /// backoff.

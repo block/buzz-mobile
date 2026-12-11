@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -38,6 +39,7 @@ void main() {
   late int transports;
   late bool failNextTransport;
   Object? advertised;
+  Completer<void>? discoveryHold;
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -52,6 +54,7 @@ void main() {
     transports = 0;
     failNextTransport = false;
     advertised = true;
+    discoveryHold = null;
     addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
   });
 
@@ -68,7 +71,9 @@ void main() {
         buzzV1RandomProvider.overrideWithValue(_TopRandom()),
         buzzV1DiscoveryProvider.overrideWithValue((origin) async {
           discovered.add(origin);
+          // The answer is the relay's as of this call, however long it takes.
           final answer = advertised;
+          await discoveryHold?.future;
           if (answer is Exception) throw answer;
           return answer! as bool;
         }),
@@ -368,6 +373,57 @@ void main() {
         'channel:general',
       });
     });
+  });
+
+  test('marks held when the relay goes dark complete as unknown', () async {
+    final container = start();
+    await pumpEventQueue();
+    final sent = container.read(buzzV1ActivityProvider.notifier).sendReadState([
+      ReadIntent.markThrough('general', hex('1')),
+    ]);
+    await pumpEventQueue();
+
+    advertised = false;
+    relay.queued.add(http.Response('', 403));
+    lifecycle.set(AppLifecycleState.paused);
+    lifecycle.set(AppLifecycleState.resumed);
+    await pumpEventQueue();
+
+    expect(container.read(buzzV1ActivityProvider), isNull);
+    expect(await sent, [IntentOutcome.unknown]);
+    settled.set(true);
+    await pumpEventQueue();
+    expect(relay.requests.where((r) => r.method == 'POST'), isEmpty);
+  });
+
+  test('a refusal that lands while discovery runs is asked about again, '
+      'not answered by a result that predates it', () async {
+    final container = start();
+    await pumpEventQueue();
+
+    // The first discovery answers "gone", but slowly.
+    advertised = false;
+    discoveryHold = Completer<void>();
+    relay.queued.add(http.Response('', 403));
+    lifecycle.set(AppLifecycleState.paused);
+    lifecycle.set(AppLifecycleState.resumed);
+    await pumpEventQueue();
+    expect(discovered, hasLength(2));
+
+    // Meanwhile another read is refused, and the relay is back.
+    advertised = true;
+    relay.queued.add(http.Response('', 403));
+    lifecycle.set(AppLifecycleState.paused);
+    lifecycle.set(AppLifecycleState.resumed);
+    await pumpEventQueue();
+    discoveryHold!.complete();
+    await pumpEventQueue();
+
+    expect(discovered, hasLength(3));
+    expect(
+      container.read(buzzV1ActivityProvider)!.status,
+      ActivityStatus.stale,
+    );
   });
 
   test('another relay gets its own discovery and saved list', () async {
