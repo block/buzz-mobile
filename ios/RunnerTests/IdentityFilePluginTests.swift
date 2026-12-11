@@ -142,6 +142,7 @@ final class IdentityFilePluginTests: XCTestCase {
           XCTAssertNil(error?.message)
           XCTAssertNil(error?.details)
         }
+        XCTAssertFalse(completed, "file result \(index) replied more than once")
         completed = true
       }
       let picker = try await picker(in: parent)
