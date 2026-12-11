@@ -91,6 +91,7 @@ class _MessageList extends HookConsumerWidget {
       () => groupMembershipTimelineEntries(entries),
       [entries],
     );
+    final typingRow = _useTypingRow(this, displayEntries, displayedTyping);
     final slotIndexById = useMemoized(
       () => <String, int>{
         for (var i = 0; i < displayEntries.length; i++)
@@ -1037,6 +1038,7 @@ class _MessageList extends HookConsumerWidget {
                   // dates the previous group (see the day index above).
                   final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
                       _rowDisplayFlags(displayEntries, chronIdx);
+                  final joinsTyping = index == 0 && typingRow.joined;
                   final animate = isRecentLocalMessageSendAnimation(
                     localSendAnimations,
                     message.id,
@@ -1050,7 +1052,7 @@ class _MessageList extends HookConsumerWidget {
                     index == 0,
                     showDayDivider,
                     showAuthor,
-                    showAvatar,
+                    showAvatar && !joinsTyping,
                     endsDay,
                     animate,
                     isHandoff,
@@ -1114,9 +1116,9 @@ class _MessageList extends HookConsumerWidget {
                               message: message,
                               startsDay: showDayDivider,
                               endsDay: endsDay,
-                              showAuthor: showAuthor || isHandoff,
+                              showAuthor: showAuthor,
                               typingHandoff: isHandoff,
-                              showAvatar: showAvatar,
+                              showAvatar: showAvatar && !joinsTyping,
                               hasReplies: entry.summary != null,
                               replyFooter:
                                   entry.summary == null &&
@@ -1147,17 +1149,7 @@ class _MessageList extends HookConsumerWidget {
                               restoreComposerFocus: restoreComposerFocus,
                             ),
                           ],
-                          if (index == 0 &&
-                              (displayedTyping.isNotEmpty ||
-                                  TypingMotionPreview.enabled))
-                            if (TypingMotionPreview.enabled)
-                              TypingMotionPreview(channelId: channelId)
-                            else
-                              InlineAgentTyping(
-                                channelId: channelId,
-                                entries: displayedTyping,
-                                knownAgents: workingAgents,
-                              ),
+                          if (index == 0) ?typingRow.row,
                         ],
                       ),
                     ),

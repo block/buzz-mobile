@@ -93,6 +93,7 @@ import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart'
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_typing_provider.dart';
+import 'package:buzz/features/channels/inline_agent_typing.dart';
 import 'package:buzz/features/channels/composer_dock_size_reporter.dart';
 import 'package:buzz/features/channels/date_formatters.dart';
 import 'package:buzz/features/channels/day_divider.dart';
@@ -172,6 +173,7 @@ part 'channel_detail_page_test/archive_navigation_tests.dart';
 part 'channel_detail_page_test/saved_channel_preview_tests.dart';
 part 'channel_detail_page_test/conversation_path_tests.dart';
 part 'channel_detail_page_test/conversation_path_work_tests.dart';
+part 'channel_detail_page_test/joined_typing_tests.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _huddleChannelId = '8d764100-fd8f-44cf-9c98-6d8fbd739b8c';
@@ -1688,6 +1690,7 @@ void main() {
   swipeReplyLinkTests();
   reviewAvatarTests();
   archiveNavigationTests();
+  joinedTypingTests();
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     _testPrefs = await SharedPreferences.getInstance();
