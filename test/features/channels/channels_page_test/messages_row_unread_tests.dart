@@ -159,6 +159,7 @@ void _messagesRowUnreadTests(
     Set<String> unconfirmed = const {},
     Map<String, List<ObservedUnreadEvent>> observed = const {},
     ConversationStepperSlot? stepper,
+    List<FeedItem> activity = const [],
   }) async {
     final pins = _ActivityPins();
     pinsNotifier = pins;
@@ -234,7 +235,7 @@ void _messagesRowUnreadTests(
                   soloEvent,
                 ],
                 needsAction: const [],
-                activity: [replyEvent],
+                activity: [replyEvent, ...activity],
                 agentActivity: const [],
               ),
             ),
@@ -318,13 +319,35 @@ void _messagesRowUnreadTests(
   testWidgets('a mention or reply to you is bold with a dot in its section', (
     tester,
   ) async {
-    await pumpMessages(tester);
+    // A plain DM message with no p tag, as desktop sends it and now mobile
+    // too, is addressed to the reader like a mention.
+    final dmPlain = Channel(
+      id: 'row-dm-plain',
+      name: 'Plain DM',
+      channelType: 'dm',
+      visibility: 'open',
+      description: '',
+      createdBy: 'alice',
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      participants: const ['Alice', 'Test'],
+      participantPubkeys: const ['alice', 'aabb'],
+      isMember: true,
+    );
+    await pumpMessages(
+      tester,
+      more: [dmPlain],
+      activity: [event('dm-plain-event', dmPlain, 10)],
+    );
     final team = headingY(tester, 'Team');
     for (final channel in [mention, reply]) {
       expect(rowY(tester, channel), greaterThan(team), reason: channel.name);
       expect(isBold(tester, channel), isTrue, reason: channel.name);
       expect(hasDot(channel), isTrue, reason: channel.name);
     }
+    // Direct messages show no dot; the row is bold and needs you.
+    expect(isBold(tester, dmPlain), isTrue);
+    expect(tester.getSemantics(rowOf(dmPlain)).value, 'Needs your attention');
     // Other rows keep the look they had: backlog is bold without a dot, a
     // row with a count shows the count, a caught-up row stays plain.
     expect(isBold(tester, backlog), isTrue);

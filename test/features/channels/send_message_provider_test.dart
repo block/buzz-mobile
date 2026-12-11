@@ -13,6 +13,7 @@ import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/composer_send_origin.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 
 void main() {
@@ -276,7 +277,7 @@ void main() {
       signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
       fetchMembers: (_) async => [
         _member(sender),
-        _member(activeAgent),
+        _member(activeAgent, role: 'bot'),
         _member(human),
       ],
       readUserCache: () => const {},
@@ -296,16 +297,17 @@ void main() {
     await session.published;
 
     expect(session.event.content, 'hello without a visible mention');
+    // The agent wakes only on a p tag; the human partner is not tagged,
+    // because a p tag is a mention and would get through their mute.
     expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
       ['p', activeAgent],
-      ['p', human],
     ]);
 
     session.accept();
     await result;
   });
 
-  test('final signed event addresses a human DM recipient', () async {
+  test('a human DM recipient is tagged only by a typed mention', () async {
     final session = _PendingPublishRelaySession();
     final signingKey = nostr.Keys.generate().nsec;
     final sender = nostr.Keys(
@@ -329,13 +331,81 @@ void main() {
     );
     await session.published;
 
-    expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
-      ['p', human],
-    ]);
+    expect(session.event.tags.where((tag) => tag.first == 'p'), isEmpty);
 
     session.accept();
     await result;
+
+    final mentioned = _PendingPublishRelaySession();
+    final typed = SendMessage(
+      signedEventRelay: SignedEventRelay(session: mentioned, nsec: signingKey),
+      fetchMembers: (_) async => [_member(sender), _member(human)],
+      readUserCache: () => const {},
+      addLocalMessage: (_, _) {},
+      completeLocalMessage: (_, _) {},
+      removeLocalMessage: (_, _) {},
+    );
+    final second = typed(
+      channelId: _channelId,
+      content: 'hello again',
+      channel: _dmChannel([sender, human]),
+      mentionPubkeys: [human],
+    );
+    await mentioned.published;
+
+    expect(mentioned.event.tags.where((tag) => tag.first == 'p').toList(), [
+      ['p', human],
+    ]);
+
+    mentioned.accept();
+    await second;
   });
+
+  test(
+    'a DM agent known from the directory or its profile is tagged',
+    () async {
+      final session = _PendingPublishRelaySession();
+      final signingKey = nostr.Keys.generate().nsec;
+      final sender = nostr.Keys(
+        nostr.Nip19.decode(payload: signingKey).data,
+      ).public;
+      final directoryAgent = 'a' * 64;
+      final profileAgent = 'c' * 64;
+      final human = 'b' * 64;
+      final send = SendMessage(
+        signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
+        fetchMembers: (_) async => [
+          _member(sender),
+          _member(directoryAgent),
+          _member(profileAgent),
+          _member(human),
+        ],
+        readUserCache: () => {
+          profileAgent: UserProfile(pubkey: profileAgent, ownerPubkey: human),
+        },
+        readKnownAgentPubkeys: () => {directoryAgent},
+        addLocalMessage: (_, _) {},
+        completeLocalMessage: (_, _) {},
+        removeLocalMessage: (_, _) {},
+      );
+
+      final result = send(
+        channelId: _channelId,
+        content: 'hello agents',
+        channel: _dmChannel([sender, directoryAgent, profileAgent, human]),
+        mentionPubkeys: const [],
+      );
+      await session.published;
+
+      expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
+        ['p', directoryAgent],
+        ['p', profileAgent],
+      ]);
+
+      session.accept();
+      await result;
+    },
+  );
 
   test(
     'falls back to metadata DM recipients when membership is empty',
@@ -363,9 +433,7 @@ void main() {
       );
       await session.published;
 
-      expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
-        ['p', recipient],
-      ]);
+      expect(session.event.tags.where((tag) => tag.first == 'p'), isEmpty);
 
       session.accept();
       await result;
@@ -397,9 +465,9 @@ void main() {
     );
     await session.published;
 
+    // Only the typed mention: neither human partner is tagged implicitly.
     expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
       ['p', recipientOne],
-      ['p', recipientTwo],
     ]);
 
     session.accept();

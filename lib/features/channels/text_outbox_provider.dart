@@ -8,8 +8,10 @@ import '../../shared/auth/auth_provider.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/me_assistants.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
+import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/outbox/text_outbox_store.dart';
+import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/share/share_suggestions.dart';
 import 'channel.dart';
@@ -81,6 +83,7 @@ final queueConversationTextProvider = Provider(
         }
         // A possibly delivered event is republished as signed, so its row
         // keeps the recipients it was signed with.
+        final members = ref.read(channelMembersProvider(channelId)).value;
         final resolved = possiblySent != null
             ? readMentionTags(possiblySent.tags).mentions
             : channel?.isDm == true
@@ -88,9 +91,11 @@ final queueConversationTextProvider = Provider(
                 channel: channel!,
                 senderPubkey: scope.pubkey,
                 explicitMentions: recipients,
-                dmRecipientPubkeys: dmParticipantPubkeys(
-                  channel,
-                  ref.read(channelMembersProvider(channelId)).value,
+                dmRecipientPubkeys: dmParticipantPubkeys(channel, members),
+                isAgent: dmAgentPredicate(
+                  knownAgentPubkeys: ref.read(knownAgentPubkeysProvider),
+                  profiles: ref.read(userCacheProvider),
+                  members: members,
                 ),
               )
             : recipients;

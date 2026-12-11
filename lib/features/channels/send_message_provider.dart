@@ -6,6 +6,7 @@ import 'queued_event_journal.dart';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel_management_provider.dart';
@@ -24,6 +25,7 @@ class SendMessage {
   final SignedEventRelay _signedEventRelay;
   final Future<List<ChannelMember>> Function(String channelId) _fetchMembers;
   final Map<String, UserProfile> Function() _readUserCache;
+  final Set<String> Function() _readKnownAgentPubkeys;
   final void Function(String channelId, NostrEvent event) _addLocalMessage;
   final void Function(String channelId, String eventId)
   _markLocalMessageForAnimation;
@@ -36,6 +38,7 @@ class SendMessage {
     required Future<List<ChannelMember>> Function(String channelId)
     fetchMembers,
     required Map<String, UserProfile> Function() readUserCache,
+    Set<String> Function()? readKnownAgentPubkeys,
     required void Function(String channelId, NostrEvent event) addLocalMessage,
     void Function(String channelId, String eventId)?
     markLocalMessageForAnimation,
@@ -46,6 +49,7 @@ class SendMessage {
   }) : _signedEventRelay = signedEventRelay,
        _fetchMembers = fetchMembers,
        _readUserCache = readUserCache,
+       _readKnownAgentPubkeys = readKnownAgentPubkeys ?? (() => const {}),
        _addLocalMessage = addLocalMessage,
        _markLocalMessageForAnimation =
            markLocalMessageForAnimation ?? ((_, _) {}),
@@ -81,15 +85,21 @@ class SendMessage {
     final explicitMentions =
         mentionPubkeys ?? await _resolveMentions(content, channelId);
     final authorPubkey = _signedEventRelay.pubkey;
-    final dmRecipientPubkeys = channel?.isDm == true
-        ? await _fetchDmRecipientPubkeys(channelId, channel!, authorPubkey)
+    final dm = channel?.isDm == true
+        ? await _fetchDmRecipients(channelId, channel!, authorPubkey)
         : null;
-    final resolvedMentions = dmRecipientPubkeys != null
+    final dmRecipientPubkeys = dm?.pubkeys;
+    final resolvedMentions = dm != null
         ? messageMentionPubkeys(
             channel: channel!,
             senderPubkey: authorPubkey,
             explicitMentions: explicitMentions,
-            dmRecipientPubkeys: dmRecipientPubkeys,
+            dmRecipientPubkeys: dm.pubkeys,
+            isAgent: dmAgentPredicate(
+              knownAgentPubkeys: _readKnownAgentPubkeys(),
+              profiles: _readUserCache(),
+              members: dm.members,
+            ),
           )
         : explicitMentions;
 
@@ -260,7 +270,8 @@ class SendMessage {
   /// Membership is authoritative for delivery. The channel metadata's `p`
   /// tags can lag membership changes, so they are only used when the membership
   /// snapshot is unavailable.
-  Future<Set<String>> _fetchDmRecipientPubkeys(
+  Future<({Set<String> pubkeys, List<ChannelMember>? members})>
+  _fetchDmRecipients(
     String channelId,
     Channel channel,
     String? authorPubkey,
@@ -274,12 +285,15 @@ class SendMessage {
     }
 
     final author = authorPubkey?.toLowerCase();
-    return {
-      for (final participant in dmParticipantPubkeys(channel, members))
-        if (participant.trim().isNotEmpty &&
-            participant.toLowerCase() != author)
-          participant.toLowerCase(),
-    };
+    return (
+      pubkeys: {
+        for (final participant in dmParticipantPubkeys(channel, members))
+          if (participant.trim().isNotEmpty &&
+              participant.toLowerCase() != author)
+            participant.toLowerCase(),
+      },
+      members: members,
+    );
   }
 
   /// Keys that can be recipients: DM participants, or the channel's current
@@ -425,6 +439,7 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
     fetchMembers: (channelId) =>
         ref.read(channelMembersProvider(channelId).future),
     readUserCache: () => ref.read(userCacheProvider),
+    readKnownAgentPubkeys: () => ref.read(knownAgentPubkeysProvider),
     addLocalMessage: (channelId, event) {
       if (timeline) {
         ref.read(messages(channelId).notifier).addLocalMessage(event);

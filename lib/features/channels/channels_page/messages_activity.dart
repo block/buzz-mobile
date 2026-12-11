@@ -74,6 +74,16 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
           markerOf: (id) => read.contexts[id],
         );
         final unread = <FeedItem>[];
+        final isDm = row.conversationId.startsWith('dm:');
+        // An ordinary DM message is addressed to the reader like a mention,
+        // whether or not its sender tagged them: mobile tags only agent DM
+        // partners, and desktop never tags a human one.
+        bool addressed(FeedItem event) =>
+            event.category == 'mention' ||
+            (isDm &&
+                event.category == 'activity' &&
+                !isThreadReply(event.tags) &&
+                !isChannelSentReply(event.tags));
         // The inbox includes its representative event in groupItems.
         for (final event in row.groupItems) {
           final channelId = event.channelId;
@@ -82,7 +92,7 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
                   event.kind != EventKind.streamMessageV2)) {
             continue;
           }
-          if (event.category != 'mention' &&
+          if (!addressed(event) &&
               !(event.category == 'activity' &&
                   (isThreadReply(event.tags) ||
                       isChannelSentReply(event.tags)))) {
@@ -96,12 +106,11 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
           }
           unread.add(event);
         }
-        // Ordinary DM messages share a recipient mention. When only thread
-        // activity remains, each thread needs its own destination in Unreads.
+        // When only thread activity remains, each thread needs its own
+        // destination in Unreads.
         final splitThreads =
-            row.conversationId.startsWith('dm:') &&
-            (view == MessagesUnreadView.cards ||
-                !unread.any((event) => event.category == 'mention'));
+            isDm &&
+            (view == MessagesUnreadView.cards || !unread.any(addressed));
         for (final event in unread) {
           final key = splitThreads
               ? inboxConversationId(event.tags, event.id)
