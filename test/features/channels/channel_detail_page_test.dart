@@ -174,6 +174,7 @@ part 'channel_detail_page_test/review_avatar_tests.dart';
 part 'channel_detail_page_test/archive_navigation_tests.dart';
 part 'channel_detail_page_test/saved_channel_preview_tests.dart';
 part 'channel_detail_page_test/quiet_agent_message_tests.dart';
+part 'channel_detail_page_test/quiet_run_fix_tests.dart';
 part 'channel_detail_page_test/conversation_path_tests.dart';
 part 'channel_detail_page_test/conversation_path_work_tests.dart';
 
@@ -876,6 +877,7 @@ void main() {
   _ephemeralCountdownTests();
   _savedChannelPreviewTests();
   quietAgentMessageTests();
+  quietRunFixTests();
   testWidgets('chat Back follows visibility of the conversation list', (
     tester,
   ) async {

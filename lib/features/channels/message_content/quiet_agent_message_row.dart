@@ -145,15 +145,29 @@ class QuietAgentMessage extends HookConsumerWidget {
                                     padding: const EdgeInsetsDirectional.only(
                                       start: Grid.xs,
                                     ),
-                                    child: Text(
-                                      replies,
-                                      key: ValueKey(
-                                        'quiet-agent-run-replies-${message.id}',
+                                    // Bounded so a large text size can't
+                                    // squeeze out the preview; the count
+                                    // leads, so it survives the ellipsis.
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth:
+                                            MediaQuery.sizeOf(context).width *
+                                            messageTextMaxWidthFraction *
+                                            0.3,
                                       ),
-                                      style: style.copyWith(
-                                        color: context.tertiaryTextColor,
+                                      child: Text(
+                                        replies,
+                                        key: ValueKey(
+                                          'quiet-agent-run-replies-'
+                                          '${message.id}',
+                                        ),
+                                        style: style.copyWith(
+                                          color: context.tertiaryTextColor,
+                                        ),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      maxLines: 1,
                                     ),
                                   ),
                                 ),

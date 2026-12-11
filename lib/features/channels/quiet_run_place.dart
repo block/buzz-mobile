@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -40,8 +41,14 @@ void useQuietRunPlace<T>(
   final latest = useRef(rows)..value = rows;
   final enabledNow = useRef(enabled)..value = enabled;
   final visibleEndNow = useRef(visibleEnd)..value = visibleEnd;
+  final context = useContext();
   final animate = useRef(true)
-    ..value = !MediaQuery.disableAnimationsOf(useContext());
+    ..value =
+        !MediaQuery.disableAnimationsOf(context) &&
+        !(defaultTargetPlatform == TargetPlatform.iOS &&
+            View.of(
+              context,
+            ).platformDispatcher.accessibilityFeatures.reduceMotion);
   final tops = useRef(const <String, double>{});
   final rowOf = useRef(const <String, String>{});
   // The row to hold after a tap, by its first message, and where its top was.
@@ -65,36 +72,6 @@ void useQuietRunPlace<T>(
         now: positions.itemPositions.value
             .where((position) => position.index == index)
             .firstOrNull,
-      );
-    }
-
-    // The list publishes positions after each layout, so a hold placed here
-    // sees the regrouped rows.
-    void hold(_Hold target) {
-      pending.value = null;
-      if (!free()) return;
-      final (:index, :now) = find(target.id) ?? (index: -1, now: null);
-      if (index < 0) return;
-      if (now == null) {
-        // Bring the row into layout first; the next pass places its top.
-        debugQuietRunPlaceMoves++;
-        controller.jumpTo(index: index, alignment: reverse ? 0.5 : target.top);
-        if (target.passes > 1) {
-          pending.value = target.next();
-        } else {
-          reveal.value = target.end;
-        }
-        return;
-      }
-      reveal.value = target.end;
-      final top = reverse ? 1 - now.itemTrailingEdge : now.itemLeadingEdge;
-      if ((top - target.top).abs() < 0.0005) return;
-      // A reversed list aligns a row's bottom, so its top needs its height.
-      final height = now.itemTrailingEdge - now.itemLeadingEdge;
-      debugQuietRunPlaceMoves++;
-      controller.jumpTo(
-        index: index,
-        alignment: reverse ? 1 - target.top - height : target.top,
       );
     }
 
@@ -126,6 +103,40 @@ void useQuietRunPlace<T>(
           duration: const Duration(milliseconds: 300),
           curve: Curves.easeOutCubic,
         ),
+      );
+    }
+
+    // The list publishes positions after each layout, so a hold placed here
+    // sees the regrouped rows.
+    void hold(_Hold target) {
+      pending.value = null;
+      if (!free()) return;
+      final (:index, :now) = find(target.id) ?? (index: -1, now: null);
+      if (index < 0) return;
+      if (now == null) {
+        // Bring the row into layout first; the next pass places its top.
+        debugQuietRunPlaceMoves++;
+        controller.jumpTo(index: index, alignment: reverse ? 0.5 : target.top);
+        if (target.passes > 1) {
+          pending.value = target.next();
+        } else {
+          reveal.value = target.end;
+        }
+        return;
+      }
+      final top = reverse ? 1 - now.itemTrailingEdge : now.itemLeadingEdge;
+      if ((top - target.top).abs() < 0.0005) {
+        // Already in place: no jump will republish positions, so show now.
+        if (target.end case final end?) show(end);
+        return;
+      }
+      reveal.value = target.end;
+      // A reversed list aligns a row's bottom, so its top needs its height.
+      final height = now.itemTrailingEdge - now.itemLeadingEdge;
+      debugQuietRunPlaceMoves++;
+      controller.jumpTo(
+        index: index,
+        alignment: reverse ? 1 - target.top - height : target.top,
       );
     }
 
