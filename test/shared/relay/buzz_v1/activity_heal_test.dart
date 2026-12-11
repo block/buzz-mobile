@@ -137,10 +137,19 @@ void main() {
         ((jsonDecode(request.body) as Map)['intents'] as List).length,
   ];
 
+  /// The relay tags each outcome: `{"status": "applied"}`.
   http.Response answer(
     List<String> outcomes, {
     List<Object?> rows = const [],
-  }) => http.Response(jsonEncode({'outcomes': outcomes, 'rows': rows}), 200);
+  }) => http.Response(
+    jsonEncode({
+      'outcomes': [
+        for (final outcome in outcomes) {'status': outcome},
+      ],
+      'rows': rows,
+    }),
+    200,
+  );
 
   Map<String, Object?> markThrough(String channel) => {
     'type': 'mark_through',

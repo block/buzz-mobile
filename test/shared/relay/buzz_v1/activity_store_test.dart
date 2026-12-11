@@ -642,10 +642,20 @@ void main() {
           ],
     ];
 
+    // Outcomes in the relay's tagged shape; a status the client doesn't know,
+    // such as 'unknown', reads as unknown.
     http.Response answer(
       List<String> outcomes, {
       List<Object?> rows = const [],
-    }) => http.Response(jsonEncode({'outcomes': outcomes, 'rows': rows}), 200);
+    }) => http.Response(
+      jsonEncode({
+        'outcomes': [
+          for (final status in outcomes) {'status': status},
+        ],
+        'rows': rows,
+      }),
+      200,
+    );
 
     test('wait for a list read and every gate, then go one request at a time, '
         'in order', () async {
