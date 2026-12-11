@@ -380,7 +380,9 @@ class _ReadStateHealSource implements HealSource {
 
   /// A synced channel unread or a `msg:` force on this device, or an Inbox
   /// mark unread on the scope. An Inbox mark saved before scopes existed
-  /// names none, so it can't be matched to a row.
+  /// names none, so it can't be matched to a row. An Inbox entry counts as
+  /// in force whenever it exists: stale ones are pruned only while the inbox
+  /// provider is watched, so this errs toward not healing.
   @override
   bool marked(String channelId, String? rootId) {
     final readState = _ref.read(readStateProvider.notifier);

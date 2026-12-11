@@ -68,6 +68,7 @@ void main() {
       jsonDecode(File(_vectorsPath).readAsStringSync()) as Map<String, dynamic>;
 
   setUp(() async {
+    debugSimulateProcessRestart();
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
@@ -220,6 +221,7 @@ void main() {
     // Next start: the saved copy shows `general` unread, but the relay has
     // since had it read elsewhere, which only a fresh read shows.
     relay.put(channelRow('general', at: 1000));
+    debugSimulateProcessRestart();
     final source = _Source(reads);
     fakeAsync((async) {
       final second = start(source);
@@ -253,6 +255,58 @@ void main() {
       expect(sent(), [markThrough('news')]);
     });
   });
+
+  test('a store built again in the process that carried does not heal until '
+      'the next start', () async {
+    relay.put(channelRow('general', at: 1000, unread: true));
+    fakeAsync((async) {
+      final carried = start(_Source({'general': 1005}));
+      trigger(async, carried);
+      carried.store.settleCarryover();
+      // A community switched away and back, or a reconnect, builds another.
+      final again = start(_Source({'general': 1005}));
+      expect([again.store.carried, again.store.carriedBefore], [true, false]);
+      trigger(async, again);
+      wait(async, healJitter * 2);
+      expect(sent(), isEmpty);
+
+      debugSimulateProcessRestart();
+      final next = start(_Source({'general': 1005}));
+      expect(next.store.carriedBefore, isTrue);
+      trigger(async, next);
+      wait(async, healJitter);
+      expect(sent(), [markThrough('general')]);
+    });
+  });
+
+  test(
+    'a source that throws backs the heal off like an unknown outcome',
+    () async {
+      await carriedEarlier();
+      relay.put(channelRow('general', at: 1000, unread: true));
+      var failing = true;
+      fakeAsync((async) {
+        final run = start(
+          _Source(
+            {'general': 1005},
+            mark: (_, _) {
+              if (failing) throw StateError('source failed');
+              return false;
+            },
+          ),
+        );
+        trigger(async, run);
+        wait(async, healJitter ~/ 2);
+        expect(sent(), isEmpty);
+        expect(run.store.healed, isFalse);
+
+        failing = false;
+        wait(async, const Duration(milliseconds: 1500));
+        expect(sent(), [markThrough('general')]);
+        expect(run.store.healed, isTrue);
+      });
+    },
+  );
 
   test('an unknown outcome is resent unchanged, and the heal is saved only '
       'once every outcome is known', () async {

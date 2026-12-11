@@ -37,6 +37,10 @@ class ActivityState {
 
 /// Where one community's list and marker survive restarts.
 abstract interface class ActivityStorage {
+  /// Names the record, so a settled carryover is known across the stores one
+  /// process builds over it.
+  String get scope;
+
   Object? load();
   void save(Object value);
   void clear();
@@ -92,6 +96,9 @@ class PrefsActivityStorage implements ActivityStorage {
   final SharedPreferences _prefs;
   final String _key;
   final int maxBytes;
+
+  @override
+  String get scope => _key;
 
   @override
   Object? load() {
@@ -186,6 +193,16 @@ class _ActivityList {
   };
 }
 
+/// The records whose carryover settled in this process, whichever store did
+/// it: a store built again over one (a community switched away and back, a
+/// reconnect after the relay went dark) is still in the start that carried.
+final _carriedThisProcess = <String>{};
+
+/// Makes the next store built see the carryovers settled so far as earlier
+/// starts', as a restart does.
+@visibleForTesting
+void debugSimulateProcessRestart() => _carriedThisProcess.clear();
+
 /// What was saved: the list (null when missing, from another version or
 /// unreadable, so the next read is page one) and the one-time flags, which
 /// an older record without them reads as unset.
@@ -253,7 +270,8 @@ class ActivityStore extends ChangeNotifier {
     _status = saved.page == null ? ActivityStatus.empty : ActivityStatus.ready;
     _carried = saved.carried;
     _healed = saved.healed;
-    carriedBefore = saved.carried;
+    carriedBefore =
+        saved.carried && !_carriedThisProcess.contains(storage.scope);
     _queue = ActivityIntentQueue(
       write: write,
       isOpen: () => _answered && _gates.every((gate) => gate.value),
@@ -305,8 +323,8 @@ class ActivityStore extends ChangeNotifier {
   /// Bumped by [clear], so a read begun before it is dropped when it lands.
   int _epoch = 0;
 
-  /// The carryover had settled when this store was made: it ran in an
-  /// earlier start, not this one.
+  /// The carryover had settled when this store was made, and in an earlier
+  /// start of the app, not this process (even by another store).
   late final bool carriedBefore;
 
   bool get carried => _carried;
@@ -318,7 +336,10 @@ class ActivityStore extends ChangeNotifier {
 
   /// The carryover's outcome is known for every mark it sent: saves
   /// [carried], which [carriedBefore] reads from the next start on.
-  void settleCarryover() => _setFlag(carried: true);
+  void settleCarryover() {
+    _carriedThisProcess.add(_storage.scope);
+    _setFlag(carried: true);
+  }
 
   /// The heal's outcome is known for every mark it sent.
   void settleHeal() => _setFlag(healed: true);

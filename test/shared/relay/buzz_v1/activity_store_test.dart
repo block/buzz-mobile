@@ -32,6 +32,7 @@ void main() {
   final key = activityStorageKey(_keys.public, _relayUrl);
 
   setUp(() async {
+    debugSimulateProcessRestart();
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
@@ -508,6 +509,7 @@ void main() {
 
     older.clear();
     expect(saved(), {'v': 1, 'carried': true, 'healed': true});
+    debugSimulateProcessRestart();
     final restarted = open();
     expect(restarted.state.status, ActivityStatus.empty);
     expect([restarted.carriedBefore, restarted.healed], [true, true]);
@@ -1053,6 +1055,9 @@ class _FailingStorage implements ActivityStorage {
     if (failSaves) throw StateError('disk full');
     _inner.save(value);
   }
+
+  @override
+  String get scope => _inner.scope;
 
   @override
   void clear() => _inner.clear();

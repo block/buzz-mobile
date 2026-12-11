@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+
 import '../../read_state/read_state_format.dart' show threadContextKey;
 import 'activity_api.dart';
 import 'activity_store.dart';
@@ -125,7 +127,15 @@ class ActivityHeal {
         ),
       );
     }
-    if (await _pass()) _later(healBackoff(_failures++, _random));
+    var retry = true;
+    try {
+      retry = await _pass();
+    } on Object catch (error) {
+      // As an unknown outcome: back off and look again. Only the type is
+      // logged, never what the source or a row held.
+      debugPrint('buzz_v1 heal failed: ${error.runtimeType}');
+    }
+    if (retry) _later(healBackoff(_failures++, _random));
   }
 
   /// One pass: saves the heal as done when every outcome is known, and
@@ -143,6 +153,7 @@ class ActivityHeal {
   }
 
   void _later(Duration wait) {
+    if (_closed) return;
     _waiting = Timer(wait, () {
       _waiting = null;
       unawaited(run());
