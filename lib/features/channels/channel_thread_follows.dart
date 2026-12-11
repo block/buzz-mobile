@@ -153,19 +153,19 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     );
     // Dropped with the channel's evidence (see ObservedUnreadRevisions).
     final cache = _observedUnreadRevisions.derived;
-    final cached = cache[channelId] as _AdmittedEntry?;
-    if (cached != null &&
+    final cached = cache[channelId];
+    if (cached is _AdmittedEntry &&
         cached.key == key &&
         identical(cached.participatedSet, _participatedRootIds) &&
         identical(cached.authoredSet, _authoredRootIds)) {
       return cached.admitted;
     }
     final admitted = _judgeObserved(channelId, events, rules, myPk, isDm);
-    cache[channelId] = (
-      key: key,
-      participatedSet: _participatedRootIds,
-      authoredSet: _authoredRootIds,
-      admitted: admitted,
+    cache[channelId] = _AdmittedEntry(
+      key,
+      _participatedRootIds,
+      _authoredRootIds,
+      admitted,
     );
     return admitted;
   }
@@ -265,17 +265,24 @@ extension UnreadAdmission on ChannelsNotifier {
   /// and thread follows, as it would if the channel list received it now.
   /// Pass [isDm] for a conversation the channel list doesn't hold, such as
   /// a hidden DM.
-  bool admitsUnread(NostrEvent event, String channelId, {bool? isDm}) {
-    final rules = _admissionRules();
-    final myPk = rules.myPk;
+  /// Pass [muted] when judging many events at once, so the muted set is
+  /// worked out once. Reads the rules directly: no cache, so no version.
+  bool admitsUnread(
+    NostrEvent event,
+    String channelId, {
+    bool? isDm,
+    Set<String>? muted,
+  }) {
+    final myPk = ref.read(myPubkeyProvider);
     if (myPk == null) return true;
+    final follows = ref.read(threadFollowsProvider);
     return _admits(
       event,
       channelId,
       myPk,
-      rules.muted,
-      rules.followed,
-      rules.unfollowed,
+      muted ?? mutedChannelIdsOf(ref.read(channelMutesProvider)),
+      follows.followedRootIds,
+      follows.unfollowedRootIds,
       isDm: isDm ?? channelById(channelId)?.isDm ?? false,
     );
   }
@@ -308,16 +315,28 @@ class _AdmissionVersion {
         !setEquals(last.$2, muted) ||
         !setEquals(last.$3, followed) ||
         !setEquals(last.$4, unfollowed)) {
-      _last = (myPk, muted, followed, unfollowed);
       _version++;
     }
+    // Kept even when equal, so the next read with these same sets stops at
+    // setEquals' identity check instead of walking them again.
+    _last = (myPk, muted, followed, unfollowed);
     return _version;
   }
 }
 
-typedef _AdmittedEntry = ({
-  ({int revision, int rules, int participated, int authored, bool isDm}) key,
-  Set<String> participatedSet,
-  Set<String> authoredSet,
-  Map<String, ObservedUnreadEvent> admitted,
-});
+/// A class, not a record, so reading it back from the untyped cache is a
+/// plain type check.
+final class _AdmittedEntry {
+  _AdmittedEntry(
+    this.key,
+    this.participatedSet,
+    this.authoredSet,
+    this.admitted,
+  );
+
+  final ({int revision, int rules, int participated, int authored, bool isDm})
+  key;
+  final Set<String> participatedSet;
+  final Set<String> authoredSet;
+  final Map<String, ObservedUnreadEvent> admitted;
+}

@@ -873,6 +873,7 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
       ),
       channelId,
       isDm: true,
+      muted: muted,
     );
   }
 
