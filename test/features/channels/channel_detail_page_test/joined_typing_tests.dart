@@ -1,8 +1,9 @@
 part of '../channel_detail_page_test.dart';
 
 /// An author's typing row directly under their own latest message is the
-/// last row of that message's group. Everywhere else it stays a separate
-/// block with its own name and avatar.
+/// last row of that message's group while they are typing where that message
+/// is. Everywhere else it stays a separate block with its own name and
+/// avatar.
 void joinedTypingTests() {
   for (final (surface, kind) in const [
     ('timeline', 'channel'),
@@ -15,11 +16,22 @@ void joinedTypingTests() {
       tester,
     ) async {
       final semantics = tester.ensureSemantics();
+      // Tall enough to show the whole conversation.
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final inThread = surface == 'thread';
       // Two confirmed people: messages hide the name and the avatar.
       final pair = kind != 'channel';
-      // Ahead of the clock, so no typing entry expires on a slow run.
-      final start = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 30;
+      // Ahead of the clock, so no typing entry expires on a slow run, and
+      // clear of local midnight, so only the steps that mean to change day.
+      var start = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 30;
+      final end = DateTime.fromMillisecondsSinceEpoch((start + 600) * 1000);
+      if (end.day != DateTime.fromMillisecondsSinceEpoch(start * 1000).day) {
+        start =
+            DateTime(end.year, end.month, end.day).millisecondsSinceEpoch ~/
+            1000;
+      }
       const request = threadIdRoot;
       final participants = ['self', 'scout'];
       final channel = !pair
@@ -66,7 +78,9 @@ void joinedTypingTests() {
           disableAnimations: true,
           signingPubkey: 'self',
           huddleCurrentPubkey: 'self',
-          knownAgentPubkeys: const {'scout'},
+          // In the channel Scout is the viewer's agent and nothing else
+          // marks it as one, so its messages draw a round avatar.
+          knownAgentPubkeys: pair ? const {'scout'} : const {},
           inventoryAgents: const {'scout'},
           members: [
             if (pair)
@@ -132,6 +146,27 @@ void joinedTypingTests() {
         RegExp('^${RegExp.escape(label)}\$', multiLine: true),
       );
       final pill = find.byKey(const ValueKey('thread-working-dots'));
+      // What the avatar on one of Scout's messages is, read where one shows.
+      bool? messageAvatarIsAgent;
+      Size? messageProfileButtonSize;
+
+      /// The profile button on [avatar], the one in the row [within].
+      Finder profileButton(Finder within, Finder avatar) {
+        final button = find.descendant(
+          of: within,
+          matching: spoken('Open Scout profile'),
+        );
+        expect(
+          tester.getSemantics(button),
+          matchesSemantics(
+            label: 'Open Scout profile',
+            isButton: true,
+            hasTapAction: true,
+          ),
+        );
+        expect(tester.getRect(button), tester.getRect(avatar));
+        return button;
+      }
 
       /// One frame after [change]: the avatar moves within it, not later.
       Future<void> frame(void Function() change) async {
@@ -175,6 +210,14 @@ void joinedTypingTests() {
             avatar.right + messageAvatarContentGap,
             closeTo(dotsRect.left, 0.01),
           );
+          // The group's avatar as the message had it: the same shape and
+          // the same profile button.
+          expect(
+            tester.widget<AvatarImage>(typingAvatar).isAgent,
+            messageAvatarIsAgent,
+          );
+          final button = profileButton(typingRow, typingAvatar);
+          expect(tester.getSize(button), messageProfileButtonSize);
         }
       }
 
@@ -204,6 +247,15 @@ void joinedTypingTests() {
           .widget<Text>(find.descendant(of: avatar, matching: find.text('S')))
           .style;
       final messageInitial = pair ? null : initialStyle(avatarOf('reply1'));
+      if (!pair) {
+        messageProfileButtonSize = tester.getSize(
+          profileButton(row('reply1'), avatarOf('reply1')),
+        );
+        messageAvatarIsAgent = tester
+            .widget<AvatarImage>(avatarOf('reply1'))
+            .isAgent;
+        expect(messageAvatarIsAgent, isFalse);
+      }
 
       // Typing again under its author's own reply joins that reply's group.
       await frame(() => typing.setEntries([typingBy('scout', 3)]));
@@ -215,6 +267,28 @@ void joinedTypingTests() {
       }
       await tester.pumpAndSettle();
       expectJoined('reply1');
+      if (!pair) {
+        // It opens Scout's profile on a tap and for a screen reader.
+        for (final viaScreenReader in [false, true]) {
+          if (viaScreenReader) {
+            tester.binding.renderViews.single.owner!.semanticsOwner!
+                .performAction(
+                  tester
+                      .getSemantics(profileButton(typingRow, typingAvatar))
+                      .id,
+                  SemanticsAction.tap,
+                );
+          } else {
+            await tester.tap(typingAvatar);
+          }
+          await tester.pumpAndSettle();
+          final sheet = find.byType(UserProfileSheet);
+          expect(tester.widget<UserProfileSheet>(sheet).pubkey, 'scout');
+          Navigator.of(tester.element(sheet)).pop();
+          await tester.pumpAndSettle();
+          expectJoined('reply1');
+        }
+      }
 
       // A row for several typers is a separate block, as before.
       await frame(
@@ -268,31 +342,96 @@ void joinedTypingTests() {
           closeTo(1, 0.01),
         );
       }
+      // The other order: the typing ends and the reply lands a frame later.
+      // The avatar goes back to the last reply, then on to the new one.
+      await frame(() => typing.setEntries([typingBy('scout', 6)]));
+      expectJoined('reply2');
+      await frame(() => typing.setEntries(const []));
+      expectAvatarBack('reply2');
+      history.add(message('reply3', 'scout', 7));
+      await frame(() => messages.setMessages([...history]));
+      expectAvatarBack('reply3');
+      expect(avatarOf('reply2'), findsNothing);
+      expect(nameLine('reply3'), findsNothing);
+      expect(bubble('reply3').top - bubble('reply2').bottom, closeTo(1, 0.01));
+
       if (!inThread) {
-        // Work tagged to the request keeps its pill: alone in a DM, with the
-        // end row in a channel, and never in a flat Solo chat.
-        await frame(
-          () => typing.setEntries([typingBy('scout', 6, thread: request)]),
-        );
+        // Work in the request's thread will not land under Scout's reply
+        // here, so its row is a separate block. It keeps its pill: alone in
+        // a DM, with the end row in a channel, never in a flat Solo chat.
+        final inRequest = typingBy('scout', 8, thread: request);
+        await frame(() => typing.setEntries([inRequest]));
         await tester.pumpAndSettle();
         expect(pill, kind == 'solo' ? findsNothing : findsOneWidget);
         if (kind == 'dm') {
-          expectAvatarBack('reply2');
+          expectAvatarBack('reply3');
         } else {
-          expectJoined('reply2');
+          expectSeparate('reply3', 'Scout', avatar: true);
+          // The viewer's working agent keeps the agent shape there.
+          expect(tester.widget<AvatarImage>(typingAvatar).isAgent, isTrue);
         }
+        // Typing here as well is a message on its way here: it joins.
+        await frame(() => typing.setEntries([inRequest, typingBy('scout', 8)]));
+        expect(pill, kind == 'solo' ? findsNothing : findsOneWidget);
+        expectJoined('reply3');
       }
 
       // Someone else posts: the row stays at the end, under their message,
       // as a separate block, and the reply above has its avatar back.
-      await frame(() => typing.setEntries([typingBy('scout', 7)]));
-      expectJoined('reply2');
+      await frame(() => typing.setEntries([typingBy('scout', 9)]));
+      expectJoined('reply3');
       final other = pair ? 'self' : 'alice';
-      history.add(message('other', other, 8));
+      history.add(message('other', other, 10));
       await frame(() => messages.setMessages([...history]));
       expectSeparate('other', 'Scout', avatar: true);
-      expect(avatarOf('reply2'), pair ? findsNothing : findsOneWidget);
-      expect(typingRow, findsOneWidget);
+      expect(avatarOf('reply3'), pair ? findsNothing : findsOneWidget);
+      history.add(message('reply4', 'scout', 11));
+      await frame(() {
+        typing.setEntries(const []);
+        messages.setMessages([...history]);
+      });
+      expectAvatarBack('reply4');
+
+      // Long work stays joined. Typing that goes on past 300 seconds is
+      // still the group's last row, and is again once someone else who
+      // typed as well has stopped.
+      await frame(() => typing.setEntries([typingBy('scout', 12)]));
+      expectJoined('reply4');
+      await frame(() => typing.setEntries([typingBy('scout', 11 + 301)]));
+      expectJoined('reply4');
+      await frame(
+        () => typing.setEntries([
+          typingBy('scout', 11 + 302),
+          typingBy('alice', 11 + 302),
+        ]),
+      );
+      expectSeparate('reply4', 'Scout and 1 other', avatar: true);
+      await frame(() => typing.setEntries([typingBy('scout', 11 + 303)]));
+      expectJoined('reply4');
+
+      // The message that work ends in groups as any message does: this late,
+      // it starts a group of its own and the reply has its avatar back.
+      const late = 11 + 304;
+      history.add(message('late', 'scout', late));
+      await frame(() => messages.setMessages([...history]));
+      expect(nameLine('late'), findsOneWidget);
+      expect(avatarOf('reply4'), pair ? findsNothing : findsOneWidget);
+      await frame(() => typing.setEntries(const []));
+      expectAvatarBack('late');
+
+      // Joined typing also goes on into another day. Once it has stopped,
+      // typing that starts this late is a separate block.
+      const days = 2 * 24 * 60 * 60;
+      await frame(() => typing.setEntries([typingBy('scout', late + 1)]));
+      expectJoined('late');
+      await frame(() => typing.setEntries([typingBy('scout', late + days)]));
+      expectJoined('late');
+      await frame(() => typing.setEntries(const []));
+      expectAvatarBack('late');
+      await frame(
+        () => typing.setEntries([typingBy('scout', late + days + 1)]),
+      );
+      expectSeparate('late', 'Scout', avatar: true);
       expect(tester.takeException(), isNull);
       semantics.dispose();
     });

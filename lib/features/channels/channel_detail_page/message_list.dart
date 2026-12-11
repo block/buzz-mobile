@@ -91,6 +91,7 @@ class _MessageList extends HookConsumerWidget {
       () => groupMembershipTimelineEntries(entries),
       [entries],
     );
+    final typingRow = _useTypingRow(this, displayEntries, displayedTyping);
     final slotIndexById = useMemoized(
       () => <String, int>{
         for (var i = 0; i < displayEntries.length; i++)
@@ -1037,8 +1038,7 @@ class _MessageList extends HookConsumerWidget {
                   // dates the previous group (see the day index above).
                   final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
                       _rowDisplayFlags(displayEntries, chronIdx);
-                  final joinsTyping =
-                      index == 0 && _typingJoinsRow(message, displayedTyping);
+                  final joinsTyping = index == 0 && typingRow.joined;
                   final animate = isRecentLocalMessageSendAnimation(
                     localSendAnimations,
                     message.id,
@@ -1149,13 +1149,7 @@ class _MessageList extends HookConsumerWidget {
                               restoreComposerFocus: restoreComposerFocus,
                             ),
                           ],
-                          if (index == 0)
-                            ?_timelineTypingRow(
-                              this,
-                              displayedTyping,
-                              workingAgents,
-                              joined: joinsTyping,
-                            ),
+                          if (index == 0) ?typingRow.row,
                         ],
                       ),
                     ),

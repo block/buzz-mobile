@@ -84,6 +84,8 @@ void main() {
       int? createdAt,
       List<List<String>> tags = const [],
       bool isSystem = false,
+      String? rootId,
+      String? parentId,
     }) => TimelineMessage(
       id: 'above',
       pubkey: agent,
@@ -91,83 +93,206 @@ void main() {
       content: 'Above',
       tags: tags,
       isSystem: isSystem,
+      rootId: rootId,
+      parentId: parentId,
     );
     TypingEntry typed(String pubkey, int typedAt, {String? thread}) =>
         TypingEntry(
           pubkey: pubkey,
           threadHeadId: thread,
-          expiresAtMs: typedAt * 1000 + 8000,
+          expiresAtMs: typedAt * 1000 + typingLifetimeMs,
         );
-    final cases = <(String, TimelineMessage, List<TypingEntry>, {bool joins})>[
-      ('its author types', message(), [typed(agent, noon + 1)], joins: true),
-      (
-        'pubkey case differs',
-        message(),
-        [typed(agent.toUpperCase(), noon + 1)],
-        joins: true,
-      ),
-      (
-        'its author types in two scopes',
-        message(),
-        [typed(agent, noon + 1), typed(agent, noon + 2, thread: 'root')],
-        joins: true,
-      ),
-      (
-        'typed exactly 300 seconds later',
-        message(),
-        [typed(agent, noon + 300)],
-        joins: true,
-      ),
-      (
-        'typed 301 seconds later',
-        message(),
-        [typed(agent, noon + 301)],
-        joins: false,
-      ),
-      (
-        'an older entry does not hide a later one',
-        message(),
-        [typed(agent, noon + 301), typed(agent, noon + 1, thread: 'root')],
-        joins: false,
-      ),
-      (
-        'typed the next day',
-        message(createdAt: at(23, 59)),
-        [typed(agent, at(0, 0, 30, 11))],
-        joins: false,
-      ),
-      ('nobody types', message(), <TypingEntry>[], joins: false),
-      (
-        'someone else types',
-        message(),
-        [typed('other', noon + 1)],
-        joins: false,
-      ),
-      (
-        'its author and someone else type',
-        message(),
-        [typed(agent, noon + 1), typed('other', noon + 1)],
-        joins: false,
-      ),
-      (
-        'the message has an attachment',
-        message(
-          tags: [
-            ['imeta', 'url https://example.org/a.png', 'm image/png'],
-          ],
-        ),
-        [typed(agent, noon + 1)],
-        joins: false,
-      ),
-      (
-        'the message is a system row',
-        message(isSystem: true),
-        [typed(agent, noon + 1)],
-        joins: false,
-      ),
-    ];
-    for (final (name, above, entries, :joins) in cases) {
-      expect(typingJoinsMessageGroup(above, entries), joins, reason: name);
+    final cases =
+        <
+          (
+            String,
+            TimelineMessage,
+            List<TypingEntry>, {
+            bool joins,
+            bool alreadyJoined,
+          })
+        >[
+          (
+            'its author types',
+            message(),
+            [typed(agent, noon + 1)],
+            joins: true,
+            alreadyJoined: false,
+          ),
+          (
+            'pubkey case differs',
+            message(),
+            [typed(agent.toUpperCase(), noon + 1)],
+            joins: true,
+            alreadyJoined: false,
+          ),
+          // Where the author types: only typing a message under this one
+          // would come from joins it.
+          (
+            'its author types in a thread, the message is top-level',
+            message(),
+            [typed(agent, noon + 1, thread: 'root')],
+            joins: false,
+            alreadyJoined: false,
+          ),
+          (
+            'the message heads the thread its author types in',
+            TimelineMessage(
+              id: 'root',
+              pubkey: agent,
+              createdAt: noon,
+              content: 'Above',
+            ),
+            [typed(agent, noon + 1, thread: 'root')],
+            joins: false,
+            alreadyJoined: false,
+          ),
+          (
+            'its author types in the thread the message is in',
+            message(rootId: 'root', parentId: 'parent'),
+            [typed(agent, noon + 1, thread: 'ROOT')],
+            joins: true,
+            alreadyJoined: false,
+          ),
+          (
+            'its author types in the nested thread the message replies in',
+            message(rootId: 'root', parentId: 'parent'),
+            [typed(agent, noon + 1, thread: 'parent')],
+            joins: true,
+            alreadyJoined: false,
+          ),
+          (
+            'its author types in another thread',
+            message(rootId: 'root', parentId: 'root'),
+            [typed(agent, noon + 1, thread: 'elsewhere')],
+            joins: false,
+            alreadyJoined: false,
+          ),
+          (
+            'its author types top-level under a thread reply shown flat',
+            message(rootId: 'root', parentId: 'root'),
+            [typed(agent, noon + 1)],
+            joins: true,
+            alreadyJoined: false,
+          ),
+          (
+            'its author types here and in a thread',
+            message(),
+            [typed(agent, noon + 1), typed(agent, noon + 2, thread: 'root')],
+            joins: true,
+            alreadyJoined: false,
+          ),
+          // The time is that of the typing here, not in the other thread.
+          (
+            'typing in a thread is later than the limit',
+            message(),
+            [typed(agent, noon + 1), typed(agent, noon + 301, thread: 'root')],
+            joins: true,
+            alreadyJoined: false,
+          ),
+          (
+            'typing in a thread is earlier than the limit',
+            message(),
+            [typed(agent, noon + 301), typed(agent, noon + 1, thread: 'root')],
+            joins: false,
+            alreadyJoined: false,
+          ),
+          (
+            'typed exactly 300 seconds later',
+            message(),
+            [typed(agent, noon + 300)],
+            joins: true,
+            alreadyJoined: false,
+          ),
+          (
+            'typed 301 seconds later',
+            message(),
+            [typed(agent, noon + 301)],
+            joins: false,
+            alreadyJoined: false,
+          ),
+          (
+            'typed the next day',
+            message(createdAt: at(23, 59)),
+            [typed(agent, at(0, 0, 30, 11))],
+            joins: false,
+            alreadyJoined: false,
+          ),
+          // Typing that joined when it started stays joined as it goes on.
+          (
+            'joined, and still typing 301 seconds later',
+            message(),
+            [typed(agent, noon + 301)],
+            joins: true,
+            alreadyJoined: true,
+          ),
+          (
+            'joined, and still typing the next day',
+            message(createdAt: at(23, 59)),
+            [typed(agent, at(0, 0, 30, 11))],
+            joins: true,
+            alreadyJoined: true,
+          ),
+          (
+            'joined, and someone else types too',
+            message(),
+            [typed(agent, noon + 1), typed('other', noon + 1)],
+            joins: false,
+            alreadyJoined: true,
+          ),
+          (
+            'joined, and now typing only in a thread',
+            message(),
+            [typed(agent, noon + 1, thread: 'root')],
+            joins: false,
+            alreadyJoined: true,
+          ),
+          (
+            'nobody types',
+            message(),
+            <TypingEntry>[],
+            joins: false,
+            alreadyJoined: true,
+          ),
+          (
+            'someone else types',
+            message(),
+            [typed('other', noon + 1)],
+            joins: false,
+            alreadyJoined: false,
+          ),
+          (
+            'its author and someone else type',
+            message(),
+            [typed(agent, noon + 1), typed('other', noon + 1)],
+            joins: false,
+            alreadyJoined: false,
+          ),
+          (
+            'the message has an attachment',
+            message(
+              tags: [
+                ['imeta', 'url https://example.org/a.png', 'm image/png'],
+              ],
+            ),
+            [typed(agent, noon + 1)],
+            joins: false,
+            alreadyJoined: true,
+          ),
+          (
+            'the message is a system row',
+            message(isSystem: true),
+            [typed(agent, noon + 1)],
+            joins: false,
+            alreadyJoined: true,
+          ),
+        ];
+    for (final (name, above, entries, :joins, :alreadyJoined) in cases) {
+      expect(
+        typingJoinsMessageGroup(above, entries, alreadyJoined: alreadyJoined),
+        joins,
+        reason: name,
+      );
     }
   });
   testWidgets('one to two keeps the gentle straight repositioning', (

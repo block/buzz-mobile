@@ -89,28 +89,3 @@ List<Object?> _rowInputs(
     for (final grouped in entryGroup) grouped.message,
   ];
 }
-
-/// Whether the typing row under the newest [message] joins that message's
-/// group, taking the group's avatar from it; see [typingJoinsMessageGroup].
-bool _typingJoinsRow(TimelineMessage message, List<TypingEntry> typing) =>
-    !TypingMotionPreview.enabled && typingJoinsMessageGroup(message, typing);
-
-/// The typing row under the newest message, or null while nobody is typing.
-Widget? _timelineTypingRow(
-  _MessageList list,
-  List<TypingEntry> typing,
-  Set<String> workingAgents, {
-  required bool joined,
-}) {
-  if (TypingMotionPreview.enabled) {
-    return TypingMotionPreview(channelId: list.channelId);
-  }
-  if (typing.isEmpty) return null;
-  return InlineAgentTyping(
-    channelId: list.channelId,
-    entries: typing,
-    knownAgents: workingAgents,
-    joined: joined,
-    viewerPubkey: list.currentPubkey,
-  );
-}
