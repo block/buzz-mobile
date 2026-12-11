@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show gzip;
+import 'dart:isolate';
 
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
+import 'package:buzz/shared/relay/relay_query_response.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
 import 'fake_buzz_v1_relay.dart';
@@ -31,6 +35,8 @@ void main() {
   test(
     'every request carries fresh NIP-98 over the exact URL and method',
     () async {
+      // On a real isolate, so a row with its preview and an outcome cross it.
+      _decodeInIsolate();
       relay.put(channelRow('general', at: 1));
       final api = client();
       final page = await api.activity();
@@ -123,6 +129,8 @@ void main() {
   test(
     'a gzip page is inflated; a body that is not JSON is malformed',
     () async {
+      // On a real isolate, so the page and both error types cross it intact.
+      _decodeInIsolate();
       relay.queued
         ..add(
           http.Response.bytes(
@@ -130,15 +138,63 @@ void main() {
             200,
           ),
         )
-        ..add(http.Response('<html>', 200));
+        ..add(http.Response('<html>', 200))
+        ..add(
+          http.Response.bytes(
+            gzip.encode(List.filled(buzzV1MaxResponseBytes + 1, 0x20)),
+            200,
+          ),
+        );
       final api = client();
       expect((await api.activity()).marker, '1.0');
       await expectLater(
         api.activity(),
         throwsA(isA<ActivityFormatException>()),
       );
+      await expectLater(api.activity(), throwsA(isA<RelayResponseTooLarge>()));
     },
   );
+
+  // A zero timer queued as the response is handed over runs before the result
+  // only if decoding leaves the calling isolate's event loop free.
+  for (final (name, call) in [
+    ('activity', (BuzzV1Client api) => api.activity()),
+    (
+      'readState',
+      (BuzzV1Client api) =>
+          api.readState([const ReadIntent.markThrough('general', 'm1')]),
+    ),
+  ]) {
+    test('$name decodes its response off the calling isolate', () async {
+      _decodeInIsolate();
+      final order = <String>[];
+      final api = BuzzV1Client(
+        relayOrigin: Uri.parse(_relayUrl),
+        nsec: _keys.nsec,
+        pubkey: _keys.public,
+        http: RelayHttpQueryClient(
+          client: MockClient((request) async {
+            Timer.run(() => order.add('event loop'));
+            return http.Response(
+              jsonEncode({
+                'rows': [],
+                'marker': '1.0',
+                'outcomes': [
+                  {'status': 'applied'},
+                ],
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }),
+        ),
+      );
+      addTearDown(api.close);
+      await call(api);
+      order.add('decoded');
+      expect(order, ['event loop', 'decoded']);
+    });
+  }
 
   test('read-state takes 1 to 100 intents', () async {
     final api = client();
@@ -150,4 +206,12 @@ void main() {
     );
     expect(relay.requests, isEmpty);
   });
+}
+
+/// Puts decoding back on its own isolate for one test; the test config runs
+/// it in place so fake time can deliver it.
+void _decodeInIsolate() {
+  final prior = debugRunBuzzV1Decode;
+  debugRunBuzzV1Decode = Isolate.run;
+  addTearDown(() => debugRunBuzzV1Decode = prior);
 }
