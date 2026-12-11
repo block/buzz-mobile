@@ -4939,9 +4939,9 @@ void main() {
       expect(marked, isNot(contains('msg:m39')));
     });
 
-    testWidgets('reading a thread tail writes the thread catch-up mark', (
-      tester,
-    ) async {
+    final threadUnreadVariant = ValueVariant({false, true});
+    testWidgets('thread catch-up keeps the entry divider', (tester) async {
+      final nestedUnread = threadUnreadVariant.currentValue!;
       tester.view.physicalSize = const Size(400, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -4949,7 +4949,10 @@ void main() {
         ReadStateState(
           isReady: true,
           pubkey: 'self',
-          contexts: {threadActivityContextKey(threadIdRoot): 1100},
+          contexts: {
+            threadActivityContextKey(threadIdRoot): 1100,
+            if (nestedUnread) ...{'msg:reply1': 1101, 'msg:reply2': 1102},
+          },
           version: 0,
         ),
       );
@@ -4962,12 +4965,23 @@ void main() {
       final replies = [
         for (var i = 0; i < 3; i++)
           _textMsg(
-            id: 'reply$i',
+            id: i == 0 ? threadIdParent : 'reply$i',
             pubkey: 'bob',
             content: 'Reply $i',
             createdAt: 1100 + i,
             extraTags: const [
               ['e', threadIdRoot, '', 'reply'],
+            ],
+          ),
+        if (nestedUnread)
+          _textMsg(
+            id: 'nested-unread',
+            pubkey: 'carol',
+            content: 'Nested unread reply',
+            createdAt: 1102,
+            extraTags: const [
+              ['e', threadIdRoot, '', 'root'],
+              ['e', threadIdParent, '', 'reply'],
             ],
           ),
       ];
@@ -5021,11 +5035,14 @@ void main() {
 
       final divider = find.text('New messages');
       expect(divider, findsOneWidget);
+      final nextRow = nestedUnread
+          ? find.byKey(const ValueKey('nested-thread-summary-$threadIdParent'))
+          : findRichText('Reply 1');
       expect(
         tester.getCenter(divider).dy,
         inExclusiveRange(
           tester.getCenter(findRichText('Reply 0')).dy,
-          tester.getCenter(findRichText('Reply 1')).dy,
+          tester.getTopLeft(nextRow).dy,
         ),
       );
 
@@ -5034,9 +5051,8 @@ void main() {
       // its root is loaded. The covered channel page does not read meanwhile.
       expect(readState.markedContexts, {
         threadContextKey(threadIdRoot): 1102,
-        'msg:reply0': 1100,
-        'msg:reply1': 1101,
-        'msg:reply2': 1102,
+        'msg:$threadIdParent': 1100,
+        if (!nestedUnread) ...{'msg:reply1': 1101, 'msg:reply2': 1102},
       });
 
       navigator.pop();
@@ -5044,7 +5060,7 @@ void main() {
       unawaited(openThread());
       await tester.pumpAndSettle();
       expect(divider, findsNothing);
-    });
+    }, variant: threadUnreadVariant);
 
     testWidgets('a thread opened directly reads its head', (tester) async {
       tester.view.physicalSize = const Size(400, 800);

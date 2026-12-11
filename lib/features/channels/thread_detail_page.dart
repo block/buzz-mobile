@@ -699,10 +699,12 @@ class _ThreadDetailView extends HookConsumerWidget {
       ],
     );
     final appInUse = isAppInUse(useAppLifecycleState());
-    final (readStateReady, unreadDividerId) = useThreadUnreadDivider(ref, (
-      scope: repliesArgs,
-      headId: threadHead.id,
-    ), relayRepliesAvailable ? replies : null);
+    final (readStateReady, unreadBoundary) = useThreadUnreadDivider(
+      ref,
+      (scope: repliesArgs, headId: threadHead.id),
+      relayRepliesAvailable ? childrenByParent : null,
+      savedOnlyIds: savedOnlyIds,
+    );
     final route = ModalRoute.of(context);
     final pageReadable =
         threadViewportVisible && !accessDenied && readStateReady && appInUse;
@@ -1062,7 +1064,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                       itemScrollController: itemScrollController,
                       itemPositionsListener: itemPositionsListener,
                       replies: replies,
-                      unreadDividerId: unreadDividerId,
+                      unreadBoundary: unreadBoundary,
                       knownAgents: threadTyping.isEmpty
                           ? const {}
                           : ref.watch(meAgentInventoryProvider).value ??

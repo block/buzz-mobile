@@ -12,7 +12,7 @@ class _ThreadMessageList extends HookWidget {
   final ItemScrollController itemScrollController;
   final ItemPositionsListener itemPositionsListener;
   final List<TimelineMessage> replies;
-  final String? unreadDividerId;
+  final ThreadUnreadBoundary? unreadBoundary;
   final List<TypingEntry> inlineTyping;
   final Set<String> knownAgents;
   final AsyncValue<List<NostrEvent>> relayReplyState;
@@ -49,7 +49,7 @@ class _ThreadMessageList extends HookWidget {
     required this.itemScrollController,
     required this.itemPositionsListener,
     required this.replies,
-    required this.unreadDividerId,
+    required this.unreadBoundary,
     required this.inlineTyping,
     required this.knownAgents,
     required this.relayReplyState,
@@ -217,6 +217,8 @@ class _ThreadMessageList extends HookWidget {
               .where((message) => !savedOnlyIds.contains(message.id))
               .toList();
     final readLiveMessages = useLatestMessagesReader(liveMessages);
+    final dividerBeforeSummary = unreadBoundary?.beforeNestedSummary ?? false;
+    final unreadReplyId = dividerBeforeSummary ? null : unreadBoundary?.replyId;
     final typingJoins = useTypingJoinsMessageGroup(
       replies.lastOrNull,
       inlineTyping,
@@ -329,7 +331,10 @@ class _ThreadMessageList extends HookWidget {
                         // Chronological list: index 1 = oldest reply.
                         final chronologicalIndex = index - 1;
                         final reply = replies[chronologicalIndex];
-                        final showUnreadDivider = reply.id == unreadDividerId;
+                        final showUnreadDivider = reply.id == unreadReplyId;
+                        final showUnreadBeforeSummary =
+                            dividerBeforeSummary &&
+                            reply.id == unreadBoundary?.replyId;
                         final previousReply = chronologicalIndex > 0
                             ? replies[chronologicalIndex - 1]
                             : null;
@@ -358,7 +363,7 @@ class _ThreadMessageList extends HookWidget {
                             reply.hasAttachments ||
                             nextReply?.hasAttachments == true ||
                             nextReply == null ||
-                            nextReply.id == unreadDividerId ||
+                            nextReply.id == unreadReplyId ||
                             !isSameDay(reply.createdAt, nextReply.createdAt) ||
                             nextReply.pubkey.toLowerCase() !=
                                 reply.pubkey.toLowerCase() ||
@@ -390,6 +395,7 @@ class _ThreadMessageList extends HookWidget {
                         final inputs = [
                           showDayDivider,
                           showUnreadDivider,
+                          showUnreadBeforeSummary,
                           showAuthor,
                           showAvatar && !joinsTyping,
                           endsDay,
@@ -468,7 +474,9 @@ class _ThreadMessageList extends HookWidget {
                                       restoreComposerFocus:
                                           restoreComposerFocus,
                                     ),
-                                    if (nestedSummary != null)
+                                    if (nestedSummary != null) ...[
+                                      if (showUnreadBeforeSummary)
+                                        const UnreadMessagesDivider(),
                                       _NestedThreadSummaryRow(
                                         summary: nestedSummary,
                                         replyMessage: reply,
@@ -478,6 +486,7 @@ class _ThreadMessageList extends HookWidget {
                                         isMember: isMember,
                                         isArchived: isArchived,
                                       ),
+                                    ],
                                     if (showsTyping)
                                       InlineAgentTyping(
                                         channelId: channelId,
