@@ -127,20 +127,6 @@ class _MessageList extends HookConsumerWidget {
     // The target's last placed index. Releasing also ends a pending jump.
     final initialMessageAnchor = useRef<int?>(null);
     final initialMessagePlacement = useRef(0);
-    useQuietRunPlace(
-      ref,
-      channelId,
-      displayEntries,
-      idOf: (entry) => entry.message.id,
-      controller: itemScrollController,
-      positions: itemPositionsListener,
-      reverse: true,
-      // A placed link or a jump owns its place; the latest follows new posts.
-      enabled: () =>
-          initialMessageAnchor.value == null &&
-          !isAutoScrolling.value &&
-          (hasUserScrolled.value || !followsLatest.value),
-    );
     useEffect(() {
       didJumpToInitialMessage.value = false;
       initialMessageAnchor.value = null;
@@ -177,6 +163,21 @@ class _MessageList extends HookConsumerWidget {
             return builder(timelineBottomInset());
           },
         );
+    useQuietRunPlace(
+      ref,
+      channelId,
+      displayEntries,
+      idOf: (entry) => entry.message.id,
+      controller: itemScrollController,
+      positions: itemPositionsListener,
+      reverse: true,
+      // A placed link or a jump owns its place; the latest follows new posts.
+      enabled: () =>
+          initialMessageAnchor.value == null &&
+          !isAutoScrolling.value &&
+          (hasUserScrolled.value || !followsLatest.value),
+      visibleEnd: () => 1 - timelineBottomInset() / context.size!.height,
+    );
     // A landscape keyboard can hide the header, leaving only the status bar.
     final headerYielded = FrostedScaffold.headerYieldedOf(context);
     useEffect(
@@ -1104,7 +1105,6 @@ class _MessageList extends HookConsumerWidget {
                                 authorPubkey: message.pubkey,
                                 currentPubkey: currentPubkey,
                               ),
-                            // A folded run shows its latest update.
                             _MessageBubble(
                               message: entryGroup.last.message,
                               quietLine: quietLine,

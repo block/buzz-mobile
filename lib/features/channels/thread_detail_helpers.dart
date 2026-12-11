@@ -191,6 +191,7 @@ int _threadTailIndex(int rowCount) => rowCount;
   required ItemScrollController controller,
   required ItemPositionsListener positions,
   required ValueNotifier<bool> ready,
+  required double Function() visibleEnd,
 }) {
   final open = ref.watch(quietRunsOpenProvider(channelId));
   final threadRows = useMemoized(() => _threadRows(replies, open), [
@@ -206,6 +207,7 @@ int _threadTailIndex(int rowCount) => rowCount;
     positions: positions,
     leadingItems: 1,
     enabled: () => ready.value,
+    visibleEnd: visibleEnd,
   );
   return threadRows;
 }

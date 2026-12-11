@@ -197,6 +197,8 @@ class _ThreadDetailView extends HookConsumerWidget {
     final itemScrollController = useMemoized(ItemScrollController.new);
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
     final initialViewportReady = useState(false);
+    // Set once the page knows its viewport and composer, below.
+    final visibleEnd = useRef<double Function()>(() => 1);
     final (:rows, :rowOf) = _useThreadRows(
       ref,
       channelId,
@@ -204,6 +206,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       controller: itemScrollController,
       positions: itemPositionsListener,
       ready: initialViewportReady,
+      visibleEnd: () => visibleEnd.value(),
     );
     final showingSavedReplies = replies.any(
       (reply) => savedOnlyIds.contains(reply.id),
@@ -259,6 +262,9 @@ class _ThreadDetailView extends HookConsumerWidget {
       reservesComposer: reservesComposer,
       safeBottom: safeBottom,
     );
+    visibleEnd.value = () => viewportHeight() <= 0
+        ? 1
+        : 1 - (Grid.xs + bottomObstruction()) / viewportHeight();
     // A landscape keyboard can hide the header, leaving only the status bar.
     final screenSize = MediaQuery.sizeOf(context);
     final statusBarHeight = MediaQuery.viewPaddingOf(context).top;

@@ -324,9 +324,12 @@ void quietAgentMessageTests() {
       await tester.tap(line);
       await tester.pumpAndSettle();
       expect(line, findsNothing);
-      // A thread opens in place, at the first update below Collapse; the
-      // channel keeps the link's target placed until the reader scrolls.
-      expect(thread ? find.byType(QuietRunCollapse) : row, findsOneWidget);
+      // A thread scrolls the opened run to its last update; the channel
+      // keeps the link's target placed until the reader scrolls.
+      expect(
+        thread ? find.byKey(ValueKey('thread-message-row-${id(39)}')) : row,
+        findsOneWidget,
+      );
 
       if (!thread) {
         // A new link from the mounted channel keeps the folded line until
@@ -992,14 +995,28 @@ void quietAgentMessageTests() {
               ['audience', 'agents'],
             ],
           ),
-        for (var i = 0; i < 30; i++)
+        for (var i = 0; i < 30; i++) ...[
           _textMsg(
             id: id(100 + i),
             pubkey: 'bob',
             content: 'Ordinary post $i',
-            createdAt: now - 300 + i,
+            createdAt: now - 300 + 3 * i,
             extraTags: reply,
           ),
+          // A short run, which fits on screen when it opens.
+          if (i == 2)
+            for (var j = 0; j < 2; j++)
+              _textMsg(
+                id: id(500 + j),
+                pubkey: 'alice',
+                content: 'Quick check $j',
+                createdAt: now - 300 + 3 * i + 1 + j,
+                extraTags: [
+                  ...reply,
+                  ['audience', 'agents'],
+                ],
+              ),
+        ],
       ];
       final events = [if (thread) head, ...replies];
       final typing = _FakeTypingNotifier(const []);
@@ -1030,30 +1047,58 @@ void quietAgentMessageTests() {
       );
       await tester.pumpAndSettle();
       double top(Finder finder) => tester.getRect(finder).top;
-      final line = find.byKey(ValueKey('quiet-agent-run-${id(39)}'));
+      Finder row(int i) => find.byKey(
+        ValueKey('${thread ? 'thread-' : ''}message-row-${id(i)}'),
+      );
+      final composeTop = top(find.byType(ComposeBar).last);
       final list = find.byKey(
         ValueKey(thread ? 'thread-message-list' : 'channel-message-list'),
       );
-      await tester.dragUntilVisible(line, list, const Offset(0, 200));
-      await tester.pumpAndSettle();
-      // Mid-screen, clear of the header and compose bar, so the reader can
-      // tap it. The pause before letting go keeps the list from flinging.
-      final drag = await tester.startGesture(tester.getCenter(list));
-      final step = Offset(0, (280 - top(line)) / 10);
-      for (var i = 0; i < 10; i++) {
-        await drag.moveBy(step);
-        await tester.pump(const Duration(milliseconds: 16));
+      // Brings [target] mid-screen, clear of the header and compose bar, so
+      // the reader can tap it. The pause before letting go keeps the list
+      // from flinging.
+      Future<void> park(Finder target) async {
+        await tester.dragUntilVisible(target, list, const Offset(0, 200));
+        await tester.pumpAndSettle();
+        final drag = await tester.startGesture(tester.getCenter(list));
+        final step = Offset(0, (280 - top(target)) / 10);
+        for (var i = 0; i < 10; i++) {
+          await drag.moveBy(step);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pump(const Duration(seconds: 1));
+        await drag.up();
+        await tester.pumpAndSettle();
       }
-      await tester.pump(const Duration(seconds: 1));
-      await drag.up();
+
+      // A run that fits on screen opens where its line was, and stays put.
+      final short = find.byKey(ValueKey('quiet-agent-run-${id(501)}'));
+      await park(short);
+      final shortTop = top(short);
+      await tester.tap(short);
+      await tester.pumpAndSettle();
+      final shortCollapse = find.byKey(
+        ValueKey('quiet-agent-collapse-${id(500)}'),
+      );
+      expect(top(shortCollapse), moreOrLessEquals(shortTop, epsilon: 1));
+      expect(tester.getRect(row(501)).bottom, lessThan(composeTop));
+      await tester.tap(shortCollapse);
       await tester.pumpAndSettle();
 
-      // Opening the run starts it where its line was.
-      final lineTop = top(line);
+      // A longer run opens where its line was, then scrolls until its last
+      // update rests just above the compose bar.
+      final line = find.byKey(ValueKey('quiet-agent-run-${id(39)}'));
+      await park(line);
       await tester.tap(line);
       await tester.pumpAndSettle();
+      expect(
+        tester.getRect(row(39)).bottom,
+        inInclusiveRange(composeTop - 24, composeTop + 0.5),
+      );
+
+      // Back up at its top, it keeps its Collapse row.
       final collapse = find.byKey(ValueKey('quiet-agent-collapse-${id(0)}'));
-      expect(top(collapse), moreOrLessEquals(lineTop, epsilon: 1));
+      await park(collapse);
 
       if (!thread) {
         // Agent work under an update leaves the open run as it opened: it

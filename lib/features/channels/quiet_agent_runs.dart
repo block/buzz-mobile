@@ -138,21 +138,23 @@ class QuietRunsOpenNotifier extends Notifier<Map<String, List<String>>> {
   Map<String, List<String>> build() => const {};
 
   /// The run whose first row on screen keeps its place as the next change
-  /// regroups the runs, for that frame only.
-  List<String>? get placeHint => _placeHint;
-  List<String>? _placeHint;
+  /// regroups the runs, for that frame only, and whether the list then
+  /// scrolls to show the run's end.
+  ({List<String> ids, bool reveal})? get placeHint => _placeHint;
+  ({List<String> ids, bool reveal})? _placeHint;
 
-  void _holdPlace(List<String> ids) {
-    _placeHint = ids;
+  void _holdPlace(List<String> ids, {bool reveal = false}) {
+    _placeHint = (ids: ids, reveal: reveal);
     SchedulerBinding.instance.addPostFrameCallback((_) => _placeHint = null);
   }
 
   /// Opens the run of [ids], a folded line's messages, as when the line is
   /// tapped or a link or Jump to unread lands on it. A tapped line passes
-  /// [keepPlace], so the open run starts where the line was.
+  /// [keepPlace], so the open run starts where the line was and the list
+  /// then scrolls to its last update.
   void open(List<String> ids, {bool keepPlace = false}) {
     if (ids.isEmpty || state.containsKey(ids.first)) return;
-    if (keepPlace) _holdPlace(ids);
+    if (keepPlace) _holdPlace(ids, reveal: true);
     state = {...state, ids.first: List.unmodifiable(ids)};
   }
 
