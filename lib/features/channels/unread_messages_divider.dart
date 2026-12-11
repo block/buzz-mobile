@@ -21,15 +21,13 @@ class UnreadMessagesDivider extends StatelessWidget {
             ConstrainedBox(
               constraints: BoxConstraints(maxWidth: constraints.maxWidth * .6),
               child: Text(
-                'New messages',
-                textAlign: TextAlign.center,
+                'New',
+                textAlign: TextAlign.end,
                 style: context.textTheme.labelMedium?.copyWith(
                   color: labelColor,
                 ),
               ),
             ),
-            const SizedBox(width: Grid.xs),
-            Expanded(child: Divider(color: accent, thickness: 1)),
           ],
         ),
       ),

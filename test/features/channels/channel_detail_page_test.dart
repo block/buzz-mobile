@@ -5033,7 +5033,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 300));
 
-      final divider = find.text('New messages');
+      final divider = find.text('New');
       expect(divider, findsOneWidget);
       final nextRow = nestedUnread
           ? find.byKey(const ValueKey('nested-thread-summary-$threadIdParent'))
@@ -8063,7 +8063,7 @@ void main() {
         find.byKey(const ValueKey('channel-jump-to-oldest-unread')),
         findsNothing,
       );
-      expect(find.text('New messages'), findsNothing);
+      expect(find.byType(UnreadMessagesDivider), findsNothing);
     });
 
     testWidgets('jumps to the oldest unread with compact inverse controls', (
@@ -8579,20 +8579,28 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(findRichText('Message 21'), findsOneWidget);
-          final divider = find.text('New messages');
+          final divider = find.text('New');
           expect(divider, findsOneWidget);
           expect(
             tester.getCenter(divider).dy,
             lessThan(tester.getCenter(findRichText('Message 21')).dy),
           );
-          final lines = tester.widgetList<Divider>(
-            find.descendant(
-              of: find.byType(UnreadMessagesDivider),
-              matching: find.byType(Divider),
-            ),
+          final unreadRow = find.byType(UnreadMessagesDivider);
+          final line = find.descendant(
+            of: unreadRow,
+            matching: find.byType(Divider),
           );
           final accent = ChatColors.of(tester.element(divider)).outgoing;
-          expect(lines.map((line) => line.color), [accent, accent]);
+          expect(line, findsOneWidget);
+          expect(tester.widget<Divider>(line).color, accent);
+          expect(
+            tester.getTopRight(line).dx,
+            lessThan(tester.getTopLeft(divider).dx),
+          );
+          expect(
+            tester.getTopRight(divider).dx,
+            closeTo(tester.getTopRight(unreadRow).dx, .01),
+          );
           expect(findRichText('Message 50'), findsNothing);
           expect(messagesNotifier.fetchOlderCalls, 1);
         },
