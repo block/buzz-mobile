@@ -1655,6 +1655,10 @@ void main() {
     // A's read lands late, then B refreshes and still loads nothing.
     gate.complete();
     await slowRefresh;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // A's late result never reaches B's visible feed.
+    expect(container.read(activityProvider).value?.mentions, isEmpty);
+    expect(inbox(), isEmpty);
     await container.read(activityProvider.notifier).refresh();
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(inbox(), isEmpty);
