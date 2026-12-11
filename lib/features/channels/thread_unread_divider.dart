@@ -1,9 +1,9 @@
-import 'package:clock/clock.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
+import '../../shared/relay/nostr_models.dart';
 import 'channels_provider.dart';
 import 'thread_replies_provider.dart';
 import 'timeline_message.dart';
@@ -12,7 +12,6 @@ import 'unread_badge/observed_unread_event.dart';
 typedef ThreadUnreadBoundary = ({String replyId, bool beforeNestedSummary});
 
 class _ThreadUnreadEntry {
-  final openedAt = clock.now().millisecondsSinceEpoch ~/ 1000;
   ThreadUnreadBoundary? boundary;
 }
 
@@ -21,6 +20,7 @@ class _ThreadUnreadEntry {
   WidgetRef ref,
   ({ThreadRepliesArgs scope, String headId}) thread,
   Map<String, List<TimelineMessage>>? confirmedChildren, {
+  required List<NostrEvent>? confirmedHistory,
   required Set<String> savedOnlyIds,
 }) {
   final args = thread.scope;
@@ -33,7 +33,26 @@ class _ThreadUnreadEntry {
     [thread, readStateReady],
   );
   final channels = ref.read(channelsProvider.notifier);
-  final unreadRevision = entry.boundary != null || readState == null
+  final entryUnreadIds = useMemoized(() {
+    if (readState == null) return const <String>{};
+    final observed = channels.observedUnreadEventsByChannel[args.channelId];
+    return {
+      for (final event in observed?.values ?? const <ObservedUnreadEvent>[])
+        if (_wasUnread(event, args, readState)) event.id,
+      for (final entry in readState.forcedUnreadContexts.entries)
+        if (entry.value == args.channelId &&
+            entry.key.startsWith(msgContextPrefix))
+          entry.key.substring(msgContextPrefix.length),
+    };
+  }, [entry, readState]);
+  // The first relay history result can contain unread replies before the
+  // directory records their evidence. Later live arrivals aren't in it.
+  final historyIds = useMemoized(
+    () => confirmedHistory?.map((event) => event.id).toSet(),
+    [entry, confirmedHistory != null],
+  );
+  final unreadRevision =
+      entry.boundary != null || readState == null || historyIds == null
       ? null
       : ref.watch(
           channelsProvider.select(
@@ -41,28 +60,17 @@ class _ThreadUnreadEntry {
           ),
         );
   final unreadIds = useMemoized(() {
-    if (unreadRevision == null || readState == null) return const <String>{};
+    if (unreadRevision == null || readState == null || historyIds == null) {
+      return entryUnreadIds;
+    }
     final observed = channels.observedUnreadEventsByChannel[args.channelId];
     return {
-      for (final event in observed?.values ?? const <ObservedUnreadEvent>[])
-        if ((event.rootId == null || event.rootId == args.rootId) &&
-            // Late history can fill in entry evidence, while new live replies
-            // remain outside the entry snapshot.
-            event.createdAt <= entry.openedAt &&
-            event.createdAt >
-                (observedUnreadEventReadAt(
-                      event,
-                      args.channelId,
-                      readState.effectiveTimestamp,
-                    ) ??
-                    0))
-          event.id,
-      for (final entry in readState.forcedUnreadContexts.entries)
-        if (entry.value == args.channelId &&
-            entry.key.startsWith(msgContextPrefix))
-          entry.key.substring(msgContextPrefix.length),
+      ...entryUnreadIds,
+      for (final id in historyIds)
+        if (observed?[id] case final event?)
+          if (_wasUnread(event, args, readState)) id,
     };
-  }, [entry, readState, unreadRevision]);
+  }, [entryUnreadIds, historyIds, unreadRevision, readState]);
   // Wait for the first confirmed match, then keep it through read updates.
   final boundary = useMemoized(() {
     if (entry.boundary case final matched?) return matched;
@@ -78,6 +86,20 @@ class _ThreadUnreadEntry {
   }, [entry, confirmedChildren, unreadIds, savedOnlyIds]);
   return (readStateReady, boundary);
 }
+
+bool _wasUnread(
+  ObservedUnreadEvent event,
+  ThreadRepliesArgs args,
+  ReadStateState readState,
+) =>
+    (event.rootId == null || event.rootId == args.rootId) &&
+    event.createdAt >
+        (observedUnreadEventReadAt(
+              event,
+              args.channelId,
+              readState.effectiveTimestamp,
+            ) ??
+            0);
 
 ThreadUnreadBoundary? _findBoundary(
   String headId,

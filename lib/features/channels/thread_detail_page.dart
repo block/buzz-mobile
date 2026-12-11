@@ -703,6 +703,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       ref,
       (scope: repliesArgs, headId: threadHead.id),
       relayRepliesAvailable ? childrenByParent : null,
+      confirmedHistory: relayReplyState.value,
       savedOnlyIds: savedOnlyIds,
     );
     final route = ModalRoute.of(context);
