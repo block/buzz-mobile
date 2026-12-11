@@ -27,6 +27,9 @@ class AppJourney {
   FakeRelay relay;
   SemanticsHandle? _semantics;
 
+  /// The phone's own preferences, for saving state only this phone holds.
+  SharedPreferences get prefs => _prefs;
+
   /// A signed-in phone whose community has [channels] (id to name), all
   /// joined and all read. Channels in [private] are private, the rest public.
   /// [beforeLaunch] runs once the channels exist and before the first launch,
