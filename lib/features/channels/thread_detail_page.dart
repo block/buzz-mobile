@@ -80,6 +80,8 @@ import 'date_header_scroll_activity.dart';
 import 'reading_marks.dart';
 import 'saved_channel_page.dart';
 import 'timeline_message.dart';
+import 'quiet_agent_runs.dart';
+import 'quiet_run_place.dart';
 
 part 'thread_detail_page/nested_thread_summary_row.dart';
 part 'thread_detail_page/message_list.dart';
@@ -192,6 +194,20 @@ class _ThreadDetailView extends HookConsumerWidget {
     }, [allMsgs]);
 
     final replies = childrenByParent[threadHead.id] ?? const [];
+    final itemScrollController = useMemoized(ItemScrollController.new);
+    final itemPositionsListener = useMemoized(ItemPositionsListener.create);
+    final initialViewportReady = useState(false);
+    // Set once the page knows its viewport and composer, below.
+    final visibleEnd = useRef<double Function()>(() => 1);
+    final (:rows, :rowOf) = _useThreadRows(
+      ref,
+      channelId,
+      replies,
+      controller: itemScrollController,
+      positions: itemPositionsListener,
+      ready: initialViewportReady,
+      visibleEnd: () => visibleEnd.value(),
+    );
     final showingSavedReplies = replies.any(
       (reply) => savedOnlyIds.contains(reply.id),
     );
@@ -201,8 +217,6 @@ class _ThreadDetailView extends HookConsumerWidget {
         allMsgs.where((m) => m.id == threadHead.id).firstOrNull ??
         savedHead ??
         (headFromSavedPage ? null : threadHead);
-    final itemScrollController = useMemoized(ItemScrollController.new);
-    final itemPositionsListener = useMemoized(ItemPositionsListener.create);
     final listViewport = useMemoized(LaidOutViewport.new);
     useEffect(() => listViewport.dispose, [listViewport]);
     final dateScrollActivity = useDateHeaderScrollActivity(threadHead.id);
@@ -212,7 +226,6 @@ class _ThreadDetailView extends HookConsumerWidget {
     final stickyDayTimestamp = useValueNotifier<int?>(null);
     final didJumpToInitialMessage = useRef(false);
     final initialHighlightTargetIndex = useState<int?>(null);
-    final initialViewportReady = useState(false);
     final headHeight = useState<double?>(null);
     final followsThreadTail = useRef(false);
     final userOptedOutOfTailFollow = useRef(false);
@@ -249,6 +262,9 @@ class _ThreadDetailView extends HookConsumerWidget {
       reservesComposer: reservesComposer,
       safeBottom: safeBottom,
     );
+    visibleEnd.value = () => viewportHeight() <= 0
+        ? 1
+        : 1 - (Grid.xs + bottomObstruction()) / viewportHeight();
     // A landscape keyboard can hide the header, leaving only the status bar.
     final screenSize = MediaQuery.sizeOf(context);
     final statusBarHeight = MediaQuery.viewPaddingOf(context).top;
@@ -269,14 +285,14 @@ class _ThreadDetailView extends HookConsumerWidget {
         !(relayRepliesAvailable || previewCanSettle) ||
         initialViewportReady.value;
 
-    // Item 0 is the thread head; reply `i` lives at `i + 1`.
+    // Item 0 is the thread head; row `i` lives at `i + 1`.
     const headIndex = 0;
-    int indexForReply(int chronologicalIndex) => chronologicalIndex + 1;
-    final tailAnchorIndex = replies.length + 1;
+    int indexForReply(int chronologicalIndex) => rowOf[chronologicalIndex] + 1;
+    final tailAnchorIndex = rows.length + 1;
     final stickyHead = liveHead ?? threadHead;
     final stickyDateIndex = useMemoized(
-      () => _ThreadStickyDateIndex(head: stickyHead, replies: replies),
-      [stickyHead, replies],
+      () => _ThreadStickyDateIndex(head: stickyHead, rows: rows),
+      [stickyHead, rows],
     );
 
     void updateStickyDateHeader(Iterable<ItemPosition> positions) {
@@ -306,19 +322,14 @@ class _ThreadDetailView extends HookConsumerWidget {
       }
       if (!viewportHeight().isFinite || viewportHeight() <= 0) return false;
       final boundary = _tailBoundary(bottomObstruction(), viewportHeight());
-      final lastMessageIndex = _threadTailIndex(replies.length);
-      var tailItemIsLaidOut = false;
-      var tailItemIsVisible = false;
-      for (final item in itemPositionsListener.itemPositions.value) {
-        if (item.index != lastMessageIndex) continue;
-        tailItemIsLaidOut = true;
-        tailItemIsVisible = item.itemTrailingEdge <= boundary;
-        break;
-      }
+      final lastMessageIndex = _threadTailIndex(rows.length);
+      final tail = itemPositionsListener.itemPositions.value
+          .where((item) => item.index == lastMessageIndex)
+          .firstOrNull;
       final position = activeThreadScrollPosition.value;
       return threadTailIsAtEffectiveEnd(
-        tailIsLaidOut: tailItemIsLaidOut,
-        tailIsVisible: tailItemIsVisible,
+        tailIsLaidOut: tail != null,
+        tailIsVisible: tail != null && tail.itemTrailingEdge <= boundary,
         extentAfter: position != null && position.hasContentDimensions
             ? position.extentAfter
             : null,
@@ -438,7 +449,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       return () => itemPositionsListener.itemPositions.removeListener(
         onPositionsChanged,
       );
-    }, [itemPositionsListener, replies.length, liveHead?.createdAt]);
+    }, [itemPositionsListener, stickyDateIndex]);
 
     useEffect(() {
       stickyDateHeaderState.value = StickyDateHeaderState.hidden;
@@ -490,20 +501,23 @@ class _ThreadDetailView extends HookConsumerWidget {
             headHeight.value == null) {
           return null;
         }
-        final chronologicalIndex = replies.indexWhere(
-          (reply) => reply.id == messageId,
-        );
         final targetIndex = messageId == threadHead.id
             ? headIndex
-            : chronologicalIndex < 0
-            ? null
-            : indexForReply(chronologicalIndex);
+            : _threadReplyIndex(replies, rowOf, messageId);
         if (targetIndex == null) {
           initialTailSettle.abandon();
           initialViewportReady.value = true;
           return null;
         }
         if (didJumpToInitialMessage.value) return null;
+        final linkedRow = targetIndex == headIndex
+            ? null
+            : rows[targetIndex - 1];
+        if (linkedRow case final QuietRun<TimelineMessage> run) {
+          final runs = ref.read(quietRunsOpenProvider(channelId).notifier);
+          Future.microtask(() => runs.open([for (final m in run) m.id]));
+          return null;
+        }
         didJumpToInitialMessage.value = true;
         initialTailSettle.abandon();
         userOptedOutOfTailFollow.value = true;
@@ -533,6 +547,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         canUseMessagesForInitialTarget,
         allMsgs,
         replies.length,
+        rows,
       ],
     );
 
@@ -581,9 +596,9 @@ class _ThreadDetailView extends HookConsumerWidget {
     final settleGeometry = initialTailSettle.isComplete
         ? null
         : (bottomObstruction(), viewportHeight());
-    final previousPreview = useRef<List<TimelineMessage>?>(null);
+    final previousPreview = useRef<List<List<TimelineMessage>>?>(null);
     if (!relayRepliesAvailable) {
-      previousPreview.value = showingSavedReplies ? replies : null;
+      previousPreview.value = showingSavedReplies ? rows : null;
     }
     useEffect(
       () {
@@ -633,7 +648,7 @@ class _ThreadDetailView extends HookConsumerWidget {
             final anchor = _threadPreviewAnchor(
               itemPositionsListener.itemPositions.value,
               preview,
-              replies,
+              rows,
               topOverlayFraction,
             );
             if (anchor != null) {
@@ -657,7 +672,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         // Positions still describe the list as it was *before* these replies, so
         // compare against the old tail. Measuring against the new one only reads
         // as "at the tail" when exactly one reply arrived.
-        final previousTailAnchorIndex = previous + 1;
+        final previousTailAnchorIndex = _rowsBefore(rowOf, previous) + 1;
         final wasAtTail =
             (preview != null && followsThreadTail.value) ||
             positions.isEmpty ||
@@ -736,33 +751,23 @@ class _ThreadDetailView extends HookConsumerWidget {
       final topEdge = linkedReplyTop() / viewportHeight() - 0.01;
       final bottomEdge =
           1 - ((Grid.xs + bottomObstruction()) / viewportHeight()) + 0.01;
-      final visible = <TimelineMessage>[];
-      for (final position in itemPositionsListener.itemPositions.value) {
-        // The head is read like a reply. A thread opened directly, from a
-        // link or a notification, may be the only place it is seen.
-        final replyIndex = position.index - indexForReply(0);
-        final message = position.index == headIndex
-            ? (liveDeletionHidesHead || identical(liveHead, savedHead)
-                  ? null
-                  : liveHead)
-            : replyIndex < 0 || replyIndex >= replies.length
+      // The head is read like a reply. A thread opened directly, from a link
+      // or a notification, may be the only place it is seen.
+      final visible = _threadVisibleMessages(
+        itemPositionsListener.itemPositions.value,
+        head: liveDeletionHidesHead || identical(liveHead, savedHead)
             ? null
-            : replies[replyIndex];
-        if (message != null &&
-            !savedOnlyIds.contains(message.id) &&
-            isReadableRow(
-              position,
-              start: topEdge,
-              end: bottomEdge,
-              linked: message.id == initialMessageId,
-            )) {
-          visible.add(message);
-        }
-      }
+            : liveHead,
+        rows: rows,
+        savedOnlyIds: savedOnlyIds,
+        start: topEdge,
+        end: bottomEdge,
+        linkedId: initialMessageId,
+      );
       // The tail can sit at the scroll end while the keyboard still covers
       // it, so it counts as the bottom only when its end is above the
       // keyboard and composer.
-      final tailIndex = _threadTailIndex(replies.length);
+      final tailIndex = _threadTailIndex(rows.length);
       final atBottom =
           savedOnlyIds.isEmpty &&
           replies.isNotEmpty &&
@@ -953,7 +958,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         // A jump away from the tail can briefly leave the position at an
         // estimated end; only content growing at the real tail is followed.
         itemPositionsListener.itemPositions.value.any(
-          (item) => item.index == _threadTailIndex(replies.length),
+          (item) => item.index == _threadTailIndex(rows.length),
         );
 
     linkedReplyPlacement.value = (oldPosition, newPosition) {
@@ -1067,6 +1072,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                       itemScrollController: itemScrollController,
                       itemPositionsListener: itemPositionsListener,
                       replies: replies,
+                      rows: rows,
                       knownAgents: threadTyping.isEmpty
                           ? const {}
                           : ref.watch(meAgentInventoryProvider).value ??

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../../shared/agents/is_quiet_agent_message.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/mentions/mention_tags.dart';
@@ -208,6 +209,10 @@ class TimelineMessage {
   /// Root event ID of the thread (null for top-level messages).
   final String? rootId;
 
+  /// Whether the original event is a quiet agent message, when [tags] may
+  /// come from an edit, whose tags don't carry its audience.
+  final bool? _quietAgent;
+
   const TimelineMessage({
     required this.id,
     required this.pubkey,
@@ -222,7 +227,9 @@ class TimelineMessage {
     this.reactions = const [],
     this.parentId,
     this.rootId,
-  }) : createdAtMs = createdAtMs ?? createdAt * 1000;
+    bool? quietAgent,
+  }) : createdAtMs = createdAtMs ?? createdAt * 1000,
+       _quietAgent = quietAgent;
 
   /// Attachment messages stay visually distinct from surrounding messages,
   /// even when several are sent by the same author in quick succession.
@@ -232,6 +239,11 @@ class TimelineMessage {
         content,
         parseImetaTags(tags),
       ).any((segment) => segment.attachment);
+
+  /// Whether this is a quiet agent message (`audience: agents`), which a
+  /// conversation shows as one line of its own. An edit keeps the
+  /// original's audience, as desktop does.
+  bool get isQuietAgent => _quietAgent ?? isQuietAgentMessage(tags);
 }
 
 /// A main-timeline entry: a root message with an optional thread summary.
@@ -587,6 +599,7 @@ List<TimelineMessage> _formatTimeline(
         createdAtMs: channelEventMilliseconds(event),
         content: edit?.content ?? event.content,
         tags: effectiveTags,
+        quietAgent: isQuietAgentMessage(event.tags),
         edited: edit != null,
         mentionPubkeys: mentions,
         reactions: reactionsFor(event.id),

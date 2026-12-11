@@ -8,6 +8,7 @@ import 'package:buzz/features/channels/message_content/linked_message_author.dar
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/quiet_run_place.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
@@ -840,6 +841,7 @@ void main() {
       composeBuilds = 0;
       headerBuilds = 0;
       messageListBuilds = 0;
+      debugQuietRunPlaceMoves = 0;
 
       for (final event in scenario.buildEvents()) {
         relay.deliver(event);
@@ -854,6 +856,11 @@ void main() {
         timelinePublishes,
         lessThanOrEqualTo(scenario.maxTimelinePublishes),
         reason: '${scenario.name}: timeline publishes per flush',
+      );
+      expect(
+        debugQuietRunPlaceMoves,
+        0,
+        reason: '${scenario.name}: no run regroups, so nothing holds a place',
       );
       expect(
         openerDeletionChanges,

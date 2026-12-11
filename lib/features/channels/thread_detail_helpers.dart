@@ -180,7 +180,110 @@ bool threadTailIsAtEffectiveEnd({
         extentAfter != null &&
         extentAfter <= _threadTailScrollTolerance);
 
-int _threadTailIndex(int replyCount) => replyCount;
+int _threadTailIndex(int rowCount) => rowCount;
+
+/// The thread's rows from [_threadRows], with [channelId]'s open runs; a
+/// tapped run keeps its place once [ready] (see [useQuietRunPlace]).
+({List<List<TimelineMessage>> rows, List<int> rowOf}) _useThreadRows(
+  WidgetRef ref,
+  String channelId,
+  List<TimelineMessage> replies, {
+  required ItemScrollController controller,
+  required ItemPositionsListener positions,
+  required ValueNotifier<bool> ready,
+  required double Function() visibleEnd,
+}) {
+  final open = ref.watch(quietRunsOpenProvider(channelId));
+  final threadRows = useMemoized(() => _threadRows(replies, open), [
+    replies,
+    open,
+  ]);
+  useQuietRunPlace(
+    ref,
+    channelId,
+    threadRows.rows,
+    idOf: (message) => message.id,
+    controller: controller,
+    positions: positions,
+    leadingItems: 1,
+    enabled: () => ready.value,
+    visibleEnd: visibleEnd,
+  );
+  return threadRows;
+}
+
+/// A thread's list rows below its head: each reply on its own, except that a
+/// folded run of quiet agent replies shares one [QuietRun], unless [open]
+/// holds it; see [foldQuietRuns]. [rowOf] is each reply's row.
+({List<List<TimelineMessage>> rows, List<int> rowOf}) _threadRows(
+  List<TimelineMessage> replies,
+  Map<String, List<String>> open,
+) {
+  final rows = foldQuietRuns(
+    [
+      for (final reply in replies) [reply],
+    ],
+    (row) => row.single.isQuietAgent ? row.single : null,
+    open,
+  );
+  return (
+    rows: rows,
+    rowOf: [
+      for (final (index, row) in rows.indexed)
+        for (final _ in row) index,
+    ],
+  );
+}
+
+/// The messages read at [positions], between the [start] and [end] viewport
+/// fractions: the [head] at index 0, then [rows]. A folded run shows only its
+/// latest update, and replies only saved on this device are never read.
+List<TimelineMessage> _threadVisibleMessages(
+  Iterable<ItemPosition> positions, {
+  required TimelineMessage? head,
+  required List<List<TimelineMessage>> rows,
+  required Set<String> savedOnlyIds,
+  required double start,
+  required double end,
+  required String? linkedId,
+}) => [
+  for (final position in positions)
+    for (final message in switch (position.index) {
+      0 => [?head],
+      final index when index > rows.length => const <TimelineMessage>[],
+      final index => switch (rows[index - 1]) {
+        final QuietRun<TimelineMessage> run => [run.last],
+        final row => row,
+      },
+    })
+      if (!savedOnlyIds.contains(message.id) &&
+          isReadableRow(
+            position,
+            start: start,
+            end: end,
+            linked: message.id == linkedId,
+          ))
+        message,
+];
+
+/// The list index of the row holding the reply [messageId], below the head
+/// at index 0, or null when [replies] lacks it.
+int? _threadReplyIndex(
+  List<TimelineMessage> replies,
+  List<int> rowOf,
+  String messageId,
+) {
+  final chronologicalIndex = replies.indexWhere(
+    (reply) => reply.id == messageId,
+  );
+  return chronologicalIndex < 0 ? null : rowOf[chronologicalIndex] + 1;
+}
+
+/// How many rows the first [replyCount] replies fill, given each reply's row.
+int _rowsBefore(List<int> rowOf, int replyCount) =>
+    replyCount <= 0 || rowOf.isEmpty
+    ? 0
+    : rowOf[math.min(replyCount, rowOf.length) - 1] + 1;
 
 /// The viewport fraction the newest reply's bottom edge must stay above to
 /// count as visible: the top of what covers the list's bottom.
@@ -469,11 +572,14 @@ List<TimelineMessage> _provisionalThreadMessages(
 /// the list. This also works when the relay drops the first visible row.
 ({int index, double alignment})? _threadPreviewAnchor(
   Iterable<ItemPosition> positions,
-  List<TimelineMessage> preview,
-  List<TimelineMessage> replies,
+  List<List<TimelineMessage>> preview,
+  List<List<TimelineMessage>> rows,
   double top,
 ) {
-  final indices = {for (final (i, reply) in replies.indexed) reply.id: i + 1};
+  final indices = {
+    for (final (i, row) in rows.indexed)
+      for (final reply in row) reply.id: i + 1,
+  };
   final visible =
       positions
           .where(
@@ -486,7 +592,10 @@ List<TimelineMessage> _provisionalThreadMessages(
         ..sort((a, b) => a.index.compareTo(b.index));
   for (final position in visible) {
     if (position.index == 0) return null;
-    final index = indices[preview[position.index - 1].id];
+    final index = preview[position.index - 1]
+        .map((reply) => indices[reply.id])
+        .nonNulls
+        .firstOrNull;
     if (index == null) continue;
     return (index: index, alignment: position.itemLeadingEdge.clamp(0, 1));
   }

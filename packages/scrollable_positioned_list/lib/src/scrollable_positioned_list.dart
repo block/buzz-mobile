@@ -209,6 +209,14 @@ class ItemScrollController {
   /// If `false`, then [jumpTo] and [scrollTo] must not be called.
   bool get isAttached => _scrollableListState != null;
 
+  /// Whether a drag, fling or animated scroll is moving the list, which a
+  /// [jumpTo] would stop.
+  bool get isScrolling => _scrollableListState?._isScrolling ?? false;
+
+  /// Counts the jumps, scrolls and touches that move or stop the list, so a
+  /// caller can tell whether a newer one overtook its request.
+  int get generation => _scrollableListState?._generation ?? 0;
+
   _ScrollablePositionedListState? _scrollableListState;
 
   /// Immediately, without animation, reconfigure the list so that the item at
@@ -227,6 +235,9 @@ class ItemScrollController {
   /// * 0 aligns the left edge of the item with the left edge of the view
   /// * 1 aligns the left edge of the item with the right edge of the view.
   /// * 0.5 aligns the left edge of the item with the center of the view.
+  ///
+  /// [index] may lie past the current items when the list gains items in
+  /// the same frame; it is clamped to the items the list builds with.
   void jumpTo({required int index, double alignment = 0}) {
     _scrollableListState!._jumpTo(index: index, alignment: alignment);
   }
@@ -331,6 +342,8 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
 
   bool _isTransitioning = false;
 
+  int _generation = 0;
+
   var _animationController;
 
   double previousOffset = 0;
@@ -416,11 +429,17 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
 
   @override
   Widget build(BuildContext context) {
+    // A jump may aim past the items the list had when it was asked for.
+    final last = max(widget.itemCount - 1, 0);
+    if (primary.target > last) primary.target = last;
     return LayoutBuilder(
       builder: (context, constraints) {
         final cacheExtent = _cacheExtent(constraints);
         return Listener(
-          onPointerDown: (_) => _stopScroll(canceled: true),
+          onPointerDown: (_) {
+            _generation++;
+            _stopScroll(canceled: true);
+          },
           child: Stack(
             children: <Widget>[
               PostMountCallback(
@@ -501,11 +520,14 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
         widget.minCacheExtent ?? 0,
       );
 
+  bool get _isScrolling =>
+      _isTransitioning ||
+      (primary.scrollController.hasClients &&
+          primary.scrollController.position.isScrollingNotifier.value);
+
   void _jumpTo({required int index, required double alignment}) {
+    _generation++;
     _stopScroll(canceled: true);
-    if (index > widget.itemCount - 1) {
-      index = widget.itemCount - 1;
-    }
     setState(() {
       primary.scrollController.jumpTo(0);
       primary.target = index;
@@ -520,6 +542,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     Curve curve = Curves.linear,
     required List<double> opacityAnimationWeights,
   }) async {
+    _generation++;
     if (index > widget.itemCount - 1) {
       index = widget.itemCount - 1;
     }

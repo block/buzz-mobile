@@ -5,6 +5,10 @@ class _MessageBubble extends HookConsumerWidget {
   final bool showAuthor;
   final bool typingHandoff;
   final bool showAvatar;
+
+  /// How the message shows as the folded line of its run of quiet agent
+  /// messages, or null when it is an ordinary row; see [QuietAgentMessage].
+  final QuietLine? quietLine;
   final bool startsDay;
   final bool endsDay;
   final bool hasReplies;
@@ -23,6 +27,7 @@ class _MessageBubble extends HookConsumerWidget {
     required this.showAuthor,
     this.typingHandoff = false,
     this.showAvatar = true,
+    this.quietLine,
     this.startsDay = false,
     this.endsDay = false,
     required this.hasReplies,
@@ -45,6 +50,7 @@ class _MessageBubble extends HookConsumerWidget {
     );
     final messageSnapshotKey = useMemoized(GlobalKey.new, const []);
     final swipeContentKey = useMemoized(GlobalKey.new, const []);
+    final quietContentKey = useMemoized(GlobalKey.new, const []);
     final mediaOffset = useMessageMediaOffset(message.content, message.tags);
     final hasLocalReplies = ref.watch(
       threadLocalRepliesProvider(
@@ -75,6 +81,9 @@ class _MessageBubble extends HookConsumerWidget {
     final isAgent =
         ref.watch(agentMentionPubkeysProvider(currentChannelId)).contains(pk) ||
         profile?.ownerPubkey != null;
+    // An update of an open run sits in the run's panel, which takes the
+    // avatar column's place.
+    final avatarColumn = !ownMessage && showSenderIdentity && quietLine == null;
 
     // Watch only profiles referenced by this message. A batched profile fetch
     // should not rebuild every visible message just because an unrelated user
@@ -192,9 +201,9 @@ class _MessageBubble extends HookConsumerWidget {
                             : Alignment.centerLeft,
                         child: Padding(
                           padding: EdgeInsets.only(
-                            left: ownMessage || !showSenderIdentity
-                                ? 0
-                                : messageAvatarSize + messageAvatarContentGap,
+                            left: avatarColumn
+                                ? messageAvatarSize + messageAvatarContentGap
+                                : 0,
                           ),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -256,7 +265,7 @@ class _MessageBubble extends HookConsumerWidget {
                             : TextDirection.ltr,
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          if (!ownMessage && showSenderIdentity) ...[
+                          if (avatarColumn) ...[
                             const SizedBox(width: messageAvatarSize),
                             const SizedBox(width: messageAvatarContentGap),
                           ],
@@ -449,7 +458,7 @@ class _MessageBubble extends HookConsumerWidget {
                           ),
                         ],
                       ),
-                      if (showAvatar && !ownMessage && showSenderIdentity)
+                      if (showAvatar && avatarColumn)
                         Positioned(
                           left: 0,
                           bottom: 0,
@@ -495,15 +504,35 @@ class _MessageBubble extends HookConsumerWidget {
         ),
       ),
     );
+    final line = quietLine;
     return MessageSwipeReply(
-      contentKey: swipeContentKey,
+      contentKey: line != null ? quietContentKey : swipeContentKey,
       message: message,
       readAllMessages: readAllMessages,
       channelId: currentChannelId,
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
-      child: content,
+      child: line == null
+          ? content
+          : QuietAgentMessage(
+              message: message,
+              channelId: currentChannelId,
+              line: line,
+              authorName: displayName,
+              avatar: (size) => _UserAvatar(
+                profile: profile,
+                pubkey: message.pubkey,
+                isAgent: isAgent,
+                size: size,
+              ),
+              mentionNames: resolvedMentionNames,
+              mentionLabels: mentionLabels,
+              agentMentionPubkeys: agentMentionPubkeys,
+              onLongPressDetails: openMessageActions,
+              besideAvatars: !ownMessage && showSenderIdentity,
+              contentKey: quietContentKey,
+            ),
     );
   }
 }
@@ -512,16 +541,17 @@ class _UserAvatar extends StatelessWidget {
   final UserProfile? profile;
   final String pubkey;
   final bool isAgent;
+  final double size;
 
   const _UserAvatar({
     required this.profile,
     required this.pubkey,
     required this.isAgent,
+    this.size = messageAvatarSize,
   });
 
   @override
   Widget build(BuildContext context) {
-    const size = messageAvatarSize;
     final initial =
         profile?.initial ?? (pubkey.isNotEmpty ? pubkey[0].toUpperCase() : '?');
     final avatarUrl = profile?.avatarUrl;

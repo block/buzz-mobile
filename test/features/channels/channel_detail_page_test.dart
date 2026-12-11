@@ -83,6 +83,7 @@ import 'package:pointycastle/digests/sha256.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/open_channel_routes.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
@@ -107,6 +108,8 @@ import 'package:buzz/features/channels/message_content.dart';
 import 'package:buzz/features/channels/message_content/edited_marker.dart';
 import 'package:buzz/shared/widgets/message_attachment_corners.dart';
 import 'package:buzz/features/channels/mobile_huddle_controller.dart';
+import 'package:buzz/features/channels/quiet_agent_runs.dart';
+import 'package:buzz/features/channels/quiet_run_place.dart';
 import 'package:buzz/features/channels/reaction_row.dart';
 import 'package:buzz/features/channels/mentions/mention_candidates_provider.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
@@ -170,6 +173,8 @@ part 'channel_detail_page_test/swipe_reply_tests.dart';
 part 'channel_detail_page_test/review_avatar_tests.dart';
 part 'channel_detail_page_test/archive_navigation_tests.dart';
 part 'channel_detail_page_test/saved_channel_preview_tests.dart';
+part 'channel_detail_page_test/quiet_agent_message_tests.dart';
+part 'channel_detail_page_test/quiet_run_fix_tests.dart';
 part 'channel_detail_page_test/conversation_path_tests.dart';
 part 'channel_detail_page_test/conversation_path_work_tests.dart';
 
@@ -871,6 +876,8 @@ void main() {
   });
   _ephemeralCountdownTests();
   _savedChannelPreviewTests();
+  quietAgentMessageTests();
+  quietRunFixTests();
   testWidgets('chat Back follows visibility of the conversation list', (
     tester,
   ) async {
@@ -8019,6 +8026,10 @@ void main() {
             pubkey: 'alice',
             content: 'Message $i',
             createdAt: 1000 + i,
+            // The oldest unread is a hidden update of a folded quiet run.
+            extraTags: [
+              if (i == 21 || i == 22) ['audience', 'agents'],
+            ],
           ),
       ];
       final channelsNotifier = _FakeChannelsNotifier(
@@ -8087,7 +8098,9 @@ void main() {
       await tester.tap(unreadButton);
       await tester.pumpAndSettle();
 
+      // The jump opens the run at the update, as its ordinary row.
       expect(findRichText('Message 21'), findsOneWidget);
+      expect(find.byKey(const ValueKey('message-row-msg21')), findsOneWidget);
       expect(unreadButton, findsNothing);
       expect(
         find.byKey(const ValueKey('channel-jump-to-latest')),

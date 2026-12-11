@@ -9,6 +9,10 @@ class _ThreadMessage extends HookConsumerWidget {
   final String? currentPubkey;
   final bool showAuthor;
   final bool showAvatar;
+
+  /// How the message shows as the folded line of its run of quiet agent
+  /// messages, or null when it is an ordinary row; see [QuietAgentMessage].
+  final QuietLine? quietLine;
   final bool startsDay;
   final bool endsDay;
   final bool isHighlighted;
@@ -31,6 +35,7 @@ class _ThreadMessage extends HookConsumerWidget {
     required this.currentPubkey,
     required this.showAuthor,
     this.showAvatar = true,
+    this.quietLine,
     this.startsDay = false,
     this.endsDay = false,
     this.isHighlighted = false,
@@ -73,6 +78,7 @@ class _ThreadMessage extends HookConsumerWidget {
               };
     final messageSnapshotKey = useMemoized(GlobalKey.new, const []);
     final swipeContentKey = useMemoized(GlobalKey.new, const []);
+    final quietContentKey = useMemoized(GlobalKey.new, const []);
     final mediaOffset = useMessageMediaOffset(message.content, message.tags);
     final pk = message.pubkey.toLowerCase();
     final ownMessage = currentPubkey?.toLowerCase() == pk;
@@ -89,6 +95,9 @@ class _ThreadMessage extends HookConsumerWidget {
     final isAgent =
         ref.watch(agentMentionPubkeysProvider(channelId)).contains(pk) ||
         profile?.ownerPubkey != null;
+    // An update of an open run sits in the run's panel, which takes the
+    // avatar column's place.
+    final avatarColumn = !ownMessage && showSenderIdentity && quietLine == null;
 
     // Watch only profiles referenced by this message, as channel bubbles do,
     // so one arriving profile doesn't rebuild every reply on screen.
@@ -220,11 +229,11 @@ class _ThreadMessage extends HookConsumerWidget {
                           child: Padding(
                             padding: EdgeInsets.only(
                               right: ownMessage ? Grid.xxs : 0,
-                              left: ownMessage || !showSenderIdentity
-                                  ? 0
-                                  : messageAvatarSize +
+                              left: avatarColumn
+                                  ? messageAvatarSize +
                                         messageAvatarContentGap +
-                                        Grid.xxs,
+                                        Grid.xxs
+                                  : 0,
                             ),
                             child: MessageLongPressTarget(
                               child: ReactionRow(
@@ -259,9 +268,9 @@ class _ThreadMessage extends HookConsumerWidget {
                               : TextDirection.ltr,
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            if (!ownMessage && showSenderIdentity)
+                            if (avatarColumn)
                               const SizedBox(width: messageAvatarSize),
-                            if (!ownMessage && showSenderIdentity)
+                            if (avatarColumn)
                               const SizedBox(width: messageAvatarContentGap),
                             Expanded(
                               child: Padding(
@@ -428,7 +437,7 @@ class _ThreadMessage extends HookConsumerWidget {
                             ),
                           ],
                         ),
-                        if (showAvatar && !ownMessage && showSenderIdentity)
+                        if (showAvatar && avatarColumn)
                           Positioned(
                             left: ownMessage ? null : 0,
                             right: ownMessage ? 0 : null,
@@ -476,8 +485,9 @@ class _ThreadMessage extends HookConsumerWidget {
         ),
       ),
     );
+    final line = quietLine;
     return MessageSwipeReply(
-      contentKey: swipeContentKey,
+      contentKey: line != null ? quietContentKey : swipeContentKey,
       message: message,
       readAllMessages: readReplyMessages,
       onReply: onReply,
@@ -485,7 +495,26 @@ class _ThreadMessage extends HookConsumerWidget {
       currentPubkey: currentPubkey,
       isMember: isMember,
       isArchived: isArchived,
-      child: content,
+      child: line == null
+          ? content
+          : QuietAgentMessage(
+              message: message,
+              channelId: channelId,
+              line: line,
+              authorName: displayName,
+              avatar: (size) => _Avatar(
+                profile: profile,
+                pubkey: message.pubkey,
+                isAgent: isAgent,
+                size: size,
+              ),
+              mentionNames: resolvedMentionNames,
+              mentionLabels: mentionLabels,
+              agentMentionPubkeys: agentMentionPubkeys,
+              onLongPressDetails: openMessageActions,
+              besideAvatars: !ownMessage && showSenderIdentity,
+              contentKey: quietContentKey,
+            ),
     );
   }
 }
