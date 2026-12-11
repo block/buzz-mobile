@@ -8,16 +8,12 @@ import '../../shared/auth/auth_provider.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/me_assistants.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
-import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/outbox/text_outbox_store.dart';
-import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/share/share_suggestions.dart';
 import 'channel.dart';
-import 'channel_management_provider.dart';
 import 'channels_provider.dart';
-import 'message_mention_pubkeys.dart';
 import 'send_message_provider.dart';
 import 'text_outbox_delivery.dart';
 
@@ -82,19 +78,10 @@ final queueConversationTextProvider = Provider(
           throw ActiveCommunityChangedError('Queued send changed communities.');
         }
         // A possibly delivered event is republished as signed, so its row
-        // keeps the recipients it was signed with.
+        // keeps the recipients it was signed with. Any other row settles a
+        // DM's partners when it drains, through the live send's rule.
         final resolved = possiblySent != null
             ? readMentionTags(possiblySent.tags).mentions
-            : channel?.isDm == true
-            ? _dmRecipients(
-                ref,
-                channel: channel!,
-                senderPubkey: scope.pubkey,
-                explicitMentions: recipients,
-                members: ref.read(channelMembersProvider(channelId)).value,
-                // Delivery settles an unread directory before signing.
-                knownAgentPubkeys: heldKnownAgentPubkeys(ref) ?? const {},
-              )
             : recipients;
         try {
           await ref.read(textOutboxStoreProvider).enqueue(scope, id, (
@@ -115,26 +102,6 @@ final queueConversationTextProvider = Provider(
           );
         }
       },
-);
-
-/// A DM's recipients: the explicit mentions plus each agent partner.
-List<String> _dmRecipients(
-  Ref ref, {
-  required Channel channel,
-  required String senderPubkey,
-  required Iterable<String> explicitMentions,
-  required List<ChannelMember>? members,
-  required Set<String>? knownAgentPubkeys,
-}) => messageMentionPubkeys(
-  channel: channel,
-  senderPubkey: senderPubkey,
-  explicitMentions: explicitMentions,
-  dmRecipientPubkeys: dmParticipantPubkeys(channel, members),
-  isAgent: dmAgentPredicate(
-    knownAgentPubkeys: knownAgentPubkeys,
-    profiles: ref.read(userCacheProvider),
-    members: members,
-  ),
 );
 
 /// Runs the outbox across conversations while the signed-in app is active.
@@ -200,35 +167,33 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
             }
           }
         },
-        resolveRecipients: (message) async {
-          final draft = message.draft;
-          final channel = ref
-              .read(channelsProvider)
-              .value
-              ?.where((c) => c.id == draft.channelId)
-              .firstOrNull;
-          if (channel == null || !channel.isDm) return draft.recipients;
-          List<ChannelMember>? members;
-          try {
-            members = await ref.read(
-              channelMembersProvider(draft.channelId).future,
-            );
-          } catch (_) {
-            // The DM's own participant list still names its partners.
+        resolveChannel: (message) async {
+          final id = message.draft.channelId;
+          Channel? find(List<Channel>? channels) =>
+              channels?.where((c) => c.id == id).firstOrNull;
+          var channels = ref.read(channelsProvider).value;
+          if (channels == null) {
+            // A restart can drain before the conversation list loads. Wait a
+            // bounded time: signing now could miss a DM's agent partner.
+            try {
+              channels = await ref
+                  .read(channelsProvider.future)
+                  .timeout(const Duration(seconds: 5));
+            } catch (_) {
+              channels = ref.read(channelsProvider).value;
+            }
+            if (!isCurrent()) {
+              throw ActiveCommunityChangedError(
+                'Queued send changed communities.',
+              );
+            }
           }
-          // The first message in a DM made here tags every partner (see
-          // newDmIdsProvider); null known agents means every one.
-          final known = ref.read(newDmIdsProvider).contains(channel.id)
-              ? null
-              : await resolveKnownAgentPubkeys(ref);
-          return _dmRecipients(
-            ref,
-            channel: channel,
-            senderPubkey: scope.pubkey,
-            explicitMentions: draft.recipients,
-            members: members,
-            knownAgentPubkeys: known,
-          );
+          if (channels == null) {
+            throw StateError('Conversations not loaded; retry the send.');
+          }
+          // A loaded list without this conversation (a personal chat) sends
+          // with the queued recipients.
+          return find(channels);
         },
         showAccepted: (message, event) {
           final draft = message.draft;
