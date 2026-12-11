@@ -5,10 +5,12 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/thread_reference.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
+import '../channels/thread_follows/thread_follows_provider.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
@@ -88,9 +90,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // cold start where channels resolve after the first fetch still surfaces
     // DMs without a manual refresh.
     ref.watch(channelsProvider.select(_dmChannelKey));
-    // Muting a DM takes its own traffic out of Activity, and unmuting brings
-    // it back, without a restart.
-    ref.watch(channelMutesProvider.select(_mutedKey));
+    // Muting a DM quiets what Activity already read at once (see
+    // [inboxItemsProvider]); the feed reads again only when the muted DMs
+    // change while connected, so muting a channel costs nothing and an
+    // offline toggle keeps what is loaded until the reconnect reads again.
+    ref.listen(channelMutesProvider.select(_mutedKey), (_, _) {
+      final key = _mutedDmKey();
+      if (key == _readMutedDmKey) return;
+      if (ref.read(relaySessionProvider).status == SessionStatus.connected) {
+        ref.invalidateSelf();
+      }
+    });
+    _readMutedDmKey = _mutedDmKey();
 
     final generation = ++_subscriptionGeneration;
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
@@ -171,10 +182,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // Hiding never drops membership, so `#h` authorization holds. The hidden
       // set is batched under the same cap and owned by this generation, so an
       // over-limit hidden set no longer silently disables resurfacing.
+      // Muted hidden DMs stay subscribed: a relay that sends no visibility
+      // snapshot for a new message resurfaces them only from here, and the
+      // handler acts on a muted one only for an event that tags the reader.
       final hiddenDmIds = ref
           .read(channelsProvider.notifier)
           .hiddenDmIds
-          .where((id) => !muted.contains(id))
           .toList();
       final hiddenUnsubscribers = await _subscribeChannelBatches(
         session,
@@ -289,6 +302,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (generation != _subscriptionGeneration) return;
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null || !isIncomingChannelMessageFromOther(event, myPk)) return;
+    if (_mutedChannelIds().contains(event.channelId) &&
+        !tagsAddress(event.tags, myPk)) {
+      return;
+    }
     _scheduleLiveRefresh(generation);
     if (!ref.read(channelsProvider.notifier).hasLoaded) {
       unawaited(
@@ -450,9 +467,21 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   Set<String> _mutedChannelIds() =>
       mutedChannelIdsOf(ref.read(channelMutesProvider));
 
-  /// Stable identity for the muted set, so only a mute change refetches.
+  /// Stable identity for the muted set.
   static String _mutedKey(ChannelMutesState mutes) =>
       (mutedChannelIdsOf(mutes).toList()..sort()).join(',');
+
+  /// The muted DMs the current feed was read with.
+  String? _readMutedDmKey;
+
+  String _mutedDmKey() {
+    final muted = _mutedChannelIds();
+    return ([
+      for (final channel
+          in ref.read(channelsProvider).asData?.value ?? const <Channel>[])
+        if (channel.isDm && muted.contains(channel.id)) channel.id,
+    ]..sort()).join(',');
+  }
 
   /// Stable identity for the joined DM channel set: null while channels are
   /// loading, otherwise the sorted member-DM ids. Keeps unrelated channel
@@ -807,16 +836,49 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
 final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   final feed = ref.watch(activityProvider).value;
   final channelsNotifier = ref.read(channelsProvider.notifier);
+  // A mute or an unfollow applies to DM traffic the feed already read, as
+  // the channel list applies it to what it received. Mentions still count.
+  ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
+  ref.watch(threadFollowsProvider.select(_unfollowedKey));
+  // Only DM traffic is fetched as plain activity; it goes when the channel
+  // list would no longer count it, so a reply in your thread still does.
+  final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
+  final unfollowed = ref.read(threadFollowsProvider).unfollowedRootIds;
+  bool quieted(FeedItem item) {
+    final channelId = item.channelId;
+    if (item.category != 'activity' || channelId == null) return false;
+    if (!muted.contains(channelId) &&
+        !unfollowed.contains(parseThreadReference(item.tags).rootId)) {
+      return false;
+    }
+    return !channelsNotifier.admitsUnread(
+      NostrEvent(
+        id: item.id,
+        pubkey: item.pubkey,
+        createdAt: item.createdAt,
+        kind: item.kind,
+        tags: item.tags,
+        content: item.content,
+        sig: '',
+      ),
+      channelId,
+    );
+  }
+
   final byId = <String, FeedItem>{
     for (final item in ref.watch(observedActivityItemsProvider)) item.id: item,
     // The addressed feed owns category precedence for overlapping events.
     // The channel list applies live deletions; the feed does not see them.
     for (final item in feed?.all ?? const <FeedItem>[])
-      if (!channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
+      if (!quieted(item) &&
+          !channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
         item.id: item,
   };
   return _inboxRows(ref, byId.values);
 });
+
+String _unfollowedKey(ThreadFollowsState follows) =>
+    (follows.unfollowedRootIds.toList()..sort()).join(',');
 
 /// Inbox rows for only the events the channel list received. The icon reads
 /// these while the feed loads, because a loading feed can still hold the

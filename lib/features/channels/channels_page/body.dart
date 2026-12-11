@@ -218,10 +218,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       meGroupsProvider.select((g) => g.value?.channels ?? const <String>[]),
     );
     final mutesState = ref.watch(channelMutesProvider);
-    final mutedChannelIds = {
-      for (final entry in mutesState.store.channels.entries)
-        if (entry.value.muted) entry.key,
-    };
+    final mutedChannelIds = mutedChannelIdsOf(mutesState);
     final starsState = ref.watch(channelStarsProvider);
     final starredChannelIds = {
       for (final entry in starsState.store.channels.entries)

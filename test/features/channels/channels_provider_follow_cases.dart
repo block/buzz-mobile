@@ -39,6 +39,7 @@ void _threadFollowCases() {
     Future<(ProviderContainer, _FakeRelaySession, _TestFollows)> start({
       String channelType = 'stream',
       Set<String> muted = const {},
+      _TestMutes? mutes,
     }) async {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, 'me')],
@@ -50,7 +51,7 @@ void _threadFollowCases() {
       final container = _buildContainer(
         session: session,
         follows: follows,
-        mutes: _TestMutes(initiallyMuted: muted),
+        mutes: mutes ?? _TestMutes(initiallyMuted: muted),
       );
       addTearDown(container.dispose);
       await container.read(channelsProvider.future);
@@ -242,25 +243,96 @@ void _threadFollowCases() {
       expect(activity(container), isEmpty);
     });
 
-    test('an unfollow never mutes an ordinary DM reply', () async {
-      final (container, session, follows) = await start(channelType: 'dm');
-      // The reader took part in the thread, then unfollowed it.
-      session.emit(
-        NostrEvent(
-          id: 'own-reply',
-          pubkey: 'me',
-          createdAt: base + 40,
-          kind: 9,
-          tags: reply.tags,
-          content: 'mine',
-          sig: 'sig',
-        ),
+    test(
+      'muting a DM quiets what already arrived, but not your threads',
+      () async {
+        final mutes = _TestMutes();
+        final (container, session, _) = await start(
+          channelType: 'dm',
+          mutes: mutes,
+        );
+        session.emit(ownReply);
+        await _settle();
+        session
+          ..emit(reply)
+          ..emit(post);
+        await _settle();
+        expect(activity(container), unorderedEquals([reply.id, post.id]));
+
+        mutes.mute(_channelA);
+        await _settle();
+        expect(activity(container), [reply.id]);
+        expect(observed(container), isNot(contains(post.id)));
+      },
+    );
+
+    test('a mute arriving after catch-up quiets what it read', () async {
+      final mutes = _TestMutes();
+      final (container, session, _) = await start(
+        channelType: 'dm',
+        mutes: mutes,
       );
-      follows.choose(unfollowed: {root});
+      session.recentMessages = [post];
+      await container.read(channelsProvider.notifier).refresh();
+      await container.read(channelsProvider.notifier).waitForUnreadCatchUp();
       await _settle();
-      session.emit(reply);
+      expect(activity(container), [post.id]);
+
+      // As a mute synced from another device arrives.
+      mutes.mute(_channelA);
       await _settle();
-      expect(observed(container), contains(reply.id));
+      expect(activity(container), isEmpty);
+      expect(observed(container), isEmpty);
     });
+
+    for (final muted in [false, true]) {
+      final label = muted ? 'a muted DM' : 'a DM';
+      test('an unfollow quiets a thread you took part in, in $label', () async {
+        final (container, session, follows) = await start(
+          channelType: 'dm',
+          muted: {if (muted) _channelA},
+        );
+        session.emit(ownReply);
+        follows.choose(followed: {root});
+        await _settle();
+        follows.choose(unfollowed: {root});
+        await _settle();
+        session.emit(reply);
+        await _settle();
+        expect(observed(container), isNot(contains(reply.id)));
+        expect(activity(container), isEmpty);
+      });
+    }
+
+    test(
+      'an unfollow drops a counted DM thread reply, not a mention',
+      () async {
+        final (container, session, follows) = await start(channelType: 'dm');
+        final mention = NostrEvent(
+          id: 'tagged-reply',
+          pubkey: 'alice',
+          createdAt: base + 55,
+          kind: 9,
+          tags: [
+            ...reply.tags,
+            ['p', 'me'],
+          ],
+          content: '@me',
+          sig: 'sig',
+        );
+        session.emit(ownReply);
+        await _settle();
+        session
+          ..emit(reply)
+          ..emit(mention)
+          ..emit(post);
+        await _settle();
+        expect(activity(container), hasLength(3));
+
+        follows.choose(unfollowed: {root});
+        await _settle();
+        expect(activity(container), unorderedEquals([mention.id, post.id]));
+      },
+    );
   });
 }

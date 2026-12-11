@@ -227,6 +227,11 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
       const RelayConfig(baseUrl: 'https://relay.example', nsec: null);
 }
 
+const _hexMe =
+    '1111111111111111111111111111111111111111111111111111111111111111';
+const _hexAlice =
+    '2222222222222222222222222222222222222222222222222222222222222222';
+
 Channel _dmChannel(String id) => Channel(
   id: id,
   name: 'dm',
@@ -1281,9 +1286,124 @@ void main() {
     expect(session.visibleDmSubscriptionBatches, [
       ['dm-open'],
     ]);
+    // A muted hidden DM stays subscribed, so a mention can still resurface it
+    // on a relay that sends no visibility snapshot for a new message.
     expect(session.hiddenDmSubscriptionBatches, [
-      ['hidden-open'],
+      ['hidden-open', 'hidden-muted'],
     ]);
+  });
+
+  test(
+    'a muted hidden DM resurfaces only for a message that tags you',
+    () async {
+      final session = _RecordingSessionNotifier();
+      final reopened = <List<String>>[];
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue(_hexMe),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier(
+              const <Channel>[],
+              hiddenDmIds: const {'hidden-muted'},
+            ),
+          ),
+          channelMutesProvider.overrideWith(
+            () => _MutedDms(const {'hidden-muted'}),
+          ),
+          channelMembersProvider('hidden-muted').overrideWith(
+            (ref) async => [
+              ChannelMember(
+                pubkey: _hexMe,
+                role: 'member',
+                joinedAt: DateTime(2026),
+              ),
+              ChannelMember(
+                pubkey: _hexAlice,
+                role: 'member',
+                joinedAt: DateTime(2026),
+              ),
+            ],
+          ),
+          dmResurfaceActionProvider.overrideWithValue((pubkeys) async {
+            reopened.add(pubkeys);
+            return 'hidden-muted';
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container.read(channelsProvider.future);
+      await container.read(activityProvider.future);
+      await _waitFor(() => session.hiddenDmSubscriptionBatches.isNotEmpty);
+
+      NostrEvent message(String id, {bool tagged = false}) => NostrEvent(
+        id: id,
+        pubkey: _hexAlice,
+        createdAt: 1_700_000_000,
+        kind: EventKind.streamMessageV2,
+        tags: [
+          if (tagged) ['p', _hexMe],
+          ['h', 'hidden-muted'],
+        ],
+        content: 'hi',
+        sig: '',
+      );
+
+      session.emit(message('plain'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(reopened, isEmpty);
+
+      session.emit(message('mention', tagged: true));
+      await _waitFor(() => reopened.isNotEmpty);
+      expect(reopened.single, [_hexAlice]);
+    },
+  );
+
+  test('muting reads Activity again only for a DM, and only online', () async {
+    final session = _RecordingSessionNotifier();
+    final mutes = _MutedDms(const {});
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
+        ),
+        channelMutesProvider.overrideWith(() => mutes),
+      ],
+    );
+    addTearDown(container.dispose);
+    session.seed(_mentionEvent('kept', 1_700_000_000));
+
+    await container.read(channelsProvider.future);
+    container.listen(activityProvider, (_, _) {});
+    container.listen(inboxItemsProvider, (_, _) {});
+    await container.read(activityProvider.future);
+    final reads = session.mentionFetchCount;
+
+    // A channel that isn't a DM: nothing to read again.
+    mutes.set(const {'channel-1'});
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(session.mentionFetchCount, reads);
+
+    // Offline, a DM mute keeps what Activity already holds.
+    session.setStatus(const SessionState(status: SessionStatus.disconnected));
+    session.failHistory = true;
+    mutes.set(const {'channel-1', 'dm-1'});
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(session.mentionFetchCount, reads);
+    expect(container.read(inboxItemsProvider).map((item) => item.id), ['kept']);
+
+    // Online, a DM mute reads again.
+    session.failHistory = false;
+    session.setStatus(const SessionState(status: SessionStatus.connected));
+    await _waitFor(() => session.mentionFetchCount > reads);
+    final online = session.mentionFetchCount;
+    mutes.set(const {'channel-1'});
+    await _waitFor(() => session.mentionFetchCount > online);
   });
 
   group('hidden-DM subscription batching', () {
@@ -1612,7 +1732,11 @@ class _MutedDms extends ChannelMutesNotifier {
   final Set<String> muted;
 
   @override
-  ChannelMutesState build() => ChannelMutesState(
+  ChannelMutesState build() => _state(muted);
+
+  void set(Set<String> next) => state = _state(next);
+
+  static ChannelMutesState _state(Set<String> muted) => ChannelMutesState(
     isReady: true,
     store: ChannelMuteStore(
       channels: {

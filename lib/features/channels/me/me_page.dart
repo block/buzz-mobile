@@ -496,9 +496,9 @@ class _SoloFilterSection extends HookConsumerWidget {
     final targets = display.messages
         ? ref.watch(messagesActivityTargetsProvider)
         : const <String, MessagesActivityTarget>{};
-    final mutes = display.messages
-        ? ref.watch(channelMutesProvider).store.channels
-        : null;
+    final muted = display.messages
+        ? mutedChannelIdsOf(ref.watch(channelMutesProvider))
+        : const <String>{};
     final pins = display.messages
         ? ref.watch(channelPinsProvider).store.channels
         : null;
@@ -514,7 +514,7 @@ class _SoloFilterSection extends HookConsumerWidget {
           unread: unread.contains(chat.id),
           rowUnread: unread.contains(chat.id),
           attention: false,
-          muted: mutes?[chat.id]?.muted == true,
+          muted: muted.contains(chat.id),
           markedUnread: forced.contains(chat.id),
           confirmedMuted: false,
           target: targets[chat.id],

@@ -156,6 +156,7 @@ void _messagesRowUnreadTests(
     Set<String> soloUnread = const {},
     Set<String> pinned = const {},
     Set<String> muted = const {},
+    Map<String, List<ObservedUnreadEvent>> observed = const {},
     ConversationStepperSlot? stepper,
   }) async {
     final pins = _ActivityPins();
@@ -212,6 +213,7 @@ void _messagesRowUnreadTests(
                 mutedBacklog.id: [
                   _observed(id: 'muted-backlog-post', createdAt: now - 5),
                 ],
+                ...observed,
               },
             ),
           ),
@@ -434,6 +436,40 @@ void _messagesRowUnreadTests(
     await tester.pumpAndSettle();
     expect(pins, findsOneWidget);
     expect(rowOf(mutedBacklog), findsNothing);
+  });
+
+  testWidgets('a muted DM with attention but no target says nothing', (
+    tester,
+  ) async {
+    final mutedDm = Channel(
+      id: 'row-muted-dm',
+      name: 'Muted DM',
+      channelType: 'dm',
+      visibility: 'open',
+      description: '',
+      createdBy: 'carol',
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      participants: const ['Carol', 'Test'],
+      participantPubkeys: const ['carol', 'aabb'],
+      isMember: true,
+    );
+    await pumpMessages(
+      tester,
+      more: [mutedDm],
+      muted: {mutedDm.id},
+      observed: {
+        mutedDm.id: [
+          _observed(
+            id: 'muted-dm-post',
+            createdAt: now - 5,
+            highPriority: true,
+          ),
+        ],
+      },
+    );
+    expect(looksUnread(tester, mutedDm), isFalse);
+    expect(tester.getSemantics(rowOf(mutedDm)).value, isEmpty);
   });
 
   testWidgets('Unreads lists exactly the rows that look unread', (

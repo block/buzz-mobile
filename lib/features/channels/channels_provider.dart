@@ -921,7 +921,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           participatedRootIds: _participatedRootIds,
           followedRootIds: _followedRootIds(),
           authoredRootIds: _authoredRootIds,
-          mutedRootIds: _unfollowedRootIds(channel),
+          mutedRootIds: _unfollowedRootIds(),
           mutedChannelIds: mutedChannelIds,
           channelId: channel.id,
         )) {

@@ -7,6 +7,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -83,6 +84,7 @@ class _Fixture {
     RelaySessionNotifier? session,
     _AuthNotifier? auth,
     ChannelMutesNotifier Function()? mutes,
+    Set<String> unfollowed = const {},
   }) {
     container = ProviderContainer(
       retry: (_, _) => null,
@@ -112,6 +114,7 @@ class _Fixture {
           ),
         ),
         channelMutesProvider.overrideWith(mutes ?? _MutedChannels.new),
+        threadFollowsProvider.overrideWith(() => _Unfollowed(unfollowed)),
       ],
     );
     addTearDown(container.dispose);
@@ -508,6 +511,46 @@ void main() {
       expect(fixture.badge, UnreadBadge.clear);
     });
 
+    test('muting applies to DM messages Activity already read', () async {
+      final mutes = _SettableMutes(const {});
+      final fixture = _Fixture(
+        channels: [_channel(id: 'dm-a', type: 'dm')],
+        items: [_item(id: 'plain', channelId: 'dm-a', category: 'activity')],
+        mutes: () => mutes,
+      );
+      await fixture.load();
+      expect(fixture.badge, UnreadBadge.unread);
+      // No refetch: the mute alone quiets what the feed already holds.
+      mutes.set(const {'dm-a'});
+      expect(fixture.badge, UnreadBadge.clear);
+    });
+
+    test('an unfollowed thread leaves DM replies Activity read', () async {
+      final root = 'f' * 64;
+      _Fixture fixtureFor(Set<String> unfollowed) => _Fixture(
+        channels: [_channel(id: 'dm-a', type: 'dm')],
+        items: [
+          _item(
+            id: 'reply',
+            channelId: 'dm-a',
+            category: 'activity',
+            tags: [
+              ['h', 'dm-a'],
+              ['e', root, '', 'root'],
+              ['e', root, '', 'reply'],
+            ],
+          ),
+        ],
+        unfollowed: unfollowed,
+      );
+      final followed = fixtureFor(const {});
+      await followed.load();
+      expect(followed.badge, UnreadBadge.unread);
+      final unfollowed = fixtureFor({root});
+      await unfollowed.load();
+      expect(unfollowed.badge, UnreadBadge.clear);
+    });
+
     test('a typed mention still lights the badge', () async {
       final fixture = fixtureFor([
         dmMessage('plain'),
@@ -766,4 +809,13 @@ class _SettableMutes extends ChannelMutesNotifier {
     ),
     confirmedMutedChannelIds: muted,
   );
+}
+
+class _Unfollowed extends ThreadFollowsNotifier {
+  _Unfollowed(this.rootIds);
+  final Set<String> rootIds;
+
+  @override
+  ThreadFollowsState build() =>
+      ThreadFollowsState(unfollowedRootIds: rootIds, incomplete: false);
 }
