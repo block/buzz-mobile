@@ -184,6 +184,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
 
   void seed(NostrEvent event) => _history.add(event);
 
+  /// The relay stops returning [id], as after an approval is acted on.
+  void unseed(String id) => _history.removeWhere((event) => event.id == id);
+
   /// The newest [NostrFilter.limit] matches, as a relay returns them.
   List<NostrEvent> _window(NostrFilter filter) =>
       (_history.where((event) => _matches(filter, event)).toList()
@@ -1492,25 +1495,49 @@ void main() {
       await container.read(activityProvider.notifier).refresh();
     } catch (_) {}
     await Future<void>.delayed(const Duration(milliseconds: 50));
+    // Nothing loaded at all, so the feed it had stays, as on a thrown read.
     expect(inbox(), {'kept', 'dm-plain'});
-    expect(container.read(activityProvider).value?.complete, isFalse);
 
-    // A read that fails only in part publishes what loaded, keeps what the
-    // failed source held, and says it is incomplete.
+    // A read that fails only in part publishes what it returned, as main
+    // does, marked incomplete. An approval you acted on (the relay no longer
+    // returns it) does not come back, and nothing accumulates.
     session
       ..failHistory = false
-      ..failDmHistory = true
-      ..seed(_mentionEvent('fresh', 1_700_000_002));
+      ..seed(
+        NostrEvent(
+          id: 'approval',
+          pubkey: 'other_pk',
+          createdAt: 1_700_000_002,
+          kind: 46010,
+          tags: const [
+            ['p', 'me_pk'],
+          ],
+          content: 'approve?',
+          sig: '',
+        ),
+      );
     await container.read(activityProvider.notifier).refresh();
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(inbox(), {'fresh', 'kept', 'dm-plain'});
-    expect(container.read(activityProvider).value?.complete, isFalse);
+    expect(inbox(), {'approval', 'kept', 'dm-plain'});
+
+    session
+      ..unseed('approval')
+      ..failDmHistory = true;
+    for (var i = 0; i < 3; i++) {
+      await container.read(activityProvider.notifier).refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(inbox(), {'kept'});
+      final feed = container.read(activityProvider).requireValue;
+      expect(feed.complete, isFalse);
+      expect(feed.needsAction, isEmpty);
+      expect(feed.mentions, hasLength(1));
+    }
 
     // The next full read is complete again.
     session.failDmHistory = false;
     await container.read(activityProvider.notifier).refresh();
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(inbox(), {'fresh', 'kept', 'dm-plain'});
+    expect(inbox(), {'kept', 'dm-plain'});
     expect(container.read(activityProvider).value?.complete, isTrue);
   });
 

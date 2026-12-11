@@ -84,15 +84,20 @@ extension _ChannelThreadFollows on ChannelsNotifier {
 
   /// The rules every reader of retained evidence judges it by.
   _UnreadAdmissionRules _admissionRules() {
-    final mutes = ref.read(channelMutesProvider);
     final follows = ref.read(threadFollowsProvider);
+    final myPk = ref.read(myPubkeyProvider);
+    final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
     return (
-      myPk: ref.read(myPubkeyProvider),
-      muted: mutedChannelIdsOf(mutes),
+      myPk: myPk,
+      muted: muted,
       followed: follows.followedRootIds,
       unfollowed: follows.unfollowedRootIds,
-      // A new mutes or follows state is a new version of the rules.
-      version: (mutes, follows, ref.read(myPubkeyProvider)),
+      version: _admissionVersion.of(
+        myPk,
+        muted,
+        follows.followedRootIds,
+        follows.unfollowedRootIds,
+      ),
     );
   }
 
@@ -100,15 +105,24 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   /// behind the highlights memo.
   ObservedUnreadSnapshot _observedSnapshot() {
     final rules = _admissionRules();
+    // Which chats are DMs, worked out once per snapshot and only when a
+    // channel needs judging.
+    Set<String>? dms;
+    bool isDm(String channelId) => (dms ??= {
+      for (final channel in [
+        ...?state.value,
+        ...ref.read(_openedAheadProvider).values,
+      ])
+        if (channel.isDm) channel.id,
+    }).contains(channelId);
     return ObservedUnreadSnapshot(
       _observedUnreadEventsByChannel,
       _observedUnreadRevisions.of,
-      admit: (channelId, events) => _admittedObserved(
-        channelId,
-        events,
-        rules,
-        isDm: channelById(channelId)?.isDm ?? false,
-      ),
+      admit: (channelId, events) =>
+          rules.myPk == null ||
+              (rules.unfollowed.isEmpty && !rules.muted.contains(channelId))
+          ? events
+          : _admittedObserved(channelId, events, rules, isDm: isDm(channelId)),
     );
   }
 
@@ -137,7 +151,9 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       authored: _authoredRootIds.length,
       isDm: isDm,
     );
-    final cached = _admittedCache[channelId];
+    // Dropped with the channel's evidence (see ObservedUnreadRevisions).
+    final cache = _observedUnreadRevisions.derived;
+    final cached = cache[channelId] as _AdmittedEntry?;
     if (cached != null &&
         cached.key == key &&
         identical(cached.participatedSet, _participatedRootIds) &&
@@ -145,7 +161,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       return cached.admitted;
     }
     final admitted = _judgeObserved(channelId, events, rules, myPk, isDm);
-    _admittedCache[channelId] = (
+    cache[channelId] = (
       key: key,
       participatedSet: _participatedRootIds,
       authoredSet: _authoredRootIds,
@@ -240,6 +256,11 @@ extension _ChannelThreadFollows on ChannelsNotifier {
 
 /// Unread admission for surfaces that read events outside the channel list.
 extension UnreadAdmission on ChannelsNotifier {
+  /// The judged evidence cached for [channelId], to show when it is reused.
+  @visibleForTesting
+  Object? admittedCacheEntry(String channelId) =>
+      _observedUnreadRevisions.derived[channelId];
+
   /// Whether [event] in [channelId] counts as unread under the current mutes
   /// and thread follows, as it would if the channel list received it now.
   /// Pass [isDm] for a conversation the channel list doesn't hold, such as
@@ -265,11 +286,37 @@ typedef _UnreadAdmissionRules = ({
   Set<String> muted,
   Set<String> followed,
   Set<String> unfollowed,
-  Object version,
+  int version,
 });
 
+/// Numbers the admission rules by value: the number changes only when the
+/// reader, the muted chats or the followed or unfollowed threads change, not
+/// whenever their providers rebuild (a read mark rebuilds thread follows).
+class _AdmissionVersion {
+  int _version = 0;
+  (String?, Set<String>, Set<String>, Set<String>)? _last;
+
+  int of(
+    String? myPk,
+    Set<String> muted,
+    Set<String> followed,
+    Set<String> unfollowed,
+  ) {
+    final last = _last;
+    if (last == null ||
+        last.$1 != myPk ||
+        !setEquals(last.$2, muted) ||
+        !setEquals(last.$3, followed) ||
+        !setEquals(last.$4, unfollowed)) {
+      _last = (myPk, muted, followed, unfollowed);
+      _version++;
+    }
+    return _version;
+  }
+}
+
 typedef _AdmittedEntry = ({
-  ({int revision, Object rules, int participated, int authored, bool isDm}) key,
+  ({int revision, int rules, int participated, int authored, bool isDm}) key,
   Set<String> participatedSet,
   Set<String> authoredSet,
   Map<String, ObservedUnreadEvent> admitted,

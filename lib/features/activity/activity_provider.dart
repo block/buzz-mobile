@@ -419,16 +419,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       do {
         _refreshQueued = false;
         try {
-          final next = await _fetch();
+          // A read where no source loaded throws, so the feed it has stays.
+          final next = await _fetch(keepOnTotalFailure: true);
           if (generation != _subscriptionGeneration) return;
-          // A read that missed a source still publishes what loaded, marked
-          // incomplete, and keeps what that source held before.
-          final previous = state.value;
-          state = AsyncData(
-            next.complete || previous == null
-                ? next
-                : _keepingMissed(next, previous),
-          );
+          state = AsyncData(next);
         } catch (error) {
           if (generation != _subscriptionGeneration) return;
           debugPrint(
@@ -480,7 +474,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return ids.join(',');
   }
 
-  Future<HomeFeedResponse> _fetch() async {
+  /// The inbox as the relay has it now. A read that missed a source is
+  /// published as is, marked incomplete. With [keepOnTotalFailure], a read
+  /// where no source loaded at all throws instead, so a refresh keeps the
+  /// feed it has rather than publishing an empty one.
+  Future<HomeFeedResponse> _fetch({bool keepOnTotalFailure = false}) async {
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null) {
       return HomeFeedResponse(
@@ -541,6 +539,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // Quiet agent messages (`audience: agents`) are coordination between
     // agents and never become Activity items, even when they tag the reader.
     final fetched = await _queryWithWebSocketFallback(session, filters);
+    if (keepOnTotalFailure && !fetched.loadedAny) {
+      throw StateError('No Activity source loaded.');
+    }
     final refill = await _refillPastQuiet(session, filters, fetched.events);
     final events = [
       for (final event in fetched.events)
@@ -711,13 +712,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   /// The events for [filters], and whether every filter was read. A filter
   /// whose HTTP and websocket reads both fail contributes no events.
-  Future<({List<NostrEvent> events, bool complete})>
+  Future<({List<NostrEvent> events, bool complete, bool loadedAny})>
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
   ) async {
     try {
-      return (events: await session.queryRelay(filters), complete: true);
+      return (
+        events: await session.queryRelay(filters),
+        complete: true,
+        loadedAny: true,
+      );
     } catch (error) {
       debugPrint(
         '[ActivityNotifier] batched history query failed; '
@@ -728,6 +733,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const fallbackConcurrency = 4;
     final events = <NostrEvent>[];
     var complete = true;
+    var loadedAny = false;
     for (var start = 0; start < filters.length; start += fallbackConcurrency) {
       final end = start + fallbackConcurrency < filters.length
           ? start + fallbackConcurrency
@@ -735,7 +741,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       final results = await Future.wait(
         filters.sublist(start, end).map((filter) async {
           try {
-            return await session.fetchHistory(filter);
+            final events = await session.fetchHistory(filter);
+            loadedAny = true;
+            return events;
           } catch (_) {
             complete = false;
             return const <NostrEvent>[];
@@ -746,7 +754,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         events.addAll(result);
       }
     }
-    return (events: events, complete: complete);
+    return (events: events, complete: complete, loadedAny: loadedAny);
   }
 
   FeedItem _feedItem(NostrEvent event, {required String category}) {
@@ -766,27 +774,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   Future<void> refresh() async {
     await _queueRefresh(_subscriptionGeneration);
   }
-}
-
-/// [next], an incomplete read, plus the items [previous] held that it lacks,
-/// newest first. Still marked incomplete, so the badge and catch-up know.
-HomeFeedResponse _keepingMissed(
-  HomeFeedResponse next,
-  HomeFeedResponse previous,
-) {
-  final seen = {for (final item in next.all) item.id};
-  List<FeedItem> merged(List<FeedItem> fresh, List<FeedItem> held) => [
-    ...fresh,
-    for (final item in held)
-      if (!seen.contains(item.id)) item,
-  ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-  return HomeFeedResponse(
-    mentions: merged(next.mentions, previous.mentions),
-    needsAction: merged(next.needsAction, previous.needsAction),
-    activity: merged(next.activity, previous.activity),
-    agentActivity: merged(next.agentActivity, previous.agentActivity),
-    complete: false,
-  );
 }
 
 /// A generation-owned, in-flight hidden-DM resurface attempt. `generation` ties

@@ -45,13 +45,21 @@ class ObservedUnreadRevisions {
   int _floor = 0;
   final Map<String, int> _byChannel = {};
 
+  /// Values worked out from a channel's events, dropped whenever those
+  /// events change or are cleared, so nothing outlives its evidence.
+  final Map<String, Object> derived = {};
+
   /// Changes whenever [channelId]'s observed events may have changed.
   int of(String channelId) => _byChannel[channelId] ?? _floor;
 
-  void touch(String channelId) => _byChannel[channelId] = ++_next;
+  void touch(String channelId) {
+    _byChannel[channelId] = ++_next;
+    derived.remove(channelId);
+  }
 
   void touchAll() {
     _byChannel.clear();
+    derived.clear();
     _floor = ++_next;
   }
 }

@@ -133,7 +133,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   _observedUnreadEventsByChannel = {};
   // Touched wherever the two maps above change; highlights memoize on it.
   final _observedUnreadRevisions = ObservedUnreadRevisions();
-  final Map<String, _AdmittedEntry> _admittedCache = {};
+  final _admissionVersion = _AdmissionVersion();
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
   Set<String> _participatedRootIds = {};

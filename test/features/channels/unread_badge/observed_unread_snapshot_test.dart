@@ -38,4 +38,17 @@ void main() {
     expect(snapshot['missing'], isNull);
     expect(() => snapshot['a']!['x'] = _event('x'), throwsUnsupportedError);
   });
+
+  test('what was worked out from a channel goes when its evidence does', () {
+    final revisions = ObservedUnreadRevisions();
+    revisions.derived
+      ..['a'] = 'a judged'
+      ..['b'] = 'b judged';
+    // A change or clear of one channel's evidence drops its entry only.
+    revisions.touch('a');
+    expect(revisions.derived.keys, ['b']);
+    // Dispose, sign-out and a community switch touch every channel.
+    revisions.touchAll();
+    expect(revisions.derived, isEmpty);
+  });
 }

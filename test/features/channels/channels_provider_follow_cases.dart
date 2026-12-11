@@ -266,6 +266,44 @@ void _threadFollowCases() {
       },
     );
 
+    test(
+      'a follows rebuild with the same choices judges nothing again',
+      () async {
+        final mutes = _TestMutes();
+        final (container, session, follows) = await start(mutes: mutes);
+        session.recentMessages = [post];
+        await container.read(channelsProvider.notifier).refresh();
+        await container.read(channelsProvider.notifier).waitForUnreadCatchUp();
+        await _settle();
+        expect(observed(container), contains(post.id));
+        // Held, then quieted where it is read.
+        mutes.mute(_channelA);
+        await _settle();
+        expect(observed(container), isNot(contains(post.id)));
+        final notifier = container.read(channelsProvider.notifier);
+        final first = notifier.admittedCacheEntry(_channelA);
+        expect(first, isNotNull);
+
+        // A read mark here or on another device rebuilds thread follows with
+        // the same choices; the judged result is reused.
+        follows.choose();
+        await _settle();
+        observed(container);
+        expect(
+          identical(notifier.admittedCacheEntry(_channelA), first),
+          isTrue,
+        );
+        // A real change judges again.
+        follows.choose(unfollowed: {root});
+        await _settle();
+        observed(container);
+        expect(
+          identical(notifier.admittedCacheEntry(_channelA), first),
+          isFalse,
+        );
+      },
+    );
+
     test('a mute arriving after catch-up quiets what it read', () async {
       final mutes = _TestMutes();
       final (container, session, _) = await start(
