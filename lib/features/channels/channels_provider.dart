@@ -226,6 +226,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// Whether a Home swipe can advance a timestamp for this channel.
   bool hasCompleteUnreadWindow(String id) => _windowStillCovers(id);
 
+  int observedUnreadRevision(String id) => _observedUnreadRevisions.of(id);
+
   Map<String, Map<String, ObservedUnreadEvent>>
   get observedUnreadEventsByChannel => ObservedUnreadSnapshot({
     for (final entry in _observedUnreadEventsByChannel.entries)

@@ -4939,9 +4939,17 @@ void main() {
       expect(marked, isNot(contains('msg:m39')));
     });
 
-    final threadUnreadVariant = ValueVariant({false, true});
+    final threadUnreadVariant = ValueVariant({
+      'direct',
+      'nested',
+      'broadcast',
+      'delayed evidence',
+    });
     testWidgets('thread catch-up keeps the entry divider', (tester) async {
-      final nestedUnread = threadUnreadVariant.currentValue!;
+      final variant = threadUnreadVariant.currentValue!;
+      final nestedUnread = variant == 'nested';
+      final broadcastUnread = variant == 'broadcast';
+      final delayedEvidence = variant == 'delayed evidence';
       tester.view.physicalSize = const Size(400, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -4952,6 +4960,7 @@ void main() {
           contexts: {
             threadActivityContextKey(threadIdRoot): 1100,
             if (nestedUnread) ...{'msg:reply1': 1101, 'msg:reply2': 1102},
+            if (broadcastUnread) 'msg:reply2': 1102,
           },
           version: 0,
         ),
@@ -4969,8 +4978,9 @@ void main() {
             pubkey: 'bob',
             content: 'Reply $i',
             createdAt: 1100 + i,
-            extraTags: const [
-              ['e', threadIdRoot, '', 'reply'],
+            extraTags: [
+              const ['e', threadIdRoot, '', 'reply'],
+              if (broadcastUnread && i == 1) const ['broadcast', '1'],
             ],
           ),
         if (nestedUnread)
@@ -4985,28 +4995,31 @@ void main() {
             ],
           ),
       ];
+      final observed = [
+        for (final reply in replies)
+          makeObservedUnreadEvent(
+            id: reply.id,
+            createdAt: reply.createdAt,
+            rootId: broadcastUnread && reply.id == 'reply1'
+                ? null
+                : threadIdRoot,
+            highPriority: false,
+            channelType: 'stream',
+            isThreadedReply: !broadcastUnread || reply.id != 'reply1',
+            isBroadcast: broadcastUnread && reply.id == 'reply1',
+          ),
+      ];
+      final channelsNotifier = _FakeChannelsNotifier(
+        [_testChannel],
+        observedUnread: {if (!delayedEvidence) _channelId: observed},
+      );
 
       await tester.pumpWidget(
         _buildTestable(
           messages: [root],
           threadReplies: {threadIdRoot: replies},
           readStateNotifier: readState,
-          channelsNotifier: _FakeChannelsNotifier(
-            [_testChannel],
-            observedUnread: {
-              _channelId: [
-                for (final reply in replies)
-                  makeObservedUnreadEvent(
-                    id: reply.id,
-                    createdAt: reply.createdAt,
-                    rootId: threadIdRoot,
-                    highPriority: false,
-                    channelType: 'stream',
-                    isThreadedReply: true,
-                  ),
-              ],
-            },
-          ),
+          channelsNotifier: channelsNotifier,
         ),
       );
       await tester.pumpAndSettle();
@@ -5034,6 +5047,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       final divider = find.text('New');
+      if (delayedEvidence) {
+        expect(divider, findsNothing);
+        channelsNotifier.setObservedUnread(_channelId, observed);
+        await tester.pumpAndSettle();
+      }
       expect(divider, findsOneWidget);
       final nextRow = nestedUnread
           ? find.byKey(const ValueKey('nested-thread-summary-$threadIdParent'))
@@ -5052,7 +5070,8 @@ void main() {
       expect(readState.markedContexts, {
         threadContextKey(threadIdRoot): 1102,
         'msg:$threadIdParent': 1100,
-        if (!nestedUnread) ...{'msg:reply1': 1101, 'msg:reply2': 1102},
+        if (!nestedUnread) 'msg:reply1': 1101,
+        if (!nestedUnread && !broadcastUnread) 'msg:reply2': 1102,
       });
 
       navigator.pop();
@@ -27611,6 +27630,7 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
       channelId == _huddleChannelId ? backingMembers : listedMembers;
 
   final Map<String, Map<String, ObservedUnreadEvent>> _observedUnread;
+  final _unreadRevisions = ObservedUnreadRevisions();
 
   _FakeChannelsNotifier(
     this._channels, {
@@ -27623,6 +27643,15 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   @override
   Map<String, Map<String, ObservedUnreadEvent>>
   get observedUnreadEventsByChannel => _observedUnread;
+
+  @override
+  int observedUnreadRevision(String id) => _unreadRevisions.of(id);
+
+  void setObservedUnread(String id, List<ObservedUnreadEvent> events) {
+    _observedUnread[id] = {for (final event in events) event.id: event};
+    _unreadRevisions.touch(id);
+    state = AsyncData(List<Channel>.of(_channels));
+  }
 
   @override
   Future<List<Channel>> build() => SynchronousFuture(_channels);

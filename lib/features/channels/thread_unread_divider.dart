@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -10,6 +11,11 @@ import 'unread_badge/observed_unread_event.dart';
 
 typedef ThreadUnreadBoundary = ({String replyId, bool beforeNestedSummary});
 
+class _ThreadUnreadEntry {
+  final openedAt = clock.now().millisecondsSinceEpoch ~/ 1000;
+  ThreadUnreadBoundary? boundary;
+}
+
 /// Captures unread evidence on entry so reading replies cannot move the line.
 (bool, ThreadUnreadBoundary?) useThreadUnreadDivider(
   WidgetRef ref,
@@ -21,15 +27,28 @@ typedef ThreadUnreadBoundary = ({String replyId, bool beforeNestedSummary});
   final readStateReady = ref.watch(
     readStateProvider.select((state) => state.isReady),
   );
+  final entry = useMemoized(_ThreadUnreadEntry.new, [thread]);
+  final readState = useMemoized(
+    () => readStateReady ? ref.read(readStateProvider) : null,
+    [thread, readStateReady],
+  );
+  final channels = ref.read(channelsProvider.notifier);
+  final unreadRevision = entry.boundary != null || readState == null
+      ? null
+      : ref.watch(
+          channelsProvider.select(
+            (_) => channels.observedUnreadRevision(args.channelId),
+          ),
+        );
   final unreadIds = useMemoized(() {
-    if (!readStateReady) return null;
-    final readState = ref.read(readStateProvider);
-    final observed = ref
-        .read(channelsProvider.notifier)
-        .observedUnreadEventsByChannel[args.channelId];
+    if (unreadRevision == null || readState == null) return const <String>{};
+    final observed = channels.observedUnreadEventsByChannel[args.channelId];
     return {
       for (final event in observed?.values ?? const <ObservedUnreadEvent>[])
-        if (event.rootId == args.rootId &&
+        if ((event.rootId == null || event.rootId == args.rootId) &&
+            // Late history can fill in entry evidence, while new live replies
+            // remain outside the entry snapshot.
+            event.createdAt <= entry.openedAt &&
             event.createdAt >
                 (observedUnreadEventReadAt(
                       event,
@@ -43,20 +62,20 @@ typedef ThreadUnreadBoundary = ({String replyId, bool beforeNestedSummary});
             entry.key.startsWith(msgContextPrefix))
           entry.key.substring(msgContextPrefix.length),
     };
-  }, [thread, readStateReady]);
-  final repliesReady = confirmedChildren != null;
-  // Freeze the boundary at the first confirmed tree for this entry.
+  }, [entry, readState, unreadRevision]);
+  // Wait for the first confirmed match, then keep it through read updates.
   final boundary = useMemoized(() {
-    if (confirmedChildren == null || unreadIds == null || unreadIds.isEmpty) {
+    if (entry.boundary case final matched?) return matched;
+    if (confirmedChildren == null || unreadIds.isEmpty) {
       return null;
     }
-    return _findBoundary(
+    return entry.boundary = _findBoundary(
       thread.headId,
       confirmedChildren,
       unreadIds,
       savedOnlyIds,
     );
-  }, [thread, repliesReady, unreadIds]);
+  }, [entry, confirmedChildren, unreadIds, savedOnlyIds]);
   return (readStateReady, boundary);
 }
 
