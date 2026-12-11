@@ -515,6 +515,7 @@ void main() {
       double textScale = 1,
       // Test glyphs are square, so each letter is as wide as the font size.
       String title = 'Chats',
+      bool fillWidth = false,
     }) async {
       tester.view.physicalSize =
           Size(width, 800) * tester.view.devicePixelRatio;
@@ -536,7 +537,13 @@ void main() {
                     width: 48,
                     height: 48,
                   ),
-                  title: Text(title, key: titleKey),
+                  title: fillWidth
+                      ? SizedBox(
+                          key: titleKey,
+                          width: double.infinity,
+                          child: Center(child: Text(title)),
+                        )
+                      : Text(title, key: titleKey),
                   actions: const [
                     SizedBox(key: actionsKey, width: 104, height: 48),
                   ],
@@ -582,6 +589,24 @@ void main() {
         closeTo(201, 0.01),
       );
       expect(clipped(tester), isFalse);
+    });
+
+    testWidgets('keeps a width-filling title centered', (tester) async {
+      // Like a conversation title that centers its own content: it fills the
+      // room it's given, so it keeps equal margins rather than shifting
+      // toward the narrower side.
+      await pumpUnevenBar(tester, width: 402, title: 'Chat', fillWidth: true);
+
+      expect(tester.takeException(), isNull);
+      final title = tester.getRect(find.byKey(titleKey));
+      expect(title.center.dx, closeTo(201, 0.01));
+      // Equal margins: as far from the actions as from the bar's left edge.
+      expect(
+        tester.getRect(find.byKey(actionsKey)).left - title.right,
+        closeTo(Grid.xs, 0.01),
+      );
+      expectClearOfControls(tester);
+      expect(tester.getRect(find.text('Chat')).center.dx, closeTo(201, 0.01));
     });
 
     testWidgets('shows in full on a narrow phone', (tester) async {

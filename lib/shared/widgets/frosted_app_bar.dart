@@ -9,6 +9,8 @@ import 'dart:math' show max, min;
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTheme;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart'
+    show BoxParentData, RenderProxyBox, RenderShiftedBox;
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../theme/theme.dart';
@@ -540,6 +542,11 @@ class FrostedAppBar extends StatelessWidget {
             nativeLargeTitleWithActions && portraitTitleRow == null
             ? horizontalInset + 2 * buzzNavigationActionSize + Grid.xs
             : null,
+        compactTitleLeadingClearance:
+            nativeLargeTitleWithActions && portraitTitleRow == null
+            ? horizontalInset +
+                  (leading == null ? 0 : buzzNavigationActionSize + Grid.xs)
+            : null,
         leadingTitleTopPadding: strip == null ? 0 : 24,
         horizontalControls:
             strip != null &&
@@ -843,6 +850,9 @@ class FrostedAppBar extends StatelessWidget {
             : null);
 
     final isPortraitHeading = portraitHeader != null && !useNativeNavigation;
+    // Kept across builds: a collapsing title can be laid out before the row
+    // that measures it, and then uses the row's last measurement.
+    final room = _titleRooms[context] ??= _TitleRoom();
     final titleRow = SizedBox(
       height: barContentHeight,
       child: Padding(
@@ -909,26 +919,34 @@ class FrostedAppBar extends StatelessWidget {
                 ? null
                 : Row(mainAxisSize: MainAxisSize.min, children: actions),
             centered: centerTitle,
+            // Text is sized to its content, so filling its room means it's
+            // too long, and it keeps the extra room rather than being cut
+            // shorter.
+            titleIsText: title is Text || title is RichText,
+            room: room..rowStart = horizontalInset,
           ),
         ),
       ),
     );
     final contentBody = bottomHeight > 0
-        ? SizedBox(
-            height: max(barContentHeight, bottomTop) + bottomHeight,
-            child: Stack(
-              children: [
-                Positioned(top: 0, left: 0, right: 0, child: titleRow),
-                if (bottom != null)
-                  Positioned(
-                    top: bottomTop,
-                    left: 0,
-                    right: 0,
-                    height: bottomHeight,
-                    child: bottom!,
-                  ),
-                if (titleOverlay != null) titleOverlay!(barContentHeight),
-              ],
+        ? _TitleRoomScope(
+            room: room,
+            child: SizedBox(
+              height: max(barContentHeight, bottomTop) + bottomHeight,
+              child: Stack(
+                children: [
+                  Positioned(top: 0, left: 0, right: 0, child: titleRow),
+                  if (bottom != null)
+                    Positioned(
+                      top: bottomTop,
+                      left: 0,
+                      right: 0,
+                      height: bottomHeight,
+                      child: bottom!,
+                    ),
+                  if (titleOverlay != null) titleOverlay!(barContentHeight),
+                ],
+              ),
             ),
           )
         : titleRow;
@@ -1003,6 +1021,8 @@ class _CenteredNavigationLayout extends StatelessWidget {
     required this.centered,
     this.centerOffset = 0,
     this.topAlignedActions = false,
+    this.titleIsText = false,
+    required this.room,
   });
 
   final Widget? leading;
@@ -1011,6 +1031,8 @@ class _CenteredNavigationLayout extends StatelessWidget {
   final bool centered;
   final double centerOffset;
   final bool topAlignedActions;
+  final bool titleIsText;
+  final _TitleRoom room;
 
   @override
   Widget build(BuildContext context) {
@@ -1027,11 +1049,16 @@ class _CenteredNavigationLayout extends StatelessWidget {
       delegate: _CenteredNavigationLayoutDelegate(
         topAlignedActions,
         centerOffset,
+        room,
       ),
       children: [
         if (leading != null)
           LayoutId(id: _NavigationSlot.leading, child: leading!),
-        if (title != null) LayoutId(id: _NavigationSlot.title, child: title!),
+        if (title != null)
+          LayoutId(
+            id: _NavigationSlot.title,
+            child: titleIsText ? title! : _TitleFit(room: room, child: title!),
+          ),
         if (actions != null)
           LayoutId(id: _NavigationSlot.actions, child: actions!),
       ],
@@ -1040,9 +1067,14 @@ class _CenteredNavigationLayout extends StatelessWidget {
 }
 
 class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
-  _CenteredNavigationLayoutDelegate(this.topAlignedActions, this.centerOffset);
+  _CenteredNavigationLayoutDelegate(
+    this.topAlignedActions,
+    this.centerOffset,
+    this.room,
+  );
   final double centerOffset;
   final bool topAlignedActions;
+  final _TitleRoom room;
   @override
   void performLayout(Size size) {
     Size leadingSize = Size.zero;
@@ -1075,34 +1107,23 @@ class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
       );
     }
 
+    // Measured even without a title, for a collapsing title drawn over the
+    // bar (see [FrostedCollapsingTitle]).
+    room
+      ..width = size.width
+      ..left = leadingSize.width == 0 ? 0.0 : leadingSize.width + Grid.xs
+      ..right = actionsSize.width == 0 ? 0.0 : actionsSize.width + Grid.xs
+      ..actionsWidth = actionsSize.width
+      ..centerOffset = centerOffset;
     if (hasChild(_NavigationSlot.title)) {
-      // The title may use whatever room the leading and actions leave free.
-      // It stays centered whenever it fits between equal side margins, and
-      // slides toward the narrower side only when centering would clip it,
-      // so a long or large-text title isn't cut short by an uneven header.
-      final left = leadingSize.width == 0 ? 0.0 : leadingSize.width + Grid.xs;
-      final right = actionsSize.width == 0 ? 0.0 : actionsSize.width + Grid.xs;
       final titleSize = layoutChild(
         _NavigationSlot.title,
-        BoxConstraints(
-          maxWidth: (size.width - left - right).clamp(0.0, size.width),
-          maxHeight: size.height,
-        ),
+        BoxConstraints(maxWidth: room.freeWidth, maxHeight: size.height),
       );
-      final centeredX =
-          (size.width - titleSize.width) / 2 +
-          min(
-            centerOffset,
-            max(
-              0.0,
-              (size.width - titleSize.width) / 2 - actionsSize.width - Grid.xs,
-            ),
-          );
-      final maxX = max(left, size.width - right - titleSize.width);
       positionChild(
         _NavigationSlot.title,
         Offset(
-          centeredX.clamp(left, maxX),
+          room.titleX(titleSize.width),
           (size.height - titleSize.height) / 2,
         ),
       );
@@ -1114,7 +1135,238 @@ class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
     covariant _CenteredNavigationLayoutDelegate oldDelegate,
   ) =>
       topAlignedActions != oldDelegate.topAlignedActions ||
-      centerOffset != oldDelegate.centerOffset;
+      centerOffset != oldDelegate.centerOffset ||
+      !identical(room, oldDelegate.room);
+}
+
+/// The room a centered title has between the bar's leading control and its
+/// actions, which the layout delegate measures before it lays out the title.
+///
+/// The title may use whatever room the leading and actions leave free. It
+/// stays centered whenever it fits between equal side margins, and slides
+/// toward the narrower side only when centering would clip it, so a long or
+/// large-text title isn't cut short by an uneven header. A title that fills
+/// the room it's given keeps the equal margins, so it stays centered as well
+/// (see [_TitleFit]).
+class _TitleRoom {
+  /// Where the title row starts in the bar's content, past its inset.
+  double rowStart = 0;
+
+  /// The title row's width, zero until it's laid out.
+  double width = 0;
+
+  /// The leading control's width and the gap after it, if there is one.
+  double left = 0;
+
+  /// The actions' width and the gap before them, if there are any.
+  double right = 0;
+  double actionsWidth = 0;
+  double centerOffset = 0;
+
+  bool get measured => width > 0;
+
+  /// The width between the leading control and the actions.
+  double get freeWidth => max(0.0, width - left - right);
+
+  /// The width between equal side margins.
+  double get symmetricWidth =>
+      measured ? max(0.0, width - 2 * max(left, right)) : double.infinity;
+
+  /// Where a title [titleWidth] wide starts in the title row.
+  double titleX(double titleWidth) {
+    final centeredX =
+        (width - titleWidth) / 2 +
+        min(
+          centerOffset,
+          max(0.0, (width - titleWidth) / 2 - actionsWidth - Grid.xs),
+        );
+    return centeredX.clamp(left, max(left, width - right - titleWidth));
+  }
+}
+
+final _titleRooms = Expando<_TitleRoom>('title room');
+
+class _TitleRoomScope extends InheritedWidget {
+  const _TitleRoomScope({required this.room, required super.child});
+
+  final _TitleRoom room;
+
+  @override
+  bool updateShouldNotify(_TitleRoomScope oldWidget) =>
+      !identical(room, oldWidget.room);
+}
+
+/// A bar's large title, collapsing into its centered title as [progress]
+/// goes from 0 to 1, for [FrostedAppBar.titleOverlay].
+///
+/// Place it across the bar's full width, in the band the title moves through,
+/// whose top is [top] below the bar's toolbar row top. At rest it starts at
+/// the bar's gutter. Whenever it reaches up into the toolbar row, which is
+/// [toolbarHeight] tall, it keeps clear of the leading control and actions
+/// there, and at 1 it ends exactly where the bar places its centered title.
+class FrostedCollapsingTitle extends SingleChildRenderObjectWidget {
+  const FrostedCollapsingTitle({
+    super.key,
+    required this.progress,
+    required this.top,
+    required this.toolbarHeight,
+    required super.child,
+  });
+
+  final double progress;
+  final double top;
+  final double toolbarHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderCollapsingTitle(
+        room: _roomOf(context),
+        progress: progress,
+        top: top,
+        toolbarHeight: toolbarHeight,
+      );
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
+    (renderObject as _RenderCollapsingTitle)
+      ..room = _roomOf(context)
+      ..progress = progress
+      ..top = top
+      ..toolbarHeight = toolbarHeight;
+  }
+
+  static _TitleRoom _roomOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_TitleRoomScope>()?.room ??
+      _TitleRoom();
+}
+
+class _RenderCollapsingTitle extends RenderShiftedBox {
+  _RenderCollapsingTitle({
+    required _TitleRoom room,
+    required double progress,
+    required double top,
+    required double toolbarHeight,
+  }) : _room = room,
+       _progress = progress,
+       _top = top,
+       _toolbarHeight = toolbarHeight,
+       super(null);
+
+  _TitleRoom _room;
+  set room(_TitleRoom value) {
+    if (identical(value, _room)) return;
+    _room = value;
+    markNeedsLayout();
+  }
+
+  double _progress;
+  set progress(double value) {
+    if (value == _progress) return;
+    _progress = value;
+    markNeedsLayout();
+  }
+
+  double _top;
+  set top(double value) {
+    if (value == _top) return;
+    _top = value;
+    markNeedsLayout();
+  }
+
+  double _toolbarHeight;
+  set toolbarHeight(double value) {
+    if (value == _toolbarHeight) return;
+    _toolbarHeight = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    size = constraints.biggest;
+    final child = this.child;
+    if (child == null) return;
+    final room = _room;
+    final restStart = Grid.gutter;
+    final restEnd = max(restStart, size.width - Grid.gutter);
+    BoxConstraints within(double start, double end) =>
+        BoxConstraints(maxWidth: max(0.0, end - start), maxHeight: size.height);
+    child.layout(within(restStart, restEnd), parentUsesSize: true);
+    final y = (size.height - child.size.height) / 2;
+    // In the toolbar row the title keeps to the room between its controls.
+    final inRow =
+        room.measured && _top + y < _toolbarHeight - precisionErrorTolerance;
+    var start = restStart;
+    var end = restEnd;
+    if (inRow) {
+      start = room.rowStart + room.left;
+      end = room.rowStart + room.width - room.right;
+      child.layout(within(start, end), parentUsesSize: true);
+    }
+    final width = child.size.width;
+    final collapsedX = room.measured
+        ? room.rowStart + room.titleX(width)
+        : restStart;
+    final x = (restStart + (collapsedX - restStart) * _progress)
+        .clamp(start, max(start, end - width))
+        .toDouble();
+    (child.parentData! as BoxParentData).offset = Offset(x, y);
+  }
+}
+
+/// Lays out a centered title in all the room it's offered, and again between
+/// equal side margins if it fills that room.
+///
+/// A title sized to its content that only fits in the extra room keeps it, so
+/// it can slide aside rather than be cut short. One that fills its room, such
+/// as a conversation title that centers its own content, keeps the equal
+/// margins so its center stays the bar's. Plain text titles skip this, since
+/// text fills its room only when it's too long for it.
+class _TitleFit extends SingleChildRenderObjectWidget {
+  const _TitleFit({required this.room, required super.child});
+
+  final _TitleRoom room;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderTitleFit(room);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderTitleFit renderObject) {
+    renderObject.room = room;
+  }
+}
+
+class _RenderTitleFit extends RenderProxyBox {
+  _RenderTitleFit(this._room);
+
+  _TitleRoom _room;
+  set room(_TitleRoom value) {
+    if (identical(value, _room)) return;
+    _room = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    final child = this.child;
+    if (child == null) {
+      size = constraints.smallest;
+      return;
+    }
+    child.layout(constraints, parentUsesSize: true);
+    final symmetric = _room.symmetricWidth;
+    if (symmetric < constraints.maxWidth &&
+        child.size.width >= constraints.maxWidth - precisionErrorTolerance) {
+      child.layout(
+        constraints.copyWith(
+          minWidth: min(constraints.minWidth, symmetric),
+          maxWidth: symmetric,
+        ),
+        parentUsesSize: true,
+      );
+    }
+    size = constraints.constrain(child.size);
+  }
 }
 
 IosNavigationAction? _nativeAction(Widget? widget) {

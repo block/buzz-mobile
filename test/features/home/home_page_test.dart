@@ -118,6 +118,7 @@ void main() {
     bool pinGeneral = false,
     bool manyPins = false,
     bool inboxUnread = false,
+    ValueListenable<bool>? inboxUnreadUpdates,
     bool disableAnimations = false,
     Gradient? topSectionGradient,
     ValueChanged<ValueNotifier<VoidCallback?>>? onNewChatAction,
@@ -137,7 +138,15 @@ void main() {
     return ProviderScope(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
-        inboxHasUnreadProvider.overrideWithValue(inboxUnread),
+        if (inboxUnreadUpdates == null)
+          inboxHasUnreadProvider.overrideWithValue(inboxUnread)
+        else
+          inboxHasUnreadProvider.overrideWith((ref) {
+            void changed() => ref.invalidateSelf();
+            inboxUnreadUpdates.addListener(changed);
+            ref.onDispose(() => inboxUnreadUpdates.removeListener(changed));
+            return inboxUnreadUpdates.value;
+          }),
         defaultAgentProvider.overrideWith(
           (ref) => bestieUpdates ?? Stream.value(bestie),
         ),
@@ -1239,6 +1248,34 @@ void main() {
     }
   });
 
+  testWidgets('Messages community menu reaches Agents after a rebuild there', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    final unread = ValueNotifier(false);
+    addTearDown(unread.dispose);
+    await pumpMessages(
+      tester,
+      await buildHome(agentsTab: true, inboxUnreadUpdates: unread),
+    );
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    bar().selectTab(MobileTab.agents);
+    await tester.pumpAndSettle();
+    // Messages' page, and the menu in its header, rebuild while Agents shows.
+    unread.value = true;
+    await tester.pumpAndSettle();
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Community menu').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agents').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(bar().selectedTab, MobileTab.agents);
+  });
+
   testWidgets('hidden Messages pauses under Activity and Agents', (
     tester,
   ) async {
@@ -2228,7 +2265,9 @@ void main() {
             .alignCollapsedTitleToLeading,
         isTrue,
       );
-      expect(find.byTooltip('Search'), findsNothing);
+      // Folded, Search moves from the header to the rail.
+      expect(find.byTooltip('Search'), findsOneWidget);
+      expect(tester.getCenter(find.byTooltip('Search')).dx, greaterThan(390));
       final closedHeaderRect = tester.getRect(bar);
       expect(closedHeaderRect.left, 0);
       expect(closedHeaderRect.right, 466);
@@ -2465,6 +2504,23 @@ void main() {
     expect(tester.getSize(rail), const Size(50, 226));
     // Only the vertical flag makes UIKit build the rail's tab bar.
     expect(homeTabsParams?['vertical'], isTrue);
+    // Folded, Messages' Search sits in the rail below New, one tap away.
+    final railSearch = find.byWidgetPredicate(
+      (w) => w is IosGlassNavigationButton && w.semanticLabel == 'Search',
+    );
+    expect(railSearch, findsOneWidget);
+    expect(tester.getCenter(railSearch).dx, greaterThan(390));
+    expect(
+      tester.getCenter(railSearch).dy,
+      greaterThan(
+        tester.getCenter(find.byKey(const ValueKey('home-rail-new'))).dy,
+      ),
+    );
+    tester.widget<IosGlassNavigationButton>(railSearch).onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPage), findsOneWidget);
+    Navigator.of(tester.element(find.byType(SearchPage))).pop();
+    await tester.pumpAndSettle();
     await selectNativeTab('home');
     await tester.pumpAndSettle();
     // Home has no header on the Duo, so the rail carries its Search.
@@ -3490,6 +3546,59 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ActivityPage), findsOneWidget);
   });
+
+  testWidgets(
+    'Messages title keeps clear of its header controls while it collapses',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      // A phone at default text, and a narrow one at large text.
+      for (final scenario in [
+        (width: 360.0, textScale: 1.0),
+        (width: 320.0, textScale: 1.5),
+      ]) {
+        tester.view.physicalSize = Size(scenario.width, 700);
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = scenario.textScale;
+        await pumpMessages(tester, await buildHome(longSolo: true));
+        await tester.pumpAndSettle();
+        final scroll = tester
+            .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+            .controller!;
+        final collapseHeight = tester
+            .widget<FrostedAppBar>(find.byType(FrostedAppBar))
+            .bottomHeight;
+        final title = find.descendant(
+          of: find.byType(FrostedAppBar),
+          matching: find.text('Messages'),
+        );
+        Rect control(String tooltip) =>
+            tester.getRect(find.byTooltip(tooltip).hitTestable());
+        Rect? last;
+        for (final fraction in [0.25, 0.5, 0.75, 0.9, 0.999, 1.0]) {
+          scroll.jumpTo(collapseHeight * fraction);
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(title);
+          for (final tooltip in ['Community menu', 'Messages options']) {
+            expect(
+              rect.overlaps(control(tooltip)),
+              isFalse,
+              reason: '$tooltip at collapse fraction $fraction, $scenario',
+            );
+          }
+          last = rect;
+        }
+        // Fully collapsed, the header draws its own title. The rising one
+        // ends exactly there, so there's no jump at the hand-over.
+        scroll.jumpTo(collapseHeight * 0.999);
+        await tester.pumpAndSettle();
+        final almost = tester.getRect(title);
+        expect(almost.left, closeTo(last!.left, 0.5));
+        expect(almost.right, closeTo(last.right, 0.5));
+        expect(almost.center.dy, closeTo(last.center.dy, 0.5));
+      }
+    },
+  );
 
   testWidgets('Activity marks unread inbox items on the phone tab and rail', (
     tester,

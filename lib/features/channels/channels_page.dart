@@ -846,16 +846,20 @@ class ChannelsPage extends HookConsumerWidget {
               ? Text('Messages', style: headerTitleStyle)
               : null,
           titleOverlay: androidTitle && frostProgress < 1
-              ? (toolbarHeight) => PositionedDirectional(
+              ? (toolbarHeight) => Positioned(
                   top: toolbarHeight * (1 - frostProgress),
-                  start: Grid.gutter,
-                  end: Grid.gutter,
+                  left: 0,
+                  right: 0,
                   height:
                       expandedTitleHeight * (1 - frostProgress) +
                       toolbarHeight * frostProgress,
                   child: IgnorePointer(
-                    child: Align(
-                      alignment: AlignmentDirectional(-1 + frostProgress, 0),
+                    // Clear of the header's controls once it rises among
+                    // them, ending where the header centers its title.
+                    child: FrostedCollapsingTitle(
+                      progress: frostProgress,
+                      top: toolbarHeight * (1 - frostProgress),
+                      toolbarHeight: toolbarHeight,
                       child: Semantics(
                         header: true,
                         child: Text(

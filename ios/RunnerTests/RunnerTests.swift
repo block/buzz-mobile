@@ -8,6 +8,25 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
+  func testCompactTitleStaysCenteredWhenItFitsAndSlidesClearOfTheAvatarWhenNot() {
+    // A 402-point phone: one 44-point avatar on the left, two buttons right.
+    let bounds: ClosedRange<CGFloat> = (16 + 52 + 8)...(402 - 16 - 96 - 8)
+    let center: CGFloat = 201
+
+    // Fits centered: exactly the frame it always had.
+    XCTAssertEqual(CompactTitlePlacement.x(width: 80, center: center, within: bounds), 161)
+
+    // Too wide to center past the buttons: slides left, ends at the buttons' gap.
+    let wide: CGFloat = 180
+    let x = CompactTitlePlacement.x(width: wide, center: center, within: bounds)
+    XCTAssertLessThan(x, center - wide / 2)
+    XCTAssertEqual(x + wide, bounds.upperBound)
+    XCTAssertGreaterThanOrEqual(x, bounds.lowerBound)
+
+    // Wider than all the free space: pinned at the avatar's gap.
+    XCTAssertEqual(CompactTitlePlacement.x(width: 400, center: center, within: bounds), bounds.lowerBound)
+  }
+
   func testAvatarVideoPlaysOnlyCdnClipsAndRegularFilesInTheCaches() throws {
     let manager = FileManager.default
     let base = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
