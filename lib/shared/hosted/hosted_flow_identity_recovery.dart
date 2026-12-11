@@ -132,76 +132,111 @@ extension HostedFlowIdentityRecovery on HostedFlow {
     try {
       return await bind();
     } on AccountFailure catch (failure, stackTrace) {
+      final rejection = account.lastRejectedRequest;
       if ((failure == AccountFailure.denied ||
               failure == AccountFailure.rejected) &&
-          account.lastRejectedRequest?.path == _verifyPath &&
-          (account.lastRejectedRequest?.status == 403 ||
-              (account.lastRejectedRequest?.status == 409 &&
+          rejection?.path == _verifyPath &&
+          (rejection?.status == 403 ||
+              (rejection?.status == 409 &&
                   const {
                     _refusedKeyReason,
                     _alreadyBoundReason,
-                  }.contains(account.lastRejectedRequest?.reason))) &&
+                  }.contains(rejection?.reason))) &&
           account.account?.subject == subject &&
           _isCurrent(generation)() &&
           _target is! NostrBindDeepLink) {
-        final rejection = account.lastRejectedRequest;
-        var offered = false;
-        try {
-          offered = await _offerRepair(subject, pubkey, generation);
-        } catch (_) {
-          if (!_isCurrent(generation)() ||
-              account.account?.subject != subject) {
-            rethrow;
-          }
-          // Eligibility is advisory. Preserve verify's recovery path even if
-          // the probe times out, fails, or returns an unexpected response.
-          _repair = null;
-        }
-        account.lastRejectedRequest = rejection;
-        if (offered) {
-          if (_pairedPubkey == null && rejection?.status == 409) {
-            _rejectedBinding = (
-              subject: subject,
-              pubkey: pubkey,
-              generation: generation,
-              reason: rejection?.reason,
+        final context = _RepairProbeContext(this, generation, subject, pubkey);
+        throw _RepairProbe(() async {
+          final result = await account.repairEligibility(
+            pubkey,
+            expectedSubject: subject,
+          );
+          await _enqueue(() async {
+            if (!context.current(this)) {
+              // Discard the repair offer, not the current attempt's completion.
+              // A newer generation/screen already owns its own presentation.
+              if (!_isCurrent(generation)() ||
+                  stage != HostedFlowStage.working) {
+                return;
+              }
+              _repair = null;
+              _rejectedBinding = null;
+              if (!context.sameSession(this)) {
+                throw AccountFailure.differentAccount;
+              }
+              Error.throwWithStackTrace(failure, stackTrace);
+            }
+            account.lastRejectedRequest = rejection;
+            if (result.offered) {
+              if (_pairedPubkey == null && rejection?.status == 409) {
+                _rejectedBinding = (
+                  subject: subject,
+                  pubkey: pubkey,
+                  generation: generation,
+                  reason: rejection?.reason,
+                );
+              }
+              _presentRepair(result, subject, pubkey);
+              return;
+            }
+            _repair = null;
+            _rememberUnavailable(context, subject, pubkey);
+            await _refuseBinding(
+              failure,
+              stackTrace,
+              subject,
+              pubkey,
+              generation,
+              rejection,
             );
-          }
-          throw const _RepairPresented();
-        }
+          });
+        });
       }
-      if (failure == AccountFailure.rejected &&
-          account.lastRejectedRequest?.path == _verifyPath &&
-          account.account?.subject == subject) {
-        _rejectedBinding = (
-          subject: subject,
-          pubkey: pubkey,
-          generation: generation,
-          reason: account.lastRejectedRequest?.reason,
-        );
-        // A paired transfer pins its key and has no other identity to offer,
-        // so it keeps the generic rejection.
-        final conflict =
-            _pairedPubkey == null && account.lastRejectedRequest?.status == 409;
-        if (conflict &&
-            account.lastRejectedRequest?.reason == _alreadyBoundReason) {
-          throw _BindingFailure.alreadyBound;
-        }
-        if (conflict &&
-            account.lastRejectedRequest?.reason == _refusedKeyReason) {
-          // Persisted before any release, so a restart after a replacement
-          // key is saved still sets the refused key aside. An unrecorded
-          // refusal keeps the generic rejection; signing in again verifies
-          // and records it.
-          try {
-            await identity.recordRefused(pubkey, subject: subject);
-          } on AccountIdentityFailure {
-            Error.throwWithStackTrace(failure, stackTrace);
-          }
-          throw _BindingFailure.refused;
-        }
-      }
-      rethrow;
+      return await _refuseBinding(
+        failure,
+        stackTrace,
+        subject,
+        pubkey,
+        generation,
+        rejection,
+      );
     }
+  }
+
+  Future<Never> _refuseBinding(
+    AccountFailure failure,
+    StackTrace stackTrace,
+    String subject,
+    String pubkey,
+    int generation,
+    ({String path, int status, String? reason})? rejection,
+  ) async {
+    if (failure == AccountFailure.rejected &&
+        rejection?.path == _verifyPath &&
+        account.account?.subject == subject &&
+        _isCurrent(generation)()) {
+      _rejectedBinding = (
+        subject: subject,
+        pubkey: pubkey,
+        generation: generation,
+        reason: rejection?.reason,
+      );
+      // A paired transfer pins its key and has no alternative to offer.
+      final conflict = _pairedPubkey == null && rejection?.status == 409;
+      if (conflict && rejection?.reason == _alreadyBoundReason) {
+        throw _BindingFailure.alreadyBound;
+      }
+      if (conflict && rejection?.reason == _refusedKeyReason) {
+        // Persist the definitive refusal before any release, preserving it
+        // across a restart after a replacement is selected.
+        try {
+          await identity.recordRefused(pubkey, subject: subject);
+        } on AccountIdentityFailure {
+          Error.throwWithStackTrace(failure, stackTrace);
+        }
+        throw _BindingFailure.refused;
+      }
+    }
+    Error.throwWithStackTrace(failure, stackTrace);
   }
 }

@@ -43,6 +43,35 @@ enum AccountFailure {
   rateLimited,
 }
 
+enum IdentityRepairEligibilityState {
+  eligible,
+  waiting,
+
+  /// A definitive 404: self-service is unavailable for this key.
+  unavailable,
+
+  /// No eligibility conclusion (timeout, transport, 5xx or unexpected reply).
+  /// Explicit checks remain retryable; this is not evidence of a refusal.
+  failed,
+}
+
+/// Advisory read results carry their own metadata, never a request-global
+/// rejection that could race verification or another account request.
+class IdentityRepairEligibility {
+  const IdentityRepairEligibility(
+    this.state, {
+    this.retryAfterSeconds,
+    this.code,
+  });
+  final IdentityRepairEligibilityState state;
+  final int? retryAfterSeconds;
+  final String? code;
+
+  bool get offered =>
+      state == IdentityRepairEligibilityState.eligible ||
+      state == IdentityRepairEligibilityState.waiting;
+}
+
 class BuilderlabAccount {
   const BuilderlabAccount({
     required this.subject,
@@ -468,6 +497,99 @@ class BuilderlabAccountClient {
     String? expectedSubject,
     String? signer,
   }) => _post(path, body, expectedSubject: expectedSubject, signer: signer);
+
+  static const repairEligibilityTimeout = Duration(seconds: 5);
+
+  /// A bounded, read-only advisory request. It deliberately bypasses the
+  /// account mutation queue and never changes session or rejection metadata.
+  Future<IdentityRepairEligibility> repairEligibility(
+    String pubkey, {
+    required String expectedSubject,
+  }) async {
+    const failed = IdentityRepairEligibility(
+      IdentityRepairEligibilityState.failed,
+    );
+    final session = _account;
+    final epoch = _sessionGeneration.value;
+    final credential = _credential;
+    if (_disposed ||
+        credential == null ||
+        session?.subject != expectedSubject ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(pubkey)) {
+      return failed;
+    }
+    final request =
+        http.Request(
+            'POST',
+            accountOrigin.replace(
+              path: '$_prefix/v1/buzz/nostr-identities/repair-eligibility',
+            ),
+          )
+          ..followRedirects = false
+          ..headers.addAll({
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'Origin': accountOrigin.toString(),
+            'X-BB-Session-Credential': credential,
+          })
+          ..body = jsonEncode({'pubkey_hex': pubkey});
+    int? status;
+    var waiting = false;
+    int? retryAfter;
+    http.Response? response;
+    try {
+      response = await boundedHttpResponse(
+        _http,
+        request,
+        timeout: repairEligibilityTimeout,
+        onHeaders: (headers) {
+          status = headers.statusCode;
+          waiting = status == 429;
+          if (waiting) {
+            final seconds = int.tryParse(headers.headers['retry-after'] ?? '');
+            retryAfter = seconds != null && seconds >= 0 ? seconds : null;
+          } else if (headers.statusCode != 200) {
+            throw AccountFailure.unavailable;
+          }
+        },
+      );
+    } catch (_) {
+      // A timeout/transport failure is not an enrollment gate. A received
+      // throttle still carries its bounded wait even if its body was lost.
+    }
+    if (_disposed ||
+        epoch != _sessionGeneration.value ||
+        _account?.subject != expectedSubject ||
+        credential != _credential) {
+      return failed;
+    }
+    if (status == 404) {
+      return const IdentityRepairEligibility(
+        IdentityRepairEligibilityState.unavailable,
+      );
+    }
+    if (waiting) {
+      return IdentityRepairEligibility(
+        IdentityRepairEligibilityState.waiting,
+        retryAfterSeconds: retryAfter,
+        code: response == null ? null : _errorCode(response.bodyBytes),
+      );
+    }
+    if (response == null) return failed;
+    try {
+      final value = jsonDecode(utf8.decode(response.bodyBytes));
+      if (value is Map<String, dynamic> &&
+          value['error'] == null &&
+          value['state'] == 'eligible') {
+        return const IdentityRepairEligibility(
+          IdentityRepairEligibilityState.eligible,
+        );
+      }
+    } on FormatException {
+      // Malformed success is also simply not offered.
+    }
+    return failed;
+  }
 
   /// Classifies repair verification failures without changing the verify wire
   /// body. The challenge, not verify, carries the action identifier.

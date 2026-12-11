@@ -102,6 +102,8 @@ class HostedJourneyFixture {
   bool expiredSession = false;
   bool denyAssertion = false;
   int repairEligibilityStatus = 404;
+  String repairEligibilityState = 'eligible';
+  Object? repairEligibilityFailure;
   Future<void> Function()? beforeRepairEligibilityReturn;
 
   /// The `Date` the issuer's refusal carries, when [denyAssertion] is set.
@@ -243,11 +245,13 @@ class HostedJourneyFixture {
           : <Object>[];
     } else if (path.endsWith('/repair-eligibility')) {
       await beforeRepairEligibilityReturn?.call();
+      final failure = repairEligibilityFailure;
+      if (failure != null) throw failure;
       return http.Response(
         jsonEncode(
           repairEligibilityStatus == 200
               ? {
-                  'state': 'eligible',
+                  'state': repairEligibilityState,
                   'pubkey_hex': (jsonDecode(request.body) as Map)['pubkey_hex'],
                 }
               : {

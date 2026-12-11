@@ -55,6 +55,39 @@ class OnboardingStepPage extends StatelessWidget {
       minimumSize: const Size.fromHeight(52),
       shape: const StadiumBorder(),
     );
+    final status = <Widget>[
+      GestureDetector(
+        key: onConnectionOptions == null
+            ? null
+            : const Key('developer-pairing-trigger'),
+        excludeFromSemantics: true,
+        child: Semantics(
+          header: true,
+          namesRoute: true,
+          customSemanticsActions: onConnectionOptions == null
+              ? null
+              : {
+                  const CustomSemanticsAction(label: 'More connection options'):
+                      onConnectionOptions!,
+                },
+          child: Text(
+            title,
+            style: OnboardingTypography.title.copyWith(
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+        ),
+      ),
+      if (subtitle != null) ...[
+        const SizedBox(height: Grid.xs),
+        Text(
+          subtitle!,
+          style: OnboardingTypography.subtitle.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    ];
     final page = Theme(
       data: theme.copyWith(
         filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
@@ -174,86 +207,26 @@ class OnboardingStepPage extends StatelessWidget {
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.stretch,
                                               children: [
-                                                Semantics(
-                                                  container: announceStatus,
-                                                  namesRoute: announceStatus,
-                                                  header: announceStatus,
-                                                  label: announceStatus
-                                                      ? title
-                                                      : null,
-                                                  explicitChildNodes:
-                                                      announceStatus,
-                                                  child: Semantics(
-                                                    container: announceStatus,
-                                                    liveRegion: announceStatus,
-                                                    label: announceStatus
-                                                        ? [
-                                                            title,
-                                                            ?subtitle,
-                                                          ].join('\n')
-                                                        : null,
-                                                    excludeSemantics:
-                                                        announceStatus,
+                                                if (announceStatus)
+                                                  Semantics(
+                                                    container: true,
+                                                    header: true,
+                                                    namesRoute: true,
+                                                    liveRegion: true,
+                                                    excludeSemantics: true,
+                                                    label: [
+                                                      title,
+                                                      ?subtitle,
+                                                    ].join('\n'),
                                                     child: Column(
                                                       crossAxisAlignment:
                                                           CrossAxisAlignment
                                                               .stretch,
-                                                      children: [
-                                                        GestureDetector(
-                                                          key:
-                                                              onConnectionOptions ==
-                                                                  null
-                                                              ? null
-                                                              : const Key(
-                                                                  'developer-pairing-trigger',
-                                                                ),
-                                                          excludeFromSemantics:
-                                                              true,
-                                                          child: Semantics(
-                                                            header: true,
-                                                            namesRoute: true,
-                                                            customSemanticsActions:
-                                                                onConnectionOptions ==
-                                                                    null
-                                                                ? null
-                                                                : {
-                                                                    const CustomSemanticsAction(
-                                                                      label:
-                                                                          'More connection options',
-                                                                    ): onConnectionOptions!,
-                                                                  },
-                                                            child: Text(
-                                                              title,
-                                                              style: OnboardingTypography
-                                                                  .title
-                                                                  .copyWith(
-                                                                    color: theme
-                                                                        .colorScheme
-                                                                        .onSurface,
-                                                                  ),
-                                                            ),
-                                                          ),
-                                                        ),
-                                                        if (subtitle !=
-                                                            null) ...[
-                                                          const SizedBox(
-                                                            height: Grid.xs,
-                                                          ),
-                                                          Text(
-                                                            subtitle!,
-                                                            style: OnboardingTypography
-                                                                .subtitle
-                                                                .copyWith(
-                                                                  color: theme
-                                                                      .colorScheme
-                                                                      .onSurfaceVariant,
-                                                                ),
-                                                          ),
-                                                        ],
-                                                      ],
+                                                      children: status,
                                                     ),
-                                                  ),
-                                                ),
+                                                  )
+                                                else
+                                                  ...status,
                                                 const SizedBox(height: Grid.xs),
                                                 content,
                                                 const Spacer(),

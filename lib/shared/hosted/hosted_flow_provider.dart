@@ -70,6 +70,7 @@ HostedFlow createHostedFlow(
     account: account,
     browser: browser,
     store: store,
+    activeRelay: () => ref.read(relayConfigProvider).baseUrl,
     identity: HostedIdentityService(account: account, store: store),
     captureAddedCommunity: () async {
       final storage = ref.read(communityStorageProvider);
@@ -157,8 +158,8 @@ HostedFlow createHostedFlow(
       }
     },
   );
-  void onUnboundSavedIdentity(String subject, String pubkey) {
-    unawaited(flow.offerReconnectRepair(subject, pubkey));
+  void onUnboundSavedIdentity(String subject, String pubkey, String relay) {
+    unawaited(flow.offerReconnectRepair(subject, pubkey, relay));
   }
 
   void onIdentityBound(String subject, String pubkey) {

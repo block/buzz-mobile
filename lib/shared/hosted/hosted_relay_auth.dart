@@ -133,7 +133,8 @@ class HostedRelayAuth extends ChangeNotifier {
 
   /// Advisory repair discovery, separate from relay acquisition and its denial
   /// banner. Only foreground use of this account's saved key can signal it.
-  void Function(String subject, String pubkey)? onUnboundSavedIdentity;
+  void Function(String subject, String pubkey, String relay)?
+  onUnboundSavedIdentity;
 
   /// Positive binding proof clears session-local advisory offer suppression.
   void Function(String subject, String pubkey)? onIdentityBound;
@@ -518,7 +519,7 @@ class HostedRelayAuth extends ChangeNotifier {
         if (error == AccountFailure.denied &&
             unbound != null &&
             identical(unbound, account.account)) {
-          onUnboundSavedIdentity?.call(unbound.subject, pubkey);
+          onUnboundSavedIdentity?.call(unbound.subject, pubkey, config.baseUrl);
         }
       }
       rethrow;

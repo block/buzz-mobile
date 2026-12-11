@@ -10,8 +10,8 @@ void repairRegressionJourneys() {
           try {
             await f.initialize();
             final firstSubject = f.subject;
-            f.bound = null;
-            f.denyAssertion = true;
+            f.offerProfile = false;
+            f.rows.add(f.row('one'));
             f.repairEligibilityStatus = 200;
             final community = Community.create(
               name: 'Example',
@@ -36,11 +36,29 @@ void repairRegressionJourneys() {
               await f.settle(tester);
             }
 
+            await f.flow.signInAccount();
+            await f.settle(tester);
+            await f.flow.addSelectedCommunities();
+            await f.settle(tester);
+            expect(f.flow.stage, HostedFlowStage.complete);
+            expect(f.flow.addedCommunityCount, 1);
+            f.flow.pairedSensitiveActionPolicy = SensitiveActionPolicy.enabled;
+            final cached = auth.cachedHeaders(
+              config,
+            )?['Nostr-Federated-Identity'];
+            auth.rejected(config, cached, terminal: true);
+            f.bound = null;
+            f.denyAssertion = true;
             await refused();
             // No callback is hand-wired here: createHostedFlow must install it.
             expect(f.flow.problem, HostedFlowProblem.repairConfirmation);
-            await f.flow.leave();
+            expect(f.flow.canChangeCommunities, isFalse);
+            expect(f.flow.addedCommunityCount, 0);
+            expect(f.flow.pairedSensitiveActionPolicy, isNull);
+            expect(find.text('Back to choices'), findsNothing);
+            await tester.tap(find.byTooltip('Back').hitTestable());
             await f.settle(tester);
+            expect(f.flow.stage, HostedFlowStage.idle);
             expect(find.text('Use a different account'), findsOneWidget);
             final declinedProbes = f.sent('/repair-eligibility').length;
             await refused();
@@ -152,11 +170,322 @@ void repairRegressionJourneys() {
             );
             await refused();
             expect(f.flow.problem, HostedFlowProblem.repairConfirmation);
+            await f.flow.leave();
+            for (final fault in [
+              '403',
+              '404',
+              '409',
+              '422',
+              '503',
+              'timeout',
+              'transport',
+              'unexpected',
+            ]) {
+              f.flow.retryRepairOffers();
+              f.repairEligibilityStatus = int.tryParse(fault) ?? 200;
+              f.repairEligibilityState = fault == 'unexpected'
+                  ? 'unavailable'
+                  : 'eligible';
+              f.repairEligibilityFailure = fault == 'timeout'
+                  ? TimeoutException('probe')
+                  : fault == 'transport'
+                  ? http.ClientException('probe')
+                  : null;
+              final before = f.sent('/repair-eligibility').length;
+              final rejection = account.lastRejectedRequest;
+              await refused();
+              expect(f.flow.stage, HostedFlowStage.idle, reason: fault);
+              expect(
+                account.lastRejectedRequest,
+                rejection,
+                reason: 'probe metadata is request-local',
+              );
+              expect(
+                f.sent('/repair-eligibility'),
+                hasLength(before + 1),
+                reason: fault,
+              );
+              await refused();
+              expect(
+                f.sent('/repair-eligibility'),
+                hasLength(before + 1),
+                reason: fault,
+              );
+            }
+            f.repairEligibilityFailure = null;
+            f.repairEligibilityStatus = 200;
+            f.repairEligibilityState = 'eligible';
+            for (final point in ['before probe', 'during probe']) {
+              f.flow.retryRepairOffers();
+              f.container
+                  .read(relayConfigProvider.notifier)
+                  .update(baseUrl: config.baseUrl, nsec: config.nsec);
+              final started = Completer<void>();
+              final response = Completer<void>();
+              Future<void> hold() async {
+                started.complete();
+                await response.future;
+              }
+
+              if (point == 'before probe') {
+                f.beforeAssertionReturn = hold;
+              } else {
+                f.beforeRepairEligibilityReturn = hold;
+              }
+              final before = f.sent('/repair-eligibility').length;
+              final pending = refused();
+              await started.future;
+              final otherRelay =
+                  'https://other.${HostedEnvironment.communitySuffix}';
+              f.container
+                  .read(relayConfigProvider.notifier)
+                  .update(baseUrl: otherRelay, nsec: config.nsec);
+              response.complete();
+              await pending;
+              f.beforeAssertionReturn = null;
+              f.beforeRepairEligibilityReturn = null;
+              await f.settle(tester);
+              expect(f.flow.stage, HostedFlowStage.idle, reason: point);
+              expect(
+                f.sent('/repair-eligibility'),
+                hasLength(before + (point == 'before probe' ? 0 : 1)),
+              );
+            }
+            await expectLater(
+              auth.headers(f.container.read(relayConfigProvider)),
+              throwsA(AccountFailure.denied),
+            );
+            await f.settle(tester);
+            expect(f.flow.problem, HostedFlowProblem.repairConfirmation);
           } finally {
             await f.dispose(tester);
           }
         }, f.client),
       );
+    },
+    skip: !HostedEnvironment.enabled,
+  );
+
+  testWidgets(
+    'pending eligibility leaves both queues free and expires after five seconds',
+    (tester) async {
+      for (final entry in ['reconnect', 'verify']) {
+        final f = _Fixture();
+        await f.initialize();
+        final response = Completer<void>();
+        final started = Completer<void>();
+        f.eligibilityStatus = 200;
+        f.beforeEligibility = () async {
+          started.complete();
+          await response.future;
+        };
+        Future<void>? original;
+        HostedRelayAuth? auth;
+        try {
+          if (entry == 'reconnect') {
+            await f.flow.reconnectAccount();
+            await f.returnFromLogin(tester, repair: false);
+            auth = HostedRelayAuth(
+              f.account,
+              enabled: true,
+              discover: (_) async => true,
+              onUnboundSavedIdentity: (subject, pubkey, relay) => unawaited(
+                f.flow.offerReconnectRepair(subject, pubkey, relay),
+              ),
+            );
+            await expectLater(
+              auth.headers(
+                RelayConfig(baseUrl: f.activeRelay, nsec: f.keys.nsec),
+              ),
+              throwsA(AccountFailure.denied),
+            );
+          } else {
+            f.plainVerifyHttp = 409;
+            f.plainVerifyCode = 'pubkey_retired';
+            original = f.flow.signInAccount();
+          }
+          await tester.pump();
+          await tester.pump();
+          expect(started.isCompleted, isTrue, reason: entry);
+          var accountDone = false;
+          final accountCall = f.account
+              .post('/v1/buzz/known-communities/list', {})
+              .then((_) {
+                accountDone = true;
+              });
+          await tester.pump();
+          await tester.pump();
+          expect(
+            accountDone,
+            isTrue,
+            reason: '$entry probe must not occupy the account queue',
+          );
+          await accountCall;
+          var loginDone = false;
+          final login = f.flow.reconnectAccount(changeAccount: true).then((_) {
+            loginDone = true;
+          });
+          await tester.pump();
+          await tester.pump();
+          expect(
+            loginDone,
+            isTrue,
+            reason: '$entry probe must not occupy the flow queue',
+          );
+          await login;
+          expect(f.account.account, isNull);
+          expect(f.flow.stage, HostedFlowStage.signIn);
+          response.complete();
+          await tester.pumpAndSettle();
+          await original;
+          expect(
+            f.flow.stage,
+            HostedFlowStage.signIn,
+            reason: 'late result cannot replace the new sign-in',
+          );
+          expect(await f.store.refusedKeys(), isEmpty);
+        } finally {
+          if (!response.isCompleted) response.complete();
+          auth?.dispose();
+          await f.dispose();
+        }
+      }
+      final f = _Fixture();
+      await f.initialize();
+      final response = Completer<void>();
+      try {
+        f.beforeEligibility = () => response.future;
+        final rejection = (
+          path: '/v1/buzz/nostr-identities/verify',
+          status: 409,
+          reason: 'pubkey_retired',
+        );
+        f.account.lastRejectedRequest = rejection;
+        IdentityRepairEligibility? result;
+        final pending = f.account
+            .repairEligibility(f.keys.public, expectedSubject: 'owner')
+            .then((value) {
+              result = value;
+            });
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 4));
+        expect(result, isNull);
+        await tester.pump(const Duration(seconds: 1));
+        expect(
+          result,
+          isNotNull,
+          reason: 'eligibility must finish within five seconds',
+        );
+        await pending;
+        expect(result?.state, IdentityRepairEligibilityState.failed);
+        expect(f.account.lastRejectedRequest, rejection);
+      } finally {
+        response.complete();
+        await tester.pump();
+        await f.dispose();
+      }
+    },
+    skip: !HostedEnvironment.enabled,
+  );
+
+  testWidgets(
+    'late relay acquisitions and probe results stay with the active community',
+    (tester) async {
+      for (final point in [
+        'before probe',
+        'during probe',
+        'same-key bind',
+        'other-key bind',
+        'session refresh',
+      ]) {
+        final f = _Fixture();
+        await f.initialize();
+        final response = Completer<void>();
+        final started = Completer<void>();
+        final auth = HostedRelayAuth(
+          f.account,
+          enabled: true,
+          discover: (_) async => true,
+          onUnboundSavedIdentity: (subject, pubkey, relay) =>
+              unawaited(f.flow.offerReconnectRepair(subject, pubkey, relay)),
+        );
+        try {
+          f.eligibilityStatus = 200;
+          if (point == 'before probe') {
+            f.beforeCurrent = () async {
+              started.complete();
+              await response.future;
+            };
+          } else {
+            f.beforeEligibility = () async {
+              started.complete();
+              await response.future;
+            };
+          }
+          final firstRelay = f.activeRelay;
+          Object? failure;
+          final acquisition = auth
+              .headers(RelayConfig(baseUrl: firstRelay, nsec: f.keys.nsec))
+              .then<void>(
+                (_) {},
+                onError: (Object error) {
+                  failure = error;
+                },
+              );
+          await tester.pump();
+          await tester.pump();
+          expect(started.isCompleted, isTrue, reason: point);
+          if (point.endsWith('bind')) {
+            f.flow.identityBound(
+              'owner',
+              point == 'same-key bind' ? f.keys.public : '0' * 64,
+            );
+          } else if (point == 'session refresh') {
+            final epoch = f.account.sessionChanges.value;
+            var refreshed = false;
+            final refresh = f.account.restore().then((_) {
+              refreshed = true;
+            });
+            await tester.pump();
+            await tester.pump();
+            expect(refreshed, isTrue);
+            await refresh;
+            expect(f.account.sessionChanges.value, epoch);
+          } else {
+            f.activeRelay =
+                'https://other.${HostedEnvironment.communitySuffix}';
+          }
+          response.complete();
+          await acquisition;
+          await tester.pumpAndSettle();
+          expect(failure, AccountFailure.denied);
+          expect(
+            f.count('/repair-eligibility'),
+            point == 'before probe' ? 0 : 1,
+          );
+          if (point == 'other-key bind' || point == 'session refresh') {
+            expect(f.flow.problem, HostedFlowProblem.repairConfirmation);
+          } else {
+            expect(f.flow.stage, HostedFlowStage.idle, reason: point);
+          }
+          if (!point.endsWith('bind') && point != 'session refresh') {
+            f.beforeCurrent = null;
+            f.beforeEligibility = null;
+            await expectLater(
+              auth.headers(
+                RelayConfig(baseUrl: f.activeRelay, nsec: f.keys.nsec),
+              ),
+              throwsA(AccountFailure.denied),
+            );
+            await tester.pumpAndSettle();
+            expect(f.flow.problem, HostedFlowProblem.repairConfirmation);
+          }
+        } finally {
+          if (!response.isCompleted) response.complete();
+          auth.dispose();
+          await f.dispose();
+        }
+      }
     },
     skip: !HostedEnvironment.enabled,
   );
@@ -187,7 +516,7 @@ void repairRegressionJourneys() {
           organization: organization ? f.account : null,
           organizationRelay: (_) => organization,
           discover: (_) async => true,
-          onUnboundSavedIdentity: (subject, pubkey) =>
+          onUnboundSavedIdentity: (subject, pubkey, relay) =>
               signals.add((subject: subject, pubkey: pubkey)),
         );
         try {
@@ -312,6 +641,8 @@ void repairRegressionJourneys() {
                   ? message
                   : 'Let’s try that again\n$message',
               isLiveRegion: true,
+              isHeader: fault != '503',
+              namesRoute: fault != '503',
             ),
           );
           expect(
@@ -528,4 +859,158 @@ void repairRegressionJourneys() {
     expect(f.flow.canRetry, isTrue);
     expect(f.flow.canRepairIdentity, isFalse);
   });
+
+  testWidgets('a superseded verify eligibility result still ends the flow', (
+    tester,
+  ) async {
+    for (final change in [
+      'session cleared',
+      're-authenticated',
+      'offer revision',
+      'same-key bind',
+      'active relay changed',
+    ]) {
+      final f = _Fixture();
+      await f.initialize();
+      try {
+        f.plainVerifyHttp = 409;
+        f.plainVerifyCode = 'pubkey_retired';
+        f.eligibilityStatus = 200;
+        f.beforeEligibility = () async {
+          if (change == 'session cleared') {
+            await f.account.clearLocalSession();
+          } else if (change == 're-authenticated') {
+            await f.account.exchange(code: 'fresh-login', verifier: 'v' * 43);
+          } else if (change == 'offer revision') {
+            f.flow.retryRepairOffers();
+          } else if (change == 'same-key bind') {
+            f.bound = f.keys.public;
+            f.flow.identityBound('owner', f.keys.public);
+          } else {
+            f.activeRelay =
+                'https://other.${HostedEnvironment.communitySuffix}';
+          }
+        };
+        final pending = f.flow.signInAccount();
+        await tester.pumpAndSettle();
+        await pending;
+        expect(f.flow.stage, HostedFlowStage.blocked, reason: change);
+        expect(
+          await f.store.refusedKeys(),
+          isEmpty,
+          reason: 'superseded proof cannot record refusal: $change',
+        );
+        expect(
+          f.flow.problem,
+          change == 'active relay changed'
+              ? HostedFlowProblem.repairConfirmation
+              : change == 'session cleared' || change == 're-authenticated'
+              ? HostedFlowProblem.differentAccount
+              : HostedFlowProblem.requestRejected,
+          reason: change,
+        );
+      } finally {
+        await f.dispose();
+      }
+    }
+  }, skip: !HostedEnvironment.enabled);
+
+  testWidgets('Check again keeps retry after a transient eligibility failure', (
+    tester,
+  ) async {
+    for (final entry in ['reconnect', 'verify 409']) {
+      for (final outcome in [
+        '503',
+        '403',
+        '409',
+        '422',
+        'timeout',
+        'transport',
+        'unexpected',
+        'session cleared',
+        're-authenticated',
+        'offer revision',
+        'same-key bind',
+        'active relay changed',
+      ]) {
+        final f = _Fixture();
+        await f.initialize();
+        HostedRelayAuth? auth;
+        try {
+          if (entry == 'reconnect') {
+            await f.flow.reconnectAccount();
+            await f.returnFromLogin(tester, repair: false);
+            auth = HostedRelayAuth(
+              f.account,
+              enabled: true,
+              discover: (_) async => true,
+              onUnboundSavedIdentity: (subject, pubkey, relay) => unawaited(
+                f.flow.offerReconnectRepair(subject, pubkey, relay),
+              ),
+            );
+            await expectLater(
+              auth.headers(
+                RelayConfig(baseUrl: f.activeRelay, nsec: f.keys.nsec),
+              ),
+              throwsA(AccountFailure.denied),
+            );
+          } else {
+            f.plainVerifyHttp = 409;
+            f.plainVerifyCode = 'pubkey_retired';
+            await f.flow.signInAccount();
+          }
+          await tester.pumpAndSettle();
+          expect(
+            f.flow.problem,
+            HostedFlowProblem.repairWaiting,
+            reason: entry,
+          );
+          f.eligibilityStatus = int.tryParse(outcome) ?? 200;
+          if (outcome == 'unexpected') f.eligibilityState = 'unavailable';
+          f.beforeEligibility = () async {
+            if (outcome == 'timeout') throw TimeoutException('probe');
+            if (outcome == 'transport') throw http.ClientException('probe');
+            if (outcome == 'session cleared') {
+              await f.account.clearLocalSession();
+            }
+            if (outcome == 're-authenticated') {
+              await f.account.exchange(code: 'fresh-login', verifier: 'v' * 43);
+            }
+            if (outcome == 'offer revision') f.flow.retryRepairOffers();
+            if (outcome == 'same-key bind') {
+              f.bound = f.keys.public;
+              f.flow.identityBound('owner', f.keys.public);
+            }
+            if (outcome == 'active relay changed') {
+              f.activeRelay =
+                  'https://other.${HostedEnvironment.communitySuffix}';
+            }
+          };
+          final check = f.flow.repairIdentity();
+          await tester.pumpAndSettle();
+          await check;
+          expect(
+            f.flow.stage,
+            HostedFlowStage.blocked,
+            reason: '$entry / $outcome',
+          );
+          expect(
+            await f.store.refusedKeys(),
+            isEmpty,
+            reason: '$entry / $outcome',
+          );
+          expect(
+            f.flow.problem,
+            outcome == 'active relay changed'
+                ? HostedFlowProblem.repairConfirmation
+                : HostedFlowProblem.retry,
+            reason: '$entry / $outcome',
+          );
+        } finally {
+          auth?.dispose();
+          await f.dispose();
+        }
+      }
+    }
+  }, skip: !HostedEnvironment.enabled);
 }

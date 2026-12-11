@@ -1,7 +1,61 @@
 part of 'hosted_flow.dart';
 
-class _RepairPresented {
-  const _RepairPresented();
+/// Continue a read-only probe after releasing the flow queue. Its result may
+/// re-enter the queue, but never holds up a new login, Retry or account action.
+class _RepairProbe {
+  const _RepairProbe(this.run);
+  final Future<void> Function() run;
+}
+
+typedef _RepairRelay = ({bool secure, String host, int port});
+typedef _RepairProbeKey = ({
+  String subject,
+  String pubkey,
+  _RepairRelay relay,
+  int session,
+  int generation,
+  int revision,
+  int bindingRevision,
+});
+
+_RepairRelay? _repairRelay(String? value) =>
+    value == null ? null : relayIdentity(value);
+
+class _RepairProbeContext {
+  _RepairProbeContext(
+    HostedFlow flow,
+    this.generation,
+    this.subject,
+    this.pubkey, {
+    this.pinRelay = false,
+  }) : epoch = flow.account.sessionChanges.value,
+       stage = flow.stage,
+       relay = pinRelay ? _repairRelay(flow.activeRelay?.call()) : null {
+    flow._repairOffers._sync(epoch);
+    revision = flow._repairOffers.revision;
+    bindingRevision = flow._repairOffers.bindingRevision(subject, pubkey);
+  }
+  final int generation;
+  final String subject;
+  final String pubkey;
+  final int epoch;
+  final HostedFlowStage stage;
+  final bool pinRelay;
+  final _RepairRelay? relay;
+  late final int revision;
+  late final int bindingRevision;
+
+  bool sameSession(HostedFlow flow) =>
+      flow.account.account?.subject == subject &&
+      epoch == flow.account.sessionChanges.value;
+
+  bool current(HostedFlow flow) =>
+      flow._isCurrent(generation)() &&
+      sameSession(flow) &&
+      revision == flow._repairOffers.revision &&
+      bindingRevision == flow._repairOffers.bindingRevision(subject, pubkey) &&
+      stage == flow.stage &&
+      (!pinRelay || relay == _repairRelay(flow.activeRelay?.call()));
 }
 
 class _IdentityRepair {
@@ -18,6 +72,11 @@ class _RepairOffers {
   int? _session;
   int revision = 0;
   final _hidden = <({String subject, String pubkey})>{};
+  final pending = <_RepairProbeKey, Future<void>>{};
+  final _bindings = <({String subject, String pubkey}), int>{};
+
+  int bindingRevision(String subject, String pubkey) =>
+      _bindings[(subject: subject, pubkey: pubkey)] ?? 0;
 
   void _sync(int session) {
     if (_session == session) return;
@@ -37,12 +96,14 @@ class _RepairOffers {
 
   void bound(int session, String subject, String pubkey) {
     _sync(session);
-    _hidden.remove((subject: subject, pubkey: pubkey));
-    revision++;
+    final key = (subject: subject, pubkey: pubkey);
+    _hidden.remove(key);
+    _bindings[key] = (_bindings[key] ?? 0) + 1;
   }
 
   void clear() {
     _hidden.clear();
+    _bindings.clear();
     revision++;
   }
 }
@@ -90,40 +151,84 @@ extension HostedFlowRepair on HostedFlow {
 
   /// Called only by foreground relay auth after its existing binding read.
   /// Do not interrupt another setup flow or block relay recovery on a probe.
-  Future<void> offerReconnectRepair(String subject, String pubkey) {
+  Future<void> offerReconnectRepair(
+    String subject,
+    String pubkey,
+    String relay,
+  ) {
+    final identity = relayIdentity(relay);
     if (_disposed ||
         account.account?.subject != subject ||
+        _repairRelay(activeRelay?.call()) != identity ||
         (stage != HostedFlowStage.idle && stage != HostedFlowStage.complete) ||
         _repairOffers.hides(account.sessionChanges.value, subject, pubkey)) {
       return Future.value();
     }
-    final generation = _generation;
-    final session = account.sessionChanges.value;
-    return _enqueue(() async {
-      if (session != account.sessionChanges.value ||
-          _repairOffers.hides(session, subject, pubkey) ||
-          (stage != HostedFlowStage.idle &&
-              stage != HostedFlowStage.complete)) {
-        return;
-      }
-      try {
-        final saved = await store.forSubject(subject).read();
-        if (!_isCurrent(generation)() ||
-            account.account?.subject != subject ||
-            session != account.sessionChanges.value ||
-            saved?.pubkey != pubkey) {
-          return;
-        }
-        if (await _offerRepair(subject, pubkey, generation)) {
-          reconnecting = true;
-          accountOnly = true;
-          _target = null;
-        }
-      } catch (_) {
-        // The relay's denial banner remains usable if repair is unavailable.
-        if (_isCurrent(generation)()) _repair = null;
-      }
-    });
+    final context = _RepairProbeContext(
+      this,
+      _generation,
+      subject,
+      pubkey,
+      pinRelay: true,
+    );
+    final key = (
+      subject: subject,
+      pubkey: pubkey,
+      relay: identity,
+      session: context.epoch,
+      generation: context.generation,
+      revision: context.revision,
+      bindingRevision: context.bindingRevision,
+    );
+    final existing = _repairOffers.pending[key];
+    if (existing != null) return existing;
+    late final Future<void> pending;
+    pending =
+        () async {
+          try {
+            final saved = await store.forSubject(subject).read();
+            if (!context.current(this) || saved?.pubkey != pubkey) return;
+            final result = await account.repairEligibility(
+              pubkey,
+              expectedSubject: subject,
+            );
+            if (!context.current(this)) return;
+            if (!result.offered) {
+              _rememberUnavailable(context, subject, pubkey);
+              return;
+            }
+            // A completed Add/account flow must not lend its old batch or pairing
+            // affordances to this unrelated reconnect presentation.
+            _clearCommunityBatch();
+            _pairedPubkey = null;
+            pairedSensitiveActionPolicy = null;
+            _rejectedBinding = null;
+            reconnecting = true;
+            accountOnly = true;
+            _target = null;
+            _presentRepair(result, subject, pubkey);
+          } catch (_) {
+            if (context.current(this)) {
+              _rememberUnavailable(context, subject, pubkey);
+            }
+          }
+        }().whenComplete(() {
+          if (identical(_repairOffers.pending[key], pending)) {
+            _repairOffers.pending.remove(key);
+          }
+        });
+    _repairOffers.pending[key] = pending;
+    return pending;
+  }
+
+  void _rememberUnavailable(
+    _RepairProbeContext context,
+    String subject,
+    String pubkey,
+  ) {
+    if (context.current(this)) {
+      _repairOffers.hide(context.epoch, subject, pubkey);
+    }
   }
 
   Future<void> _repairUnavailable(int generation) async {
@@ -155,58 +260,59 @@ extension HostedFlowRepair on HostedFlow {
         HostedFlowProblem.repairRestart,
       }.contains(problem);
 
-  Future<bool> _offerRepair(
+  bool _presentRepair(
+    IdentityRepairEligibility result,
     String subject,
     String pubkey,
-    int generation,
-  ) async {
-    final session = account.sessionChanges.value;
-    final offerRevision = _repairOffers.revision;
-    if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(pubkey)) {
-      throw AccountFailure.invalidResponse;
+  ) {
+    if (!result.offered) {
+      return false;
     }
-    try {
-      final response = await account.post(
-        '/v1/buzz/nostr-identities/repair-eligibility',
-        {'pubkey_hex': pubkey},
-        expectedSubject: subject,
+    _repair = _IdentityRepair(subject, pubkey);
+    repairRetryAfterSeconds = result.retryAfterSeconds;
+    repairWaitCode = result.code;
+    _set(
+      HostedFlowStage.blocked,
+      result.state == IdentityRepairEligibilityState.waiting
+          ? HostedFlowProblem.repairWaiting
+          : HostedFlowProblem.repairConfirmation,
+    );
+    return true;
+  }
+
+  _RepairProbe _recheckRepair(_IdentityRepair repair, int generation) {
+    final context = _RepairProbeContext(
+      this,
+      generation,
+      repair.subject,
+      repair.pubkey,
+    );
+    return _RepairProbe(() async {
+      final result = await account.repairEligibility(
+        repair.pubkey,
+        expectedSubject: repair.subject,
       );
-      if (!_isCurrent(generation)() || account.account?.subject != subject) {
-        throw AccountFailure.differentAccount;
-      }
-      if (response['state'] != 'eligible') {
-        throw AccountFailure.invalidResponse;
-      }
-      _repair = _IdentityRepair(subject, pubkey);
-      repairRetryAfterSeconds = null;
-      repairWaitCode = null;
-      _set(HostedFlowStage.blocked, HostedFlowProblem.repairConfirmation);
-      return true;
-    } on AccountFailure catch (failure) {
-      if (!_isCurrent(generation)() || account.account?.subject != subject) {
-        rethrow;
-      }
-      if (failure == AccountFailure.rateLimited) {
-        final detail = account.lastIdentityActionFailure;
-        _repair = _IdentityRepair(subject, pubkey);
-        repairRetryAfterSeconds = detail?.retryAfterSeconds;
-        repairWaitCode = detail?.code;
-        _set(HostedFlowStage.blocked, HostedFlowProblem.repairWaiting);
-        return true;
-      }
-      if (failure == AccountFailure.rejected &&
-          account.lastRejectedRequest?.path ==
-              '/v1/buzz/nostr-identities/repair-eligibility' &&
-          account.lastRejectedRequest?.status == 404) {
-        _repair = null;
-        if (session == account.sessionChanges.value &&
-            offerRevision == _repairOffers.revision) {
-          _repairOffers.hide(session, subject, pubkey);
+      await _enqueue(() async {
+        if (!context.current(this)) {
+          // A superseded read must not leave this explicit action spinning.
+          if (_isCurrent(generation)() && stage == HostedFlowStage.working) {
+            _repair = null;
+            _rejectedBinding = null;
+            throw AccountFailure.unavailable;
+          }
+          return;
         }
-        return false;
-      }
-      rethrow;
-    }
+        if (result.state == IdentityRepairEligibilityState.failed) {
+          // A transient check is not a definitive answer about this key.
+          throw AccountFailure.unavailable;
+        }
+        if (!_presentRepair(result, repair.subject, repair.pubkey)) {
+          _repair = null;
+          _rememberUnavailable(context, repair.subject, repair.pubkey);
+          await _repairUnavailable(generation);
+        }
+      });
+    });
   }
 
   /// Re-check after a wait; a second tap is required to confirm when eligible.
@@ -218,12 +324,7 @@ extension HostedFlowRepair on HostedFlow {
     final generation = _generation;
     _set(HostedFlowStage.working);
     return _enqueue(() async {
-      if (waiting) {
-        if (!await _offerRepair(repair.subject, repair.pubkey, generation)) {
-          await _repairUnavailable(generation);
-        }
-        return;
-      }
+      if (waiting) throw _recheckRepair(repair, generation);
       _set(HostedFlowStage.working);
       final Map<String, dynamic> response;
       try {

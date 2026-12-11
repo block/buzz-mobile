@@ -115,6 +115,7 @@ class HostedFlow extends ChangeNotifier {
     required this.enterCommunity,
     this.openLandingCommunity,
     this.captureAddedCommunity,
+    this.activeRelay,
     Future<bool> Function(Uri)? openWeb,
   }) : _openWeb =
            openWeb ??
@@ -125,6 +126,7 @@ class HostedFlow extends ChangeNotifier {
   final HostedIdentityService identity;
   final HostedCommunityAdmission enterCommunity;
   final HostedCommunityAdmission? openLandingCommunity;
+  final String? Function()? activeRelay;
 
   /// Captures the persisted Add destination before restoring older memberships.
   final Future<HostedCommunityReturn> Function()? captureAddedCommunity;
@@ -644,14 +646,7 @@ class HostedFlow extends ChangeNotifier {
             resolved.pubkey != null) {
           final repair = _repair;
           if (repair != null && repair.actionId == null) {
-            if (!await _offerRepair(
-              session.subject,
-              resolved.pubkey!,
-              generation,
-            )) {
-              await _repairUnavailable(generation);
-            }
-            return;
+            throw _recheckRepair(repair, generation);
           }
           if (repair != null) {
             if (repair.subject != session.subject ||
@@ -1010,13 +1005,17 @@ class HostedFlow extends ChangeNotifier {
 
   Future<void> _enqueue(Future<void> Function() operation) {
     final generation = _generation;
+    Future<void> Function()? probe;
     final result = _queue.run(() async {
       if (_disposed || generation != _generation) return;
       try {
         await operation();
       } catch (error) {
         if (!_disposed && generation == _generation) {
-          if (error is _RepairPresented) return;
+          if (error is _RepairProbe) {
+            probe = error.run;
+            return;
+          }
           if (error == AccountFailure.rateLimited && _repair != null) {
             _repair = _repair!.withoutAction();
             repairRetryAfterSeconds =
@@ -1035,7 +1034,10 @@ class HostedFlow extends ChangeNotifier {
         }
       }
     });
-    return result;
+    return result.then((_) async {
+      final deferred = probe;
+      if (deferred != null && _isCurrent(generation)()) await deferred();
+    });
   }
 
   static HostedFlowProblem _problemFor(Object error) => switch (error) {

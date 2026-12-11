@@ -7,6 +7,7 @@ import 'package:buzz/features/onboarding/hosted_connect_page.dart';
 import 'package:buzz/features/onboarding/hosted_connect_sheet.dart';
 import 'package:buzz/features/onboarding/hosted_reconnect_banner.dart';
 import 'package:buzz/shared/widgets/onboarding_route.dart';
+import 'package:buzz/shared/widgets/onboarding_step_page.dart';
 import 'package:buzz/shared/hosted/account_identity_store.dart';
 import 'package:buzz/shared/hosted/browser_auth.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
@@ -56,6 +57,8 @@ class _Fixture {
   final requests = <({String path, Map<String, dynamic> body})>[];
   Uri? login;
   String? bound;
+  String activeRelay = 'https://team.${HostedEnvironment.communitySuffix}';
+  Future<void> Function()? beforeCurrent;
   int eligibilityStatus = 429;
   String retryCode = 'identity_repair_cooldown';
   int retrySeconds = 30;
@@ -119,6 +122,7 @@ class _Fixture {
             account.accountOrigin.toString(),
           );
           if (path.endsWith('/current')) {
+            await beforeCurrent?.call();
             if (currentHttp != 200) return response({}, currentHttp);
             return response({
               'identity': bound == null ? null : {'pubkey_hex': bound},
@@ -298,6 +302,7 @@ class _Fixture {
     account: account,
     browser: browser,
     store: store,
+    activeRelay: () => activeRelay,
     identity: HostedIdentityService(account: account, store: store),
     enterCommunity: (link, _, _, current) async {
       expectSync(current(), isTrue);
@@ -414,8 +419,8 @@ void main() {
         f.account,
         enabled: true,
         discover: (_) async => true,
-        onUnboundSavedIdentity: (subject, pubkey) {
-          unawaited(f.flow.offerReconnectRepair(subject, pubkey));
+        onUnboundSavedIdentity: (subject, pubkey, relay) {
+          unawaited(f.flow.offerReconnectRepair(subject, pubkey, relay));
         },
       );
       addTearDown(auth.dispose);
@@ -863,6 +868,49 @@ void main() {
       await f.initialize();
       addTearDown(f.dispose);
       final semantics = tester.ensureSemantics();
+      for (final announce in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OnboardingStepPage(
+              key: ValueKey(announce),
+              title: 'Example title',
+              subtitle: 'Example message',
+              announceStatus: announce,
+              onBack: () {},
+              content: const SizedBox.shrink(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        if (announce) {
+          expect(
+            tester.getSemantics(find.text('Example title')),
+            matchesSemantics(
+              label: 'Example title\nExample message',
+              isHeader: true,
+              namesRoute: true,
+              isLiveRegion: true,
+            ),
+          );
+          expect(
+            tester.getSemantics(find.text('Example message')).id,
+            tester.getSemantics(find.text('Example title')).id,
+          );
+        } else {
+          expect(
+            tester.getSemantics(find.text('Example title')),
+            matchesSemantics(
+              label: 'Example title',
+              isHeader: true,
+              namesRoute: true,
+            ),
+          );
+          expect(
+            tester.getSemantics(find.text('Example message')),
+            matchesSemantics(label: 'Example message'),
+          );
+        }
+      }
       final steps = GlobalKey<NavigatorState>();
       var closes = 0;
       await tester.pumpWidget(
@@ -897,7 +945,12 @@ void main() {
         expect(tester.widget<Semantics>(region).container, isTrue);
         expect(
           tester.getSemantics(region),
-          matchesSemantics(label: label, isLiveRegion: true),
+          matchesSemantics(
+            label: label,
+            isLiveRegion: true,
+            isHeader: true,
+            namesRoute: true,
+          ),
         );
         final routeName = find.byWidgetPredicate(
           (widget) =>
@@ -905,11 +958,7 @@ void main() {
               widget.properties.namesRoute == true &&
               widget.properties.label == title,
         );
-        expect(routeName, findsOneWidget);
-        expect(
-          tester.getSemantics(routeName),
-          matchesSemantics(label: title, isHeader: true, namesRoute: true),
-        );
+        expect(routeName, findsNothing);
       }
 
       Future<void> tapWithPendingRequest(
@@ -969,17 +1018,11 @@ void main() {
       expect(find.text('Choose a different identity'), findsNothing);
       expect(find.text('Try again in 30 seconds.'), findsOneWidget);
       expectBlockedAnnouncement('Waiting to re-pair');
-      expect(
-        f.account.lastIdentityActionFailure?.code,
-        'identity_repair_cooldown',
-      );
+      expect(f.flow.repairWaitCode, 'identity_repair_cooldown');
       expect(f.login, isNull);
       f.retryCode = 'identity_repair_pending';
       await tapWithPendingRequest('Check again');
-      expect(
-        f.account.lastIdentityActionFailure?.code,
-        'identity_repair_pending',
-      );
+      expect(f.flow.repairWaitCode, 'identity_repair_pending');
       f.eligibilityStatus = 200;
       await tapWithPendingRequest('Check again');
       expect(
