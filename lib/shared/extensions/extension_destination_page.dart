@@ -22,19 +22,29 @@ class ExtensionDestinationPage extends HookConsumerWidget {
         (shown) => shown[destination.semanticsIdentifier] ?? true,
       ),
     );
-    final route = ModalRoute.of(context);
     useEffect(() {
-      if (shown || route == null) return null;
+      if (shown) return null;
       // After this frame, since a navigator can't change while it builds.
+      // The route is looked up only now: reading it in build would rebuild
+      // the extension's page whenever a route is pushed over or popped off.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        final navigator = route.navigator;
-        if (!route.isActive || navigator == null) return;
+        if (!context.mounted) return;
+        final route = ModalRoute.of(context);
+        final navigator = route?.navigator;
+        if (route == null || !route.isActive || navigator == null) return;
         // A covered page hears of the change once uncovered, so it is
         // normally on top by now; otherwise remove it where it is.
         route.isCurrent ? navigator.pop() : navigator.removeRoute(route);
       });
       return null;
-    }, [shown, route]);
+    }, [shown]);
+    // The same widget each time, so the extension's builder doesn't run
+    // again when only this page rebuilds, as its route does on a push or pop
+    // over it.
+    final content = useMemoized(
+      () => Builder(builder: destination.destination.builder),
+      [destination],
+    );
     final label = destination.destination.label;
     return FrostedScaffold(
       appBar: FrostedAppBar(nativeTitle: label, title: Text(label)),
@@ -45,7 +55,7 @@ class ExtensionDestinationPage extends HookConsumerWidget {
         child: MediaQuery.removePadding(
           context: context,
           removeTop: true,
-          child: Builder(builder: destination.destination.builder),
+          child: content,
         ),
       ),
     );

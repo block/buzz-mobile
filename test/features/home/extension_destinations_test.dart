@@ -301,6 +301,37 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('a page over an extension destination does not rebuild it', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+    addTearDown(tester.view.reset);
+    final builds = <int>[0];
+    await tester.pumpWidget(await _home([_CountingExtension(builds)]));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.bySemanticsIdentifier('extension-destination-example.counting-page'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Counted page'), findsOneWidget);
+    final opened = builds.single;
+
+    // Opening Settings over it, and coming back, leaves the page alone.
+    final navigator = Navigator.of(tester.element(find.text('Counted page')));
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(builder: (_) => const Text('Over it')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Counted page'), findsOneWidget);
+    expect(builds.single, opened);
+  });
+
   testWidgets('a narrow phone keeps full tabs and lists destinations in the '
       'community menu', (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -1064,6 +1095,30 @@ final class _ShyExtension extends BuzzExtension {
       icon: Icons.edit_note,
       visibleByDefault: false,
       builder: (_) => const Text('Drafts page'),
+    ),
+  ];
+}
+
+/// A fictional extension that counts how often its page is built.
+final class _CountingExtension extends BuzzExtension {
+  const _CountingExtension(this.builds);
+
+  /// One element, raised on each build of the page.
+  final List<int> builds;
+
+  @override
+  String get id => 'example.counting';
+
+  @override
+  List<ExtensionDestination> destinations(ExtensionHost host) => [
+    ExtensionDestination(
+      id: 'page',
+      label: 'Counted',
+      icon: Icons.numbers,
+      builder: (_) {
+        builds[0]++;
+        return const Text('Counted page');
+      },
     ),
   ];
 }
