@@ -10,6 +10,7 @@ import 'package:buzz/features/channels/text_outbox_delivery.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +18,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+
+import 'main_build/main_text_outbox_delivery.dart';
 
 final _keys = nostr.Keys.generate();
 final _scope = (communityId: 'first-community', pubkey: _keys.public);
@@ -30,6 +33,7 @@ TextOutboxDraft _draft(
   String channelId = 'channel',
   List<String> recipients = const [],
   List<String>? dmPartners,
+  List<String>? mentions,
 }) => (
   channelId: channelId,
   parentId: 'parent',
@@ -43,6 +47,7 @@ TextOutboxDraft _draft(
   personal: false,
   implicitSoloAgent: null,
   dmPartners: dmPartners,
+  mentions: mentions,
 );
 
 /// Signs [draft] as delivery would have, [age] ago.
@@ -284,6 +289,105 @@ void main() {
         ['p', agent],
       ],
     );
+  });
+
+  /// Main's own delivery, as a build from main runs it after a rollback.
+  MainBuildTextOutboxDelivery mainDelivery(_Relay relay) =>
+      MainBuildTextOutboxDelivery(
+        store: store,
+        releaseDraft: (_) async => true,
+        sender: SendMessage(
+          signedEventRelay: SignedEventRelay(session: relay, nsec: _keys.nsec),
+          // Mentions are checked against the DM's members.
+          fetchMembers: (_) async => [
+            for (final pubkey in [_keys.public, 'a' * 64])
+              ChannelMember(
+                pubkey: pubkey,
+                role: 'member',
+                joinedAt: DateTime(2026),
+              ),
+          ],
+          readUserCache: () => const {},
+          addLocalMessage: (_, _) {},
+          completeLocalMessage: (_, _) {},
+          removeLocalMessage: (_, _) {},
+        ),
+        showAccepted: (_, _) {},
+      );
+
+  /// Queues a 1:1 DM with an agent through the composer's path.
+  Future<String> queueAgentDm() async {
+    final agent = 'a' * 64;
+    final dm = Channel(
+      id: 'channel',
+      name: '',
+      channelType: 'dm',
+      visibility: 'private',
+      description: '',
+      createdBy: _keys.public,
+      createdAt: DateTime(2026),
+      memberCount: 2,
+      participantPubkeys: [_keys.public, agent],
+      isMember: true,
+    );
+    final container = ProviderContainer(
+      overrides: [
+        textOutboxScopeProvider.overrideWithValue(_scope),
+        textOutboxStoreProvider.overrideWithValue(store),
+        latestChannelMembersProvider(dm.id).overrideWithValue(null),
+        userCacheProvider.overrideWith(
+          () => _Cache({
+            agent: UserProfile(pubkey: agent, ownerPubkey: _reference),
+          }),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(queueConversationTextProvider)(
+      scope: _scope,
+      id: 'send',
+      channelId: dm.id,
+      channel: dm,
+      text: 'hello agent',
+      content: 'hello agent',
+      recipients: const [],
+      tags: const [],
+    );
+    return agent;
+  }
+
+  test('a 1:1 agent DM queued on this build and drained by a build from main '
+      'still wakes the agent', () async {
+    final agent = await queueAgentDm();
+    reopen();
+
+    final relay = _Relay();
+    expect(await mainDelivery(relay).drain(_scope, () => true), isFalse);
+    expect(
+      relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+      [
+        ['p', agent],
+      ],
+    );
+    expect(await store.list(_scope), isEmpty);
+  });
+
+  test('a 1:1 agent DM signed on this build, interrupted before the relay '
+      'stored it, is republished unchanged by a build from main', () async {
+    final agent = await queueAgentDm();
+    final relay = _Relay([RelayAckLostError()]);
+    expect(await delivery(relay).drain(_scope, () => true), isTrue);
+    final signed = relay.published.single;
+    expect(signed.tags.where((tag) => tag.first == 'p').toList(), [
+      ['p', agent],
+    ]);
+    expect(relay.stored, isEmpty);
+    reopen();
+
+    expect(await mainDelivery(relay).drain(_scope, () => true), isFalse);
+    expect(relay.published.last.toJson(), signed.toJson());
+    expect(relay.stored.single.id, signed.id);
+    expect(await store.list(_scope), isEmpty);
   });
 
   test('a queued DM with a known person, as in a muted DM, signs without '
@@ -695,7 +799,9 @@ void main() {
     await store.enqueue(_scope, 'one', _draft('saved before upgrading'));
     final path = p.join(directory.path, 'outbox.sqlite');
     final database = sqlite3.open(path);
-    database.execute('ALTER TABLE outbox DROP COLUMN dm_partners');
+    database
+      ..execute('ALTER TABLE outbox DROP COLUMN dm_partners')
+      ..execute('ALTER TABLE outbox DROP COLUMN mentions');
     database.userVersion = 3;
     database.close();
 
@@ -708,7 +814,7 @@ void main() {
       reopened
           .select('PRAGMA table_info(outbox)')
           .map((column) => column['name']),
-      contains('dm_partners'),
+      containsAll(['dm_partners', 'mentions']),
     );
     reopened.close();
   });
@@ -778,7 +884,9 @@ void main() {
       await store.saveSignature(_scope, 'one', original);
       final path = p.join(directory.path, 'outbox.sqlite');
       final database = sqlite3.open(path);
-      database.execute('ALTER TABLE outbox DROP COLUMN dm_partners');
+      database
+        ..execute('ALTER TABLE outbox DROP COLUMN dm_partners')
+        ..execute('ALTER TABLE outbox DROP COLUMN mentions');
       database.execute(
         'ALTER TABLE outbox ADD COLUMN may_have_sent INTEGER NOT NULL '
         'DEFAULT 0',
@@ -858,4 +966,13 @@ class _RecordingMessages extends ChannelMessagesNotifier {
 
   @override
   void removeLocalMessage(String eventId) => calls.add('remove $eventId');
+}
+
+class _Cache extends UserCacheNotifier {
+  _Cache(this._profiles);
+
+  final Map<String, UserProfile> _profiles;
+
+  @override
+  Map<String, UserProfile> build() => _profiles;
 }

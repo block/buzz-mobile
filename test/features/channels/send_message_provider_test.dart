@@ -171,6 +171,7 @@ void main() {
               tags: const [],
               implicitSoloAgent: null,
               dmPartners: null,
+              mentions: null,
               personal: false,
             ), possiblySent: event);
           },

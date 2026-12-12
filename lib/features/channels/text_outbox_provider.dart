@@ -8,13 +8,16 @@ import '../../shared/auth/auth_provider.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/me_assistants.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
+import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/outbox/text_outbox_store.dart';
+import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/share/share_suggestions.dart';
 import 'channel.dart';
 import 'channel_management_provider.dart';
 import 'channels_provider.dart';
+import 'message_mention_pubkeys.dart';
 import 'send_message_provider.dart';
 import 'text_outbox_delivery.dart';
 
@@ -80,11 +83,8 @@ final queueConversationTextProvider = Provider(
         }
         // A possibly delivered event is republished as signed, so its row
         // keeps the recipients it was signed with. Any other DM row keeps
-        // its partners, and its tags are decided when it's signed, from
-        // the same rule as a live send.
-        final resolved = possiblySent != null
-            ? readMentionTags(possiblySent.tags).mentions
-            : recipients;
+        // its partners and typed mentions, and this build decides its tags
+        // when it's signed, from the same rule as a live send.
         final dmPartners = possiblySent == null && channel?.isDm == true
             ? [
                 for (final partner in dmParticipantPubkeys(
@@ -95,6 +95,22 @@ final queueConversationTextProvider = Provider(
                     partner.toLowerCase(),
               ]
             : null;
+        // The recipients a build from main sends as is after a rollback:
+        // the same rule, decided now from what the app holds. Signing
+        // rewrites them to the signed tags.
+        final resolved = possiblySent != null
+            ? readMentionTags(possiblySent.tags).mentions
+            : dmPartners != null
+            ? messageMentionPubkeys(
+                senderPubkey: scope.pubkey,
+                explicitMentions: recipients,
+                dmPartners: dmPartners,
+                knownAgentPubkeys: () => ref.exists(knownAgentPubkeysProvider)
+                    ? ref.read(knownAgentPubkeysProvider)
+                    : const {},
+                profiles: ref.read(userCacheProvider),
+              )
+            : recipients;
         try {
           await ref.read(textOutboxStoreProvider).enqueue(scope, id, (
             channelId: channelId,
@@ -107,6 +123,7 @@ final queueConversationTextProvider = Provider(
             implicitSoloAgent: implicitSoloAgent,
             personal: personal,
             dmPartners: dmPartners,
+            mentions: dmPartners == null ? null : recipients,
           ), possiblySent: possiblySent);
         } catch (error) {
           debugPrint('Could not commit a queued send: ${error.runtimeType}');
