@@ -27,6 +27,20 @@ const _agentSecret =
 const _ownerSecret =
     '0000000000000000000000000000000000000000000000000000000000000004';
 
+/// Waits for the cache to reach [done]: parsing runs on an isolate, so a
+/// revalidation finishes after `preload` returns for a restored key.
+Future<void> _settled(
+  ProviderContainer scope,
+  bool Function(Map<String, UserProfile> profiles) done,
+) async {
+  final settled = Completer<void>();
+  final sub = scope.listen(userCacheProvider, (_, next) {
+    if (done(next) && !settled.isCompleted) settled.complete();
+  }, fireImmediately: true);
+  await settled.future.timeout(const Duration(seconds: 10));
+  sub.close();
+}
+
 void main() {
   late SharedPreferences prefs;
 
@@ -363,7 +377,7 @@ void main() {
     );
     final cache1 = first.read(userCacheProvider.notifier);
     await cache1.preload(const [_alice]);
-    await Future<void>.delayed(const Duration(milliseconds: 80));
+    await _settled(first, (p) => p[_alice]?.displayName == 'Alice Renamed');
     expect(cache1.state[_alice]?.displayName, 'Alice Renamed');
     first.dispose();
     await pumpEventQueue();
@@ -386,7 +400,7 @@ void main() {
     expect(cache2.get(agent)?.declaresAgent, isNull);
     expect(tagged(), agent);
     await cache2.preload([agent]);
-    await Future<void>.delayed(const Duration(milliseconds: 80));
+    await _settled(second, (p) => p[agent]?.declaresAgent == true);
     expect(cache2.state[agent]?.declaresAgent, isTrue);
     expect(tagged(), agent);
 
@@ -432,7 +446,7 @@ void main() {
     );
     expect(tagged(), person.pubkey, reason: 'unknown until revalidated');
     await cache.preload([person.pubkey]);
-    await Future<void>.delayed(const Duration(milliseconds: 80));
+    await _settled(launch, (p) => p[person.pubkey]?.declaresAgent == false);
     expect(cache.state[person.pubkey]?.declaresAgent, isFalse);
     expect(tagged(), isNull);
     launch.dispose();
