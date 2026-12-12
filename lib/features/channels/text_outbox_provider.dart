@@ -89,7 +89,7 @@ final queueConversationTextProvider = Provider(
             ? [
                 for (final partner in dmParticipantPubkeys(
                   channel!,
-                  ref.read(channelMembersProvider(channelId)).value,
+                  ref.read(latestChannelMembersProvider(channelId)),
                 ))
                   if (partner.toLowerCase() != scope.pubkey.toLowerCase())
                     partner.toLowerCase(),

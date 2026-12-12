@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/local_message_send_animation_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/text_outbox_delivery.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
@@ -216,6 +218,74 @@ void main() {
     expect(relay.published.last.toJson(), relay.published.first.toJson());
     expect(relay.stored.map((event) => event.id), [relay.published.first.id]);
     expect(await store.list(_scope), isEmpty);
+  });
+
+  test('queueing a DM saves partners from the latest cached roster while a '
+      'member read is still loading, over older metadata', () async {
+    final agent = 'a' * 64;
+    final human = 'b' * 64;
+    // The conversation metadata predates the agent joining.
+    final dm = Channel(
+      id: 'channel',
+      name: '',
+      channelType: 'dm',
+      visibility: 'private',
+      description: '',
+      createdBy: _keys.public,
+      createdAt: DateTime(2026),
+      memberCount: 2,
+      participantPubkeys: [_keys.public, human],
+      isMember: true,
+    );
+    ChannelMember member(String pubkey) =>
+        ChannelMember(pubkey: pubkey, role: 'member', joinedAt: DateTime(2026));
+    final container = ProviderContainer(
+      overrides: [
+        textOutboxScopeProvider.overrideWithValue(_scope),
+        textOutboxStoreProvider.overrideWithValue(store),
+        // A refresh is in flight, and the last roster read named the agent.
+        channelMembersProvider(
+          dm.id,
+        ).overrideWith((ref) => Completer<List<ChannelMember>>().future),
+        latestChannelMembersProvider(dm.id).overrideWithValue([
+          member(_keys.public),
+          member(human),
+          member(agent),
+        ]),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(queueConversationTextProvider)(
+      scope: _scope,
+      id: 'send',
+      channelId: dm.id,
+      channel: dm,
+      text: 'hello',
+      content: 'hello',
+      recipients: const [],
+      tags: const [],
+    );
+    reopen();
+    expect((await store.list(_scope)).single.draft.dmPartners, [human, agent]);
+
+    // After a restart, the agent is tagged when the row signs.
+    final relay = _Relay();
+    expect(
+      await delivery(
+        relay,
+        profiles: {
+          human: UserProfile(pubkey: human),
+          agent: UserProfile(pubkey: agent, ownerPubkey: human),
+        },
+      ).drain(_scope, () => true),
+      isFalse,
+    );
+    expect(
+      relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+      [
+        ['p', agent],
+      ],
+    );
   });
 
   test('a queued DM with a known person, as in a muted DM, signs without '

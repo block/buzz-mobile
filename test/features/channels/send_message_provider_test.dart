@@ -534,6 +534,47 @@ void main() {
     await result;
   });
 
+  test('a live DM send without a fresh roster uses the latest cached one '
+      'before older metadata', () async {
+    final session = _PendingPublishRelaySession();
+    final signingKey = nostr.Keys.generate().nsec;
+    final sender = nostr.Keys(
+      nostr.Nip19.decode(payload: signingKey).data,
+    ).public;
+    final agent = 'a' * 64;
+    final human = 'b' * 64;
+    final send = SendMessage(
+      signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
+      fetchMembers: (_) async => throw StateError('membership unavailable'),
+      readCachedMembers: (_) => [
+        _member(sender),
+        _member(human),
+        _member(agent),
+      ],
+      readUserCache: () => {human: UserProfile(pubkey: human)},
+      readKnownAgentPubkeys: () => {agent},
+      addLocalMessage: (_, _) {},
+      completeLocalMessage: (_, _) {},
+      removeLocalMessage: (_, _) {},
+    );
+
+    final result = send(
+      channelId: _channelId,
+      content: 'hello group',
+      // The metadata predates the agent joining.
+      channel: _dmChannel([sender, human]),
+      mentionPubkeys: const [],
+    );
+    await session.published;
+
+    expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
+      ['p', agent],
+    ]);
+
+    session.accept();
+    await result;
+  });
+
   test('cancels delivery after the active community changes', () async {
     final container = ProviderContainer();
     addTearDown(container.dispose);
