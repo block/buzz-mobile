@@ -105,33 +105,45 @@ abstract base class ExtensionHost {
   /// filter keeps its own [ExtensionFilter.limit]. Passing more than
   /// [maxExtensionFilters] filters throws an [ArgumentError] at once.
   ///
-  /// Events are delivered as the relay sent them: the app does not verify
-  /// their ids or signatures. Verify them before trusting an author.
+  /// Unless [verified] is true, events are delivered as the relay sent
+  /// them: the app does not check their ids or signatures, so verify them
+  /// before trusting an author. With [verified], the app drops every event
+  /// whose pubkey isn't lowercase hex, whose id does not match its content
+  /// or whose signature does not match its id and pubkey, so a delivered
+  /// event's [ExtensionEvent.pubkey] is its author. It checks them off the
+  /// UI thread and still emits them in the order they arrived, with
+  /// [onStoredEventsDelivered] after the stored ones. It guarantees that what arrives is authentic, not that
+  /// nothing is missing: repeats are dropped by id before verification, so
+  /// a forged event that reuses a real event's id can hide the real one.
   ///
   /// [onStoredEventsDelivered] is called once, after the relay has sent
   /// every stored match (its EOSE) and those events have been emitted, so an
   /// extension can tell "still loading" from "nothing stored". If the
-  /// connection drops before then, the host asks again for everything, and
-  /// the callback waits for that answer. It is not called again when the
+  /// connection drops before the relay's EOSE, the host asks again for
+  /// everything, and the callback waits for that answer. It is not called again when the
   /// host reopens the subscription, and never after the stream has emitted
   /// an error or closed.
   ///
   /// Cancelling the subscription closes the relay subscription. The stream
   /// survives reconnects: once stored events have been delivered, it resumes
   /// from shortly before the newest event it has seen instead of fetching
-  /// history again; live-only filters (`limit: 0`) are asked for as given.
-  /// It ends when the active identity changes, without emitting anything still buffered for the previous identity: subscribe
-  /// again after [identityChanges] emits.
+  /// history again, and with [verified] only from events that passed;
+  /// live-only filters (`limit: 0`) are asked for as given. It ends when the
+  /// active identity changes, without emitting anything still buffered for
+  /// the previous identity: subscribe again after [identityChanges] emits.
   ///
   /// The stream emits these errors, then closes:
   ///
   /// - [StateError] when there is no active identity.
   /// - [ExtensionSubscriptionClosed] when the relay refuses or ends the
   ///   subscription.
-  /// - Other errors when the subscription can't be opened.
+  /// - Other errors when the subscription can't be opened, or, with
+  ///   [verified], when verification itself fails (not when an event fails
+  ///   it: that event is only dropped).
   Stream<ExtensionEvent> subscribe(
     List<ExtensionFilter> filters, {
     void Function()? onStoredEventsDelivered,
+    bool verified = false,
   });
 
   /// Signs [event] with the active identity (the API never hands the
@@ -215,8 +227,9 @@ final class ExtensionFilter {
   final int? limit;
 }
 
-/// A signed relay event (NIP-01), as the relay sent it. The app does not
-/// verify [id] or [sig].
+/// A signed relay event (NIP-01), as the relay sent it. The app verifies
+/// [id] and [sig] only for a subscription that asks it to (see
+/// [ExtensionHost.subscribe]).
 final class ExtensionEvent {
   const ExtensionEvent({
     required this.id,
