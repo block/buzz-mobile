@@ -22,6 +22,7 @@ part 'read_state_journal.dart';
 part 'read_state_capacity.dart';
 part 'read_state_overrides.dart';
 part 'read_state_retry.dart';
+part 'read_state_sync.dart';
 
 /// Runs a snapshot's decrypts off the UI isolate when their total exceeds
 /// [ReadStateCrypto.defaultMinOffIsolateLength]. Tests run them in place,
@@ -304,6 +305,10 @@ class ReadStateManager {
   // late cannot clear the retry a newer failure needs.
   int _snapshotsStarted = 0;
   int _newestSettledSnapshot = 0;
+  // Where the newest merged read left off, and when (by [_now]) the newest
+  // complete read merged; see [_ReadStateSync._deltaCursor].
+  ReadStateCursor? _readCursor;
+  int? _completeReadAt;
   int _staleThrough = 0; // Reads up to this predate the live stream's ready.
   final int Function() _now;
   // Merged whole-channel override registers, from this installation and its
@@ -346,14 +351,24 @@ class ReadStateManager {
   // the reservation (generation) of the edit. Their entries are in
   // [_ownFollows], which is the accepted heads plus these edits.
   final Map<String, int> _followEdits = {};
+  // The latest follow or unfollow tap per key still in progress, so a tap
+  // waiting on a capacity refresh can tell a newer one superseded it.
+  final Map<String, int> _followTaps = {};
+  // Tokens for [_followTaps], unique for this manager's life.
+  int _followTapCount = 0;
   // The edit generations each retained follow packet in [_pending] captured.
   final Map<String, Map<String, int>> _followCaptured = {};
   // The highest timestamp reserved here; every edit and packet takes a
   // strictly later one, so a wall-clock rollback cannot reuse a version.
   int _lastReserved = 0;
-  // The newest full snapshot a publish read: the shared size basis that
-  // follow acceptance checks against.
+  // The newest complete snapshot, with later deltas folded in by
+  // coordinate: the shared size basis that follow acceptance checks against.
   List<NostrEvent> _capacitySnapshot = const [];
+  // Whether a delta was folded into [_capacitySnapshot] since its complete
+  // read, so a coordinate deleted since may still count against it.
+  bool _capacityIncludesDelta = false;
+  // Counts complete reads installed as the capacity basis.
+  int _completeBases = 0;
 
   Timer? _debounceTimer;
   Timer? _snapshotRetryTimer;
@@ -372,6 +387,10 @@ class ReadStateManager {
   // install a subscription and leak one. A request before a pass starts its
   // read joins that read; a request after runs one more pass.
   Future<void>? _syncing;
+  // Whether a [_requestSync] asked for a complete read, and whether the sync
+  // loop is reading one.
+  bool _completeSnapshotWanted = false;
+  bool _completeSnapshotRunning = false;
   bool _snapshotWanted = false;
 
   bool _disposed = false;
@@ -559,8 +578,13 @@ class ReadStateManager {
 
   /// Asks the sync loop for a snapshot read. Completes when the loop has
   /// nothing left to do.
-  Future<void> _requestSync() {
-    _snapshotWanted = true;
+  Future<void> _requestSync({bool complete = false}) {
+    // A complete read already in flight serves a request for one.
+    if (!complete) {
+      _snapshotWanted = true;
+    } else if (!_completeSnapshotRunning) {
+      _completeSnapshotWanted = true;
+    }
     final syncing = _syncing;
     if (syncing != null) return syncing;
     // Set before the loop starts: a subscription can report ready from
@@ -573,15 +597,25 @@ class ReadStateManager {
 
   Future<void> _runSync(Completer<void> done) async {
     try {
-      while (_snapshotWanted && !_disposed) {
+      while ((_snapshotWanted || _completeSnapshotWanted) && !_disposed) {
         if (!_liveOpen) {
           await _startLiveSubscription();
           if (_disposed) return;
         }
         _snapshotWanted = false;
+        final complete = _completeSnapshotWanted;
+        _completeSnapshotWanted = false;
         // A failed read is retried by its backoff timer alone, or by a
-        // later ready, resume, reconnect or Retry.
-        await _fetchAndMerge();
+        // later ready, resume, reconnect or Retry. The pass also counts as
+        // complete once it reads in full for its own reasons
+        // ([_markCompletePass]).
+        _completeSnapshotRunning = false;
+        if (complete) _markCompletePass();
+        try {
+          await _fetchAndMerge(complete: complete);
+        } finally {
+          _completeSnapshotRunning = false;
+        }
       }
     } catch (e) {
       debugPrint('[ReadStateManager] sync failed: $e');
@@ -589,6 +623,13 @@ class ReadStateManager {
       _syncing = null;
       done.complete();
     }
+  }
+
+  /// Marks the running pass as a complete read, so it serves complete
+  /// requests queued before and during it instead of queuing another.
+  void _markCompletePass() {
+    _completeSnapshotRunning = true;
+    _completeSnapshotWanted = false;
   }
 
   void dispose({bool flushPending = true}) {
@@ -628,61 +669,6 @@ class ReadStateManager {
     if (unixTimestamp <= current && !localAdvanced) return false;
     _effectiveState[contextId] = max(current, unixTimestamp);
     if (localAdvanced) _localContexts[contextId] = unixTimestamp;
-    return true;
-  }
-
-  Future<bool> _fetchAndMerge() async {
-    final read = ++_snapshotsStarted;
-    final heads = Map.of(_followHeads);
-    try {
-      // Snapshot transport validates completeness and fences retired sessions.
-      final events = await _relaySession!.fetchReadStateSnapshot();
-      final decrypt = await _crypto.prefetch(events);
-      if (_disposed || !_servesThisCommunity) return false;
-      final newest = _settleSnapshot(read, succeeded: true);
-      _mergeEvents(events, decrypt: decrypt);
-      if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
-      _followsLoaded = true;
-      _applySeedBaseline();
-      _retryRefusedReadingClears();
-      await _persistLocalState();
-      _followsRecovered = true;
-      // Recheck after the save: a newer read may have failed meanwhile, and
-      // its retry and error are its own.
-      if (newest &&
-          !_disposed &&
-          _newestSettledSnapshot == read &&
-          _lastSnapshotSucceeded) {
-        // Hand outstanding marks to publication before the retry that would
-        // have sent them is cancelled, and retire the read error this
-        // success supersedes.
-        if (_hasUnpublishedState()) _schedulePublish();
-        _snapshotRetryAttempt = 0;
-        _snapshotRetryTimer?.cancel();
-        _snapshotRetryTimer = null;
-        if (identical(syncError, _snapshotError)) syncError = null;
-        _snapshotError = null;
-      }
-      _onChanged();
-      return true;
-    } catch (error) {
-      if (_settleSnapshot(read, succeeded: false)) {
-        syncError = error;
-        _snapshotError = error;
-      }
-      debugPrint('[ReadStateManager] snapshot failed: $error');
-      _retrySnapshotUnlessPermanent(error);
-      _onChanged();
-      return false;
-    }
-  }
-
-  /// Records snapshot read [read]'s outcome unless a newer read already
-  /// settled. Returns whether it was recorded.
-  bool _settleSnapshot(int read, {required bool succeeded}) {
-    if (read < _newestSettledSnapshot) return false;
-    _newestSettledSnapshot = read;
-    _lastSnapshotSucceeded = succeeded;
     return true;
   }
 
@@ -926,14 +912,16 @@ class ReadStateManager {
       if (_relaySession != null) {
         final read = ++_snapshotsStarted;
         final heads = Map.of(_followHeads);
-        final List<NostrEvent> events;
+        final ReadStateRead fetched;
         final ReadStateDecrypt decrypt;
         try {
-          events = await _relaySession.fetchReadStateSnapshot();
-          decrypt = await _crypto.prefetch(events);
+          fetched = await _relaySession.fetchReadStateSnapshot();
+          decrypt = await _crypto.prefetch(fetched.events);
         } catch (error) {
           // Retry on the same backoff as a failed sync; the retry re-syncs
-          // and publishes the journaled marks.
+          // and publishes the journaled marks. It reads in full, so a delta
+          // that succeeds where this failed cannot reset that backoff.
+          _readCursor = null;
           if (_settleSnapshot(read, succeeded: false)) _snapshotError = error;
           _retrySnapshotUnlessPermanent(error);
           rethrow;
@@ -953,9 +941,15 @@ class ReadStateManager {
           return;
         }
         checkConnection?.call();
-        snapshot = events;
+        final events = snapshot = fetched.events;
         _mergeEvents(events, decrypt: decrypt);
-        if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+        if (newest) {
+          _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+          _capacityIncludesDelta = false;
+          _completeBases++;
+          _readCursor = fetched.cursor;
+          _completeReadAt = _now();
+        }
         _followsLoaded = recovered = true;
         _applySeedBaseline();
         _retryRefusedReadingClears();
