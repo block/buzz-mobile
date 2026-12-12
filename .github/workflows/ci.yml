@@ -197,14 +197,15 @@ jobs:
           scripts/ci-hermit-retry.sh ./bin/just --version
           scripts/ci-hermit-retry.sh ./bin/cmake --version
       # SDK component and plugin downloads intermittently fail on hosted
-      # runners; retry once only for those, so real build failures still fail.
+      # runners (including a truncated SDK zip that sdkmanager can't unzip);
+      # retry once only for those, so real build failures still fail.
       - name: Build Android debug APK
         if: matrix.lane == 'android'
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/android-build.log"
           if ! just mobile-build-android 2>&1 | tee "$log"; then
-            grep -qE 'InstallFailedException|Could not (resolve|GET|download)' "$log"
+            grep -qE 'InstallFailedException|Could not (resolve|GET|download)|Error reading Zip content' "$log"
             just mobile-build-android
           fi
       - name: Test Android JVM units
