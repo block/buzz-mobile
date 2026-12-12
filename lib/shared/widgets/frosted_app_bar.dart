@@ -10,7 +10,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTheme;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart'
-    show BoxParentData, RenderProxyBox, RenderShiftedBox;
+    show
+        BoxHitTestResult,
+        BoxParentData,
+        RenderProxyBox,
+        RenderShiftedBox,
+        TransformLayer;
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../theme/theme.dart';
@@ -176,8 +181,10 @@ class FrostedAppBar extends StatelessWidget {
   /// Pass the same value to [frostedAppBarHeight] when spacing body content.
   final double titleContentHeight;
 
-  /// Scroll-driven title drawn over the toolbar and its bottom extension.
-  final Widget Function(double toolbarHeight)? titleOverlay;
+  /// A scroll-driven large title that collapses into the centered title
+  /// row, drawn over the toolbar and its bottom extension. Only used with
+  /// [centerTitle].
+  final FrostedCollapsingTitle? collapsingTitle;
 
   /// Optional content displayed below the title row in the same surface.
   final Widget? bottom;
@@ -303,7 +310,7 @@ class FrostedAppBar extends StatelessWidget {
     this.centerTitle = false,
     this.titleStyle,
     this.titleContentHeight = 0,
-    this.titleOverlay,
+    this.collapsingTitle,
     this.bottom,
     this.bottomHeight = 0,
     this.seeThrough = false,
@@ -539,15 +546,17 @@ class FrostedAppBar extends StatelessWidget {
         // The compact title cancels the bar's shift so it fades in place.
         leadingTitleRowLift: _expandedNativeBarTop(centerExpandedTitle),
         // Flutter draws the leading button and the actions in the title row,
-        // so keep a scaled compact title clear of both groups.
+        // so keep a scaled compact title clear of both groups. Each clearance
+        // ends at its group's outer edge (the actions' includes the gap
+        // between their two buttons); the native bar adds the same gap past
+        // either side.
         compactTitleClearance:
             nativeLargeTitleWithActions && portraitTitleRow == null
             ? horizontalInset + 2 * buzzNavigationActionSize + Grid.xs
             : null,
         compactTitleLeadingClearance:
             nativeLargeTitleWithActions && portraitTitleRow == null
-            ? horizontalInset +
-                  (leading == null ? 0 : buzzNavigationActionSize + Grid.xs)
+            ? horizontalInset + (leading == null ? 0 : buzzNavigationActionSize)
             : null,
         leadingTitleTopPadding: strip == null ? 0 : 24,
         horizontalControls:
@@ -852,23 +861,18 @@ class FrostedAppBar extends StatelessWidget {
             : null);
 
     final isPortraitHeading = portraitHeader != null && !useNativeNavigation;
-    // Kept across builds: a collapsing title can be laid out before the row
-    // that measures it, and then uses the row's last measurement.
-    final room = _titleRooms[context] ??= _TitleRoom();
+    final rowEndInset =
+        horizontalInset +
+        (portraitHeader == null
+            ? 0
+            : max(
+                0.0,
+                MediaQuery.sizeOf(context).width - portraitHeader.right,
+              ));
     final titleRow = SizedBox(
       height: barContentHeight,
       child: Padding(
-        padding: EdgeInsets.only(
-          left: horizontalInset,
-          right:
-              horizontalInset +
-              (portraitHeader == null
-                  ? 0
-                  : max(
-                      0.0,
-                      MediaQuery.sizeOf(context).width - portraitHeader.right,
-                    )),
-        ),
+        padding: EdgeInsets.only(left: horizontalInset, right: rowEndInset),
         child: IconTheme.merge(
           data: IconThemeData(color: effectiveIconColor),
           child: _CenteredNavigationLayout(
@@ -925,30 +929,28 @@ class FrostedAppBar extends StatelessWidget {
             // too long, and it keeps the extra room rather than being cut
             // shorter.
             titleIsText: title is Text || title is RichText,
-            room: room..rowStart = horizontalInset,
+            rowStart: horizontalInset,
+            rowEndInset: rowEndInset,
+            collapsingTitle: collapsingTitle,
           ),
         ),
       ),
     );
     final contentBody = bottomHeight > 0
-        ? _TitleRoomScope(
-            room: room,
-            child: SizedBox(
-              height: max(barContentHeight, bottomTop) + bottomHeight,
-              child: Stack(
-                children: [
-                  Positioned(top: 0, left: 0, right: 0, child: titleRow),
-                  if (bottom != null)
-                    Positioned(
-                      top: bottomTop,
-                      left: 0,
-                      right: 0,
-                      height: bottomHeight,
-                      child: bottom!,
-                    ),
-                  if (titleOverlay != null) titleOverlay!(barContentHeight),
-                ],
-              ),
+        ? SizedBox(
+            height: max(barContentHeight, bottomTop) + bottomHeight,
+            child: Stack(
+              children: [
+                Positioned(top: 0, left: 0, right: 0, child: titleRow),
+                if (bottom != null)
+                  Positioned(
+                    top: bottomTop,
+                    left: 0,
+                    right: 0,
+                    height: bottomHeight,
+                    child: bottom!,
+                  ),
+              ],
             ),
           )
         : titleRow;
@@ -1013,7 +1015,7 @@ class FrostedAppBar extends StatelessWidget {
   }
 }
 
-enum _NavigationSlot { leading, title, actions }
+enum _NavigationSlot { leading, title, actions, collapsingTitle }
 
 class _CenteredNavigationLayout extends StatelessWidget {
   const _CenteredNavigationLayout({
@@ -1024,7 +1026,9 @@ class _CenteredNavigationLayout extends StatelessWidget {
     this.centerOffset = 0,
     this.topAlignedActions = false,
     this.titleIsText = false,
-    required this.room,
+    this.rowStart = 0,
+    this.rowEndInset = 0,
+    this.collapsingTitle,
   });
 
   final Widget? leading;
@@ -1034,7 +1038,11 @@ class _CenteredNavigationLayout extends StatelessWidget {
   final double centerOffset;
   final bool topAlignedActions;
   final bool titleIsText;
-  final _TitleRoom room;
+
+  /// The row's insets in the bar, for [collapsingTitle], which spans it.
+  final double rowStart;
+  final double rowEndInset;
+  final FrostedCollapsingTitle? collapsingTitle;
 
   @override
   Widget build(BuildContext context) {
@@ -1051,7 +1059,8 @@ class _CenteredNavigationLayout extends StatelessWidget {
       delegate: _CenteredNavigationLayoutDelegate(
         topAlignedActions,
         centerOffset,
-        room,
+        rowStart,
+        rowEndInset,
       ),
       children: [
         if (leading != null)
@@ -1059,10 +1068,15 @@ class _CenteredNavigationLayout extends StatelessWidget {
         if (title != null)
           LayoutId(
             id: _NavigationSlot.title,
-            child: titleIsText ? title! : _TitleFit(room: room, child: title!),
+            child: titleIsText ? title! : _TitleFit(child: title!),
           ),
         if (actions != null)
           LayoutId(id: _NavigationSlot.actions, child: actions!),
+        if (collapsingTitle != null)
+          LayoutId(
+            id: _NavigationSlot.collapsingTitle,
+            child: collapsingTitle!,
+          ),
       ],
     );
   }
@@ -1072,11 +1086,13 @@ class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
   _CenteredNavigationLayoutDelegate(
     this.topAlignedActions,
     this.centerOffset,
-    this.room,
+    this.rowStart,
+    this.rowEndInset,
   );
   final double centerOffset;
   final bool topAlignedActions;
-  final _TitleRoom room;
+  final double rowStart;
+  final double rowEndInset;
   @override
   void performLayout(Size size) {
     Size leadingSize = Size.zero;
@@ -1109,19 +1125,26 @@ class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
       controlsBottom = max(controlsBottom, top + actionsSize.height);
     }
 
-    // Measured even without a title, for a collapsing title drawn over the
-    // bar (see [FrostedCollapsingTitle]).
-    room
-      ..width = size.width
-      ..left = leadingSize.width == 0 ? 0.0 : leadingSize.width + Grid.xs
-      ..right = actionsSize.width == 0 ? 0.0 : actionsSize.width + Grid.xs
-      ..actionsWidth = actionsSize.width
-      ..controlsBottom = controlsBottom
-      ..centerOffset = centerOffset;
+    // The titles get the room with their constraints, so they lay out again
+    // whenever it changes.
+    final room = _TitleRoom(
+      rowStart: rowStart,
+      width: size.width,
+      height: size.height,
+      left: leadingSize.width == 0 ? 0.0 : leadingSize.width + Grid.xs,
+      right: actionsSize.width == 0 ? 0.0 : actionsSize.width + Grid.xs,
+      actionsWidth: actionsSize.width,
+      centerOffset: centerOffset,
+      controlsBottom: controlsBottom,
+    );
     if (hasChild(_NavigationSlot.title)) {
       final titleSize = layoutChild(
         _NavigationSlot.title,
-        BoxConstraints(maxWidth: room.freeWidth, maxHeight: size.height),
+        _TitleRoomConstraints(
+          room,
+          maxWidth: room.freeWidth,
+          maxHeight: size.height,
+        ),
       );
       positionChild(
         _NavigationSlot.title,
@@ -1131,6 +1154,16 @@ class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
         ),
       );
     }
+    if (hasChild(_NavigationSlot.collapsingTitle)) {
+      // Spans the whole bar from the row's top, and draws past the row into
+      // the bar's bottom extension.
+      final barWidth = rowStart + size.width + rowEndInset;
+      layoutChild(
+        _NavigationSlot.collapsingTitle,
+        _TitleRoomConstraints(room, minWidth: barWidth, maxWidth: barWidth),
+      );
+      positionChild(_NavigationSlot.collapsingTitle, Offset(-rowStart, 0));
+    }
   }
 
   @override
@@ -1139,5 +1172,6 @@ class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
   ) =>
       topAlignedActions != oldDelegate.topAlignedActions ||
       centerOffset != oldDelegate.centerOffset ||
-      !identical(room, oldDelegate.room);
+      rowStart != oldDelegate.rowStart ||
+      rowEndInset != oldDelegate.rowEndInset;
 }

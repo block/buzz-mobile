@@ -1063,6 +1063,14 @@ void main() {
           final title = tester.getRect(find.text('Messages').first);
           expect(belowChips, chip.top - title.bottom);
         }
+        // On both, the list starts below the see-through header, which
+        // takes taps.
+        expect(
+          heading.top,
+          greaterThanOrEqualTo(
+            tester.getRect(find.byType(FrostedAppBar)).bottom,
+          ),
+        );
         debugDefaultTargetPlatformOverride = null;
       },
     );

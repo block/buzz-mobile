@@ -19,6 +19,10 @@ class _ChannelsBody extends StatelessWidget {
   final ValueChanged<bool> onReadyChanged;
   final String? currentPubkey;
   final double topSectionHeight;
+
+  /// Hides rows once they scroll under the header, for a header that keeps
+  /// its big title and so has nothing to show over them.
+  final bool clipUnderHeader;
   final bool duoPins;
   final bool usesPinnedGradient;
   final ScrollController scrollController;
@@ -44,6 +48,7 @@ class _ChannelsBody extends StatelessWidget {
     required this.onReadyChanged,
     required this.currentPubkey,
     required this.topSectionHeight,
+    this.clipUnderHeader = false,
     required this.duoPins,
     required this.usesPinnedGradient,
     required this.scrollController,
@@ -112,32 +117,37 @@ class _ChannelsBody extends StatelessWidget {
         : BeeRefreshIndicator(
             edgeOffset: barHeight,
             onRefresh: onRefresh,
-            child: CustomScrollView(
-              controller: scrollController,
-              // Transparent list gaps must remain hit-testable so a new drag
-              // can interrupt ballistic scrolling. The app bar is painted
-              // later and retains its community and profile controls.
-              hitTestBehavior: HitTestBehavior.translucent,
-              slivers: [
-                _SliverChannelsList(
-                  duoPins: duoPins,
-                  optionsKey: optionsKey,
-                  quick: quick,
-                  quickProject: quickProject,
-                  headerHeight: barHeight,
-                  inbox: onInbox == null ? null : inbox,
-                  usesPinnedGradient: usesPinnedGradient,
-                  channels: loadedChannels,
-                  currentPubkey: currentPubkey,
-                  onSelectChannel: onSelectChannel,
-                  unreadsPageBuilder: unreadsPageBuilder,
-                  soloSliver: soloSliver,
-                  stepper: stepper,
-                ),
-                SliverToBoxAdapter(
-                  child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
-                ),
-              ],
+            child: _ClipUnderHeader(
+              height: clipUnderHeader ? barHeight : null,
+              child: CustomScrollView(
+                controller: scrollController,
+                // Transparent list gaps must remain hit-testable so a new drag
+                // can interrupt ballistic scrolling. The app bar is painted
+                // later and retains its community and profile controls.
+                hitTestBehavior: HitTestBehavior.translucent,
+                slivers: [
+                  _SliverChannelsList(
+                    duoPins: duoPins,
+                    optionsKey: optionsKey,
+                    quick: quick,
+                    quickProject: quickProject,
+                    headerHeight: barHeight,
+                    inbox: onInbox == null ? null : inbox,
+                    usesPinnedGradient: usesPinnedGradient,
+                    channels: loadedChannels,
+                    currentPubkey: currentPubkey,
+                    onSelectChannel: onSelectChannel,
+                    unreadsPageBuilder: unreadsPageBuilder,
+                    soloSliver: soloSliver,
+                    stepper: stepper,
+                  ),
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: MediaQuery.paddingOf(context).bottom,
+                    ),
+                  ),
+                ],
+              ),
             ),
           );
 
@@ -950,12 +960,6 @@ class _SliverChannelsList extends HookConsumerWidget {
       [stepper],
     );
     final empty = sectionKeyOf.isEmpty && layout.sections.isEmpty;
-    // On iOS, Messages leads with search and the chips; they sit at the
-    // bottom of the expanded native title whatever the list below holds.
-    final headingInset =
-        optionsKey != null && defaultTargetPlatform == TargetPlatform.iOS
-        ? 25.0 - Grid.xxs
-        : 0.0;
     final paneInsets = duoPins ? duoContentInsetsOf(context) : EdgeInsets.zero;
     Widget inset(Widget sliver) => paneInsets == EdgeInsets.zero
         ? sliver
@@ -1021,9 +1025,9 @@ class _SliverChannelsList extends HookConsumerWidget {
     content = SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
-          child: SizedBox(
-            height: (headerHeight - headingInset).clamp(0.0, headerHeight),
-          ),
+          // The list starts at the header's bottom, never under it: the
+          // see-through header takes taps.
+          child: SizedBox(height: headerHeight),
         ),
         inset(const SliverToBoxAdapter(child: _ReadStateSyncNotice())),
         if (inbox != null)
@@ -1122,4 +1126,31 @@ class _ReadStateSyncNotice extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Clips [child] below a header [height] tall, or only to its bounds when
+/// null. The clip is always there, so turning it on or off (entering or
+/// leaving the split layout) keeps the list and its scroll position.
+class _ClipUnderHeader extends StatelessWidget {
+  const _ClipUnderHeader({required this.height, required this.child});
+
+  final double? height;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      ClipRect(clipper: _BelowClipper(height ?? 0), child: child);
+}
+
+class _BelowClipper extends CustomClipper<Rect> {
+  const _BelowClipper(this.top);
+
+  final double top;
+
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTRB(0, top, size.width, max(top, size.height));
+
+  @override
+  bool shouldReclip(_BelowClipper oldClipper) => oldClipper.top != top;
 }

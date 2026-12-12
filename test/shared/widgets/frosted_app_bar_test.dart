@@ -609,6 +609,101 @@ void main() {
       expect(tester.getRect(find.text('Chat')).center.dx, closeTo(201, 0.01));
     });
 
+    group('when only its controls change width', () {
+      // The controls rebuild on their own, so only the title row lays out
+      // again, and the titles have to hear about the new room from it.
+      Widget control(ValueListenable<double> width, Key key) =>
+          ValueListenableBuilder<double>(
+            valueListenable: width,
+            builder: (_, width, _) =>
+                SizedBox(key: key, width: width, height: 48),
+          );
+
+      Future<void> pumpBar(
+        WidgetTester tester, {
+        required ValueListenable<double> leading,
+        required ValueListenable<double> actions,
+        Widget? title,
+        FrostedCollapsingTitle? collapsingTitle,
+      }) async {
+        tester.view.physicalSize =
+            Size(400, 800) * tester.view.devicePixelRatio;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light(),
+            home: MediaQuery(
+              data: const MediaQueryData(size: Size(400, 800)),
+              child: Stack(
+                children: [
+                  FrostedAppBar(
+                    centerTitle: true,
+                    leading: control(leading, leadingKey),
+                    title: title,
+                    collapsingTitle: collapsingTitle,
+                    bottomHeight: 56,
+                    actions: [control(actions, actionsKey)],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('a width-filling title stays centered', (tester) async {
+        final leading = ValueNotifier(80.0);
+        final actions = ValueNotifier(80.0);
+        await pumpBar(
+          tester,
+          leading: leading,
+          actions: actions,
+          title: const SizedBox(
+            key: titleKey,
+            width: double.infinity,
+            child: Center(child: Text('Chat')),
+          ),
+        );
+        expect(
+          tester.getRect(find.byKey(titleKey)).center.dx,
+          closeTo(200, 0.01),
+        );
+        // The same total width, split unevenly: the free room is unchanged,
+        // but the equal margins aren't.
+        leading.value = 20;
+        actions.value = 140;
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(find.byKey(titleKey)).center.dx,
+          closeTo(200, 0.01),
+        );
+        expectClearOfControls(tester);
+      });
+
+      testWidgets('a collapsing title keeps clear of them', (tester) async {
+        final leading = ValueNotifier(48.0);
+        final actions = ValueNotifier(48.0);
+        await pumpBar(
+          tester,
+          leading: leading,
+          actions: actions,
+          collapsingTitle: const FrostedCollapsingTitle(
+            progress: 0.9,
+            restHeight: 56,
+            child: Text('A long collapsing title', key: titleKey),
+          ),
+        );
+        expectClearOfControls(tester);
+        actions.value = 160;
+        await tester.pumpAndSettle();
+        expectClearOfControls(tester);
+        leading.value = 120;
+        await tester.pumpAndSettle();
+        expectClearOfControls(tester);
+      });
+    });
+
     testWidgets('shows in full on a narrow phone', (tester) async {
       await pumpUnevenBar(tester, width: 320);
 

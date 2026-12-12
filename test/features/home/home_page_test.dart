@@ -50,7 +50,6 @@ import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/shared/theme/theme.dart';
-import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -131,6 +130,7 @@ void main() {
     bool agentsTab = false,
     ValueChanged<ValueListenable<int>>? onAgentsReselected,
     bool hiddenDm = false,
+    String? fontFamily,
     List<Override> overrides = const [],
   }) async {
     SharedPreferences.setMockInitialValues({});
@@ -171,7 +171,14 @@ void main() {
         ...overrides,
       ],
       child: MaterialApp(
-        theme: AppTheme.light(topSectionGradient: topSectionGradient),
+        theme: () {
+          final theme = AppTheme.light(topSectionGradient: topSectionGradient);
+          return fontFamily == null
+              ? theme
+              : theme.copyWith(
+                  textTheme: theme.textTheme.apply(fontFamily: fontFamily),
+                );
+        }(),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
@@ -2603,8 +2610,15 @@ void main() {
         .getRect(find.byType(FrostedAppBar).first)
         .bottom;
     expect(
-      tester.getRect(find.byWidgetPredicate((w) => w is FilterChipBar)).bottom,
-      lessThanOrEqualTo(headerBottom),
+      tester
+          .getRect(
+            find.ancestor(
+              of: find.text('Personal workspace'),
+              matching: find.byType(MeSection),
+            ),
+          )
+          .top,
+      greaterThanOrEqualTo(headerBottom),
     );
     final pane = ConversationPaneScope.maybeOf(
       tester.element(find.text('Personal workspace')),
@@ -3619,6 +3633,120 @@ void main() {
         expect(almost.left, closeTo(last!.left, 0.5));
         expect(almost.right, closeTo(last.right, 0.5));
         expect(almost.center.dy, closeTo(last.center.dy, 0.5));
+      }
+    },
+  );
+
+  testWidgets(
+    'Messages title keeps its whole word in the real font while it collapses',
+    (tester) async {
+      // The test font's square glyphs are narrower than Inter's, which hides
+      // a title cut short. Load the app's font under its own name so only
+      // this test uses it.
+      await tester.runAsync(
+        () => (FontLoader(
+          'InterForFit',
+        )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+      );
+      addTearDown(tester.view.reset);
+      for (final width in [360.0, 320.0]) {
+        tester.view.physicalSize = Size(width, 700);
+        tester.view.devicePixelRatio = 1;
+        await pumpMessages(
+          tester,
+          await buildHome(longSolo: true, fontFamily: 'InterForFit'),
+        );
+        await tester.pumpAndSettle();
+        final scroll = tester
+            .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+            .controller!;
+        final collapseHeight = tester
+            .widget<FrostedCollapsingTitle>(find.byType(FrostedCollapsingTitle))
+            .restHeight;
+        final title = find.descendant(
+          of: find.byType(FrostedAppBar),
+          matching: find.text('Messages'),
+        );
+        expect(
+          tester.widget<Text>(title).style?.fontFamily,
+          'InterForFit',
+          reason: 'the title has to be measured in the real font',
+        );
+        Rect control(String tooltip) =>
+            tester.getRect(find.byTooltip(tooltip).hitTestable());
+        for (var step = 0; step <= 50; step++) {
+          final fraction = step / 50;
+          scroll.jumpTo(collapseHeight * fraction);
+          await tester.pumpAndSettle();
+          expect(
+            tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+            isFalse,
+            reason: 'title cut short at collapse fraction $fraction, $width dp',
+          );
+          final rect = tester.getRect(title);
+          for (final tooltip in ['Community menu', 'Messages options']) {
+            expect(
+              rect.overlaps(control(tooltip)),
+              isFalse,
+              reason: '$tooltip at collapse fraction $fraction, $width dp',
+            );
+          }
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'Messages keeps its big title beside a conversation, and collapses it on a phone',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final scenario in [
+        (size: const Size(1024, 768), scale: 1.0, fixed: true),
+        (size: const Size(1024, 768), scale: 2.0, fixed: true),
+        (size: const Size(402, 874), scale: 1.0, fixed: false),
+      ]) {
+        tester.view.physicalSize = scenario.size;
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = scenario.scale;
+        await pumpMessages(tester, await buildHome(longSolo: true));
+        final label = '${scenario.size.width} dp at ${scenario.scale}x';
+        final scroll = tester
+            .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+            .controller!;
+        final title = find.descendant(
+          of: find.byType(FrostedCollapsingTitle),
+          matching: find.text('Messages'),
+        );
+        expect(title, findsOneWidget, reason: label);
+        final restTitle = tester.getRect(title);
+        final restHeader = tester.getRect(find.byType(FrostedAppBar));
+        // Well past the collapse, then most of the way back.
+        for (final depth in [restHeader.height * 3, restHeader.height]) {
+          scroll.jumpTo(depth.clamp(0, scroll.position.maxScrollExtent));
+          await tester.pumpAndSettle();
+          if (!scenario.fixed) {
+            expect(title, findsNothing, reason: '$label collapses');
+            continue;
+          }
+          expect(title, findsOneWidget, reason: '$label never collapses');
+          expect(tester.getRect(title), restTitle, reason: label);
+          expect(
+            tester.getRect(find.byType(FrostedAppBar)),
+            restHeader,
+            reason: '$label keeps its header height',
+          );
+          expect(
+            tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+            isFalse,
+            reason: '$label title cut short',
+          );
+          expect(
+            restTitle.right,
+            lessThanOrEqualTo(tester.getRect(find.byType(ChannelsPage)).right),
+            reason: '$label title fits its pane',
+          );
+        }
       }
     },
   );
