@@ -4,7 +4,7 @@ enum _QuickFilter {
   all('All'),
   unreads('Unreads'),
   favorites('Favorites'),
-  project('Project');
+  project('Workspace');
 
   const _QuickFilter(this.label);
   final String label;

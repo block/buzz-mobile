@@ -8,7 +8,7 @@ class _MeRetry extends StatelessWidget {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('Couldn’t load your chats and projects.'),
+        const Text('Couldn’t load your chats and workspaces.'),
         TextButton(onPressed: onRetry, child: const Text('Try again')),
       ],
     ),
