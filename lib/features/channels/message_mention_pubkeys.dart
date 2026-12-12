@@ -36,9 +36,9 @@ List<String> messageMentionPubkeys({
 /// hosted agent wakes only on a `p` tag naming it, and a `p` tag on a person
 /// is a mention that gets through their mute. Decided from what the app
 /// already holds, with no waiting: a partner is known from the agent
-/// directory ([knownAgentPubkeys]) or a cached profile ([profiles]). When
-/// any partner is unknown, every partner is tagged, since a missed agent
-/// wake is worse than one stray tag on a person.
+/// directory ([knownAgentPubkeys]) or a cached profile ([profiles]). An
+/// unknown partner is tagged too, since a missed agent wake is worse than one
+/// stray tag on a person. A known person is never tagged.
 Iterable<String> dmAgentPartners(
   Iterable<String> partners, {
   required Set<String> knownAgentPubkeys,
@@ -50,6 +50,5 @@ Iterable<String> dmAgentPartners(
   };
   bool isAgent(String key) =>
       knownAgentPubkeys.contains(key) || profiles[key]?.isAgent == true;
-  if (keys.any((key) => !isAgent(key) && profiles[key] == null)) return keys;
-  return keys.where(isAgent);
+  return keys.where((key) => isAgent(key) || profiles[key] == null);
 }
