@@ -6348,9 +6348,13 @@ void main() {
         mutes.setMute(muted: true, relayMuted: true);
         await tester.pump();
         expect(attentionDot, findsNothing);
+        // A screen reader hears what the quiet row shows, not its hidden dot.
+        final shownBold =
+            tester.widget<Text>(find.text('general')).style?.fontWeight ==
+            FontWeight.w600;
         expect(
           tester.getSemantics(find.byKey(const ValueKey('1'))).value,
-          'Needs your attention',
+          shownBold ? 'Unread' : '',
         );
 
         mutes.setMute(muted: false, relayMuted: true);

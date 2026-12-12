@@ -473,7 +473,11 @@ void _messagesActivityJourney(
     await tester.tap(find.text('Mark read'));
     await tester.pumpAndSettle();
     expect(read.markedContexts[general.id], generalReply.createdAt);
-    expect(find.text('general'), findsNothing);
+    // Read, the muted channel stays listed like any other, quietly.
+    expect(
+      tester.widget<Text>(find.text('general')).style?.fontWeight,
+      FontWeight.w400,
+    );
     Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => groupedPage));
@@ -492,14 +496,10 @@ void _messagesActivityJourney(
     expect(find.byType(ChannelUnreadsPage), findsNothing);
     expect(find.byType(ChannelsPage), findsOneWidget);
 
-    final seeAllTeam = find.bySemanticsLabel('See all Team');
-    await tester.ensureVisible(seeAllTeam);
-    await tester.tap(seeAllTeam);
-    await tester.pumpAndSettle();
+    // Nothing is hidden, so Team needs no See all to reach the muted chat.
+    expect(find.bySemanticsLabel('See all Team'), findsNothing);
     expect(find.text('general'), findsOneWidget);
     expect(find.text('team-updates'), findsOneWidget);
-    Navigator.of(tester.element(find.text('general'))).pop();
-    await tester.pumpAndSettle();
     mutes.setMute(muted: false, relayMuted: false);
     await tester.pumpAndSettle();
     expect(find.text('Team'), findsOneWidget);
