@@ -272,6 +272,7 @@ Widget _buildComposeBar({
   List<OwnedAgentDirectoryEntry>? ownedAgents,
   bool ownedAgentsUnknown = false,
   List<TimelineMessage>? prefillScopeMessages,
+  bool prefillWholeThread = false,
   List<Override> overrides = const [],
   Widget Function(Widget page)? wrapPage,
 }) {
@@ -295,6 +296,7 @@ Widget _buildComposeBar({
               onFocusRestorerChanged: onFocusRestorerChanged,
               onFocusRequested: onFocusRequested,
               prefillScopeMessages: prefillScopeMessages,
+              prefillWholeThread: prefillWholeThread,
               onSend: onSend,
               onQueueText: onQueueText,
             );
