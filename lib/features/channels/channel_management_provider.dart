@@ -4,7 +4,6 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../shared/auth/auth.dart';
 import '../../shared/channels/saved_message_store.dart';
@@ -17,7 +16,6 @@ import '../../shared/me/me_groups.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
-import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import '../../shared/verified_profiles/verified_profile.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';

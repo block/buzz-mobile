@@ -107,8 +107,6 @@ void main() {
 
       // A reopen whose unhide snapshot the relay failed to publish fails
       // visibly instead of opening a DM the sidebar still hides.
-      // Reopening an existing DM never marks it new.
-      expect(container.read(newDmIdsProvider), isEmpty);
       session.member = true;
       session.hidden = {_dmId};
       await expectLater(
@@ -125,8 +123,6 @@ void main() {
         _dmId,
       );
       expect(session.visibilityReads, reads);
-      // Its first message tags the person it is with (see newDmIdsProvider).
-      expect(container.read(newDmIdsProvider), {_dmId});
       session.created = false;
       session.hidden = {};
 

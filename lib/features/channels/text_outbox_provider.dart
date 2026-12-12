@@ -13,6 +13,7 @@ import '../../shared/outbox/text_outbox_store.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/share/share_suggestions.dart';
 import 'channel.dart';
+import 'channel_management_provider.dart';
 import 'channels_provider.dart';
 import 'send_message_provider.dart';
 import 'text_outbox_delivery.dart';
@@ -78,11 +79,22 @@ final queueConversationTextProvider = Provider(
           throw ActiveCommunityChangedError('Queued send changed communities.');
         }
         // A possibly delivered event is republished as signed, so its row
-        // keeps the recipients it was signed with. Any other row settles a
-        // DM's partners when it drains, through the live send's rule.
+        // keeps the recipients it was signed with. Any other DM row keeps
+        // its partners, and its tags are decided when it's signed, from
+        // the same rule as a live send.
         final resolved = possiblySent != null
             ? readMentionTags(possiblySent.tags).mentions
             : recipients;
+        final dmPartners = possiblySent == null && channel?.isDm == true
+            ? [
+                for (final partner in dmParticipantPubkeys(
+                  channel!,
+                  ref.read(channelMembersProvider(channelId)).value,
+                ))
+                  if (partner.toLowerCase() != scope.pubkey.toLowerCase())
+                    partner.toLowerCase(),
+              ]
+            : null;
         try {
           await ref.read(textOutboxStoreProvider).enqueue(scope, id, (
             channelId: channelId,
@@ -94,6 +106,7 @@ final queueConversationTextProvider = Provider(
             tags: tags,
             implicitSoloAgent: implicitSoloAgent,
             personal: personal,
+            dmPartners: dmPartners,
           ), possiblySent: possiblySent);
         } catch (error) {
           debugPrint('Could not commit a queued send: ${error.runtimeType}');
@@ -167,13 +180,6 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
             }
           }
         },
-        resolveChannel: (message) => resolveQueuedChannel(
-          message.draft.channelId,
-          loaded: ref.read(channelsProvider).value,
-          load: () => ref.read(channelsProvider.future),
-          byId: ref.read(channelsProvider.notifier).channelById,
-          isCurrent: isCurrent,
-        ),
         showAccepted: (message, event) {
           final draft = message.draft;
           if (event != null) {
@@ -254,36 +260,3 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     if (!disposed) wake();
   });
 });
-
-/// The conversation queued text [channelId] drains into, so delivery can
-/// settle a DM's partners through the live send's rule. A restart can drain
-/// before the list loads, so this waits a bounded time; signing earlier could
-/// miss an agent partner, so a list still unknown throws and the row retries.
-/// [byId] checks the list, then conversations opened ahead of it (a fast new
-/// DM or a link tap). Null means a loaded list without it (a personal chat),
-/// which sends with the queued recipients.
-@visibleForTesting
-Future<Channel?> resolveQueuedChannel(
-  String channelId, {
-  required List<Channel>? loaded,
-  required Future<List<Channel>> Function() load,
-  required Channel? Function(String channelId) byId,
-  required bool Function() isCurrent,
-  Duration wait = const Duration(seconds: 5),
-}) async {
-  var channels = loaded;
-  if (channels == null) {
-    try {
-      channels = await load().timeout(wait);
-    } catch (_) {}
-    if (!isCurrent()) {
-      throw ActiveCommunityChangedError('Queued send changed communities.');
-    }
-  }
-  final channel = byId(channelId);
-  if (channel != null) return channel;
-  if (channels == null) {
-    throw StateError('Conversations not loaded; retry the send.');
-  }
-  return null;
-}

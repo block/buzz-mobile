@@ -168,6 +168,7 @@ void main() {
               recipients: const [],
               tags: const [],
               implicitSoloAgent: null,
+              dmPartners: null,
               personal: false,
             ), possiblySent: event);
           },
@@ -277,10 +278,11 @@ void main() {
       signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
       fetchMembers: (_) async => [
         _member(sender),
-        _member(activeAgent, role: 'bot'),
+        _member(activeAgent),
         _member(human),
       ],
-      readUserCache: () => const {},
+      readUserCache: () => {human: UserProfile(pubkey: human)},
+      readKnownAgentPubkeys: () => {activeAgent},
       addLocalMessage: (_, _) {},
       completeLocalMessage: (_, _) {},
       removeLocalMessage: (_, _) {},
@@ -307,7 +309,8 @@ void main() {
     await result;
   });
 
-  test('a human DM recipient is tagged only by a typed mention', () async {
+  test('a known human DM partner is tagged only by a typed mention, even '
+      'in a muted DM', () async {
     final session = _PendingPublishRelaySession();
     final signingKey = nostr.Keys.generate().nsec;
     final sender = nostr.Keys(
@@ -317,7 +320,9 @@ void main() {
     final send = SendMessage(
       signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
       fetchMembers: (_) async => [_member(sender), _member(human)],
-      readUserCache: () => const {},
+      // A cached profile without an owner: a person, so a muted DM with
+      // them stays quiet.
+      readUserCache: () => {human: UserProfile(pubkey: human)},
       addLocalMessage: (_, _) {},
       completeLocalMessage: (_, _) {},
       removeLocalMessage: (_, _) {},
@@ -340,7 +345,9 @@ void main() {
     final typed = SendMessage(
       signedEventRelay: SignedEventRelay(session: mentioned, nsec: signingKey),
       fetchMembers: (_) async => [_member(sender), _member(human)],
-      readUserCache: () => const {},
+      // A cached profile without an owner: a person, so a muted DM with
+      // them stays quiet.
+      readUserCache: () => {human: UserProfile(pubkey: human)},
       addLocalMessage: (_, _) {},
       completeLocalMessage: (_, _) {},
       removeLocalMessage: (_, _) {},
@@ -382,8 +389,9 @@ void main() {
         ],
         readUserCache: () => {
           profileAgent: UserProfile(pubkey: profileAgent, ownerPubkey: human),
+          human: UserProfile(pubkey: human),
         },
-        resolveKnownAgentPubkeys: () async => {directoryAgent},
+        readKnownAgentPubkeys: () => {directoryAgent},
         addLocalMessage: (_, _) {},
         completeLocalMessage: (_, _) {},
         removeLocalMessage: (_, _) {},
@@ -407,106 +415,52 @@ void main() {
     },
   );
 
-  test('a first DM send waits for the agent directory, and tags the partner '
-      'when none was read', () async {
+  test('a DM partner the app holds nothing about is tagged, with every '
+      'other partner, without waiting', () async {
+    final session = _PendingPublishRelaySession();
     final signingKey = nostr.Keys.generate().nsec;
     final sender = nostr.Keys(
       nostr.Nip19.decode(payload: signingKey).data,
     ).public;
-    final agent = 'a' * 64;
+    final unknown = 'a' * 64;
     final human = 'b' * 64;
+    var directoryReads = 0;
     // The relay's create_dm makes every participant a member, an agent too.
-    SendMessage sendWith(
-      _PendingPublishRelaySession session,
-      String partner,
-      Future<Set<String>?> Function() resolve,
-    ) => SendMessage(
+    final send = SendMessage(
       signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
-      fetchMembers: (_) async => [_member(sender), _member(partner)],
-      readUserCache: () => const {},
-      resolveKnownAgentPubkeys: resolve,
+      fetchMembers: (_) async => [
+        _member(sender),
+        _member(unknown),
+        _member(human),
+      ],
+      readUserCache: () => {human: UserProfile(pubkey: human)},
+      // No directory read yet: nothing to wait for.
+      readKnownAgentPubkeys: () {
+        directoryReads++;
+        return const {};
+      },
       addLocalMessage: (_, _) {},
       completeLocalMessage: (_, _) {},
       removeLocalMessage: (_, _) {},
     );
 
-    // The directory lands while the send waits: only the agent is tagged.
-    final late = Completer<Set<String>?>();
-    final waited = _PendingPublishRelaySession();
-    final first = sendWith(waited, agent, () => late.future)(
-      channelId: _channelId,
-      content: 'hello agent',
-      channel: _dmChannel([sender, agent]),
-      mentionPubkeys: const [],
-    );
-    await Future<void>.delayed(Duration.zero);
-    late.complete({agent});
-    await waited.published;
-    expect(waited.event.tags.where((tag) => tag.first == 'p').toList(), [
-      ['p', agent],
-    ]);
-    waited.accept();
-    await first;
-
-    // No directory read at all: the partner is tagged rather than missed.
-    final unknown = _PendingPublishRelaySession();
-    final second = sendWith(unknown, human, () async => null)(
+    final result = send(
       channelId: _channelId,
       content: 'hello anyone',
-      channel: _dmChannel([sender, human]),
+      channel: _dmChannel([sender, unknown, human]),
       mentionPubkeys: const [],
     );
-    await unknown.published;
-    expect(unknown.event.tags.where((tag) => tag.first == 'p').toList(), [
+    await session.published;
+
+    // A missed agent wake is worse than one stray tag on a person.
+    expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
+      ['p', unknown],
       ['p', human],
     ]);
-    unknown.accept();
-    await second;
-  });
+    expect(directoryReads, 1);
 
-  test('the first message in a DM made here tags the person it is with, '
-      'and later ones do not', () async {
-    final signingKey = nostr.Keys.generate().nsec;
-    final sender = nostr.Keys(
-      nostr.Nip19.decode(payload: signingKey).data,
-    ).public;
-    final human = 'b' * 64;
-    final fresh = {_channelId};
-    Future<List<String>> send(String content) async {
-      final session = _PendingPublishRelaySession();
-      final result =
-          SendMessage(
-            signedEventRelay: SignedEventRelay(
-              session: session,
-              nsec: signingKey,
-            ),
-            fetchMembers: (_) async => [_member(sender), _member(human)],
-            readUserCache: () => const {},
-            isNewDm: fresh.contains,
-            sentToNewDm: fresh.remove,
-            addLocalMessage: (_, _) {},
-            completeLocalMessage: (_, _) {},
-            removeLocalMessage: (_, _) {},
-          )(
-            channelId: _channelId,
-            content: content,
-            channel: _dmChannel([sender, human]),
-            mentionPubkeys: const [],
-          );
-      await session.published;
-      final tagged = [
-        for (final tag in session.event.tags)
-          if (tag.first == 'p') tag[1],
-      ];
-      session.accept();
-      await result;
-      return tagged;
-    }
-
-    // Their push lease can't list a DM made while their app was closed.
-    expect(await send('first'), [human]);
-    expect(fresh, isEmpty);
-    expect(await send('second'), isEmpty);
+    session.accept();
+    await result;
   });
 
   test(
@@ -535,7 +489,10 @@ void main() {
       );
       await session.published;
 
-      expect(session.event.tags.where((tag) => tag.first == 'p'), isEmpty);
+      // Found from metadata, and unknown to the app, so tagged.
+      expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
+        ['p', recipient],
+      ]);
 
       session.accept();
       await result;
@@ -567,9 +524,10 @@ void main() {
     );
     await session.published;
 
-    // Only the typed mention: neither human partner is tagged implicitly.
+    // Found from metadata, and unknown to the app, so both are tagged.
     expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
       ['p', recipientOne],
+      ['p', recipientTwo],
     ]);
 
     session.accept();

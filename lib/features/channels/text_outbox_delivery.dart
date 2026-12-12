@@ -3,7 +3,6 @@ import 'package:flutter/foundation.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/outbox/text_outbox_store.dart';
 import '../../shared/relay/relay.dart';
-import 'channel.dart';
 import 'queued_event_journal.dart';
 import 'send_message_provider.dart';
 
@@ -19,7 +18,6 @@ final class TextOutboxDelivery {
     required this.releaseDraft,
     required this.sender,
     this.prepare,
-    this.resolveChannel,
     required this.showAccepted,
   });
 
@@ -29,11 +27,6 @@ final class TextOutboxDelivery {
 
   /// Checks a row that has never been signed before its first signature.
   final Future<void> Function(TextOutboxMessage)? prepare;
-
-  /// The conversation a never-signed row goes to, so the sender settles its
-  /// recipients the same way a live send does. Throws while the conversation
-  /// list hasn't loaded, which leaves the row unsigned for a later retry.
-  final Future<Channel?> Function(TextOutboxMessage)? resolveChannel;
 
   /// Reports the accepted event, or null when it was never signed here.
   final void Function(TextOutboxMessage, NostrEvent?) showAccepted;
@@ -80,20 +73,17 @@ final class TextOutboxDelivery {
         validateScope();
         final draft = message.draft;
         final saved = message.signedEvent;
-        // An unsigned row goes through the live send's recipient rule now,
-        // before its first signature. A saved one is republished exactly as
-        // signed: its own tags are the recipients, and passing no channel
-        // keeps the sender from settling them again.
-        final channel = saved == null
-            ? await resolveChannel?.call(message)
-            : null;
+        // An unsigned DM row decides its tags now, before its first
+        // signature, from its saved partners and the live send's rule. A
+        // saved one is republished exactly as signed: its own tags are the
+        // recipients, and passing no partners keeps the sender from
+        // deciding them again.
         final recipients = saved == null
             ? draft.recipients
             : readMentionTags(saved.tags).mentions;
-        validateScope();
         await sender.call(
           channelId: draft.channelId,
-          channel: channel,
+          dmPartners: saved == null ? draft.dmPartners : null,
           content: draft.content,
           mentionPubkeys: recipients,
           parentEventId: draft.parentId,

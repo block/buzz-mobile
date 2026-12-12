@@ -31,6 +31,9 @@ typedef TextOutboxDraft = ({
   List<List<String>> tags,
   String? implicitSoloAgent,
   bool personal,
+  // A DM's partners, so its tags are decided when it's signed. Null outside
+  // a DM, and for rows saved by builds that settled tags when queued.
+  List<String>? dmPartners,
 });
 
 /// One durable send, identified locally before it has a signed event.
@@ -51,6 +54,10 @@ final class TextOutboxMessage {
         ],
         implicitSoloAgent: row['solo_agent'] as String?,
         personal: row['personal'] == 1,
+        dmPartners: switch (row['dm_partners']) {
+          final String data => (jsonDecode(data) as List).cast<String>(),
+          _ => null,
+        },
       ),
       status = TextOutboxStatus.values.byName(row['status'] as String),
       signedEvent = switch (row['signed_event']) {
@@ -148,8 +155,9 @@ final class TextOutboxStore {
         '''
       INSERT INTO outbox (
         id, community_id, pubkey, channel_id, parent_id, root_id, text,
-        content, recipients, tags, solo_agent, personal, signed_event
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        content, recipients, tags, solo_agent, personal, dm_partners,
+        signed_event
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
       ''',
         [
@@ -165,6 +173,10 @@ final class TextOutboxStore {
           jsonEncode(draft.tags),
           draft.implicitSoloAgent,
           draft.personal ? 1 : 0,
+          switch (draft.dmPartners) {
+            final partners? => jsonEncode(partners),
+            null => null,
+          },
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
         ],
       );
@@ -393,10 +405,16 @@ void _transaction(Database db, void Function() body) {
 }
 
 void _migrate(Database db) {
-  const version = 3;
+  const version = 4;
   if (db.userVersion == version) return;
-  if (db.userVersion case 1 || 2) {
+  if (db.userVersion case 1 || 2 || 3) {
     _transaction(db, () {
+      // Rows from earlier builds keep the recipients settled when queued.
+      db.execute('ALTER TABLE outbox ADD COLUMN dm_partners TEXT');
+      if (db.userVersion == 3) {
+        db.userVersion = version;
+        return;
+      }
       // Earlier builds marked a send unconfirmed from an attempt counter and
       // a read that could miss. Their saved bytes are republished instead:
       // the relay accepts them, reports a duplicate, or refuses them as
@@ -429,6 +447,7 @@ void _migrate(Database db) {
         tags TEXT NOT NULL,
         solo_agent TEXT,
         personal INTEGER NOT NULL,
+        dm_partners TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
         signed_event TEXT
       )
