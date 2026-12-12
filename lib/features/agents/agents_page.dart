@@ -1,4 +1,5 @@
 import '../../shared/widgets/use_scroll_to_top_on.dart';
+import '../../shared/widgets/navigation_button_group.dart';
 import '../../shared/widgets/navigation_icon_button.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/android_page_header.dart';
@@ -1069,19 +1070,25 @@ class AgentsPage extends HookConsumerWidget {
 }
 
 /// The tab header's Add agent control, matching the header's other buttons.
-class _AddAgentButton extends StatelessWidget {
+class _AddAgentButton extends StatelessWidget implements NavigationGroupable {
   const _AddAgentButton({required this.onPressed});
 
   /// Null while the account or another creation is busy.
   final VoidCallback? onPressed;
 
-  @override
-  Widget build(BuildContext context) => NavigationIconButton(
+  NavigationIconButton get _button => NavigationIconButton(
     icon: IosGlassNavigationIcon.plus,
     materialIcon: BuzzIcons.plus,
     semanticLabel: 'Add agent',
     onPressed: onPressed,
   );
+
+  // Joins Search beside it in one pill.
+  @override
+  NavigationGroupItem get groupItem => _button.groupItem;
+
+  @override
+  Widget build(BuildContext context) => _button;
 }
 
 /// Progress of opening a link's draft: waiting on gates, sign-in requested,

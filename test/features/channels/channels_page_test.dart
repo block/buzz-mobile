@@ -67,6 +67,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/navigation_control_finders.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
@@ -3303,15 +3305,7 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        tester
-            .widget<IosGlassNavigationButton>(
-              find.byWidgetPredicate(
-                (w) =>
-                    w is IosGlassNavigationButton &&
-                    w.semanticLabel == 'Messages options',
-              ),
-            )
-            .onPressed!();
+        pressNativeNavigationControl(tester, 'Messages options');
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text('Edit sections'));
         await tester.tap(find.text('Edit sections'));
@@ -3346,11 +3340,7 @@ void main() {
         expect(find.byType(ReorderableListView), findsOneWidget);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
-        final options = find.byWidgetPredicate(
-          (w) =>
-              w is IosGlassNavigationButton &&
-              w.semanticLabel == 'Messages options',
-        );
+        final options = find.byTooltip('Messages options');
         expect(ModalRoute.of(tester.element(options))!.isCurrent, isTrue);
         expect(tester.takeException(), isNull);
       } finally {

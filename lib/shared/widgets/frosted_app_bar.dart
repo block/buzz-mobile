@@ -26,6 +26,7 @@ import 'ios_glass_navigation_button.dart';
 import 'ios_glass_navigation_action.dart';
 import 'ios_navigation_bar.dart';
 import 'navigation_backdrop.dart';
+import 'navigation_button_group.dart';
 export 'buzz_navigation_metrics.dart' show androidNavigationButtonStyle;
 export 'ios_navigation_bar.dart' show IosNavigationAction;
 
@@ -713,7 +714,7 @@ class FrostedAppBar extends StatelessWidget {
                     height: 44,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
-                      children: actions,
+                      children: joinNavigationButtons(actions),
                     ),
                   ),
                 if (bottom != null)
@@ -923,7 +924,10 @@ class FrostedAppBar extends StatelessWidget {
                   ),
             actions: actions.isEmpty
                 ? null
-                : Row(mainAxisSize: MainAxisSize.min, children: actions),
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: joinNavigationButtons(actions),
+                  ),
             centered: centerTitle,
             // Text is sized to its content, so filling its room means it's
             // too long, and it keeps the extra room rather than being cut
