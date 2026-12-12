@@ -125,7 +125,9 @@ abstract base class ExtensionHost {
   /// - [StateError] when there is no active identity.
   /// - [ExtensionSubscriptionClosed] when the relay refuses or ends the
   ///   subscription.
-  /// - Other errors when the subscription can't be opened.
+  /// - Other errors when the subscription can't be opened, or, with
+  ///   [verified], when verification itself fails (not when an event fails
+  ///   it: that event is only dropped).
   Stream<ExtensionEvent> subscribe(
     List<ExtensionFilter> filters, {
     void Function()? onStoredEventsDelivered,
