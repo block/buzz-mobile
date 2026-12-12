@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:buzz_extension_api/buzz_extension_api.dart';
@@ -19,6 +20,41 @@ final extensionIdentityProvider = Provider<ExtensionIdentity?>((ref) {
   if (pubkey == null) return null;
   return ExtensionIdentity(pubkey: pubkey, relayUrl: config.wsUrl);
 });
+
+/// Checks events for a verified [ExtensionHost.subscribe], one result per
+/// event, in order.
+typedef ExtensionEventVerifier =
+    Future<List<bool>> Function(List<NostrEvent> events);
+
+/// Verifies off the UI isolate. Tests run [verifyExtensionEvents] inline
+/// instead, since `fakeAsync` can't deliver an isolate's result.
+final extensionEventVerifierProvider = Provider<ExtensionEventVerifier>(
+  (_) => _verifyInIsolate,
+);
+
+Future<List<bool>> _verifyInIsolate(List<NostrEvent> events) =>
+    Isolate.run(() => verifyExtensionEvents(events));
+
+/// Whether each of [events] has a lowercase pubkey, an id that matches its
+/// content and a signature that matches its id and pubkey (NIP-01), with
+/// the signature checked natively.
+List<bool> verifyExtensionEvents(List<NostrEvent> events) => [
+  for (final event in events) _authentic(event),
+];
+
+final _lowerHex64 = RegExp(r'^[0-9a-f]{64}$');
+
+bool _authentic(NostrEvent event) {
+  // The nostr package lowercases the pubkey before checking it, but the
+  // event delivered keeps the relay's string.
+  if (!_lowerHex64.hasMatch(event.pubkey)) return false;
+  try {
+    verifiedNostrEventFromJson(jsonEncode(event.toJson()));
+    return true;
+  } on Exception {
+    return false;
+  }
+}
 
 /// The facade every compiled-in extension receives.
 final extensionHostProvider = Provider<ExtensionHost>((ref) {
@@ -95,7 +131,7 @@ final class AppExtensionHost extends ExtensionHost {
     return _ExtensionSubscription(
       filters,
       onStoredEventsDelivered: onStoredEventsDelivered,
-      verified: verified,
+      verify: verified ? _ref.read(extensionEventVerifierProvider) : null,
       session: () => _ref.read(relaySessionProvider.notifier),
       startedUnder: startedUnder,
       epoch: _identityEpoch,
@@ -201,7 +237,7 @@ class _ExtensionSubscription {
   _ExtensionSubscription(
     this._filters, {
     required void Function()? onStoredEventsDelivered,
-    required bool verified,
+    required ExtensionEventVerifier? verify,
     required RelaySessionNotifier Function() session,
     required ExtensionIdentity? startedUnder,
     required int epoch,
@@ -209,7 +245,7 @@ class _ExtensionSubscription {
     required int Function() identityEpoch,
     required void Function(_ExtensionSubscription) onListen,
     required void Function(_ExtensionSubscription) onDone,
-  }) : _verified = verified,
+  }) : _verify = verify,
        _session = session,
        _identity = startedUnder,
        _epoch = epoch,
@@ -253,8 +289,9 @@ class _ExtensionSubscription {
 
   final List<ExtensionFilter> _filters;
 
-  /// Whether only events with a valid id and signature are delivered.
-  final bool _verified;
+  /// Checks events before they are delivered; null to deliver them as the
+  /// relay sent them.
+  final ExtensionEventVerifier? _verify;
   final RelaySessionNotifier Function() _session;
   final ExtensionIdentity? Function() _currentIdentity;
   final int Function() _identityEpoch;
@@ -266,6 +303,12 @@ class _ExtensionSubscription {
   /// Recently delivered ids, and the same ids oldest first for eviction.
   final _seen = HashSet<String>();
   final _seenOrder = Queue<String>();
+
+  /// Events waiting to be verified, with the stored-events marker where EOSE
+  /// came among them, in arrival order; and the waiting events' ids.
+  final _pending = Queue<Object>();
+  final _pendingIds = HashSet<String>();
+  var _verifying = false;
   var _closed = false;
 
   /// The host's identity epoch when the stream was made.
@@ -284,8 +327,8 @@ class _ExtensionSubscription {
   /// or reopen asks for the full history again.
   var _storedDelivered = false;
 
-  /// The newest `created_at` delivered, but never later than when it
-  /// arrived, which a reopen resumes from, and a reconnect of a verified
+  /// The newest `created_at` delivered, but never later than when it was
+  /// delivered, which a reopen resumes from, and a reconnect of a verified
   /// stream too. A fast clock can date an event ahead of now; resuming from
   /// it would skip other filters' on-time events.
   int? _newest;
@@ -315,15 +358,14 @@ class _ExtensionSubscription {
     var refused = false;
     try {
       final cleanup = await session.subscribeWithStatus(
-        // The session resumes from every event the relay sent, so a verified
-        // stream resumes from what it delivered instead, read again for each
-        // REQ: a forged event must not move the resume point past real ones.
-        _verified
-            ? _ExtensionReqFilter(_reopenFilters)
-            : _ExtensionReqFilter.fixed(
-                _reopenFilters(),
-                resumable: () => _storedDelivered,
-              ),
+        _ExtensionReqFilter(
+          _reopenFilters(),
+          resumable: () => _storedDelivered,
+          // The session resumes from every event the relay sent, so a
+          // verified stream resumes from what it delivered instead: a forged
+          // event must not move the resume point past real ones.
+          delivered: _verify == null ? null : () => _newest,
+        ),
         _deliver,
         onClosed: (message) {
           refused = true;
@@ -367,7 +409,12 @@ class _ExtensionSubscription {
   void _settleStored() {
     if (_closed || _storedDelivered) return;
     _storedDelivered = true;
-    _controller.add(const _StoredEventsDelivered());
+    // After the stored events still being verified.
+    if (!_verifying) {
+      _controller.add(const _StoredEventsDelivered());
+    } else {
+      _enqueue(const _StoredEventsDelivered());
+    }
   }
 
   void _fail(Object error, [StackTrace? stackTrace]) {
@@ -388,12 +435,66 @@ class _ExtensionSubscription {
   }
 
   void _deliver(NostrEvent event) {
-    if (_closed) return;
-    // A failed event counts toward neither dedupe nor the resume point.
-    if (_verified && !_authentic(event)) {
-      debugPrint('[Extensions] Dropped an event that failed verification');
-      return;
+    // A repeat is dropped before it costs a verification.
+    if (_closed || _seen.contains(event.id)) return;
+    if (_verify == null) {
+      _accept(event);
+    } else if (_pendingIds.add(event.id)) {
+      _enqueue(event);
     }
+  }
+
+  void _enqueue(Object item) {
+    _pending.add(item);
+    if (!_verifying) unawaited(_verifyPending(_verify!));
+  }
+
+  /// Verifies the pending events in batches, one for each burst the relay
+  /// sends, and delivers them in arrival order, with the stored-events
+  /// marker where EOSE came.
+  Future<void> _verifyPending(ExtensionEventVerifier verify) async {
+    _verifying = true;
+    try {
+      while (!_closed && _pending.isNotEmpty) {
+        // The rest of the burst arrives in the current turn and joins it.
+        await Future<void>.value();
+        if (_closed) return;
+        if (_pending.first is _StoredEventsDelivered) {
+          _controller.add(_pending.removeFirst());
+          continue;
+        }
+        final batch = <NostrEvent>[];
+        while (_pending.isNotEmpty && _pending.first is NostrEvent) {
+          batch.add(_pending.removeFirst() as NostrEvent);
+        }
+        final List<bool> authentic;
+        try {
+          authentic = await verify(batch);
+        } catch (error, stackTrace) {
+          _fail(error, stackTrace);
+          return;
+        } finally {
+          // A failed event may still arrive again with a valid signature.
+          _pendingIds.removeAll(batch.map((event) => event.id));
+        }
+        for (var index = 0; index < batch.length; index++) {
+          if (_closed) return;
+          if (authentic[index]) {
+            _accept(batch[index]);
+          } else {
+            // It counts toward neither dedupe nor the resume point.
+            debugPrint(
+              '[Extensions] Dropped an event that failed verification',
+            );
+          }
+        }
+      }
+    } finally {
+      _verifying = false;
+    }
+  }
+
+  void _accept(NostrEvent event) {
     if (!_seen.add(event.id)) return;
     _seenOrder.addLast(event.id);
     if (_seenOrder.length > seenCapacity) {
@@ -417,17 +518,6 @@ class _ExtensionSubscription {
     _cleanups.clear();
     _onDone(this);
     unawaited(_controller.close());
-  }
-}
-
-/// Whether [event]'s id matches its content and its signature matches its id
-/// and pubkey (NIP-01), checked natively.
-bool _authentic(NostrEvent event) {
-  try {
-    verifiedNostrEventFromJson(jsonEncode(event.toJson()));
-    return true;
-  } on Exception {
-    return false;
   }
 }
 
@@ -484,38 +574,44 @@ ExtensionEvent extensionEventFrom(NostrEvent event) => ExtensionEvent(
 /// relay matches each event once, against all of them, and applies each
 /// filter's own limit.
 class _ExtensionReqFilter extends NostrFilter {
-  /// Filters read again for every REQ, for a subscription that resumes from
-  /// its own record rather than the session's: [copyWithSince] keeps them.
-  const _ExtensionReqFilter(this._filters)
-    : resumable = _never,
-      super(kinds: const [], limit: 0);
-
-  /// [filters] as given, narrowed by the session once [resumable].
-  _ExtensionReqFilter.fixed(
-    List<ExtensionFilter> filters, {
+  const _ExtensionReqFilter(
+    this.filters, {
     required this.resumable,
-  }) : _filters = (() => filters),
-       super(kinds: const [], limit: 0);
+    this.delivered,
+  }) : super(kinds: const [], limit: 0);
 
-  final List<ExtensionFilter> Function() _filters;
-
-  List<ExtensionFilter> get filters => _filters();
+  final List<ExtensionFilter> filters;
 
   /// Whether a reconnect may narrow the REQ. Until the first EOSE it must
   /// ask for everything again, or it would skip older stored events.
   final bool Function() resumable;
 
-  static bool _never() => false;
+  /// The newest `created_at` the stream delivered, to resume from instead of
+  /// the newest the relay sent; null to use the relay's.
+  final int? Function()? delivered;
 
   /// After the first EOSE every filter takes the session's resume point,
-  /// which already weighs the newest event against how long the stream was
-  /// live, except live-only filters (see [_resumed]).
+  /// which weighs the newest event against how long the stream was live,
+  /// except live-only filters (see [_resumed]).
   @override
-  NostrFilter copyWithSince(int since) => resumable()
-      ? _ExtensionReqFilter.fixed([
-          for (final filter in filters) _resumed(filter, since),
-        ], resumable: resumable)
-      : this;
+  NostrFilter resumedFrom({
+    required int? lastSeenCreatedAt,
+    required int? liveUntil,
+  }) {
+    if (!resumable()) return this;
+    final delivered = this.delivered;
+    return super.resumedFrom(
+      lastSeenCreatedAt: delivered == null ? lastSeenCreatedAt : delivered(),
+      liveUntil: liveUntil,
+    );
+  }
+
+  @override
+  NostrFilter copyWithSince(int since) => _ExtensionReqFilter(
+    [for (final filter in filters) _resumed(filter, since)],
+    resumable: resumable,
+    delivered: delivered,
+  );
 
   @override
   List<Map<String, dynamic>> toReqFilters() => [
