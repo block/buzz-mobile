@@ -514,6 +514,8 @@ class ChannelActions {
     }
     if (!confirmed) throw const ChannelJoinUnconfirmed();
     _ensureCommunityValid();
+    // The relay lists the channel now; relay unreads pick it up at once.
+    unawaited(_ref.read(buzzV1ActivityProvider.notifier).syncActivity());
     final bool shown;
     try {
       shown = await _ref

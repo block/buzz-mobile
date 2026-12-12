@@ -205,7 +205,11 @@ void _confirmedJoinCases() {
           memberships: const [],
           metadata: [_meta(id: _joinedChannel, name: 'joined')],
         );
-        final container = _buildContainer(session: session);
+        final activity = _CountingActivity();
+        final container = _buildContainer(
+          session: session,
+          overrides: [buzzV1ActivityProvider.overrideWith(() => activity)],
+        );
         addTearDown(container.dispose);
         final actionsProvider = Provider<ChannelActions>(
           (ref) => ChannelActions(
@@ -238,6 +242,7 @@ void _confirmedJoinCases() {
         );
         expect(session.published.map((event) => event.kind), [9021]);
         expect(isMember(), isFalse);
+        expect(activity.syncs, 0);
 
         // Confirmed, but the list can't show the channel (no metadata yet).
         final metadata = session.metadata;
@@ -261,6 +266,9 @@ void _confirmedJoinCases() {
         await actions.recheckJoin(_joinedChannel);
         expect(isMember(), isTrue);
         expect(session.published, hasLength(1));
+        // Every check the relay's roster confirmed refreshed relay unreads,
+        // shown in the list or not; the unconfirmed join did not.
+        expect(activity.syncs, 3);
       },
     );
 
@@ -1022,4 +1030,15 @@ class _WriterReplicaRelaySession extends _FakeRelaySession {
     }
     return super.queryRelay(filters, timeout: timeout);
   }
+}
+
+/// Counts the relay-unread refreshes a join asks for.
+class _CountingActivity extends BuzzV1ActivityNotifier {
+  int syncs = 0;
+
+  @override
+  ActivityState? build() => null;
+
+  @override
+  Future<void> syncActivity() async => syncs++;
 }

@@ -25,6 +25,8 @@ import '../push/push_bridge.dart';
 import '../push/push_lease_revocation_outbox.dart';
 import '../push/push_subscription.dart';
 import '../push/shown_message_store.dart';
+import '../relay/buzz_v1/activity_store.dart'
+    show activityPrefsProvider, activityStorageKey, removeOrphanActivityLists;
 import '../relay/media_disk_cache.dart';
 import '../relay/nostr_models.dart';
 import '../relay/relay_session.dart';
@@ -610,6 +612,11 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         for (final scope in scopes)
           HomeFeedSnapshotStorage.key(scope.pubkey, scope.relay),
       }),
+      if (ref.read(activityPrefsProvider) case final prefs?)
+        removeOrphanActivityLists(prefs, {
+          for (final scope in scopes)
+            activityStorageKey(scope.pubkey, scope.relay),
+        }),
       ref.read(savedMessageStoreProvider).removeOrphans({
         for (final community in communities)
           if (_channelSnapshotPubkey(community) case final pubkey?)
