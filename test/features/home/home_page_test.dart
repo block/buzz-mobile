@@ -40,6 +40,7 @@ import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/shortcuts/home_screen_shortcuts.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/navigation_button_group.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
 import 'package:buzz/shared/extensions/extension_registry.dart';
@@ -50,12 +51,14 @@ import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/shared/theme/theme.dart';
-import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/navigation_control_finders.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -117,6 +120,7 @@ void main() {
     bool pinGeneral = false,
     bool manyPins = false,
     bool inboxUnread = false,
+    ValueListenable<bool>? inboxUnreadUpdates,
     bool disableAnimations = false,
     Gradient? topSectionGradient,
     ValueChanged<ValueNotifier<VoidCallback?>>? onNewChatAction,
@@ -129,6 +133,8 @@ void main() {
     bool agentsTab = false,
     ValueChanged<ValueListenable<int>>? onAgentsReselected,
     bool hiddenDm = false,
+    String? fontFamily,
+    TextScaler? textScaler,
     List<Override> overrides = const [],
   }) async {
     SharedPreferences.setMockInitialValues({});
@@ -136,7 +142,15 @@ void main() {
     return ProviderScope(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
-        inboxHasUnreadProvider.overrideWithValue(inboxUnread),
+        if (inboxUnreadUpdates == null)
+          inboxHasUnreadProvider.overrideWithValue(inboxUnread)
+        else
+          inboxHasUnreadProvider.overrideWith((ref) {
+            void changed() => ref.invalidateSelf();
+            inboxUnreadUpdates.addListener(changed);
+            ref.onDispose(() => inboxUnreadUpdates.removeListener(changed));
+            return inboxUnreadUpdates.value;
+          }),
         defaultAgentProvider.overrideWith(
           (ref) => bestieUpdates ?? Stream.value(bestie),
         ),
@@ -161,11 +175,19 @@ void main() {
         ...overrides,
       ],
       child: MaterialApp(
-        theme: AppTheme.light(topSectionGradient: topSectionGradient),
+        theme: () {
+          final theme = AppTheme.light(topSectionGradient: topSectionGradient);
+          return fontFamily == null
+              ? theme
+              : theme.copyWith(
+                  textTheme: theme.textTheme.apply(fontFamily: fontFamily),
+                );
+        }(),
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(disableAnimations: disableAnimations),
+          data: MediaQuery.of(context).copyWith(
+            disableAnimations: disableAnimations,
+            textScaler: textScaler ?? MediaQuery.textScalerOf(context),
+          ),
           child: child!,
         ),
         home: HomePage(
@@ -1238,6 +1260,34 @@ void main() {
     }
   });
 
+  testWidgets('Messages community menu reaches Agents after a rebuild there', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(402, 874);
+    addTearDown(tester.view.reset);
+    final unread = ValueNotifier(false);
+    addTearDown(unread.dispose);
+    await pumpMessages(
+      tester,
+      await buildHome(agentsTab: true, inboxUnreadUpdates: unread),
+    );
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    bar().selectTab(MobileTab.agents);
+    await tester.pumpAndSettle();
+    // Messages' page, and the menu in its header, rebuild while Agents shows.
+    unread.value = true;
+    await tester.pumpAndSettle();
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Community menu').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agents').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(bar().selectedTab, MobileTab.agents);
+  });
+
   testWidgets('hidden Messages pauses under Activity and Agents', (
     tester,
   ) async {
@@ -2227,7 +2277,9 @@ void main() {
             .alignCollapsedTitleToLeading,
         isTrue,
       );
-      expect(find.byTooltip('Search'), findsNothing);
+      // Folded, Search moves from the header to the rail.
+      expect(find.byTooltip('Search'), findsOneWidget);
+      expect(tester.getCenter(find.byTooltip('Search')).dx, greaterThan(390));
       final closedHeaderRect = tester.getRect(bar);
       expect(closedHeaderRect.left, 0);
       expect(closedHeaderRect.right, 466);
@@ -2464,6 +2516,23 @@ void main() {
     expect(tester.getSize(rail), const Size(50, 226));
     // Only the vertical flag makes UIKit build the rail's tab bar.
     expect(homeTabsParams?['vertical'], isTrue);
+    // Folded, Messages' Search sits in the rail below New, one tap away.
+    final railSearch = find.byWidgetPredicate(
+      (w) => w is IosGlassNavigationButton && w.semanticLabel == 'Search',
+    );
+    expect(railSearch, findsOneWidget);
+    expect(tester.getCenter(railSearch).dx, greaterThan(390));
+    expect(
+      tester.getCenter(railSearch).dy,
+      greaterThan(
+        tester.getCenter(find.byKey(const ValueKey('home-rail-new'))).dy,
+      ),
+    );
+    tester.widget<IosGlassNavigationButton>(railSearch).onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPage), findsOneWidget);
+    Navigator.of(tester.element(find.byType(SearchPage))).pop();
+    await tester.pumpAndSettle();
     await selectNativeTab('home');
     await tester.pumpAndSettle();
     // Home has no header on the Duo, so the rail carries its Search.
@@ -2540,25 +2609,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Personal workspace'), findsOneWidget);
     // On the cover the title rises into the actions row, and the chips rise
-    // with it, so they sit right above Search instead of covering it.
-    final chipsBottom = tester
-        .getRect(find.byWidgetPredicate((w) => w is FilterChipBar))
-        .bottom;
-    final searchTop = tester
-        .getRect(
-          find.ancestor(
-            of: find.text('Search...'),
-            matching: find.byType(InkWell),
-          ),
-        )
-        .top;
-    expect(chipsBottom, lessThanOrEqualTo(searchTop));
-    // The whole Search pill sits below the see-through header, which takes
-    // taps, so none of it is covered.
+    // with it, so the list starts below them instead of under the
+    // see-through header, which takes taps.
     final headerBottom = tester
         .getRect(find.byType(FrostedAppBar).first)
         .bottom;
-    expect(headerBottom, lessThanOrEqualTo(searchTop));
+    expect(
+      tester
+          .getRect(
+            find.ancestor(
+              of: find.text('Personal workspace'),
+              matching: find.byType(MeSection),
+            ),
+          )
+          .top,
+      greaterThanOrEqualTo(headerBottom),
+    );
     final pane = ConversationPaneScope.maybeOf(
       tester.element(find.text('Personal workspace')),
     )!;
@@ -2648,7 +2714,8 @@ void main() {
     expect(find.text('Conversation content'), findsOneWidget);
     expect(pane.selectedId, 'sample');
     expect(tester.getCenter(openNavigation).dx, greaterThan(875));
-    await tester.tap(find.bySemanticsLabel('Open search'));
+    // The header's Search is native glass; press it as UIKit would.
+    pressNativeNavigationControl(tester, 'Search');
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(SearchPage)).width, 375);
     tester.view.physicalSize = const Size(466, 678);
@@ -2793,25 +2860,40 @@ void main() {
       expect(header.alwaysFrosted, isTrue);
       expect(header.titleStyle?.fontSize, 17);
       expect(header.centerTitle, isTrue);
-      final search = find.bySemanticsLabel('Open search');
-      expect(search, findsOneWidget);
-      final searchNode = tester.getSemantics(search);
-      expect(searchNode.getSemanticsData().flagsCollection.isButton, isTrue);
+      // The header matches every tab's: the community menu leads, and
+      // display options sit left of Search at the far edge. The list holds
+      // no search field of its own.
+      final search = find.byTooltip('Search').hitTestable();
+      final options = find.byTooltip('Messages options').hitTestable();
+      final community = find.byTooltip('Community menu').hitTestable();
+      final headerFinder = find.byType(FrostedAppBar);
+      for (final control in [search, options, community]) {
+        expect(control, findsOneWidget);
+        expect(
+          find.descendant(of: headerFinder, matching: control),
+          findsOneWidget,
+        );
+      }
+      expect(find.text('Search...'), findsNothing);
       expect(
-        searchNode.getSemanticsData().hasAction(ui.SemanticsAction.tap),
-        isTrue,
+        tester.getCenter(community).dx,
+        lessThan(tester.getCenter(find.text('Messages')).dx),
       );
       expect(
-        tester.getTopLeft(search).dy,
-        greaterThan(tester.getBottomLeft(find.text('Messages')).dy),
+        tester.getCenter(options).dx,
+        greaterThan(tester.getCenter(find.text('Messages')).dx),
       );
       expect(
-        tester.getBottomLeft(search).dy,
-        lessThan(tester.getTopLeft(find.text('Chats')).dy),
+        tester.getCenter(search).dx,
+        greaterThan(tester.getCenter(options).dx),
+      );
+      expect(
+        tester.getCenter(search).dy,
+        closeTo(tester.getCenter(options).dy, 1),
       );
       final beforeRefresh = soloReads;
       await tester.timedDrag(
-        search,
+        find.text('Chats'),
         Offset(0, tester.view.physicalSize.height * 0.6),
         const Duration(milliseconds: 500),
       );
@@ -2856,7 +2938,7 @@ void main() {
       expect(find.text('General'), findsOneWidget);
       expect(search.hitTestable(), findsOneWidget);
       expect(find.byType(MessagesNavigationBar), findsOneWidget);
-      expect(find.byTooltip('Community menu').hitTestable(), findsNothing);
+      expect(find.byTooltip('Community menu').hitTestable(), findsOneWidget);
       final bar = find.byType(MessagesNavigationBar);
       bool selected(String label) =>
           tester
@@ -3268,7 +3350,8 @@ void main() {
     // Search uses a pane even on an ordinary phone. Drive the real search
     // result and channel page, then dispatch each shortcut through the bridge.
     Future<void> openSearchResult() async {
-      await tester.tap(find.bySemanticsLabel('Open search'));
+      // The header's Search is native glass; press it as UIKit would.
+      pressNativeNavigationControl(tester, 'Search');
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '#');
       // Advance the production search debounce, then settle its results.
@@ -3422,8 +3505,24 @@ void main() {
       );
     }
     final compactCenter = tester.getCenter(title);
-    expect(compactCenter.dx, closeTo(195, 1));
     expect(compactCenter.dy, lessThan(expandedCenter.dy));
+    // Test glyphs are square, so "Messages" is too wide to center between
+    // the avatar and the two header buttons; it slides clear of them in full
+    // instead. Centering when it fits is pinned in frosted_app_bar_test.
+    expect(
+      tester
+          .renderObject<RenderParagraph>(
+            find.descendant(of: title, matching: find.byType(RichText)),
+          )
+          .didExceedMaxLines,
+      isFalse,
+    );
+    expect(
+      tester.getRect(title).right,
+      lessThan(
+        tester.getRect(find.byTooltip('Messages options').hitTestable()).left,
+      ),
+    );
     for (final width in [360.0, 390.0, 411.0]) {
       tester.view.physicalSize = Size(width, 844);
       await tester.pumpAndSettle();
@@ -3444,6 +3543,273 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ActivityPage), findsOneWidget);
   });
+
+  testWidgets(
+    'Messages title keeps clear of its header controls while it collapses',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      // A phone at default text, and a narrow one at large text.
+      for (final scenario in [
+        (width: 360.0, textScale: 1.0),
+        (width: 320.0, textScale: 1.5),
+      ]) {
+        tester.view.physicalSize = Size(scenario.width, 700);
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = scenario.textScale;
+        await pumpMessages(tester, await buildHome(longSolo: true));
+        await tester.pumpAndSettle();
+        final scroll = tester
+            .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+            .controller!;
+        // The title collapses over the first scroll of its own rest height;
+        // the chips scroll on after that.
+        final collapseHeight = tester
+            .widget<FrostedCollapsingTitle>(find.byType(FrostedCollapsingTitle))
+            .restHeight;
+        final title = find.descendant(
+          of: find.byType(FrostedAppBar),
+          matching: find.text('Messages'),
+        );
+        Rect control(String tooltip) =>
+            tester.getRect(find.byTooltip(tooltip).hitTestable());
+        Rect? last;
+        // From rest to collapsed in small steps: the title never jumps
+        // sideways as it rises into the row.
+        for (final fraction in [
+          for (var step = 0; step <= 50; step++) step / 50,
+          0.999,
+          1.0,
+        ]..sort()) {
+          scroll.jumpTo(collapseHeight * fraction);
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(title);
+          for (final tooltip in ['Community menu', 'Messages options']) {
+            expect(
+              rect.overlaps(control(tooltip)),
+              isFalse,
+              reason: '$tooltip at collapse fraction $fraction, $scenario',
+            );
+          }
+          if (last != null) {
+            // About 2dp of scroll per step. Rising from just under the
+            // avatar, the title has to clear it quickly, but never in one
+            // leap.
+            expect(
+              (rect.left - last.left).abs(),
+              lessThan(12),
+              reason: 'step to collapse fraction $fraction, $scenario',
+            );
+          }
+          last = rect;
+        }
+        // Fully collapsed, the header draws its own title. The rising one
+        // ends exactly there, so there's no jump at the hand-over.
+        expect(find.byType(FrostedCollapsingTitle), findsNothing);
+        // Back off first: the header skips changes under a thousandth.
+        scroll.jumpTo(collapseHeight * 0.9);
+        await tester.pumpAndSettle();
+        scroll.jumpTo(collapseHeight * 0.999);
+        await tester.pumpAndSettle();
+        expect(find.byType(FrostedCollapsingTitle), findsOneWidget);
+        final almost = tester.getRect(title);
+        expect(almost.left, closeTo(last!.left, 0.5));
+        expect(almost.right, closeTo(last.right, 0.5));
+        expect(almost.center.dy, closeTo(last.center.dy, 0.5));
+      }
+    },
+  );
+
+  testWidgets(
+    'Messages title never dips below the header title under nonlinear text '
+    'scaling',
+    (tester) async {
+      // Android 14+ scales small text more than large text, so at 1.8x the
+      // header's 17 grows far more than the big title's size does. A floor
+      // taken from unscaled sizes then lets the rising title shrink below the
+      // header title it is about to become. A narrow phone makes the title
+      // shrink as far as its floor allows.
+      addTearDown(tester.view.reset);
+      tester.view.physicalSize = const Size(260, 700);
+      tester.view.devicePixelRatio = 1;
+      const scaler = _NonlinearTextScaler(1.8);
+      await pumpMessages(
+        tester,
+        await buildHome(longSolo: true, textScaler: scaler),
+      );
+      await tester.pumpAndSettle();
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+          .controller!;
+      final collapseHeight = tester
+          .widget<FrostedCollapsingTitle>(find.byType(FrostedCollapsingTitle))
+          .restHeight;
+      final title = find.descendant(
+        of: find.byType(FrostedAppBar),
+        matching: find.text('Messages'),
+      );
+      // The size the title draws at: its scaled font size, times how far the
+      // collapsing title shrinks it to fit.
+      double drawnFontSize() {
+        final box = tester.renderObject<RenderBox>(title);
+        final paintScale = tester.getRect(title).height / box.size.height;
+        final fontSize = tester.widget<Text>(title).style!.fontSize!;
+        return scaler.scale(fontSize) * paintScale;
+      }
+
+      // The header's own title, drawn once the rise is done.
+      scroll.jumpTo(collapseHeight);
+      await tester.pumpAndSettle();
+      expect(find.byType(FrostedCollapsingTitle), findsNothing);
+      final headerSize = drawnFontSize();
+      expect(headerSize, closeTo(scaler.scale(17), 0.01));
+      for (var step = 0; step < 50; step++) {
+        final fraction = step / 50;
+        scroll.jumpTo(collapseHeight * fraction);
+        await tester.pumpAndSettle();
+        expect(
+          drawnFontSize(),
+          greaterThanOrEqualTo(headerSize - 0.01),
+          reason: 'rising title at collapse fraction $fraction',
+        );
+      }
+    },
+  );
+
+  testWidgets('Messages joins its filter and Search in one header pill', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    final pill = find.descendant(
+      of: find.byType(FrostedAppBar),
+      matching: find.byType(NavigationButtonGroup),
+    );
+    expect(pill, findsOneWidget);
+    expect(
+      tester
+          .widget<NavigationButtonGroup>(pill)
+          .items
+          .map((item) => item.semanticLabel),
+      ['Messages options', 'Search'],
+    );
+  });
+
+  testWidgets(
+    'Messages title keeps its whole word in the real font while it collapses',
+    (tester) async {
+      // The test font's square glyphs are narrower than Inter's, which hides
+      // a title cut short. Load the app's font under its own name so only
+      // this test uses it.
+      await tester.runAsync(
+        () => (FontLoader(
+          'InterForFit',
+        )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+      );
+      addTearDown(tester.view.reset);
+      for (final width in [360.0, 320.0]) {
+        tester.view.physicalSize = Size(width, 700);
+        tester.view.devicePixelRatio = 1;
+        await pumpMessages(
+          tester,
+          await buildHome(longSolo: true, fontFamily: 'InterForFit'),
+        );
+        await tester.pumpAndSettle();
+        final scroll = tester
+            .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+            .controller!;
+        final collapseHeight = tester
+            .widget<FrostedCollapsingTitle>(find.byType(FrostedCollapsingTitle))
+            .restHeight;
+        final title = find.descendant(
+          of: find.byType(FrostedAppBar),
+          matching: find.text('Messages'),
+        );
+        expect(
+          tester.widget<Text>(title).style?.fontFamily,
+          'InterForFit',
+          reason: 'the title has to be measured in the real font',
+        );
+        Rect control(String tooltip) =>
+            tester.getRect(find.byTooltip(tooltip).hitTestable());
+        for (var step = 0; step <= 50; step++) {
+          final fraction = step / 50;
+          scroll.jumpTo(collapseHeight * fraction);
+          await tester.pumpAndSettle();
+          expect(
+            tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+            isFalse,
+            reason: 'title cut short at collapse fraction $fraction, $width dp',
+          );
+          final rect = tester.getRect(title);
+          for (final tooltip in ['Community menu', 'Messages options']) {
+            expect(
+              rect.overlaps(control(tooltip)),
+              isFalse,
+              reason: '$tooltip at collapse fraction $fraction, $width dp',
+            );
+          }
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'Messages keeps its big title beside a conversation, and collapses it on a phone',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final scenario in [
+        (size: const Size(1024, 768), scale: 1.0, fixed: true),
+        (size: const Size(1024, 768), scale: 2.0, fixed: true),
+        (size: const Size(402, 874), scale: 1.0, fixed: false),
+      ]) {
+        tester.view.physicalSize = scenario.size;
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = scenario.scale;
+        await pumpMessages(tester, await buildHome(longSolo: true));
+        final label = '${scenario.size.width} dp at ${scenario.scale}x';
+        final scroll = tester
+            .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+            .controller!;
+        final title = find.descendant(
+          of: find.byType(FrostedCollapsingTitle),
+          matching: find.text('Messages'),
+        );
+        expect(title, findsOneWidget, reason: label);
+        final restTitle = tester.getRect(title);
+        final restHeader = tester.getRect(find.byType(FrostedAppBar));
+        // Well past the collapse, then most of the way back.
+        for (final depth in [restHeader.height * 3, restHeader.height]) {
+          scroll.jumpTo(depth.clamp(0, scroll.position.maxScrollExtent));
+          await tester.pumpAndSettle();
+          if (!scenario.fixed) {
+            expect(title, findsNothing, reason: '$label collapses');
+            continue;
+          }
+          expect(title, findsOneWidget, reason: '$label never collapses');
+          expect(tester.getRect(title), restTitle, reason: label);
+          expect(
+            tester.getRect(find.byType(FrostedAppBar)),
+            restHeader,
+            reason: '$label keeps its header height',
+          );
+          expect(
+            tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+            isFalse,
+            reason: '$label title cut short',
+          );
+          expect(
+            restTitle.right,
+            lessThanOrEqualTo(tester.getRect(find.byType(ChannelsPage)).right),
+            reason: '$label title fits its pane',
+          );
+        }
+      }
+    },
+  );
 
   testWidgets('Activity marks unread inbox items on the phone tab and rail', (
     tester,
@@ -3560,8 +3926,21 @@ void main() {
             .map((a) => a.label),
         ['New chat', 'New channel', 'New DM', 'New workspace'],
       );
-      // Messages keeps its own search field rather than a header button.
-      expect(find.bySemanticsLabel('Open search'), findsOneWidget);
+      // Search sits in the header, as on every tab, not in the list.
+      expect(find.text('Search...'), findsNothing);
+      // Filter and Search share one native glass pill.
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is NavigationButtonGroup &&
+              w.items.map((item) => (item.icon, item.semanticLabel)).join() ==
+                  [
+                    (IosGlassNavigationIcon.filter, 'Messages options'),
+                    (IosGlassNavigationIcon.search, 'Search'),
+                  ].join(),
+        ),
+        findsOneWidget,
+      );
       expect(find.byTooltip('Bestie'), findsNothing);
       await selectNativeTab('home');
       await tester.pumpAndSettle();
@@ -3764,4 +4143,31 @@ final class _PageExtension extends BuzzExtension {
       builder: (_) => const Text('Extension page'),
     ),
   ];
+}
+
+/// Scales small text by [factor] and large text by less, as Android 14+
+/// nonlinear font scaling does.
+class _NonlinearTextScaler extends TextScaler {
+  const _NonlinearTextScaler(this.factor);
+
+  final double factor;
+
+  @override
+  double scale(double fontSize) {
+    // Full factor at 17 and below, easing to a third of it by 40.
+    final t = ((fontSize - 17) / (40 - 17)).clamp(0.0, 1.0);
+    final extra = (factor - 1) * (1 - t * 2 / 3);
+    return fontSize * (1 + extra);
+  }
+
+  @override
+  // ignore: deprecated_member_use
+  double get textScaleFactor => factor;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _NonlinearTextScaler && other.factor == factor;
+
+  @override
+  int get hashCode => factor.hashCode;
 }

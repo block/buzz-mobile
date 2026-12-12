@@ -148,6 +148,8 @@ class HomePage extends HookConsumerWidget {
     final openedOnHome = useState(false);
     // The latest [changeTab] and [openIn], for callbacks set up once.
     final changeTabLater = useRef<bool Function(MobileTab)>((_) => true);
+    // The latest [trySelectTab], for menus inside a memoized page.
+    final trySelectTabLater = useRef<void Function(MobileTab)>((_) {});
     final openInLater =
         useRef<bool Function(ConversationPaneController, String, bool)>(
           (_, _, _) => true,
@@ -379,6 +381,7 @@ class HomePage extends HookConsumerWidget {
       changeTab(tab);
     }
 
+    trySelectTabLater.value = trySelectTab;
     // A folded Android Duo has no tab bar: Home and Activity push over
     // Messages, and Agents opens as its own page.
     final tabless = !ios && strip != null && !wide;
@@ -410,7 +413,7 @@ class HomePage extends HookConsumerWidget {
         symbol: 'agent',
         onPressed: () => tabless || agentsTabBuilder == null
             ? openAgentsPage()
-            : trySelectTab(MobileTab.agents),
+            : trySelectTabLater.value(MobileTab.agents),
       ),
       ..._extensionMenuActions(
         extensionDestinations,
@@ -511,66 +514,50 @@ class HomePage extends HookConsumerWidget {
             blurBackground: true,
             floating: true,
           );
-    Widget activityButton() => _NativeControlsGate(
-      builder: (gateContext, nativeControlsVisible) =>
-          defaultTargetPlatform == TargetPlatform.iOS && !nativeControlsVisible
-          ? const SizedBox.square(dimension: buzzNavigationActionSize)
-          : Stack(
-              alignment: Alignment.center,
-              children: [
-                NavigationIconButton(
-                  icon: IosGlassNavigationIcon.bell,
-                  materialIcon: BuzzIcons.bell,
-                  semanticLabel: inboxLabel,
-                  onPressed: openInbox,
-                ),
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: ExcludeSemantics(
-                      child: Center(
-                        child: AnimatedOpacity(
-                          opacity: hasUnreadInbox ? 1 : 0,
-                          duration: reducedMotion
-                              ? Duration.zero
-                              : const Duration(milliseconds: 150),
-                          curve: Curves.easeOut,
-                          child: SizedBox.square(
-                            key: const Key('home-inbox-badge'),
-                            dimension: 24,
-                            child: Stack(
-                              clipBehavior: Clip.none,
-                              children: [
-                                Positioned(
-                                  top: 0,
-                                  right: 2,
-                                  child: Container(
-                                    key: const Key('home-inbox-dot'),
-                                    width: 10,
-                                    height: 10,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: context.colors.primary,
-                                      border: Border.all(
-                                        color:
-                                            defaultTargetPlatform ==
-                                                TargetPlatform.android
-                                            ? context.buzz.surfaceApp
-                                            : context.controlSurface,
-                                        width: 2,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+    Widget activityButton() => NavigationIconButton(
+      icon: IosGlassNavigationIcon.bell,
+      materialIcon: BuzzIcons.bell,
+      semanticLabel: inboxLabel,
+      onPressed: openInbox,
+      overlay: ExcludeSemantics(
+        child: Center(
+          child: AnimatedOpacity(
+            opacity: hasUnreadInbox ? 1 : 0,
+            duration: reducedMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 150),
+            curve: Curves.easeOut,
+            child: SizedBox.square(
+              key: const Key('home-inbox-badge'),
+              dimension: 24,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned(
+                    top: 0,
+                    right: 2,
+                    child: Container(
+                      key: const Key('home-inbox-dot'),
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: context.colors.primary,
+                        border: Border.all(
+                          color: defaultTargetPlatform == TargetPlatform.android
+                              ? context.buzz.surfaceApp
+                              : context.controlSurface,
+                          width: 2,
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
+          ),
+        ),
+      ),
     );
     Widget catchUp(BuildContext _, {bool visible = true}) => CatchUpPage(
       key: ValueKey(communityId),
@@ -604,16 +591,27 @@ class HomePage extends HookConsumerWidget {
         onSearch: openSearch,
         settingsPageBuilder: settingsPageBuilder,
         communitySwitcherAction: communitySwitcher,
-        // Land on Home's avatar only while Home is showing. A folded Duo
-        // measures the Messages header menu below; Messages elsewhere has
-        // no community avatar, so its landing waits for the list instead.
+        // Land on Home's avatar only while Home is showing. Otherwise the
+        // Messages header's own community menu is measured.
         communityAvatarDestination: () =>
             homeShown.value ? homeCommunityAvatar : null,
+        // The rail owns the community menu, and the tabless Duo keeps it
+        // with the bell in the actions below.
+        messagesLeadingBuilder: hasRail || tabless
+            ? null
+            : (openSwitcher, avatarKey) =>
+                  SizedBox(key: avatarKey, child: communityMenuButton()),
         messagesActionsBuilder: (openSwitcher, avatarKey) {
-          // Activity is a tab and New sits beside the tabs, so only the
-          // tabless folded Android Duo keeps controls in this header.
-          if (!tabless) return [];
+          // Search sits at the far edge as on every tab. Folded, the rail
+          // carries it instead, so the cover's header keeps the room beside
+          // its rising title.
+          if (hasRail) return [if (wide) searchButton()];
+          if (!tabless) return [searchButton()];
+          // Activity is a tab and New sits beside the tabs elsewhere, so the
+          // tabless folded Android Duo keeps those controls in this header.
           return [
+            searchButton(),
+            const SizedBox(width: Grid.xs),
             activityButton(),
             // Home isn't a tab here, and the list's Home row is missing while
             // the list fails to load, so keep Settings and community
@@ -926,8 +924,12 @@ class HomePage extends HookConsumerWidget {
                           canOpen: mayCover,
                         ),
                         // Home here has no header, so the rail carries its
-                        // Search as it does its community menu.
-                        if (homeSelected) ...[
+                        // Search as it does its community menu. Folded, the
+                        // rail carries Messages' Search too: its header keeps
+                        // the room beside the rising title.
+                        if (homeSelected ||
+                            (!wide &&
+                                selectedTab.value == MobileTab.messages)) ...[
                           const SizedBox(height: Grid.xs),
                           searchButton(),
                         ],
