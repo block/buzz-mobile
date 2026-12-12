@@ -1,22 +1,13 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:buzz/features/agents/agents_page.dart';
-import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_page.dart';
-import 'package:buzz/features/channels/channels_provider.dart';
-import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
-import 'package:buzz/features/settings/settings_page.dart';
-import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/extensions/app_extension_host.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
-import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
 import 'package:buzz/shared/extensions/extension_destination_page.dart';
 import 'package:buzz/shared/extensions/extension_registry.dart';
-import 'package:buzz/shared/extensions/extension_visibility.dart';
-import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -29,11 +20,11 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
-import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
 import '../../helpers/widget_helpers.dart';
+import 'extension_home_support.dart';
 
 const _counterId = 'extension-destination-example.counter-counter';
 const _tally = 'example.counter';
@@ -51,7 +42,7 @@ void main() {
 
     // With no extensions, the tab bar is exactly the tabs and New beside
     // them.
-    await tester.pumpWidget(await _home(const []));
+    await tester.pumpWidget(await extensionHome(const []));
     await tester.pumpAndSettle();
     expect(find.byType(ExtensionDestinationButton), findsNothing);
     expect(find.bySemanticsIdentifier(RegExp('^extension-')), findsNothing);
@@ -63,7 +54,7 @@ void main() {
     );
     await tester.pumpWidget(const SizedBox.shrink());
 
-    await tester.pumpWidget(await _home(const [_CounterExtension()]));
+    await tester.pumpWidget(await extensionHome(const [_CounterExtension()]));
     await tester.pumpAndSettle();
     final entry = find.bySemanticsIdentifier(_counterId);
     expect(entry, findsOneWidget);
@@ -135,7 +126,7 @@ void main() {
     // Only the destinations that leave every tab a full touch target get a
     // button: here the first. The tabs keep the room they have beside one
     // destination, and every destination opens from the community menu.
-    await tester.pumpWidget(await _home(const [_ManyExtension()]));
+    await tester.pumpWidget(await extensionHome(const [_ManyExtension()]));
     await tester.pumpAndSettle();
     expect(find.byType(ExtensionDestinationButton), findsOneWidget);
     expect(
@@ -149,189 +140,6 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('Settings shows or hides each extension destination', (
-    tester,
-  ) async {
-    final semantics = tester.ensureSemantics();
-    tester.view.physicalSize = const Size(402, 874);
-    tester.view.devicePixelRatio = 1;
-    tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
-    addTearDown(tester.view.reset);
-    PackageInfo.setMockInitialValues(
-      appName: 'Buzz',
-      packageName: 'xyz.block.buzz',
-      version: '0.0.0',
-      buildNumber: '',
-      buildSignature: '',
-    );
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    const board = 'extension-destination-example.shy-board';
-    const drafts = 'extension-destination-example.shy-drafts';
-    const boardSwitch = 'extension-visibility-example.shy-board';
-    const draftsSwitch = 'extension-visibility-example.shy-drafts';
-    Future<void> openSettings() async {
-      Navigator.of(
-        tester.element(find.byType(HomePage, skipOffstage: false)),
-      ).push(
-        MaterialPageRoute<void>(
-          builder: (_) => SettingsPage(
-            profileHeader: const SizedBox.shrink(),
-            identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-    }
-
-    Future<void> closeSettings() async {
-      Navigator.of(tester.element(find.byType(SettingsPage))).pop();
-      await tester.pumpAndSettle();
-    }
-
-    // With no extensions, Settings has no Extensions section.
-    await tester.pumpWidget(await _home(const [], prefs: prefs));
-    await tester.pumpAndSettle();
-    await openSettings();
-    expect(find.text('Sign out'), findsOneWidget);
-    expect(find.text('Extensions'), findsNothing);
-    expect(
-      find.bySemanticsIdentifier(RegExp('^extension-visibility-')),
-      findsNothing,
-    );
-    await closeSettings();
-
-    // A destination shows unless it asks to start hidden, in the bar and in
-    // the community menu.
-    await tester.pumpWidget(await _home(const [_ShyExtension()], prefs: prefs));
-    await tester.pumpAndSettle();
-    expect(find.bySemanticsIdentifier(board), findsOneWidget);
-    expect(find.bySemanticsIdentifier(drafts), findsNothing);
-    expect(_menuDestinations(tester), ['Board']);
-
-    // Settings lists both with their label, icon and current state.
-    await tester.tap(find.bySemanticsIdentifier(board));
-    await tester.pumpAndSettle();
-    expect(find.text('Board page'), findsOneWidget);
-    await openSettings();
-    final section = find.bySemanticsIdentifier(draftsSwitch);
-    await tester.ensureVisible(section);
-    await tester.pumpAndSettle();
-    expect(find.text('Extensions'), findsOneWidget);
-    for (final (id, label, icon, on) in [
-      (boardSwitch, 'Board', Icons.dashboard_outlined, true),
-      (draftsSwitch, 'Drafts', Icons.edit_note, false),
-    ]) {
-      final row = find.bySemanticsIdentifier(id);
-      expect(
-        find.descendant(of: row, matching: find.byIcon(icon)),
-        findsOneWidget,
-      );
-      expect(
-        tester.getSemantics(row),
-        isSemantics(
-          identifier: id,
-          label: label,
-          hasToggledState: true,
-          isToggled: on,
-        ),
-      );
-    }
-
-    // Turning one on and the other off takes effect at once, and the page of
-    // the one turned off closes even under Settings, leaving Home.
-    // As UI automation sees it: the merged row has the switch's identifier.
-    tester.semantics.tap(
-      find.semantics.byPredicate(
-        (node) =>
-            !node.isMergedIntoParent &&
-            node.getSemanticsData().identifier == draftsSwitch,
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.bySemanticsIdentifier(boardSwitch));
-    await tester.pumpAndSettle();
-    expect(
-      tester.getSemantics(find.bySemanticsIdentifier(draftsSwitch)),
-      isSemantics(isToggled: true),
-    );
-    await closeSettings();
-    expect(find.text('Board page'), findsNothing);
-    expect(find.byType(MessagesNavigationBar).hitTestable(), findsOneWidget);
-    expect(find.bySemanticsIdentifier(board), findsNothing);
-    expect(find.bySemanticsIdentifier(drafts), findsOneWidget);
-    expect(_menuDestinations(tester), ['Drafts']);
-
-    // Settings still lists the hidden one, so it can be turned back on.
-    await openSettings();
-    await tester.ensureVisible(find.bySemanticsIdentifier(boardSwitch));
-    expect(find.bySemanticsIdentifier(boardSwitch), findsOneWidget);
-    expect(find.bySemanticsIdentifier(draftsSwitch), findsOneWidget);
-    await closeSettings();
-
-    // The choices outlast the app.
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(await _home(const [_ShyExtension()], prefs: prefs));
-    await tester.pumpAndSettle();
-    expect(find.bySemanticsIdentifier(board), findsNothing);
-    expect(find.bySemanticsIdentifier(drafts), findsOneWidget);
-    expect(_menuDestinations(tester), ['Drafts']);
-
-    // Hiding the destination that's open closes it.
-    await tester.tap(find.bySemanticsIdentifier(drafts));
-    await tester.pumpAndSettle();
-    expect(find.text('Drafts page'), findsOneWidget);
-    final container = ProviderScope.containerOf(
-      tester.element(find.text('Drafts page')),
-    );
-    await container
-        .read(extensionDestinationShownProvider.notifier)
-        .setShown(
-          container
-              .read(extensionDestinationsProvider)
-              .firstWhere((hosted) => hosted.semanticsIdentifier == drafts),
-          false,
-        );
-    await tester.pumpAndSettle();
-    expect(find.text('Drafts page'), findsNothing);
-    expect(find.byType(MessagesNavigationBar).hitTestable(), findsOneWidget);
-    expect(find.byType(ExtensionDestinationButton), findsNothing);
-    expect(_menuDestinations(tester), isEmpty);
-    expect(tester.takeException(), isNull);
-    semantics.dispose();
-  });
-
-  testWidgets('a page over an extension destination does not rebuild it', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(402, 874);
-    tester.view.devicePixelRatio = 1;
-    tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
-    addTearDown(tester.view.reset);
-    final builds = <int>[0];
-    await tester.pumpWidget(await _home([_CountingExtension(builds)]));
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.bySemanticsIdentifier('extension-destination-example.counting-page'),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Counted page'), findsOneWidget);
-    final opened = builds.single;
-
-    // Opening Settings over it, and coming back, leaves the page alone.
-    final navigator = Navigator.of(tester.element(find.text('Counted page')));
-    unawaited(
-      navigator.push(
-        MaterialPageRoute<void>(builder: (_) => const Text('Over it')),
-      ),
-    );
-    await tester.pumpAndSettle();
-    navigator.pop();
-    await tester.pumpAndSettle();
-    expect(find.text('Counted page'), findsOneWidget);
-    expect(builds.single, opened);
-  });
-
   testWidgets('a narrow phone keeps full tabs and lists destinations in the '
       'community menu', (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -339,7 +147,7 @@ void main() {
     addTearDown(tester.view.reset);
     for (final width in [360.0, 375.0, 390.0, 412.0]) {
       tester.view.physicalSize = Size(width, 800);
-      await tester.pumpWidget(await _home(const [_CounterExtension()]));
+      await tester.pumpWidget(await extensionHome(const [_CounterExtension()]));
       await tester.pumpAndSettle();
       // Beside a button, the tabs of a bar narrower than about 384 points
       // would shrink below a touch target, so Counter has none there.
@@ -377,7 +185,7 @@ void main() {
     tester.view.physicalSize = const Size(820, 1180);
     tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 20);
     tester.view.padding = tester.view.viewPadding;
-    await tester.pumpWidget(await _home(const [_ManyExtension()]));
+    await tester.pumpWidget(await extensionHome(const [_ManyExtension()]));
     await tester.pumpAndSettle();
     expect(find.byType(ExtensionDestinationButton), findsNothing);
     await _openFromCommunityMenu(tester, 'Destination 5');
@@ -391,7 +199,7 @@ void main() {
     tester.view.padding = tester.view.viewPadding;
     for (final (height, buttons) in [(669.0, 0), (800.0, 2)]) {
       tester.view.physicalSize = Size(951, height);
-      await tester.pumpWidget(await _home(const [_ManyExtension(2)]));
+      await tester.pumpWidget(await extensionHome(const [_ManyExtension(2)]));
       await tester.pumpAndSettle();
       expect(
         find.byType(ExtensionDestinationButton),
@@ -923,7 +731,7 @@ Future<void> _pumpCounterHost(WidgetTester tester, FakeRelay relay) async {
       overrides: [
         ...relay.overrides,
         savedPrefsProvider.overrideWithValue(prefs),
-        appLifecycleProvider.overrideWith(_Resumed.new),
+        appLifecycleProvider.overrideWith(ResumedLifecycle.new),
         buzzExtensionsProvider.overrideWithValue(const [_CounterExtension()]),
       ],
       child: Consumer(
@@ -977,30 +785,11 @@ List<Map<String, dynamic>> _resumedFrom(int since) => [
 
 bool _tallies(List<Map<String, dynamic>> filters) => filters.any(_tally$);
 
-/// The community menu's actions, as the native iOS or Material menu gets them.
-List<({String label, String symbol, VoidCallback? onPressed})>
-_communityMenuActions(WidgetTester tester) => [
-  for (final menu in tester.widgetList<IosMessageCreateButton>(
-    find.byType(IosMessageCreateButton),
-  ))
-    if (menu.accessibilityLabel == 'Community menu') ...menu.actions,
-  for (final menu in tester.widgetList<AndroidExpandingMenuButton>(
-    find.byType(AndroidExpandingMenuButton),
-  ))
-    if (menu.label == 'Community menu') ...menu.actions,
-];
-
-/// The labels of the extension destinations in the community menu.
-List<String> _menuDestinations(WidgetTester tester) => [
-  for (final action in _communityMenuActions(tester))
-    if (action.symbol == 'puzzlepiece') action.label,
-];
-
 /// Opens the destination [label] from the community menu, then closes it.
 /// iOS draws the menu natively, so this runs the menu's own action.
 Future<void> _openFromCommunityMenu(WidgetTester tester, String label) async {
   expect(tester.takeException(), isNull);
-  final action = _communityMenuActions(
+  final action = communityMenuActions(
     tester,
   ).firstWhere((action) => action.label == label);
   expect(action.symbol, 'puzzlepiece');
@@ -1029,33 +818,6 @@ void _expectFullTabs(WidgetTester tester) {
   }
 }
 
-/// Home with [extensions], keeping its settings in [prefs] if given.
-Future<Widget> _home(
-  List<BuzzExtension> extensions, {
-  SharedPreferences? prefs,
-}) async {
-  if (prefs == null) SharedPreferences.setMockInitialValues({});
-  final saved = prefs ?? await SharedPreferences.getInstance();
-  return ProviderScope(
-    overrides: [
-      savedPrefsProvider.overrideWithValue(saved),
-      buzzExtensionsProvider.overrideWithValue(extensions),
-      inboxHasUnreadProvider.overrideWithValue(false),
-      defaultAgentProvider.overrideWith((ref) => Stream.value(null)),
-      channelsProvider.overrideWith(_Channels.new),
-      appLifecycleProvider.overrideWith(_Resumed.new),
-    ],
-    child: MaterialApp(
-      theme: AppTheme.light(),
-      home: HomePage(
-        onAgents: showAgents,
-        openBestieConversation: (_, _, _) async {},
-        settingsPageBuilder: (_) => const SizedBox.shrink(),
-      ),
-    ),
-  );
-}
-
 /// A fictional extension: a shared tally anyone in the community can add to.
 final class _CounterExtension extends BuzzExtension {
   const _CounterExtension();
@@ -1070,55 +832,6 @@ final class _CounterExtension extends BuzzExtension {
       label: 'Counter',
       icon: Icons.exposure_plus_1,
       builder: (_) => _CounterPage(host: host),
-    ),
-  ];
-}
-
-/// A fictional extension with one destination people opt in to.
-final class _ShyExtension extends BuzzExtension {
-  const _ShyExtension();
-
-  @override
-  String get id => 'example.shy';
-
-  @override
-  List<ExtensionDestination> destinations(ExtensionHost host) => [
-    ExtensionDestination(
-      id: 'board',
-      label: 'Board',
-      icon: Icons.dashboard_outlined,
-      builder: (_) => const Text('Board page'),
-    ),
-    ExtensionDestination(
-      id: 'drafts',
-      label: 'Drafts',
-      icon: Icons.edit_note,
-      visibleByDefault: false,
-      builder: (_) => const Text('Drafts page'),
-    ),
-  ];
-}
-
-/// A fictional extension that counts how often its page is built.
-final class _CountingExtension extends BuzzExtension {
-  const _CountingExtension(this.builds);
-
-  /// One element, raised on each build of the page.
-  final List<int> builds;
-
-  @override
-  String get id => 'example.counting';
-
-  @override
-  List<ExtensionDestination> destinations(ExtensionHost host) => [
-    ExtensionDestination(
-      id: 'page',
-      label: 'Counted',
-      icon: Icons.numbers,
-      builder: (_) {
-        builds[0]++;
-        return const Text('Counted page');
-      },
     ),
   ];
 }
@@ -1280,26 +993,4 @@ class _CounterPage extends HookWidget {
       ],
     );
   }
-}
-
-class _Channels extends ChannelsNotifier {
-  @override
-  Future<List<Channel>> build() async => [
-    Channel(
-      id: 'channel',
-      name: 'General',
-      description: '',
-      createdBy: 'owner',
-      createdAt: DateTime(2026),
-      memberCount: 1,
-      visibility: 'open',
-      channelType: 'stream',
-      isMember: true,
-    ),
-  ];
-}
-
-class _Resumed extends AppLifecycleNotifier {
-  @override
-  AppLifecycleState build() => AppLifecycleState.resumed;
 }
