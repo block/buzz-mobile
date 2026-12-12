@@ -131,6 +131,7 @@ void main() {
     ValueChanged<ValueListenable<int>>? onAgentsReselected,
     bool hiddenDm = false,
     String? fontFamily,
+    TextScaler? textScaler,
     List<Override> overrides = const [],
   }) async {
     SharedPreferences.setMockInitialValues({});
@@ -180,9 +181,10 @@ void main() {
                 );
         }(),
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(disableAnimations: disableAnimations),
+          data: MediaQuery.of(context).copyWith(
+            disableAnimations: disableAnimations,
+            textScaler: textScaler ?? MediaQuery.textScalerOf(context),
+          ),
           child: child!,
         ),
         home: HomePage(
@@ -3638,6 +3640,62 @@ void main() {
   );
 
   testWidgets(
+    'Messages title never dips below the header title under nonlinear text '
+    'scaling',
+    (tester) async {
+      // Android 14+ scales small text more than large text, so at 1.8x the
+      // header's 17 grows far more than the big title's size does. A floor
+      // taken from unscaled sizes then lets the rising title shrink below the
+      // header title it is about to become. A narrow phone makes the title
+      // shrink as far as its floor allows.
+      addTearDown(tester.view.reset);
+      tester.view.physicalSize = const Size(260, 700);
+      tester.view.devicePixelRatio = 1;
+      const scaler = _NonlinearTextScaler(1.8);
+      await pumpMessages(
+        tester,
+        await buildHome(longSolo: true, textScaler: scaler),
+      );
+      await tester.pumpAndSettle();
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+          .controller!;
+      final collapseHeight = tester
+          .widget<FrostedCollapsingTitle>(find.byType(FrostedCollapsingTitle))
+          .restHeight;
+      final title = find.descendant(
+        of: find.byType(FrostedAppBar),
+        matching: find.text('Messages'),
+      );
+      // The size the title draws at: its scaled font size, times how far the
+      // collapsing title shrinks it to fit.
+      double drawnFontSize() {
+        final box = tester.renderObject<RenderBox>(title);
+        final paintScale = tester.getRect(title).height / box.size.height;
+        final fontSize = tester.widget<Text>(title).style!.fontSize!;
+        return scaler.scale(fontSize) * paintScale;
+      }
+
+      // The header's own title, drawn once the rise is done.
+      scroll.jumpTo(collapseHeight);
+      await tester.pumpAndSettle();
+      expect(find.byType(FrostedCollapsingTitle), findsNothing);
+      final headerSize = drawnFontSize();
+      expect(headerSize, closeTo(scaler.scale(17), 0.01));
+      for (var step = 0; step < 50; step++) {
+        final fraction = step / 50;
+        scroll.jumpTo(collapseHeight * fraction);
+        await tester.pumpAndSettle();
+        expect(
+          drawnFontSize(),
+          greaterThanOrEqualTo(headerSize - 0.01),
+          reason: 'rising title at collapse fraction $fraction',
+        );
+      }
+    },
+  );
+
+  testWidgets(
     'Messages title keeps its whole word in the real font while it collapses',
     (tester) async {
       // The test font's square glyphs are narrower than Inter's, which hides
@@ -4088,4 +4146,31 @@ final class _PageExtension extends BuzzExtension {
       builder: (_) => const Text('Extension page'),
     ),
   ];
+}
+
+/// Scales small text by [factor] and large text by less, as Android 14+
+/// nonlinear font scaling does.
+class _NonlinearTextScaler extends TextScaler {
+  const _NonlinearTextScaler(this.factor);
+
+  final double factor;
+
+  @override
+  double scale(double fontSize) {
+    // Full factor at 17 and below, easing to a third of it by 40.
+    final t = ((fontSize - 17) / (40 - 17)).clamp(0.0, 1.0);
+    final extra = (factor - 1) * (1 - t * 2 / 3);
+    return fontSize * (1 + extra);
+  }
+
+  @override
+  // ignore: deprecated_member_use
+  double get textScaleFactor => factor;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _NonlinearTextScaler && other.factor == factor;
+
+  @override
+  int get hashCode => factor.hashCode;
 }

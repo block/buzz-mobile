@@ -756,6 +756,7 @@ class ChannelsPage extends HookConsumerWidget {
           headerTitleStyle,
           titleProgress,
         );
+        final textScaler = MediaQuery.textScalerOf(context);
         return FrostedScaffold(
           extendBodyUnderRail:
               largeMessagesTitle &&
@@ -873,13 +874,17 @@ class ChannelsPage extends HookConsumerWidget {
                     restHeight: expandedTitleHeight,
                     // Shrinks to fit its room, but no smaller than the
                     // header's title, which it becomes at the end. A title
-                    // that stays big shrinks as far as its pane needs.
+                    // that stays big shrinks as far as its pane needs. The
+                    // ratio uses rendered sizes, since nonlinear text scaling
+                    // grows small sizes more than large ones.
                     minScale: fixedTitle
                         ? 0
                         : min(
                             1.0,
-                            (headerTitleStyle?.fontSize ?? 17) /
-                                (risingTitleStyle?.fontSize ?? 17),
+                            textScaler.scale(headerTitleStyle?.fontSize ?? 17) /
+                                textScaler.scale(
+                                  risingTitleStyle?.fontSize ?? 17,
+                                ),
                           ),
                     child: IgnorePointer(
                       child: Semantics(
