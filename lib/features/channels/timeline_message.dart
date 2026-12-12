@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../../shared/channels/edit_authorization.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/mentions/mention_tags.dart';
@@ -11,6 +12,7 @@ import '../../shared/relay/thread_summary.dart';
 import 'message_media.dart';
 import 'message_content/bubble_segments.dart';
 
+export '../../shared/channels/edit_authorization.dart';
 export '../../shared/relay/thread_summary.dart';
 
 enum SystemEventType {
@@ -386,11 +388,17 @@ List<TimelineMessage> formatTimeline(
   String? currentPubkey,
   Map<String, String> agentOwners = const {},
   String? relayPubkey,
+  List<int> contentKinds = const [
+    EventKind.streamMessage,
+    EventKind.streamMessageV2,
+    EventKind.streamMessageDiff,
+  ],
 }) => _formatTimeline(
   events,
   currentPubkey: currentPubkey,
   agentOwners: agentOwners,
   relayPubkey: relayPubkey,
+  contentKinds: contentKinds,
 );
 
 List<TimelineMessage> _formatTimeline(
@@ -399,6 +407,11 @@ List<TimelineMessage> _formatTimeline(
   Map<String, String> agentOwners = const {},
   String? relayPubkey,
   TimelineFormatter? formatter,
+  List<int> contentKinds = const [
+    EventKind.streamMessage,
+    EventKind.streamMessageV2,
+    EventKind.streamMessageDiff,
+  ],
 }) {
   assert(() {
     debugOnFormatTimeline?.call();
@@ -426,12 +439,12 @@ List<TimelineMessage> _formatTimeline(
     if (event.kind != EventKind.streamMessageEdit) continue;
     if (deletedIds.contains(event.id)) continue;
 
-    final targetId = _firstEditTarget(event.tags);
+    final targetId = firstEditTarget(event.tags);
     if (targetId == null || deletedIds.contains(targetId)) continue;
     targets ??= {for (final item in events) item.id.toLowerCase(): item};
     final target = targets[targetId];
     if (target == null ||
-        !_mayEditMessage(event, target, agentOwners, relayPubkey)) {
+        !mayEditMessage(event, target, agentOwners, relayPubkey)) {
       continue;
     }
 
@@ -550,9 +563,7 @@ List<TimelineMessage> _formatTimeline(
       continue;
     }
 
-    if (event.kind == EventKind.streamMessage ||
-        event.kind == EventKind.streamMessageV2 ||
-        event.kind == EventKind.streamMessageDiff) {
+    if (contentKinds.contains(event.kind)) {
       final edit = edits.isEmpty ? null : edits[event.id.toLowerCase()];
       final previous = previousById?[event.id];
       if (previous != null &&
@@ -865,95 +876,6 @@ List<String> _mergeParticipants(
     if (merged.length == 3) break;
   }
   return merged;
-}
-
-final _editHex = RegExp(r'^[0-9a-fA-F]{64}$');
-
-bool _isEditHex(String? value) =>
-    value != null && value.length == 64 && _editHex.hasMatch(value);
-
-String? _firstEditTarget(List<List<String>> tags) {
-  for (final tag in tags) {
-    if (tag.length >= 2 && tag[0] == 'e' && _isEditHex(tag[1])) {
-      return tag[1].toLowerCase();
-    }
-  }
-  return null;
-}
-
-/// Message kinds whose author's verified owner may edit them.
-const _ownerEditableKinds = {
-  EventKind.streamMessage,
-  EventKind.streamMessageV2,
-  EventKind.streamMessageDiff,
-};
-
-bool _mayEditMessage(
-  NostrEvent edit,
-  NostrEvent target,
-  Map<String, String> agentOwners,
-  String? relayPubkey,
-) {
-  final signer = edit.pubkey.toLowerCase();
-  final author = _effectiveEditAuthor(target, relayPubkey);
-  if (signer == target.pubkey.toLowerCase() || signer == author) return true;
-  return _ownerMayEdit(edit, target) &&
-      signer == agentOwners[author]?.toLowerCase();
-}
-
-bool _ownerMayEdit(NostrEvent edit, NostrEvent target) =>
-    _ownerEditableKinds.contains(target.kind) &&
-    edit.channelId != null &&
-    edit.channelId == target.channelId;
-
-String _effectiveEditAuthor(NostrEvent target, String? relayPubkey) {
-  final signer = target.pubkey.toLowerCase();
-  if (signer != relayPubkey?.toLowerCase()) return signer;
-  return _attributedAuthor(target) ?? signer;
-}
-
-/// The author a relay-signed [target] names: its `actor`, else first `p`.
-/// Only meaningful once the target's signer is known to be the relay.
-String? _attributedAuthor(NostrEvent target) {
-  final actor = target.getTagValue('actor');
-  if (_isEditHex(actor)) return actor!.toLowerCase();
-  for (final tag in target.tags) {
-    if (tag.length >= 2 && tag[0] == 'p' && _isEditHex(tag[1])) {
-      return tag[1].toLowerCase();
-    }
-  }
-  return null;
-}
-
-/// What the cross-signer edits in [events] need before [formatTimeline] can
-/// judge them: [owners] lists the authors whose verified owner could make an
-/// edit, and [relayKey] says a target names an attributed author, which
-/// counts only if the relay's signing key signed it. Edits by a message's
-/// own signer need neither.
-typedef EditAuthorityNeeds = ({List<String> owners, bool relayKey});
-
-/// Computes [EditAuthorityNeeds] for the edits in [events].
-EditAuthorityNeeds editAuthorityNeeds(List<NostrEvent> events) {
-  Map<String, NostrEvent>? targets;
-  final owners = <String>{};
-  var relayKey = false;
-  for (final edit in events) {
-    if (edit.kind != EventKind.streamMessageEdit) continue;
-    final targetId = _firstEditTarget(edit.tags);
-    if (targetId == null) continue;
-    targets ??= {for (final event in events) event.id.toLowerCase(): event};
-    final target = targets[targetId];
-    if (target == null ||
-        edit.pubkey.toLowerCase() == target.pubkey.toLowerCase()) {
-      continue;
-    }
-    final attributed = _attributedAuthor(target);
-    relayKey |= attributed != null;
-    if (!_ownerMayEdit(edit, target)) continue;
-    owners.add(target.pubkey.toLowerCase());
-    if (attributed != null) owners.add(attributed);
-  }
-  return (owners: owners.toList()..sort(), relayKey: relayKey);
 }
 
 /// Get the last `e` tag value (reaction target convention).
