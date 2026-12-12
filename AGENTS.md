@@ -119,6 +119,13 @@ maintain, so each one must protect a distinct user outcome or invariant.
   Where Flutter can observe it, include semantics and non-primary input in the
   journey: screen-reader labels and actions, keyboard, alternate gestures, text
   scale and reduced motion.
+- **Prefer a whole-app journey for flows that cross screens.** Unread state,
+  channel loading, reconnects and navigation fail between pages, where a
+  one-page test cannot see. `test/journeys/app_journey.dart` boots `App()`
+  signed in to the in-memory `FakeRelay` and reads the screen through
+  semantics; add a step to a journey in `test/journeys/` before writing a
+  page-level test. When a journey depends on relay behavior `FakeRelay` does
+  not model, teach the fake that behavior faithfully or keep a focused test.
 - **Put failure paths inside the journey.** Retry, cancel, resume and a second
   request arriving midway are steps of a journey, not separate tests.
 - **Fake only external boundaries:** network, relay, OS, browser and storage.

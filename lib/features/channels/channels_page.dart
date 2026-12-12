@@ -1,4 +1,6 @@
 import '../../shared/widgets/use_scroll_to_top_on.dart';
+import '../../shared/widgets/swipe_read_action.dart';
+import '../../shared/widgets/leading_section.dart';
 import '../../shared/widgets/pin_shortcut_grid.dart' show usesPhonePinLayout;
 import '../../shared/widgets/unread_count_badge.dart';
 import '../../shared/widgets/inventory_status_slot.dart';
@@ -10,10 +12,12 @@ import 'channel_sections/pin_shortcuts.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
 import '../../shared/widgets/native_route_controls.dart';
 import '../../shared/emoji/emoji_picker.dart';
+
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
+
 import 'channel_unread.dart';
 import 'channel_sections/collapsed_section_provider.dart';
 import 'channel_filter/channel_filter_activity.dart';
@@ -44,7 +48,9 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:duo_kit/duo_kit.dart';
+
 import '../../shared/widgets/duo_toolbar.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show PaintingContext, RenderRepaintBoundary, ScrollCacheExtent;
@@ -62,8 +68,10 @@ import '../../shared/community/community_grid_add.dart';
 import '../../shared/community/paired_community_landing.dart';
 import '../../shared/community/community_membership_provider.dart';
 import '../../shared/widgets/app_list.dart';
+import '../../shared/widgets/filter_chip_bar.dart';
 import 'channels_page/filters.dart';
 import 'channels_page/messages_activity.dart';
+import 'channels_page/messages_row_unread.dart';
 import 'conversation_row_icon.dart';
 import '../../shared/widgets/app_list_card.dart';
 import '../../shared/widgets/app_list_card_item.dart';
@@ -80,6 +88,7 @@ import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
+import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
 import '../../shared/widgets/skeleton.dart';
@@ -94,6 +103,7 @@ import 'ios_create_channel_sheet.dart';
 import 'ios_add_members_sheet.dart';
 import 'channel_actions_sheet.dart';
 import 'channel_detail_page.dart';
+import 'open_conversation.dart';
 import 'channel_management_provider.dart';
 import 'mentions/mention_candidates.dart';
 import 'mentions/mention_candidates_provider.dart';
@@ -111,6 +121,7 @@ import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import '../../shared/custom_emoji/custom_emoji_render.dart';
 import 'me/me_page.dart' show SoloChatTile, openConversationListDetails;
 import 'me/me_unread_provider.dart';
+import 'me/me_section.dart' show soloSectionExpandedProvider;
 import 'channel_sections/channel_sections_storage.dart';
 import 'channel_sort/channel_sort_provider.dart';
 import 'channel_sort/channel_sort_storage.dart';
@@ -121,6 +132,7 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
 
 part 'channels_page/body.dart';
+part 'channels_page/quick_filters.dart';
 part 'channels_page/home_buckets.dart';
 part 'channels_page/sections.dart';
 part 'channels_page/section_chats.dart';
@@ -159,7 +171,7 @@ const double _kHeaderFrostScrollDistance = Grid.xxl;
 typedef ChannelUnreadsPageBuilder =
     Widget Function({
       required String channelId,
-      required WidgetBuilder channelPageBuilder,
+      required ConversationTarget conversation,
     });
 
 class ChannelsPage extends HookConsumerWidget {
@@ -262,13 +274,17 @@ class ChannelsPage extends HookConsumerWidget {
                   (expandedTitleStyle?.height ?? 1.25) +
               Grid.xs
         : 0.0;
+    // Messages' chips are part of its header, so they stay as the list
+    // scrolls under it. The chip row's own slack is the gap under them.
+    final chipsHeight = messages ? topLevelFilterRowHeight(context) : 0.0;
     final headerBottomPadding =
-        _kTopSectionBottomPadding + (largeMessagesTitle ? 2 * Grid.quarter : 0);
+        (messages ? 0.0 : _kTopSectionBottomPadding) +
+        (largeMessagesTitle ? 2 * Grid.quarter : 0);
     final topSectionHeight = frostedAppBarHeight(
       context,
       titleStyle: headerTitleStyle,
 
-      bottomHeight: headerBottomPadding + expandedTitleHeight,
+      bottomHeight: headerBottomPadding + expandedTitleHeight + chipsHeight,
       useNativeNavigation: !messages || largeMessagesTitle,
       nativeLargeTitle: largeMessagesTitle,
       alignWithStatusRegion: messages,
@@ -320,6 +336,9 @@ class ChannelsPage extends HookConsumerWidget {
     final activeCommunityId = ref.watch(
       activeCommunityProvider.select((v) => v.unwrapPrevious().value?.id),
     );
+    // Each community starts on All: its projects and favorites are its own.
+    final quick = useValueNotifier(_QuickFilter.all, [activeCommunityId]);
+    final quickProject = useValueNotifier<String?>(null, [activeCommunityId]);
     final cachedChannels = useRef<List<Channel>?>(null);
     final lastCommunityId = useRef<String?>(null);
     if (lastCommunityId.value != activeCommunityId) {
@@ -332,26 +351,11 @@ class ChannelsPage extends HookConsumerWidget {
     final channels = cachedChannels.value;
     Future<void> openChannel(Channel channel) async {
       if (!context.mounted) return;
-      // A lookup, not a dependency: the page doesn't rebuild with the pane.
-      final pane = context
-          .getInheritedWidgetOfExactType<ConversationPaneScope>()
-          ?.notifier;
-      if (pane != null) {
-        pane.open(
-          channel.id,
-          (_) => ChannelDetailPage(
-            channel: channel,
-            placement: ChannelRoutePlacement.ordinary,
-          ),
-        );
-        return;
-      }
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ChannelDetailPage(
-            channel: channel,
-            placement: ChannelRoutePlacement.ordinary,
-          ),
+      await openConversation(
+        context,
+        ConversationTarget(
+          channel: channel,
+          placement: ChannelRoutePlacement.ordinary,
         ),
       );
     }
@@ -695,6 +699,8 @@ class ChannelsPage extends HookConsumerWidget {
           return _ChannelsBody(
             duoPins: largeMessagesTitle && strip != null && soloSliver != null,
             optionsKey: messages ? optionsKey : null,
+            quick: quick,
+            quickProject: quickProject,
             soloSliver: soloSliver,
             onInbox: onInbox,
             onSearch: messages ? onSearch : null,
@@ -709,7 +715,8 @@ class ChannelsPage extends HookConsumerWidget {
             topSectionHeight:
                 topSectionHeight +
                 (largeMessagesTitle ? 11.0 : 0) -
-                (coverOptions ? buzzNavigationActionSize : 0),
+                // Rise with the header's own lift on the cover.
+                (coverOptions ? buzzNavigationActionSize - Grid.xxs : 0),
             usesPinnedGradient: usesPinnedGradient,
             scrollController: channelsScrollController,
             onRefresh: () async {
@@ -872,8 +879,24 @@ class ChannelsPage extends HookConsumerWidget {
                   ),
                 ],
           bottomHeight:
-              headerBottomPadding + expandedTitleHeight * (1 - frostProgress),
-          bottom: const SizedBox.expand(),
+              headerBottomPadding +
+              expandedTitleHeight * (1 - frostProgress) +
+              chipsHeight,
+          bottom: messages
+              ? Padding(
+                  padding: EdgeInsets.only(
+                    top: expandedTitleHeight * (1 - frostProgress),
+                  ),
+                  child: topLevelPageHeaderBottom(
+                    context,
+                    filters: _MessagesQuickFilters(
+                      quick: quick,
+                      project: quickProject,
+                    ),
+                  ),
+                )
+              : const SizedBox.expand(),
+          seeThrough: true,
         ),
         body: child!,
       ),
