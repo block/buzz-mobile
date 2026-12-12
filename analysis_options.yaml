@@ -1,11 +1,8 @@
+# test/analysis_options.yaml repeats these settings without the plugins.
 include: package:flutter_lints/flutter.yaml
 
 analyzer:
-  plugins:
-    - custom_lint
   errors:
-    # riverpod_lint 3.1 uses custom_lint, which still requires legacy plugins.
-    analysis_options_deprecated_plugins: ignore
     invalid_use_of_visible_for_overriding_member: ignore
   exclude:
     - build/**
@@ -15,7 +12,23 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    # The lint plugin is its own package; `just mobile-check` analyzes it
+    # after resolving it, and the plugin still loads from `plugins:` below.
+    - packages/buzz_lints/**
 
 linter:
   rules:
     prefer_single_quotes: true
+
+# Analyzer plugins report in editors and `dart analyze`. `flutter analyze`
+# can exit before plugin results arrive, so checks use `dart analyze`.
+# On every start the analysis server resolves the plugins with
+# `dart pub upgrade`, so analysis with plugins needs pub.dev.
+plugins:
+  buzz_lints:
+    path: packages/buzz_lints
+  riverpod_lint:
+    version: 3.2.0
+    diagnostics:
+      # Off by choice: several notifiers expose public getters.
+      avoid_public_notifier_properties: false

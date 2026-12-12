@@ -51,6 +51,7 @@ which buzz-app also uses), even where a payload is documented only in code.
 
 - **NEVER use `StatefulWidget`** — favor Riverpod for state and always use
   `HookConsumerWidget` or `ConsumerWidget` with `flutter_hooks` for local state.
+  The `no_stateful_widget` lint enforces this.
 - Agents may build and run the Flutter app when it materially helps implement,
   debug, or validate mobile changes. Prefer the smallest relevant command and
   reuse an already-running simulator/emulator and the app's configured staging
@@ -74,8 +75,9 @@ which buzz-app also uses), even where a payload is documented only in code.
 - **Keep widgets small and composable.** One public widget per file; push
   private sub-widgets (`_Foo`) into sibling `part` files under a
   `<page>/` folder rather than growing the page file. Mobile's hard ceiling is
-  **1200 lines/file**. If a file grows past it, **split the file — never
-  raise the limit merely to admit that file.**
+  **1200 lines/file**, enforced by the `max_file_lines` lint. If a file grows
+  past it, **split the file — never raise the limit or add an ignore merely to
+  admit that file.**
 - Feature modules must not import from other feature modules — only from
   `shared/`.
 - Use `Grid` tokens for spacing, `Radii` for border radius.
@@ -83,12 +85,28 @@ which buzz-app also uses), even where a payload is documented only in code.
 ### Quality Checks
 
 ```bash
+just mobile-install  # after any pubspec.yaml change; dart analyze doesn't resolve
 dart format --output=none --set-exit-if-changed .
-flutter analyze
+dart analyze --fatal-infos
 flutter test
 ```
 
-Or: `just mobile-fmt` (auto-fix), `just mobile-check` (lint + fmt check), `just mobile-test` (tests).
+Or: `just mobile-fmt` (auto-fix), `just mobile-check` (fmt check and
+analyzer), `just mobile-test` (tests). Pre-push and CI both run
+`just mobile-check`. Use `dart analyze`, not `flutter analyze`: the analyzer
+plugins (`riverpod_lint` and this repo's rules in `packages/buzz_lints`)
+report asynchronously, and `flutter analyze` can exit before their results
+arrive. The plugins check `lib/` only (`test/analysis_options.yaml` leaves
+them out). Suppress a plugin diagnostic with the plugin prefix, e.g.
+`// ignore: buzz_lints/no_stateful_widget`. Run `dart analyze --fatal-infos`
+from the repo root with no directory argument, or `just mobile-check`: a
+folder argument such as `lib/` silently skips every plugin rule. To check
+one file, pass the library; a `part` file is only checked together with
+its library. Analysis
+with the plugins needs pub.dev, because the analysis server resolves them
+on every start. Root analysis excludes `packages/buzz_lints`, so when you
+change the lint rules, use `just mobile-check` or open `packages/buzz_lints`
+in its own editor window.
 
 To run the app locally with a worktree-specific debug identity and a
 started or reused iOS Simulator:

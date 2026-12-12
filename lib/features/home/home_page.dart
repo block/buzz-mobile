@@ -1,3 +1,6 @@
+// Predates this lint. Split under 1200 lines, then remove the ignore.
+// ignore_for_file: buzz_lints/max_file_lines
+
 import 'dart:async';
 import 'dart:math' as math;
 import '../../shared/me/me_sync.dart';
