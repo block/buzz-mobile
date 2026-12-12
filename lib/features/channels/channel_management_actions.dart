@@ -216,9 +216,6 @@ class ChannelActions {
     if (channelId == null || channelId.isEmpty) {
       throw Exception('Relay did not return a DM channel id');
     }
-    if (response?['created'] == true) {
-      _ref.read(newDmIdsProvider.notifier).add(channelId);
-    }
     if (waitForChannelList) return _refreshChannelsAndRead(channelId);
     unawaited(_ref.read(channelsProvider.notifier).refresh());
     // Reopening a hidden DM unhides it, but the relay still accepts the open
@@ -857,44 +854,6 @@ class ChannelActions {
   }
 
   static final Random _random = Random.secure();
-}
-
-/// DMs this device created whose first message the relay hasn't accepted
-/// yet. The partner's push lease doesn't list a DM made while their app was
-/// closed, so that first message tags every partner, a person too: only a
-/// tag reaches them, and a DM made a moment ago can't be muted yet. Saved on
-/// the device, so a restart before that first message keeps it pending.
-final newDmIdsProvider = NotifierProvider<NewDmIds, Set<String>>(NewDmIds.new);
-
-/// SharedPreferences key for [newDmIdsProvider]. Channel ids are unique
-/// across communities, so one list serves every account.
-const newDmIdsKey = 'buzz-new-dm-ids.v1';
-
-class NewDmIds extends Notifier<Set<String>> {
-  @override
-  Set<String> build() =>
-      _prefs()?.getStringList(newDmIdsKey)?.toSet() ?? const {};
-
-  void add(String channelId) => _save({...state, channelId});
-
-  /// The relay accepted a message in [channelId].
-  void sent(String channelId) {
-    if (state.contains(channelId)) _save({...state}..remove(channelId));
-  }
-
-  void _save(Set<String> next) {
-    state = next;
-    unawaited(_prefs()?.setStringList(newDmIdsKey, next.toList()));
-  }
-
-  SharedPreferences? _prefs() {
-    try {
-      return ref.read(savedPrefsProvider);
-    } catch (_) {
-      // Without saved preferences (some tests), it lasts this run only.
-      return null;
-    }
-  }
 }
 
 final channelActionsProvider = Provider<ChannelActions>((ref) {

@@ -25,22 +25,20 @@ class SendMessage {
   final SignedEventRelay _signedEventRelay;
   final Future<List<ChannelMember>> Function(String channelId) _fetchMembers;
   final Map<String, UserProfile> Function() _readUserCache;
-  final Future<Set<String>?> Function() _resolveKnownAgentPubkeys;
+  final Set<String> Function() _readKnownAgentPubkeys;
   final void Function(String channelId, NostrEvent event) _addLocalMessage;
   final void Function(String channelId, String eventId)
   _markLocalMessageForAnimation;
   final void Function(String channelId, String eventId) _completeLocalMessage;
   final void Function(String channelId, String eventId) _removeLocalMessage;
   final bool Function()? _isDeliveryValid;
-  final bool Function(String channelId) _isNewDm;
-  final void Function(String channelId) _sentToNewDm;
 
   SendMessage({
     required SignedEventRelay signedEventRelay,
     required Future<List<ChannelMember>> Function(String channelId)
     fetchMembers,
     required Map<String, UserProfile> Function() readUserCache,
-    Future<Set<String>?> Function()? resolveKnownAgentPubkeys,
+    Set<String> Function()? readKnownAgentPubkeys,
     required void Function(String channelId, NostrEvent event) addLocalMessage,
     void Function(String channelId, String eventId)?
     markLocalMessageForAnimation,
@@ -48,15 +46,10 @@ class SendMessage {
     completeLocalMessage,
     required void Function(String channelId, String eventId) removeLocalMessage,
     bool Function()? isDeliveryValid,
-    bool Function(String channelId)? isNewDm,
-    void Function(String channelId)? sentToNewDm,
-  }) : _isNewDm = isNewDm ?? ((_) => false),
-       _sentToNewDm = sentToNewDm ?? ((_) {}),
-       _signedEventRelay = signedEventRelay,
+  }) : _signedEventRelay = signedEventRelay,
        _fetchMembers = fetchMembers,
        _readUserCache = readUserCache,
-       _resolveKnownAgentPubkeys =
-           resolveKnownAgentPubkeys ?? (() async => const {}),
+       _readKnownAgentPubkeys = readKnownAgentPubkeys ?? (() => const {}),
        _addLocalMessage = addLocalMessage,
        _markLocalMessageForAnimation =
            markLocalMessageForAnimation ?? ((_, _) {}),
@@ -73,7 +66,8 @@ class SendMessage {
   /// relay-validated `imeta` tags and NIP-30 `emoji` tags. [mayPublish] is
   /// asked after every wait, once the event is signed and shown locally and
   /// right before it is published; when it says no, nothing is published,
-  /// the local message is removed and this throws.
+  /// the local message is removed and this throws. A queued DM passes the
+  /// [dmPartners] saved with it instead of a [channel].
   Future<void> call({
     required String channelId,
     required String content,
@@ -81,6 +75,7 @@ class SendMessage {
     String? rootEventId,
     List<String>? mentionPubkeys,
     Channel? channel,
+    List<String>? dmPartners,
     List<List<String>> mediaTags = const [],
     FutureOr<void> Function(NostrEvent)? beforePublish,
     void Function()? validateDelivery,
@@ -92,27 +87,23 @@ class SendMessage {
     final explicitMentions =
         mentionPubkeys ?? await _resolveMentions(content, channelId);
     final authorPubkey = _signedEventRelay.pubkey;
-    final dm = channel?.isDm == true
-        ? await _fetchDmRecipients(channelId, channel!, authorPubkey)
+    final author = authorPubkey?.toLowerCase();
+    final dmRecipientPubkeys = dmPartners != null
+        ? {
+            for (final partner in dmPartners)
+              if (partner.trim().isNotEmpty && partner.toLowerCase() != author)
+                partner.toLowerCase(),
+          }
+        : channel?.isDm == true
+        ? await _fetchDmRecipientPubkeys(channelId, channel!, authorPubkey)
         : null;
-    final dmRecipientPubkeys = dm?.pubkeys;
-    final resolvedMentions = dm != null
-        ? messageMentionPubkeys(
-            channel: channel!,
-            senderPubkey: authorPubkey,
-            explicitMentions: explicitMentions,
-            dmRecipientPubkeys: dm.pubkeys,
-            // The first message in a DM made here tags every partner (see
-            // newDmIdsProvider).
-            isAgent: _isNewDm(channelId)
-                ? (_) => true
-                : dmAgentPredicate(
-                    knownAgentPubkeys: await _resolveKnownAgentPubkeys(),
-                    profiles: _readUserCache(),
-                    members: dm.members,
-                  ),
-          )
-        : explicitMentions;
+    final resolvedMentions = messageMentionPubkeys(
+      senderPubkey: authorPubkey,
+      explicitMentions: explicitMentions,
+      dmPartners: dmRecipientPubkeys,
+      knownAgentPubkeys: _readKnownAgentPubkeys(),
+      profiles: _readUserCache(),
+    );
 
     final journal = QueuedEventJournal.current;
     final saved = journal?.event;
@@ -209,7 +200,6 @@ class SendMessage {
       }
       final event = localMessage;
       if (event != null) _completeLocalMessage(channelId, event.id);
-      _sentToNewDm(channelId);
     } catch (error) {
       final event = localMessage;
       try {
@@ -282,8 +272,7 @@ class SendMessage {
   /// Membership is authoritative for delivery. The channel metadata's `p`
   /// tags can lag membership changes, so they are only used when the membership
   /// snapshot is unavailable.
-  Future<({Set<String> pubkeys, List<ChannelMember>? members})>
-  _fetchDmRecipients(
+  Future<Set<String>> _fetchDmRecipientPubkeys(
     String channelId,
     Channel channel,
     String? authorPubkey,
@@ -297,15 +286,12 @@ class SendMessage {
     }
 
     final author = authorPubkey?.toLowerCase();
-    return (
-      pubkeys: {
-        for (final participant in dmParticipantPubkeys(channel, members))
-          if (participant.trim().isNotEmpty &&
-              participant.toLowerCase() != author)
-            participant.toLowerCase(),
-      },
-      members: members,
-    );
+    return {
+      for (final participant in dmParticipantPubkeys(channel, members))
+        if (participant.trim().isNotEmpty &&
+            participant.toLowerCase() != author)
+          participant.toLowerCase(),
+    };
   }
 
   /// Keys that can be recipients: DM participants, or the channel's current
@@ -451,10 +437,7 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
     fetchMembers: (channelId) =>
         ref.read(channelMembersProvider(channelId).future),
     readUserCache: () => ref.read(userCacheProvider),
-    resolveKnownAgentPubkeys: () => resolveKnownAgentPubkeys(ref),
-    isNewDm: (channelId) => ref.read(newDmIdsProvider).contains(channelId),
-    sentToNewDm: (channelId) =>
-        ref.read(newDmIdsProvider.notifier).sent(channelId),
+    readKnownAgentPubkeys: () => ref.read(knownAgentPubkeysProvider),
     addLocalMessage: (channelId, event) {
       if (timeline) {
         ref.read(messages(channelId).notifier).addLocalMessage(event);

@@ -1,25 +1,27 @@
 import '../../shared/profile/user_profile.dart';
-import 'channel.dart';
-import 'channel_management_provider.dart';
 
 /// Semantic recipients for an outgoing mobile message.
 ///
-/// Explicit mentions are always preserved. In a DM, a recipient that is an
-/// agent ([isAgent]) is also addressed with a `p` tag without inserting a
-/// visible `@mention`, because a hosted agent wakes only on a `p` tag naming
-/// it. A human recipient is never tagged implicitly: a `p` tag is a mention,
-/// and it would get through their mute. Non-DM channels remain explicit-only.
+/// Explicit mentions are always preserved. In a DM ([dmPartners] non-null),
+/// the partners from [dmAgentPartners] are also addressed with a `p` tag
+/// without inserting a visible `@mention`. Outside a DM, only explicit
+/// mentions are addressed.
 List<String> messageMentionPubkeys({
-  required Channel channel,
   required String? senderPubkey,
   required Iterable<String> explicitMentions,
-  required Iterable<String> dmRecipientPubkeys,
-  required bool Function(String pubkey) isAgent,
+  Iterable<String>? dmPartners,
+  Set<String> knownAgentPubkeys = const {},
+  Map<String, UserProfile> profiles = const {},
 }) {
   final sender = senderPubkey?.toLowerCase();
   final candidates = <String>[
     ...explicitMentions,
-    if (channel.isDm) ...dmRecipientPubkeys.where(isAgent),
+    if (dmPartners != null)
+      ...dmAgentPartners(
+        dmPartners.where((partner) => partner.toLowerCase() != sender),
+        knownAgentPubkeys: knownAgentPubkeys,
+        profiles: profiles,
+      ),
   ];
 
   final seen = <String>{?sender};
@@ -30,24 +32,24 @@ List<String> messageMentionPubkeys({
   ];
 }
 
-/// Whether a DM recipient is an agent: the relay's agent directory, a
-/// verified profile with an owner, or a `bot` membership role. With no
-/// directory read yet ([knownAgentPubkeys] null), every recipient counts as
-/// one: a missed agent wake is worse than one stray tag on a person.
-bool Function(String pubkey) dmAgentPredicate({
-  required Set<String>? knownAgentPubkeys,
+/// The DM partners a message tags, like desktop: only agents, because a
+/// hosted agent wakes only on a `p` tag naming it, and a `p` tag on a person
+/// is a mention that gets through their mute. Decided from what the app
+/// already holds, with no waiting: a partner is known from the agent
+/// directory ([knownAgentPubkeys]) or a cached profile ([profiles]). When
+/// any partner is unknown, every partner is tagged, since a missed agent
+/// wake is worse than one stray tag on a person.
+Iterable<String> dmAgentPartners(
+  Iterable<String> partners, {
+  required Set<String> knownAgentPubkeys,
   required Map<String, UserProfile> profiles,
-  Iterable<ChannelMember>? members,
 }) {
-  final bots = {
-    for (final member in members ?? const <ChannelMember>[])
-      if (member.isBot) member.pubkey.toLowerCase(),
+  final keys = {
+    for (final partner in partners)
+      if (partner.trim().isNotEmpty) partner.toLowerCase(),
   };
-  if (knownAgentPubkeys == null) return (_) => true;
-  return (pubkey) {
-    final key = pubkey.toLowerCase();
-    return knownAgentPubkeys.contains(key) ||
-        bots.contains(key) ||
-        (profiles[key] ?? profiles[pubkey])?.isAgent == true;
-  };
+  bool isAgent(String key) =>
+      knownAgentPubkeys.contains(key) || profiles[key]?.isAgent == true;
+  if (keys.any((key) => !isAgent(key) && profiles[key] == null)) return keys;
+  return keys.where(isAgent);
 }
