@@ -68,15 +68,16 @@ void main() {
     );
   });
 
-  test('any unknown DM partner tags every partner', () {
+  test('in a group DM with an unknown partner, the agent and the unknown '
+      'are tagged and the known person is not', () {
     expect(
       messageMentionPubkeys(
         senderPubkey: _self,
         explicitMentions: const [],
-        dmPartners: const [_human, 'stranger'],
+        dmPartners: const [_human, _agent, 'stranger'],
         profiles: _profiles,
       ),
-      [_human, 'stranger'],
+      [_agent, 'stranger'],
     );
   });
 

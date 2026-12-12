@@ -415,8 +415,8 @@ void main() {
     },
   );
 
-  test('a DM partner the app holds nothing about is tagged, with every '
-      'other partner, without waiting', () async {
+  test('a group DM with an unknown partner tags the agent and the unknown, '
+      'never the known person, without waiting', () async {
     final session = _PendingPublishRelaySession();
     final signingKey = nostr.Keys.generate().nsec;
     final sender = nostr.Keys(
@@ -424,6 +424,7 @@ void main() {
     ).public;
     final unknown = 'a' * 64;
     final human = 'b' * 64;
+    final agent = 'c' * 64;
     var directoryReads = 0;
     // The relay's create_dm makes every participant a member, an agent too.
     final send = SendMessage(
@@ -432,12 +433,12 @@ void main() {
         _member(sender),
         _member(unknown),
         _member(human),
+        _member(agent),
       ],
       readUserCache: () => {human: UserProfile(pubkey: human)},
-      // No directory read yet: nothing to wait for.
       readKnownAgentPubkeys: () {
         directoryReads++;
-        return const {};
+        return {agent};
       },
       addLocalMessage: (_, _) {},
       completeLocalMessage: (_, _) {},
@@ -447,15 +448,16 @@ void main() {
     final result = send(
       channelId: _channelId,
       content: 'hello anyone',
-      channel: _dmChannel([sender, unknown, human]),
+      channel: _dmChannel([sender, unknown, human, agent]),
       mentionPubkeys: const [],
     );
     await session.published;
 
-    // A missed agent wake is worse than one stray tag on a person.
+    // A missed agent wake is worse than one stray tag on someone unknown,
+    // but a known person who muted this DM is never tagged.
     expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
       ['p', unknown],
-      ['p', human],
+      ['p', agent],
     ]);
     expect(directoryReads, 1);
 
