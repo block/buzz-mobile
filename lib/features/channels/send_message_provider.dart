@@ -104,7 +104,7 @@ class SendMessage {
       senderPubkey: authorPubkey,
       explicitMentions: explicitMentions,
       dmPartners: dmRecipientPubkeys,
-      knownAgentPubkeys: _readKnownAgentPubkeys(),
+      knownAgentPubkeys: _readKnownAgentPubkeys,
       profiles: _readUserCache(),
     );
 
@@ -447,7 +447,11 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
     readUserCache: () => ref.read(userCacheProvider),
     readCachedMembers: (channelId) =>
         ref.read(latestChannelMembersProvider(channelId)),
-    readKnownAgentPubkeys: () => ref.read(knownAgentPubkeysProvider),
+    // Only the directory already held: a cold notification reply must not
+    // start a directory read that main never makes there.
+    readKnownAgentPubkeys: () => ref.exists(knownAgentPubkeysProvider)
+        ? ref.read(knownAgentPubkeysProvider)
+        : const {},
     addLocalMessage: (channelId, event) {
       if (timeline) {
         ref.read(messages(channelId).notifier).addLocalMessage(event);

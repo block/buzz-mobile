@@ -171,6 +171,7 @@ class ProfileSnapshotStorage {
       'about': ?profile.about,
       'nip05': ?profile.nip05Handle,
       'owner': ?profile.ownerPubkey,
+      if (profile.declaresAgent) 'agent': true,
     };
   }
 
@@ -188,6 +189,7 @@ class ProfileSnapshotStorage {
         about: json['about'] as String?,
         nip05Handle: json['nip05'] as String?,
         ownerPubkey: json['owner'] as String?,
+        declaresAgent: json['agent'] == true,
         ownerEvidence: _decodeEvidence(
           json['signed'],
           pubkey: pubkey,
@@ -215,6 +217,7 @@ class ProfileSnapshotStorage {
         nip05Handle: data.nip05,
         ownerPubkey: json['owner'] as String?,
         ownerEvidence: event,
+        declaresAgent: data.declaresAgent,
       ),
       createdAt: event.createdAt,
       eventId: event.id,

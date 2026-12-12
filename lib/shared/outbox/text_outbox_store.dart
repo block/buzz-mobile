@@ -405,16 +405,21 @@ void _transaction(Database db, void Function() body) {
 }
 
 void _migrate(Database db) {
-  const version = 4;
-  if (db.userVersion == version) return;
+  const version = 3;
   if (db.userVersion case 1 || 2 || 3) {
+    final hasDmPartners = db
+        .select('PRAGMA table_info(outbox)')
+        .any((column) => column['name'] == 'dm_partners');
+    if (db.userVersion == version && hasDmPartners) return;
     _transaction(db, () {
-      // Rows from earlier builds keep the recipients settled when queued.
-      db.execute('ALTER TABLE outbox ADD COLUMN dm_partners TEXT');
-      if (db.userVersion == 3) {
-        db.userVersion = version;
-        return;
+      // An added nullable column keeps the format readable by builds without
+      // it: they insert and read named columns, so the version stays 3 and a
+      // build from main still sends after this one opened the database. Rows
+      // from earlier builds keep the recipients settled when queued.
+      if (!hasDmPartners) {
+        db.execute('ALTER TABLE outbox ADD COLUMN dm_partners TEXT');
       }
+      if (db.userVersion == version) return;
       // Earlier builds marked a send unconfirmed from an attempt counter and
       // a read that could miss. Their saved bytes are republished instead:
       // the relay accepts them, reports a duplicate, or refuses them as
