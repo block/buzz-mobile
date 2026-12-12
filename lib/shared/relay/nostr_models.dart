@@ -236,6 +236,10 @@ class NostrFilter {
     extensions: extensions,
   );
 
+  /// The filters a REQ for this filter carries: just this one, unless a
+  /// subclass stands for several sent together.
+  List<Map<String, dynamic>> toReqFilters() => [toJson()];
+
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{'kinds': kinds, 'limit': limit};
     if (authors != null) json['authors'] = authors;

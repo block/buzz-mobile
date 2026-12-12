@@ -41,6 +41,9 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/shortcuts/home_screen_shortcuts.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/features/home/home_page.dart';
+import 'package:buzz/shared/extensions/extension_destination_button.dart';
+import 'package:buzz/shared/extensions/extension_registry.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/features/channels/open_channel_routes.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
@@ -122,6 +125,7 @@ void main() {
     ValueChanged<String>? onOpenBestie,
     Channel? bestieChannel,
     VoidCallback? onSoloRead,
+    List<BuzzExtension> extensions = const [],
     bool agentsTab = false,
     ValueChanged<ValueListenable<int>>? onAgentsReselected,
     bool hiddenDm = false,
@@ -152,6 +156,7 @@ void main() {
           }),
         // Lifecycle changes here exercise Home, not the relay connection.
         appLifecycleProvider.overrideWith(_Lifecycle.new),
+        buzzExtensionsProvider.overrideWithValue(extensions),
         activityProvider.overrideWith(_Activity.new),
         ...overrides,
       ],
@@ -349,6 +354,120 @@ void main() {
     await select(MobileTab.messages);
     expect(pane.selectedId, isNull);
     expect(bar().selectedTab, MobileTab.messages);
+  });
+
+  testWidgets('an extension button waits while a chat is recording', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final binding = TestWidgetsFlutterBinding.instance;
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (_) async => null,
+    );
+    addTearDown(
+      () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    // A phone's tab bar, the rail of an open Duo tall enough to hold the
+    // button, and, where the bar has no room for one, the community menu:
+    // on a narrow phone and beside a wide layout's conversation pane.
+    for (final scenario
+        in <({Size size, double rail, double? buttonSize, bool ios})>[
+          (size: const Size(402, 874), rail: 0.0, buttonSize: 56.0, ios: false),
+          (size: const Size(951, 800), rail: 76.0, buttonSize: 44.0, ios: true),
+          (size: const Size(360, 800), rail: 0.0, buttonSize: null, ios: false),
+          (
+            size: const Size(1024, 768),
+            rail: 0.0,
+            buttonSize: null,
+            ios: false,
+          ),
+        ]) {
+      debugDefaultTargetPlatformOverride = scenario.ios
+          ? TargetPlatform.iOS
+          : null;
+      tester.view.physicalSize = scenario.size;
+      tester.view.viewPadding = FakeViewPadding(right: scenario.rail);
+      tester.view.padding = tester.view.viewPadding;
+      await pumpMessages(
+        tester,
+        await buildHome(extensions: const [_PageExtension()]),
+      );
+      // Stand in for staged attachments, which covering the chat keeps, and
+      // a voice note still recording, which covering it would discard.
+      var staged = true;
+      var recording = false;
+      tester
+          .widget<AdaptiveConversationPane>(
+            find.byType(AdaptiveConversationPane),
+          )
+          .controller
+          .open(
+            'sample',
+            (_) => HookBuilder(
+              builder: (context) {
+                usePinPopGuard(
+                  context,
+                  () => staged,
+                  lostWhenCovered: () => recording,
+                );
+                return const Scaffold(body: Text('Conversation'));
+              },
+            ),
+          );
+      await tester.pumpAndSettle();
+      expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
+      final buttons = tester.widgetList<ExtensionDestinationButton>(
+        find.byType(ExtensionDestinationButton),
+      );
+      expect(buttons.map((button) => button.size), [
+        ?scenario.buttonSize,
+      ], reason: '$scenario');
+      Future<void> open() async {
+        if (scenario.buttonSize != null) {
+          await tester.tap(find.byType(ExtensionDestinationButton));
+        } else {
+          tester
+              .widgetList<AndroidExpandingMenuButton>(
+                find.byType(AndroidExpandingMenuButton, skipOffstage: false),
+              )
+              .firstWhere((menu) => menu.label == 'Community menu')
+              .actions
+              .firstWhere((action) => action.label == 'Page')
+              .onPressed!();
+        }
+        await tester.pumpAndSettle();
+      }
+
+      // Staged attachments survive the extension's page covering the chat.
+      await open();
+      expect(find.text('Extension page'), findsOneWidget, reason: '$scenario');
+      Navigator.of(tester.element(find.text('Extension page'))).pop();
+      await tester.pumpAndSettle();
+      recording = true;
+      await open();
+      expect(find.text('Extension page'), findsNothing, reason: '$scenario');
+      expect(find.text('Conversation'), findsOneWidget, reason: '$scenario');
+      // The same leave rule as the tabs' says why.
+      expect(
+        find.text('Finish or discard your voice note first'),
+        findsOneWidget,
+        reason: '$scenario',
+      );
+      tester
+          .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger).first)
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      recording = false;
+      await open();
+      expect(find.text('Extension page'), findsOneWidget, reason: '$scenario');
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('navigation hides the Bestie launcher across layouts', (
@@ -3627,4 +3746,22 @@ class _ManyPins extends ChannelStarsNotifier {
       },
     ),
   );
+}
+
+/// A fictional extension with one destination.
+final class _PageExtension extends BuzzExtension {
+  const _PageExtension();
+
+  @override
+  String get id => 'example.page';
+
+  @override
+  List<ExtensionDestination> destinations(ExtensionHost host) => [
+    ExtensionDestination(
+      id: 'page',
+      label: 'Page',
+      icon: Icons.star_outline,
+      builder: (_) => const Text('Extension page'),
+    ),
+  ];
 }

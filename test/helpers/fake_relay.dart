@@ -50,6 +50,7 @@ class FakeRelay {
   final _rejections = <({bool Function(NostrEvent) match, String message})>[];
   final _refusals =
       <({bool Function(Map<String, dynamic>) match, String message})>[];
+  final _stalls = <({bool Function(Map<String, dynamic>) match, int after})>[];
   final _queryFailures =
       <({bool Function(Map<String, dynamic>) match, String body})>[];
   Completer<void>? _okHold;
@@ -91,6 +92,14 @@ class FakeRelay {
     bool Function(Map<String, dynamic> filter) match,
     String message,
   ) => _refusals.add((match: match, message: message));
+
+  /// Sends only the first [after] stored events of the next REQ with a
+  /// filter [match] accepts, and never its EOSE, as a relay stalled partway
+  /// through a replay. The test then drops the connection or moves on.
+  void stallReplay(
+    bool Function(Map<String, dynamic> filter) match, {
+    required int after,
+  }) => _stalls.add((match: match, after: after));
 
   /// Stores history without notifying live subscriptions.
   /// Closes the live subscriptions a filter [match] accepts with CLOSED
@@ -222,8 +231,11 @@ class FakeRelay {
           final history = _query(filters);
           if (history == null) return;
           socket._live[subId] = filters;
+          final stall = _stalls.indexWhere((d) => filters.any(d.match));
+          final stallAfter = stall < 0 ? null : _stalls.removeAt(stall).after;
           scheduleMicrotask(() {
-            for (final event in history) {
+            for (final (index, event) in history.indexed) {
+              if (index == stallAfter) return;
               socket._reply(['EVENT', subId, event.toJson()]);
             }
             socket._reply(['EOSE', subId]);
