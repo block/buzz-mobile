@@ -256,6 +256,12 @@ class ReadStateManager {
   final bool Function() _isConnected;
 
   late final Object _journalOwner;
+  late final Map<String, int> _pendingViewportReads;
+  Map<String, int> _journalViewportReads = {};
+  int _readsGeneration = 0;
+  // The stored side record's generation at hydration. An older build drops
+  // `readsGen`, so the journal's alone could repeat a leftover record's.
+  int _storedViewportGeneration = 0;
   bool get _ownsJournal => _storage.ownsJournal(_journalKey, _journalOwner);
 
   late String _clientId;
@@ -272,6 +278,7 @@ class ReadStateManager {
   // pending edit generation it wrote (0: no pending edit, already synced).
   Future<Map<String, int>> _savedFollows = Future.value(const {});
   bool _saveScheduled = false;
+  bool _foldScheduled = false;
   Object? syncError;
   // Channels whose synced clear failed. Their error outlives unrelated
   // successful syncs until the clear lands or the override ends.
@@ -418,6 +425,7 @@ class ReadStateManager {
        _onChanged = onChanged,
        _isConnected = isConnected ?? (() => true) {
     _journalOwner = _storage.claimJournal(_journalKey);
+    _pendingViewportReads = _storage.pendingViewportReads(_journalKey);
     _clientId = _storage.getOrCreateClientId(pubkey, relayUrl);
     _slotId = _storage.getOrCreateSlotId(pubkey, relayUrl);
     _slots.add(_slotId);
@@ -465,8 +473,14 @@ class ReadStateManager {
     String contextId,
     int unixTimestamp, {
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
-    if (_disposed || isOverrideContext(contextId) || unixTimestamp < 0) return;
+    if (_disposed ||
+        !_ownsJournal ||
+        isOverrideContext(contextId) ||
+        unixTimestamp < 0) {
+      return;
+    }
     final publishable = explicit || !contextId.startsWith(msgContextPrefix);
     // Decide the clear before the read passes the baseline; save both.
     final cleared = _clearChannelOverride(contextId) == true;
@@ -476,7 +490,14 @@ class ReadStateManager {
       publishable: publishable,
     );
     if (advanced || cleared) {
-      _persistLocalState();
+      final viewportOnly = fromReadingDwell && !explicit && !cleared;
+      if (viewportOnly) {
+        _pendingViewportReads[contextId] = max(
+          _pendingViewportReads[contextId] ?? 0,
+          unixTimestamp,
+        );
+      }
+      _persistLocalState(readsOnly: viewportOnly);
       _onChanged();
       if (publishable || cleared) _schedulePublish();
     }
@@ -529,11 +550,18 @@ class ReadStateManager {
     _onChanged();
   }
 
-  Future<void> flush() async {
+  Future<void> flush({bool foldViewportReads = false}) async {
     _debounceTimer?.cancel();
     _debounceTimer = null;
-    if (!_remoteEnabled || _remoteUnsupported || _disposed) return;
-    await _publish();
+    if (_disposed) return;
+    // Save locally before any network, so a slow relay can't delay it.
+    if (foldViewportReads) _foldViewportReads();
+    if (_remoteEnabled && !_remoteUnsupported) await _publish();
+    if (foldViewportReads) {
+      await _saved.onError((_, _) {});
+      _foldViewportReads(); // No-op once folded; retries a failed fold.
+    }
+    await _saved.onError((_, _) {});
   }
 
   /// Catch up after a reconnect. The session replays the live subscription
@@ -607,6 +635,9 @@ class ReadStateManager {
   void dispose({bool flushPending = true}) {
     if (_disposed) return;
     _disposed = true;
+    if (_pendingViewportReads.isNotEmpty && _ownsJournal) {
+      _persistLocalState(readsOnly: true);
+    }
 
     final hadPendingPublish = _debounceTimer != null;
     _debounceTimer?.cancel();
@@ -855,7 +886,7 @@ class ReadStateManager {
   }) async {
     try {
       if (!_servesThisCommunity || !_ownsJournal) return;
-      await _persistLocalState();
+      await _persistLocalState(readsOnly: true);
       // The snapshot below is the whole read state (megabytes on a busy
       // account), so skip it when there is nothing to send. Each resume
       // schedules a publish after its re-sync whether or not anything changed.

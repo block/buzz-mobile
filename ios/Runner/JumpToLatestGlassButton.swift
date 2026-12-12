@@ -653,6 +653,8 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     case "moon": buttonIconName = "moon"
     case "trash": buttonIconName = "trash"
     case "bell": buttonIconName = "bell"
+    case "search": buttonIconName = "magnifyingglass"
+    case "compose": buttonIconName = "square.and.pencil"
     case "more", "moreCircle": buttonIconName = "ellipsis"
     case "chevronDown": buttonIconName = "chevron.down"
     case "reply": buttonIconName = "arrowshape.turn.up.left"
@@ -661,7 +663,14 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     default: buttonIconName = "chevron.backward"
     }
     if buttonLabel != nil {
-      buttonImage = showIconWithLabel ? NativeTabler.image(buttonIconName, size: 24) : nil
+      // A label's icon takes the requested size, as a pull-down's small
+      // chevron does; it defaults to the icon-only size.
+      buttonImage = showIconWithLabel
+        ? NativeTabler.image(
+          buttonIconName,
+          size: (arguments?["iconSize"] as? NSNumber)?.doubleValue ?? 24
+        )
+        : nil
       button.configuration?.contentInsets = NSDirectionalEdgeInsets(
         top: 8,
         leading: 8,

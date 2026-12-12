@@ -44,6 +44,7 @@ import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 
 import '../../shared/community/community_storage_test.dart';
@@ -3226,7 +3227,7 @@ void main() {
       final material = tester.widget<Material>(surface);
       final shape = material.shape! as RoundedRectangleBorder;
       expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-      expect(shape.side.color, Colors.black.withValues(alpha: 0.04));
+      expect(shape.side.color, tester.element(surface).buzz.borderStandard);
       expect(material.elevation, appPopoverElevation);
       expect(
         material.shadowColor,

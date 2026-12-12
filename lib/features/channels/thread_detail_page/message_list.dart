@@ -215,6 +215,10 @@ class _ThreadMessageList extends HookWidget {
               .where((message) => !savedOnlyIds.contains(message.id))
               .toList();
     final readLiveMessages = useLatestMessagesReader(liveMessages);
+    final typingJoins = useTypingJoinsMessageGroup(
+      replies.lastOrNull,
+      inlineTyping,
+    );
     final rowCache = useMessageRowCache([
       channelNames,
       channelId,
@@ -286,10 +290,8 @@ class _ThreadMessageList extends HookWidget {
                       padding: EdgeInsets.only(
                         left: messageListHorizontalGutter,
                         right: messageListHorizontalGutter,
-                        top: frostedAppBarHeight(
-                          context,
-                          alignWithStatusRegion: true,
-                        ),
+                        // The same height the thread header measures itself by.
+                        top: _threadHeaderHeight(context),
                         bottom: Grid.xs + bottomInset,
                       ),
                       // Head + replies + a stable zero-content tail target. The
@@ -377,10 +379,13 @@ class _ThreadMessageList extends HookWidget {
                             !isSameDay(reply.createdAt, nextReply.createdAt);
                         final showsTyping =
                             nextReply == null && inlineTyping.isNotEmpty;
+                        // A joined typing row is the group's last row, so it
+                        // takes the group's avatar from this reply.
+                        final joinsTyping = showsTyping && typingJoins;
                         final inputs = [
                           showDayDivider,
                           showAuthor,
-                          showAvatar,
+                          showAvatar && !joinsTyping,
                           endsDay,
                           reply.id == highlightedMessageId,
                           saved,
@@ -443,7 +448,7 @@ class _ThreadMessageList extends HookWidget {
                                       channelId: channelId,
                                       currentPubkey: currentPubkey,
                                       showAuthor: showAuthor,
-                                      showAvatar: showAvatar,
+                                      showAvatar: showAvatar && !joinsTyping,
                                       isHighlighted:
                                           reply.id == highlightedMessageId,
                                       readAllMessages: saved
@@ -470,6 +475,18 @@ class _ThreadMessageList extends HookWidget {
                                         channelId: channelId,
                                         entries: inlineTyping,
                                         knownAgents: knownAgents,
+                                        joined: joinsTyping,
+                                        // As this reply's avatar opens it.
+                                        onAvatarTap: (context) =>
+                                            showUserProfileSheet(
+                                              context,
+                                              reply.pubkey,
+                                              names:
+                                                  channelIdentityNamesProvider(
+                                                    channelId,
+                                                  ),
+                                            ),
+                                        viewerPubkey: currentPubkey,
                                       ),
                                   ],
                                 ),
@@ -486,10 +503,7 @@ class _ThreadMessageList extends HookWidget {
                 Positioned(
                   left: messageListHorizontalGutter,
                   right: messageListHorizontalGutter,
-                  top: frostedAppBarHeight(
-                    context,
-                    alignWithStatusRegion: true,
-                  ),
+                  top: _threadHeaderHeight(context),
                   child: CompositedTransformTarget(
                     link: loadingHeadLink,
                     child: const SizedBox(),
@@ -509,11 +523,7 @@ class _ThreadMessageList extends HookWidget {
                       scrollPosition: () => headScrollPosition.value,
                       positions: itemPositionsListener.itemPositions,
                       viewportTopEdge:
-                          frostedAppBarHeight(
-                            context,
-                            alignWithStatusRegion: true,
-                          ) /
-                          constraints.maxHeight,
+                          _threadHeaderHeight(context) / constraints.maxHeight,
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                           maxHeight: visible
@@ -521,10 +531,7 @@ class _ThreadMessageList extends HookWidget {
                               : math.max(
                                   0,
                                   constraints.maxHeight -
-                                      frostedAppBarHeight(
-                                        context,
-                                        alignWithStatusRegion: true,
-                                      ) -
+                                      _threadHeaderHeight(context) -
                                       Grid.xs -
                                       bottomInset,
                                 ),

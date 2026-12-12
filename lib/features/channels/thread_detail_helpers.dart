@@ -182,6 +182,16 @@ bool threadTailIsAtEffectiveEnd({
 
 int _threadTailIndex(int replyCount) => replyCount;
 
+/// The viewport fraction the newest reply's bottom edge must stay above to
+/// count as visible: the top of what covers the list's bottom.
+///
+/// The gap above the composer is the list's bottom padding, not content. At
+/// the scroll end the reply clears that gap by only the 1 px tail anchor, so
+/// measuring against the gap would show Latest for a reader resting a pixel or
+/// two short of the end with nothing hidden below.
+double _tailBoundary(double bottomObstruction, double viewportHeight) =>
+    1 - (bottomObstruction / viewportHeight) + 0.001;
+
 void _resumeThreadTailFollow({
   required bool Function() isVisible,
   required ObjectRef<bool> userOptedOut,

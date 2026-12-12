@@ -555,7 +555,12 @@ class _ComposerEditingContent extends HookWidget {
     final keyboardInset = useState(
       view.viewInsets.bottom / view.devicePixelRatio,
     );
+    // Hidden behind another tab, it stops following the keyboard and catches
+    // up when it shows again.
+    final shown = ConversationPaneScope.isShownOf(context);
     useEffect(() {
+      if (!shown) return null;
+      keyboardInset.value = view.viewInsets.bottom / view.devicePixelRatio;
       // Scaffold consumes the inherited IME inset before laying out its body.
       final observer = _ComposerKeyboardMetricsObserver(
         view: view,
@@ -569,7 +574,7 @@ class _ComposerEditingContent extends HookWidget {
         WidgetsBinding.instance.removeObserver(observer);
         observer.dispose();
       };
-    }, [view]);
+    }, [view, shown]);
     final size = MediaQuery.sizeOf(context);
     final landscape = size.width > size.height;
     final safeTop = view.viewPadding.top / view.devicePixelRatio;

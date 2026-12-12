@@ -11,8 +11,10 @@ import 'package:buzz/shared/custom_emoji/custom_emoji.dart';
 import 'package:buzz/shared/custom_emoji/custom_emoji_render.dart';
 import 'package:buzz/shared/relay/media_auth.dart';
 import 'package:buzz/shared/relay/media_image.dart';
+import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -376,11 +378,73 @@ void main() {
         findsOneWidget,
       );
 
+      // Only the current status carries the checkmark.
+      Finder checkIn(String option) => find.descendant(
+        of: find.byKey(ValueKey('settings-presence-$option')),
+        matching: find.byIcon(BuzzIcons.check),
+      );
+      expect(checkIn('away'), findsOneWidget);
+      expect(checkIn('online'), findsNothing);
+      expect(checkIn('offline'), findsNothing);
+
       await tester.tap(find.byKey(const ValueKey('settings-presence-offline')));
       await tester.pumpAndSettle();
       expect(presenceNotifier.selected, ['offline']);
     },
   );
+
+  _presenceMenuOutlivesTrigger();
+}
+
+void _presenceMenuOutlivesTrigger() {
+  testWidgets('the presence menu still closes after its trigger scrolls away', (
+    tester,
+  ) async {
+    final presenceNotifier = _FakePresenceNotifier('away');
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          profileProvider.overrideWith(_FakeProfileNotifier.new),
+          presenceProvider.overrideWith(() => presenceNotifier),
+          userStatusProvider.overrideWith(
+            () => _FakeUserStatusNotifier(
+              const UserStatus(text: '', emoji: '', updatedAt: 1),
+            ),
+          ),
+          customEmojiListProvider.overrideWithValue(const []),
+        ],
+        child: ListView(
+          controller: scroll,
+          scrollCacheExtent: const ScrollCacheExtent.pixels(0),
+          children: const [SettingsProfileHeader(), SizedBox(height: 4000)],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('settings-presence-target')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('settings-presence-popover')),
+      findsOneWidget,
+    );
+
+    // The list drops the header, and its trigger, while the menu is open.
+    scroll.jumpTo(3000);
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsProfileHeader), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('settings-presence-offline')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byKey(const ValueKey('settings-presence-popover')),
+      findsNothing,
+    );
+    // With its trigger gone, the header has nothing to apply the choice to.
+    expect(presenceNotifier.selected, isEmpty);
+  });
 }
 
 class _FakeProfileNotifier extends ProfileNotifier {

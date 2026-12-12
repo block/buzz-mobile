@@ -217,7 +217,10 @@ void _useComposerKeyboardMetrics({
     return () => attachmentSurface.removeListener(finishDismissal);
   }, [attachmentSurface, focusNode]);
   final appView = View.of(context);
+  // Hidden behind another tab, the composer ignores that tab's keyboard.
+  final shown = ConversationPaneScope.isShownOf(context);
   useEffect(() {
+    if (!shown) return null;
     // Android reports the IME inset frame by frame, and reaches 0 only when
     // the keyboard is gone. Start the collapse once the inset drops well
     // below its peak, so it runs with the keyboard instead of after it. An
@@ -281,7 +284,7 @@ void _useComposerKeyboardMetrics({
       observer.dispose();
       settle?.cancel();
     };
-  }, [appView, focusNode, voiceNote.isPreparing]);
+  }, [appView, focusNode, voiceNote.isPreparing, shown]);
 }
 
 class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {

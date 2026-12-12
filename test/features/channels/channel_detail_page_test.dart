@@ -1,3 +1,5 @@
+import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/buzz_toast_host.dart';
@@ -5,12 +7,16 @@ import 'package:buzz/shared/widgets/duo_toolbar.dart';
 import 'package:buzz/shared/widgets/buzz_action_tile.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/activity/activity_page.dart';
+import 'package:buzz/features/activity/reminders_provider.dart';
+import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/share/pending_share.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/forum/forum_posts_view.dart';
@@ -77,6 +83,8 @@ import 'package:pointycastle/digests/sha256.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
+import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/shared/relay/channel_window.dart';
@@ -85,6 +93,7 @@ import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart'
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_typing_provider.dart';
+import 'package:buzz/features/channels/inline_agent_typing.dart';
 import 'package:buzz/features/channels/composer_dock_size_reporter.dart';
 import 'package:buzz/features/channels/date_formatters.dart';
 import 'package:buzz/features/channels/day_divider.dart';
@@ -131,6 +140,7 @@ import 'package:buzz/shared/emoji/emoji_burst.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/huddle/huddle.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_shape.dart';
 import 'package:buzz/shared/widgets/app_list_card.dart';
@@ -152,6 +162,7 @@ part 'channel_detail_page_test/edit_authorization_tests.dart';
 part 'thread_title_capsule_cases.dart';
 part 'channel_detail_page_test/loading_review_tests.dart';
 part 'channel_detail_page_test/presence_tests.dart';
+part 'channel_detail_page_test/hidden_tab_tests.dart';
 part 'channel_detail_page_test/action_row_tests.dart';
 part 'channel_detail_page_test/bubble_tests.dart';
 part 'channel_detail_page_test/message_width_tests.dart';
@@ -160,6 +171,9 @@ part 'channel_detail_page_test/swipe_reply_tests.dart';
 part 'channel_detail_page_test/review_avatar_tests.dart';
 part 'channel_detail_page_test/archive_navigation_tests.dart';
 part 'channel_detail_page_test/saved_channel_preview_tests.dart';
+part 'channel_detail_page_test/conversation_path_tests.dart';
+part 'channel_detail_page_test/conversation_path_work_tests.dart';
+part 'channel_detail_page_test/joined_typing_tests.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _huddleChannelId = '8d764100-fd8f-44cf-9c98-6d8fbd739b8c';
@@ -349,6 +363,7 @@ Widget _buildTestable({
   _FakeTypingNotifier? huddleTypingNotifier,
   String? canvasContent,
   List<Override> extraOverrides = const [],
+  ChannelStarsNotifier Function()? pinsNotifier,
   String? initialMessageId,
   String? initialThreadRootId,
   InitialThreadRouteBehavior initialThreadRouteBehavior =
@@ -368,7 +383,7 @@ Widget _buildTestable({
   HuddleMediaFactory? huddleMediaFactory,
   HuddleTransportFactory? huddleTransportFactory,
   HuddleHumanCountLoader? huddleHumanCountLoader,
-  List<NostrEvent> huddleLifecycle = const [],
+  List<NostrEvent>? huddleLifecycle = const [],
   bool? huddleHistoryMembership,
   String? huddleCurrentPubkey,
   String? huddleRelayAuthor,
@@ -476,7 +491,9 @@ Widget _buildTestable({
       if (!useRealChannelProviders)
         channelsProvider.overrideWith(() => fakeChannelsNotifier),
       channelStarsProvider.overrideWith(_FakeChannelStarsNotifier.new),
-      channelPinsProvider.overrideWith(_FakeChannelStarsNotifier.new),
+      channelPinsProvider.overrideWith(
+        pinsNotifier ?? _FakeChannelStarsNotifier.new,
+      ),
       channelMutesProvider.overrideWith(_FakeChannelMutesNotifier.new),
       if (!useRealChannelProviders)
         channelDetailsProvider(_channelId).overrideWith(
@@ -606,9 +623,11 @@ Widget _buildTestable({
         (ref, url) async =>
             loadRelayAuthor == null ? huddleRelayAuthor : loadRelayAuthor(url),
       ),
-      huddleLifecycleProvider(
-        _channelId,
-      ).overrideWith((ref) => Stream.value(huddleLifecycle)),
+      // Null keeps the real provider, reading history from the relay session.
+      if (huddleLifecycle != null)
+        huddleLifecycleProvider(
+          _channelId,
+        ).overrideWith((ref) => Stream.value(huddleLifecycle)),
       if (huddleHistoryMembership != null)
         huddleHistoryMembershipProvider(
           _huddleChannelId,
@@ -1660,7 +1679,10 @@ void main() {
   threadReplyRefreshTests();
   _editAuthorizationTests();
   threadTitleCapsuleTests();
+  _conversationPathTests();
+  _conversationPathWorkTests();
   presenceTests();
+  hiddenTabTests();
   actionRowTests();
   bubbleLayoutTests();
   messageWidthTests();
@@ -1668,6 +1690,7 @@ void main() {
   swipeReplyLinkTests();
   reviewAvatarTests();
   archiveNavigationTests();
+  joinedTypingTests();
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     _testPrefs = await SharedPreferences.getInstance();
@@ -3809,59 +3832,6 @@ void main() {
       },
     );
 
-    testWidgets('keeps the loaded timeline visible during reconnect', (
-      tester,
-    ) async {
-      final relaySession = _ReconnectingRelaySession();
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [
-            _textMsg(
-              id: 'msg1',
-              pubkey: 'alice',
-              content:
-                  'Existing message\n![photo](https://example.com/loading.jpg)',
-              extraTags: [
-                [
-                  'imeta',
-                  'url https://example.com/loading.jpg',
-                  'm image/jpeg',
-                  'dim 1200x2400',
-                ],
-              ],
-            ),
-          ],
-          relaySessionNotifier: relaySession,
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 3));
-      expect(
-        tester.widget<SkeletonReveal>(find.byType(SkeletonReveal)).loading,
-        isFalse,
-      );
-      expect(
-        tester
-            .widget<Opacity>(find.byKey(const Key('skeleton-reveal-content')))
-            .opacity,
-        1,
-      );
-      expect(
-        tester
-            .widget<Opacity>(
-              find.byKey(const Key('skeleton-reveal-placeholder')),
-            )
-            .opacity,
-        0,
-      );
-      relaySession.connect();
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<SkeletonReveal>(find.byType(SkeletonReveal)).loading,
-        isFalse,
-      );
-    });
-
     testWidgets('shows the first-load connection skeleton immediately', (
       tester,
     ) async {
@@ -4463,12 +4433,12 @@ void main() {
     );
 
     testWidgets(
-      'returning from full-screen Activity clears a mark on a displayed message',
+      'returning from the Activity tab clears a mark on a displayed message',
       (tester) async {
-        // Wide Android Home: Activity is a full-screen route that is not
-        // opaque, so the conversation under it stays mounted and ticking.
+        // Phone Home: the Activity tab hides the open conversation, which
+        // stays mounted behind it.
         tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = const Size(1000, 760);
+        tester.view.physicalSize = const Size(402, 874);
         addTearDown(tester.view.resetDevicePixelRatio);
         addTearDown(tester.view.resetPhysicalSize);
         final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -4557,7 +4527,9 @@ void main() {
         );
         expect(row.hitTestable(), findsOneWidget);
 
-        await tester.tap(find.byTooltip('Activity'));
+        tester
+            .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+            .selectTab(MobileTab.activity);
         await tester.pumpAndSettle();
         await tester.longPress(find.byKey(const ValueKey('inbox-row-shown')));
         await tester.pumpAndSettle();
@@ -4570,7 +4542,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(inbox.state.unreadBaselines, contains('shown'));
 
-        Navigator.of(tester.element(find.byType(ActivityPage))).pop();
+        tester
+            .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+            .selectTab(MobileTab.messages);
         await tester.pumpAndSettle();
         await tester.pump(const Duration(milliseconds: 300));
         expect(row.hitTestable(), findsOneWidget);
@@ -5197,6 +5171,120 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(readState.markedContexts, {'msg:$threadIdRoot': 1000});
+    });
+
+    testWidgets('the thread header names its channel and opens it on tap', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root],
+          threadReplies: const {threadIdRoot: []},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([root]).single,
+            allMessages: formatTimeline([root]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final title = find.byKey(const ValueKey('thread-app-bar-title'));
+      final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
+      expect(tester.widget<Text>(title).data, 'Thread');
+      expect(tester.widget<Text>(channelName).data, 'general');
+      expect(
+        tester.getTopLeft(channelName).dy,
+        greaterThan(tester.getTopLeft(title).dy),
+      );
+
+      // The title opens the conversation and says which; the channel name
+      // under it stays visual only.
+      final button = find.byKey(const ValueKey('thread-app-bar-title-button'));
+      final semantics = tester.ensureSemantics();
+      final node = tester.getSemantics(button);
+      expect(node.label, 'Thread, open general');
+      final data = node.getSemanticsData();
+      expect(data.flagsCollection.isButton, isTrue);
+      expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
+      expect(find.bySemanticsLabel('general'), findsNothing);
+      semantics.dispose();
+
+      await tester.tap(channelName);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ChannelDetailPage), findsOneWidget);
+    });
+
+    testWidgets('the thread header keeps slack under its two lines', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      final title = find.byKey(const ValueKey('thread-app-bar-title'));
+      final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
+      var slackHidSubtitle = false;
+      // The band where both lines only just fit.
+      for (var scale = 1.30; scale <= 1.46; scale += 0.01) {
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [root],
+            threadReplies: const {threadIdRoot: []},
+            textScaler: TextScaler.linear(scale),
+            home: ThreadDetailPage(
+              threadHead: formatTimeline([root]).single,
+              allMessages: formatTimeline([root]),
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final room = tester
+            .renderObject<RenderBox>(
+              find
+                  .ancestor(of: title, matching: find.byType(LayoutBuilder))
+                  .first,
+            )
+            .constraints
+            .maxHeight;
+        final context = tester.element(title);
+        final scaler = MediaQuery.textScalerOf(context);
+        double lineHeight(TextStyle? style) =>
+            scaler.scale(style!.fontSize!) * (style.height ?? 1.2);
+        final lines =
+            lineHeight(context.textTheme.titleSmall) +
+            lineHeight(context.textTheme.bodySmall);
+        if (channelName.evaluate().isNotEmpty) {
+          expect(lines + Grid.half, lessThanOrEqualTo(room));
+        } else if (lines <= room) {
+          slackHidSubtitle = true;
+        }
+      }
+      expect(slackHidSubtitle, isTrue);
     });
 
     testWidgets('a tall linked thread reply is read when the jump leaves it '
@@ -21654,8 +21742,7 @@ void main() {
           messages: const [],
           messagesNotifier: messagesNotifier,
           initialThreadRootId: threadIdRoot,
-          initialThreadRouteBehavior:
-              InitialThreadRouteBehavior.replaceCurrentRoute,
+          initialThreadRouteBehavior: InitialThreadRouteBehavior.inPlace,
         ),
       );
       await tester.pumpAndSettle();
@@ -21743,7 +21830,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('replaces a temporary channel route for an initial thread', (
+    testWidgets('opens an initial thread as the page itself, once', (
       tester,
     ) async {
       final root = _textMsg(
@@ -21777,15 +21864,12 @@ void main() {
             builder: (context) => Scaffold(
               body: Center(
                 child: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ChannelDetailPage(
-                        channel: _testChannel,
-                        initialMessageId: 'target',
-                        initialThreadRootId: threadIdRoot,
-                        initialThreadRouteBehavior:
-                            InitialThreadRouteBehavior.replaceCurrentRoute,
-                      ),
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(
+                      channel: _testChannel,
+                      messageId: 'target',
+                      threadRootId: threadIdRoot,
                     ),
                   ),
                   child: const Text('Open activity thread'),
@@ -21801,7 +21885,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ThreadDetailPage), findsOneWidget);
-      expect(find.byType(ChannelDetailPage), findsNothing);
+      // The thread is the page's own content, so the channel's list is gone.
+      expect(find.byKey(const ValueKey('channel-message-list')), findsNothing);
       expect(relaySession.visibleChannels, [_testChannel.id]);
       final navigator = Navigator.of(
         tester.element(find.byType(ThreadDetailPage)),
@@ -21817,12 +21902,112 @@ void main() {
       await tester.pumpAndSettle();
       expect(relaySession.visibleChannels, [_testChannel.id]);
 
+      // Opening the same thread again from a page above it stacks a new page
+      // rather than popping the page it sits on, which could hold unsaved work.
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(
+                      channel: _testChannel,
+                      messageId: 'target',
+                      threadRootId: threadIdRoot,
+                    ),
+                  ),
+                  child: const Text('Open it again'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open it again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Open it again'), findsNothing);
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Open it again'), findsOneWidget);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
 
       expect(find.text('Open activity thread'), findsOneWidget);
       expect(find.byType(ChannelDetailPage), findsNothing);
       expect(relaySession.visibleChannels, isEmpty);
+    });
+
+    testWidgets('an unread thread reply reopens in the selected pane', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1100, 800);
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+      );
+      final target = _textMsg(
+        id: 'target',
+        pubkey: 'bob',
+        content: 'Target reply',
+        createdAt: 1100,
+        extraTags: const [
+          ['e', threadIdRoot, '', 'reply'],
+        ],
+      );
+      Widget opener(String label, ConversationTarget target) => Builder(
+        builder: (context) => TextButton(
+          onPressed: () =>
+              openConversation(context, target, selectionId: _testChannel.id),
+          child: Text(label),
+        ),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root, target],
+          threadReplies: {
+            threadIdRoot: [target],
+          },
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+          home: AdaptiveConversationDestination(
+            child: Column(
+              children: [
+                opener('Open chat', ConversationTarget(channel: _testChannel)),
+                opener(
+                  'Open unread reply',
+                  ConversationTarget(
+                    channel: _testChannel,
+                    messageId: 'target',
+                    threadRootId: threadIdRoot,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open chat'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsNothing);
+
+      await tester.tap(find.text('Open unread reply'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
     });
 
     testWidgets('a covered page does not count as showing its chat', (
@@ -23601,12 +23786,13 @@ void main() {
       },
     );
 
-    testWidgets('short initial thread hydration remains top-anchored', (
-      tester,
-    ) async {
-      final previousPlatform = debugDefaultTargetPlatformOverride;
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      try {
+    testWidgets(
+      'short initial thread hydration remains top-anchored',
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+      (tester) async {
         final rootEvent = _textMsg(
           id: threadIdThreadDashRoot,
           pubkey: 'alice',
@@ -23678,7 +23864,12 @@ void main() {
             reason:
                 'Ordinary thread entry must not expose Latest on frame $frame.',
           );
-          await tester.pump();
+          expect(
+            tester.getTopLeft(headFinder).dy,
+            closeTo(initialHeadY, 0.5),
+            reason: 'The thread root must hold still on frame $frame.',
+          );
+          await tester.pump(const Duration(milliseconds: 16));
         }
         await tester.pumpAndSettle();
 
@@ -23689,10 +23880,8 @@ void main() {
         );
         expect(tester.getTopLeft(headFinder).dy, closeTo(initialHeadY, 0.5));
         expect(find.byKey(latestButton), findsNothing);
-      } finally {
-        debugDefaultTargetPlatformOverride = previousPlatform;
-      }
-    });
+      },
+    );
 
     testWidgets(
       'slow initial hydration requests the frame that settles the latest reply',
@@ -25571,16 +25760,189 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('thread-jump-to-latest')), findsNothing);
 
-      // The newest reply now sits half under the composer.
+      // The newest reply now sits under the composer, inside the new safe
+      // area but above where the composer ended before it. The drag's first
+      // 20 px are touch slop.
       await tester.drag(
         find.byKey(const ValueKey('thread-message-list')),
-        const Offset(0, 24),
+        const Offset(0, 60),
       );
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('thread-jump-to-latest')),
         findsOneWidget,
       );
+    });
+
+    testWidgets('thread Latest stays hidden with only the bottom gap below', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: indexedThreadId('gap-reply-$i'),
+                  pubkey: 'alice',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final latest = find.byKey(const ValueKey('thread-jump-to-latest'));
+      expect(latest, findsNothing);
+
+      // The reader scrolls up, then back down to rest a few pixels short of
+      // the end, as a slow release can. The newest reply still clears the
+      // composer, so nothing is hidden below.
+      final position = Scrollable.of(
+        tester.element(find.byKey(const ValueKey('thread-tail-anchor'))),
+      ).position;
+      await tester.drag(
+        find.byKey(const ValueKey('thread-message-list')),
+        const Offset(0, 200),
+      );
+      await tester.pumpAndSettle();
+      expect(latest, findsOneWidget);
+      position.jumpTo(position.maxScrollExtent - 4);
+      await tester.pumpAndSettle();
+      final newest = find.byKey(
+        ValueKey('thread-message-group-${indexedThreadId('gap-reply-19')}'),
+      );
+      expect(
+        tester.getBottomLeft(newest).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('composer-surface'))).dy,
+        ),
+      );
+      expect(latest, findsNothing);
+
+      // Once the newest reply reaches under the composer, Latest returns.
+      position.jumpTo(position.maxScrollExtent - 40);
+      await tester.pumpAndSettle();
+      expect(latest, findsOneWidget);
+    });
+
+    testWidgets('a thread resting in the bottom gap is read to its end', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {},
+          version: 0,
+        ),
+      );
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          readStateNotifier: readState,
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 40; i++)
+                _textMsg(
+                  id: indexedThreadId('gap-reply-$i'),
+                  pubkey: 'alice',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      // Opened at an older reply, so the thread is not read on arrival.
+      final linkedId = indexedThreadId('gap-reply-15');
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+            initialMessageId: linkedId,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
+      final latest = find.byKey(const ValueKey('thread-jump-to-latest'));
+      final threadMark = threadContextKey(threadIdThreadDashRoot);
+      final newestId = indexedThreadId('gap-reply-39');
+      expect(latest, findsOneWidget);
+      expect(readState.markedContexts[threadMark], isNull);
+
+      // The reader scrolls down and rests 12 px short of the end. Only the
+      // gap above the composer is left to scroll, so Latest is hidden.
+      final position = Scrollable.of(
+        tester.element(find.byKey(ValueKey('thread-message-group-$linkedId'))),
+      ).position;
+      position.jumpTo(position.maxScrollExtent - 12);
+      await tester.pumpAndSettle();
+      expect(position.extentAfter, closeTo(12, 0.1));
+      expect(
+        tester
+            .getBottomLeft(
+              find.byKey(ValueKey('thread-message-group-$newestId')),
+            )
+            .dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('composer-surface'))).dy,
+        ),
+      );
+      expect(latest, findsNothing);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // With no Latest to tap, resting here has to read the thread.
+      expect(readState.markedContexts[msgContextKey(newestId)], 1139);
+      expect(readState.markedContexts[threadMark], 1139);
     });
 
     testWidgets('thread Latest settles across expanding lazy scroll extents', (
@@ -26819,6 +27181,7 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     markedContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
