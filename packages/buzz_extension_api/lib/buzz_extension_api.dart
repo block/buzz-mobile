@@ -96,9 +96,11 @@ abstract base class ExtensionHost {
   /// Unless [verified] is true, events are delivered as the relay sent
   /// them: the app does not check their ids or signatures, so verify them
   /// before trusting an author. With [verified], the app drops every event
-  /// whose id does not match its content or whose signature does not match
-  /// its id and pubkey, so a delivered event's [ExtensionEvent.pubkey] is
-  /// its author. It guarantees that what arrives is authentic, not that
+  /// whose pubkey isn't lowercase hex, whose id does not match its content
+  /// or whose signature does not match its id and pubkey, so a delivered
+  /// event's [ExtensionEvent.pubkey] is its author. It checks them off the
+  /// UI thread and still emits them in the order they arrived, with
+  /// [onStoredEventsDelivered] after the stored ones. It guarantees that what arrives is authentic, not that
   /// nothing is missing: repeats are dropped by id before verification, so
   /// a forged event that reuses a real event's id can hide the real one.
   ///

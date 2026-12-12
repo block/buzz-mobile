@@ -8,9 +8,11 @@ The compiler catches renames and removals; read the entry for the rest.
 ## 0.1.1
 
 - `ExtensionHost.subscribe` takes `verified`, `false` unless set. With it,
-  the app checks each event's id against its content and its signature
-  against its id and pubkey, and drops any that fail, so a delivered
-  event's `pubkey` is its author. It doesn't guarantee nothing is missing:
+  the app checks that each event's pubkey is lowercase hex, its id matches
+  its content and its signature matches its id and pubkey, and drops any
+  that fail, so a delivered event's `pubkey` is its author. The checks run
+  off the UI thread; events still arrive in order, and
+  `onStoredEventsDelivered` still follows the stored ones. It doesn't guarantee nothing is missing:
   a forged event that reuses a real event's id can hide the real one.
   `FakeExtensionSubscription.verified` records the request. Existing
   subscriptions are unchanged.
