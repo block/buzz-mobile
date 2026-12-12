@@ -1,5 +1,6 @@
 import 'package:buzz/features/channels/message_content/preview_text.dart';
 import 'package:buzz/features/channels/message_media.dart';
+import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -335,6 +336,41 @@ void main() {
         );
       },
     );
+
+    test('links stay links when asked, with their emphasis', () {
+      final message = 'buzz://message?channel=$_channelId&id=${'ab' * 32}';
+      expect(
+        messagePreviewPieces(
+          '[**docs**](https://x.y/docs) [https://x.y/a_b_c](https://x.y/a_b_c) '
+          '[$message]($message) [Team](buzz://channel/$_channelId) '
+          '[Diagram](https://x.y/d.png) ![](https://x.y/a.png) '
+          '**escalate** in _quiet ~~hours~~_',
+          maxLines: 2,
+          links: true,
+        ),
+        [
+          const PreviewLink('docs', 'https://x.y/docs'),
+          const PreviewText(' '),
+          const PreviewLink('https://x.y/a_b_c', 'https://x.y/a_b_c'),
+          const PreviewText(' '),
+          PreviewLink(
+            message,
+            message,
+            MessageDeepLink(channelId: _channelId, messageId: 'ab' * 32),
+          ),
+          const PreviewText(' '),
+          const PreviewLink('Team', 'buzz://channel/$_channelId'),
+          const PreviewText(' '),
+          const PreviewLink('Diagram', 'https://x.y/d.png'),
+          const PreviewText(' '),
+          const PreviewMedia(MessageMediaKind.image),
+          const PreviewText(' '),
+          const PreviewText('escalate', PreviewEmphasis.bold),
+          const PreviewText(' in '),
+          const PreviewText('quiet hours', PreviewEmphasis.italic),
+        ],
+      );
+    });
 
     test('media links become their kind', () {
       expect(_pieces('look ![](https://x.y/a.png) [clip](https://x.y/b.mp4)'), [
