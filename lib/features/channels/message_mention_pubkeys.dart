@@ -48,8 +48,8 @@ Map<String, UserProfile> _noProfiles() => const {};
 /// Decided from what the app already holds, with no waiting: the partner is
 /// an agent when it is in the agent directory ([knownAgentPubkeys]) or its
 /// cached profile has an owner or declares itself an agent. A partner with no
-/// cached profile is tagged too, since a missed agent wake is worse than one
-/// stray tag on a person.
+/// cached profile, or one whose declaration isn't known yet, is tagged too,
+/// since a missed agent wake is worse than one stray tag on a person.
 String? dmImplicitPartner(
   Iterable<String> partners, {
   Set<String> alreadyTagged = const {},
@@ -64,6 +64,8 @@ String? dmImplicitPartner(
   final key = keys.single;
   if (alreadyTagged.contains(key)) return null;
   final profile = profiles()[key];
-  if (profile == null || profile.wakesInDm) return key;
+  if (profile == null || profile.wakesInDm || profile.declaresAgent == null) {
+    return key;
+  }
   return knownAgentPubkeys().contains(key) ? key : null;
 }

@@ -34,10 +34,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// Restored from the snapshot and not yet checked with the relay this scope.
   final Set<String> _unrevalidated = {};
 
-  /// Restored profiles whose snapshot entry did not record the agent
-  /// declaration. Their same event is admitted once more to learn it.
-  final Set<String> _withoutAgentFlag = {};
-
   /// Lookups whose batch query is on the wire.
   final Set<String> _inFlight = {};
 
@@ -75,7 +71,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _generation++;
     _profileEventOrders.clear();
     _unrevalidated.clear();
-    _withoutAgentFlag.clear();
     _inFlight.clear();
     _absentSince.clear();
     _linkedUnanswered.clear();
@@ -136,9 +131,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         eventId: parsed.eventId,
       );
       _unrevalidated.add(key);
-      if (ProfileSnapshotStorage.lacksAgentFlag(parsed.profile)) {
-        _withoutAgentFlag.add(key);
-      }
     }
     return _latest = restored;
   }
@@ -504,7 +496,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         createdAt: parsed.createdAt,
         eventId: parsed.eventId,
       );
-      _withoutAgentFlag.remove(parsed.profile.pubkey);
       changed = true;
     }
     if (changed) state = updated;
@@ -531,7 +522,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _isNewer(pubkey, createdAt, eventId) ||
       (_profileEventOrders[pubkey]?.eventId == eventId &&
           ((evidence && state[pubkey]?.ownerEvidence == null) ||
-              _withoutAgentFlag.contains(pubkey)));
+              state[pubkey]?.declaresAgent == null));
 
   bool _cacheProfileEvent(NostrEvent event, Map<String, UserProfile> profiles) {
     if (event.kind != 0) return false;
@@ -549,7 +540,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       createdAt: event.createdAt,
       eventId: event.id,
     );
-    _withoutAgentFlag.remove(pubkey);
     return true;
   }
 }
