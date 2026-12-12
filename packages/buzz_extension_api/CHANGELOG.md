@@ -5,7 +5,7 @@ preview: a minor version (0.1 to 0.2) may break extensions, and a patch
 version won't. Each entry says what changed in meaning, not just in shape.
 The compiler catches renames and removals; read the entry for the rest.
 
-## 0.1.1
+## 0.1.2
 
 - `ExtensionHost.subscribe` takes `verified`, `false` unless set. With it,
   the app checks that each event's pubkey is lowercase hex, its id matches
@@ -16,6 +16,14 @@ The compiler catches renames and removals; read the entry for the rest.
   a forged event that reuses a real event's id can hide the real one.
   `FakeExtensionSubscription.verified` records the request. Existing
   subscriptions are unchanged.
+
+## 0.1.1
+
+- `ExtensionDestination.visibleByDefault`, `true` unless set, says whether
+  a destination's navigation entry shows before the user chooses. Settings
+  lists every destination with a switch to show or hide it on that device,
+  and hiding an open destination closes its page. Existing destinations are
+  unchanged.
 
 ## 0.1.0
 
