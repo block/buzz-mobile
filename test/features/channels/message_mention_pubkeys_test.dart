@@ -20,7 +20,7 @@ void main() {
         senderPubkey: _self,
         explicitMentions: const [],
         dmPartners: const [_self, _agent],
-        profiles: _profiles,
+        profiles: () => _profiles,
       ),
       [_agent],
     );
@@ -31,7 +31,7 @@ void main() {
         explicitMentions: const [],
         dmPartners: const [_human],
         knownAgentPubkeys: () => const {_human},
-        profiles: {_human: _profiles[_human]!},
+        profiles: () => {_human: _profiles[_human]!},
       ),
       [_human],
     );
@@ -44,7 +44,7 @@ void main() {
         senderPubkey: _self,
         explicitMentions: const [],
         dmPartners: const [_declared],
-        profiles: _profiles,
+        profiles: () => _profiles,
       ),
       [_declared],
     );
@@ -56,7 +56,7 @@ void main() {
         senderPubkey: _self,
         explicitMentions: const [],
         dmPartners: const ['stranger'],
-        profiles: _profiles,
+        profiles: () => _profiles,
       ),
       ['stranger'],
     );
@@ -68,7 +68,7 @@ void main() {
         senderPubkey: _self,
         explicitMentions: const [_human, _agent],
         dmPartners: const [_agent],
-        profiles: _profiles,
+        profiles: () => _profiles,
       ),
       [_human, _agent],
     );
@@ -80,7 +80,7 @@ void main() {
         senderPubkey: _self,
         explicitMentions: const [],
         dmPartners: const [_human],
-        profiles: _profiles,
+        profiles: () => _profiles,
       ),
       isEmpty,
     );
@@ -89,7 +89,7 @@ void main() {
         senderPubkey: _self,
         explicitMentions: const [_human],
         dmPartners: const [_human],
-        profiles: _profiles,
+        profiles: () => _profiles,
       ),
       [_human],
     );
@@ -103,7 +103,7 @@ void main() {
         explicitMentions: const [],
         dmPartners: const [_human, _agent, _declared, 'stranger'],
         knownAgentPubkeys: () => const {_agent},
-        profiles: _profiles,
+        profiles: () => _profiles,
       ),
       isEmpty,
     );
@@ -112,7 +112,7 @@ void main() {
         senderPubkey: _self,
         explicitMentions: const [_agent],
         dmPartners: const [_human, _agent, 'stranger'],
-        profiles: _profiles,
+        profiles: () => _profiles,
       ),
       [_agent],
     );
@@ -136,21 +136,21 @@ void main() {
       explicitMentions: const [],
       dmPartners: const [_human, _agent],
       knownAgentPubkeys: directory,
-      profiles: _profiles,
+      profiles: () => _profiles,
     );
     messageMentionPubkeys(
       senderPubkey: _self,
       explicitMentions: const [_human],
       dmPartners: const [_human],
       knownAgentPubkeys: directory,
-      profiles: _profiles,
+      profiles: () => _profiles,
     );
     messageMentionPubkeys(
       senderPubkey: _self,
       explicitMentions: const [],
       dmPartners: const [_agent],
       knownAgentPubkeys: directory,
-      profiles: _profiles,
+      profiles: () => _profiles,
     );
     expect(reads, 0);
   });
@@ -160,7 +160,7 @@ void main() {
       messageMentionPubkeys(
         senderPubkey: _self,
         explicitMentions: const [],
-        profiles: const {},
+        profiles: () => const {},
       ),
       isEmpty,
     );

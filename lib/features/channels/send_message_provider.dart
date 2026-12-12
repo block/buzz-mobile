@@ -25,7 +25,6 @@ class SendMessage {
   final SignedEventRelay _signedEventRelay;
   final Future<List<ChannelMember>> Function(String channelId) _fetchMembers;
   final Map<String, UserProfile> Function() _readUserCache;
-  final List<ChannelMember>? Function(String channelId) _readCachedMembers;
   final Set<String> Function() _readKnownAgentPubkeys;
   final void Function(String channelId, NostrEvent event) _addLocalMessage;
   final void Function(String channelId, String eventId)
@@ -39,7 +38,6 @@ class SendMessage {
     required Future<List<ChannelMember>> Function(String channelId)
     fetchMembers,
     required Map<String, UserProfile> Function() readUserCache,
-    List<ChannelMember>? Function(String channelId)? readCachedMembers,
     Set<String> Function()? readKnownAgentPubkeys,
     required void Function(String channelId, NostrEvent event) addLocalMessage,
     void Function(String channelId, String eventId)?
@@ -51,7 +49,6 @@ class SendMessage {
   }) : _signedEventRelay = signedEventRelay,
        _fetchMembers = fetchMembers,
        _readUserCache = readUserCache,
-       _readCachedMembers = readCachedMembers ?? ((_) => null),
        _readKnownAgentPubkeys = readKnownAgentPubkeys ?? (() => const {}),
        _addLocalMessage = addLocalMessage,
        _markLocalMessageForAnimation =
@@ -105,7 +102,7 @@ class SendMessage {
       explicitMentions: explicitMentions,
       dmPartners: dmRecipientPubkeys,
       knownAgentPubkeys: _readKnownAgentPubkeys,
-      profiles: _readUserCache(),
+      profiles: _readUserCache,
     );
 
     final journal = QueuedEventJournal.current;
@@ -284,13 +281,10 @@ class SendMessage {
     try {
       members = await _fetchMembers(channelId);
     } catch (_) {
-      // Fall back below so an unavailable membership query does not block
-      // ordinary DM sends.
-    }
-    // Without a fresh roster, the latest cached one, as a queued send uses,
-    // and only then the conversation metadata.
-    if (members == null || members.isEmpty) {
-      members = _readCachedMembers(channelId);
+      // Fall back to metadata below, as the composer's preflight does, so an
+      // unavailable membership query does not block ordinary DM sends. A
+      // cached roster is not used: it can predate a member the preflight
+      // already admitted from the metadata.
     }
 
     final author = authorPubkey?.toLowerCase();
@@ -445,8 +439,6 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
     fetchMembers: (channelId) =>
         ref.read(channelMembersProvider(channelId).future),
     readUserCache: () => ref.read(userCacheProvider),
-    readCachedMembers: (channelId) =>
-        ref.read(latestChannelMembersProvider(channelId)),
     // Only the directory already held: a cold notification reply must not
     // start a directory read that main never makes there.
     readKnownAgentPubkeys: () => ref.exists(knownAgentPubkeysProvider)

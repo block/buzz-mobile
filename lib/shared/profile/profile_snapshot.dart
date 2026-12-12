@@ -51,6 +51,16 @@ class ProfileSnapshotStorage {
   /// Retirement epochs shared by every storage over the same preferences.
   static final _epochsByPrefs = Expando<Map<String, int>>();
 
+  /// Profiles restored from an entry written before the agent declaration
+  /// was stored, as by main. Their declaration is unknown until the profile
+  /// is read again.
+  static final _withoutAgentFlag = Expando<bool>();
+
+  /// Whether [profile] came from an entry that did not record whether it
+  /// declares itself an agent.
+  static bool lacksAgentFlag(UserProfile profile) =>
+      _withoutAgentFlag[profile] ?? false;
+
   Map<String, int> get _epochs => _epochsByPrefs[_prefs] ??= {};
 
   /// The scope key. `wss://`/`ws://` origins fold to `https://`/`http://`
@@ -171,7 +181,8 @@ class ProfileSnapshotStorage {
       'about': ?profile.about,
       'nip05': ?profile.nip05Handle,
       'owner': ?profile.ownerPubkey,
-      if (profile.declaresAgent) 'agent': true,
+      // Written both ways, so an entry without it marks older data.
+      'agent': profile.declaresAgent,
     };
   }
 
@@ -181,25 +192,23 @@ class ProfileSnapshotStorage {
     final pubkey = (json['pubkey'] as String).toLowerCase();
     final createdAt = json['created_at'] as int;
     final eventId = json['event_id'] as String;
-    return (
-      profile: UserProfile(
+    final profile = UserProfile(
+      pubkey: pubkey,
+      displayName: json['display_name'] as String?,
+      avatarUrl: json['avatar_url'] as String?,
+      about: json['about'] as String?,
+      nip05Handle: json['nip05'] as String?,
+      ownerPubkey: json['owner'] as String?,
+      declaresAgent: json['agent'] == true,
+      ownerEvidence: _decodeEvidence(
+        json['signed'],
         pubkey: pubkey,
-        displayName: json['display_name'] as String?,
-        avatarUrl: json['avatar_url'] as String?,
-        about: json['about'] as String?,
-        nip05Handle: json['nip05'] as String?,
-        ownerPubkey: json['owner'] as String?,
-        declaresAgent: json['agent'] == true,
-        ownerEvidence: _decodeEvidence(
-          json['signed'],
-          pubkey: pubkey,
-          createdAt: createdAt,
-          eventId: eventId,
-        ),
+        createdAt: createdAt,
+        eventId: eventId,
       ),
-      createdAt: createdAt,
-      eventId: eventId,
     );
+    if (!json.containsKey('agent')) _withoutAgentFlag[profile] = true;
+    return (profile: profile, createdAt: createdAt, eventId: eventId);
   }
 
   /// An entry stored as its signed event. Its display fields are read from

@@ -89,7 +89,7 @@ final queueConversationTextProvider = Provider(
             ? [
                 for (final partner in dmParticipantPubkeys(
                   channel!,
-                  ref.read(latestChannelMembersProvider(channelId)),
+                  _queuedDmRoster(ref, channelId),
                 ))
                   if (partner.toLowerCase() != scope.pubkey.toLowerCase())
                     partner.toLowerCase(),
@@ -108,7 +108,7 @@ final queueConversationTextProvider = Provider(
                 knownAgentPubkeys: () => ref.exists(knownAgentPubkeysProvider)
                     ? ref.read(knownAgentPubkeysProvider)
                     : const {},
-                profiles: ref.read(userCacheProvider),
+                profiles: () => ref.read(userCacheProvider),
               )
             : recipients;
         try {
@@ -277,3 +277,14 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     if (!disposed) wake();
   });
 });
+
+/// The roster a queued DM saves its partners from, as the composer's
+/// preflight admits mentions: the loaded roster, kept while a refresh is in
+/// flight, or the conversation metadata when the last read failed. A roster
+/// cached before a failed read can predate a member who joined in place,
+/// whom the preflight already admitted from the metadata.
+List<ChannelMember>? _queuedDmRoster(Ref ref, String channelId) {
+  final read = ref.read(channelMembersProvider(channelId));
+  if (read.hasError && !read.isLoading) return null;
+  return ref.read(latestChannelMembersProvider(channelId));
+}

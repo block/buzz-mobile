@@ -5,14 +5,15 @@ import '../../shared/profile/user_profile.dart';
 /// Explicit mentions are always preserved. In a DM ([dmPartners] non-null),
 /// the partner from [dmImplicitPartner] is also addressed with a `p` tag
 /// without inserting a visible `@mention`. Outside a DM, only explicit
-/// mentions are addressed. [knownAgentPubkeys] is read only when a 1:1
-/// partner isn't already mentioned, so other sends never build it.
+/// mentions are addressed. [knownAgentPubkeys] and [profiles] are read only
+/// when a 1:1 partner isn't already mentioned, so other sends never build the
+/// directory or decode the profile cache.
 List<String> messageMentionPubkeys({
   required String? senderPubkey,
   required Iterable<String> explicitMentions,
   Iterable<String>? dmPartners,
   Set<String> Function() knownAgentPubkeys = _noAgents,
-  Map<String, UserProfile> profiles = const {},
+  Map<String, UserProfile> Function() profiles = _noProfiles,
 }) {
   final sender = senderPubkey?.toLowerCase();
   final mentioned = [
@@ -37,6 +38,8 @@ List<String> messageMentionPubkeys({
 
 Set<String> _noAgents() => const {};
 
+Map<String, UserProfile> _noProfiles() => const {};
+
 /// The DM partner a message tags without a typed mention, like desktop: only
 /// a 1:1 DM's other member, and only when it is an agent, because a hosted
 /// agent wakes only on a `p` tag naming it and a `p` tag on a person is a
@@ -51,7 +54,7 @@ String? dmImplicitPartner(
   Iterable<String> partners, {
   Set<String> alreadyTagged = const {},
   required Set<String> Function() knownAgentPubkeys,
-  required Map<String, UserProfile> profiles,
+  required Map<String, UserProfile> Function() profiles,
 }) {
   final keys = {
     for (final partner in partners)
@@ -60,7 +63,7 @@ String? dmImplicitPartner(
   if (keys.length != 1) return null;
   final key = keys.single;
   if (alreadyTagged.contains(key)) return null;
-  final profile = profiles[key];
+  final profile = profiles()[key];
   if (profile == null || profile.wakesInDm) return key;
   return knownAgentPubkeys().contains(key) ? key : null;
 }
