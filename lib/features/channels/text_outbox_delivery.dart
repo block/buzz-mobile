@@ -74,12 +74,12 @@ final class TextOutboxDelivery {
         final draft = message.draft;
         final saved = message.signedEvent;
         // An unsigned DM row decides its tags now, before its first
-        // signature, from its saved partners and the live send's rule. A
-        // saved one is republished exactly as signed: its own tags are the
-        // recipients, and passing no partners keeps the sender from
-        // deciding them again.
+        // signature, from its typed mentions, its saved partners and the
+        // live send's rule. A saved one is republished exactly as signed:
+        // its own tags are the recipients, and passing no partners keeps the
+        // sender from deciding them again.
         final recipients = saved == null
-            ? draft.recipients
+            ? draft.mentions ?? draft.recipients
             : readMentionTags(saved.tags).mentions;
         await sender.call(
           channelId: draft.channelId,

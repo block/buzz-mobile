@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../mentions/mention_tags.dart';
 import '../relay/nostr_models.dart';
 
 /// A local community and its signing identity.
@@ -34,6 +35,11 @@ typedef TextOutboxDraft = ({
   // A DM's partners, so its tags are decided when it's signed. Null outside
   // a DM, and for rows saved by builds that settled tags when queued.
   List<String>? dmPartners,
+  // A DM's typed mentions, which this build signs with the partner rule.
+  // [recipients] keeps the full settled list a build from main sends as is,
+  // and is rewritten to the signed tags with the signature. Null wherever
+  // [dmPartners] is.
+  List<String>? mentions,
 });
 
 /// One durable send, identified locally before it has a signed event.
@@ -55,6 +61,10 @@ final class TextOutboxMessage {
         implicitSoloAgent: row['solo_agent'] as String?,
         personal: row['personal'] == 1,
         dmPartners: switch (row['dm_partners']) {
+          final String data => (jsonDecode(data) as List).cast<String>(),
+          _ => null,
+        },
+        mentions: switch (row['mentions']) {
           final String data => (jsonDecode(data) as List).cast<String>(),
           _ => null,
         },
@@ -156,8 +166,8 @@ final class TextOutboxStore {
       INSERT INTO outbox (
         id, community_id, pubkey, channel_id, parent_id, root_id, text,
         content, recipients, tags, solo_agent, personal, dm_partners,
-        signed_event
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mentions, signed_event
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
       ''',
         [
@@ -175,6 +185,10 @@ final class TextOutboxStore {
           draft.personal ? 1 : 0,
           switch (draft.dmPartners) {
             final partners? => jsonEncode(partners),
+            null => null,
+          },
+          switch (draft.mentions) {
+            final mentions? => jsonEncode(mentions),
             null => null,
           },
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
@@ -200,14 +214,19 @@ final class TextOutboxStore {
     ],
   );
 
-  /// Saves the signed bytes before they can reach the relay.
+  /// Saves the signed bytes before they can reach the relay, and the
+  /// recipients they were signed with in the same write, so a build from
+  /// main retrying the row rebuilds the same tags and republishes it.
   Future<void> saveSignature(
     TextOutboxScope scope,
     String id,
     NostrEvent event,
   ) => _run(
     (db) {
-      _update(db, scope, id, 'signed_event = ?', [jsonEncode(event.toJson())]);
+      _update(db, scope, id, 'signed_event = ?, recipients = ?', [
+        jsonEncode(event.toJson()),
+        jsonEncode(readMentionTags(event.tags).mentions),
+      ]);
     },
     write: true,
     scope: scope,
@@ -406,18 +425,24 @@ void _transaction(Database db, void Function() body) {
 
 void _migrate(Database db) {
   const version = 3;
+  // Nullable columns added in place keep the format readable by builds
+  // without them: they insert and read named columns, so the version stays 3
+  // and a build from main still sends after this one opened the database.
+  const added = ['dm_partners', 'mentions'];
   if (db.userVersion case 1 || 2 || 3) {
-    final hasDmPartners = db
-        .select('PRAGMA table_info(outbox)')
-        .any((column) => column['name'] == 'dm_partners');
-    if (db.userVersion == version && hasDmPartners) return;
+    final columns = {
+      for (final column in db.select('PRAGMA table_info(outbox)'))
+        column['name'] as String,
+    };
+    final missing = [
+      for (final name in added)
+        if (!columns.contains(name)) name,
+    ];
+    if (db.userVersion == version && missing.isEmpty) return;
     _transaction(db, () {
-      // An added nullable column keeps the format readable by builds without
-      // it: they insert and read named columns, so the version stays 3 and a
-      // build from main still sends after this one opened the database. Rows
-      // from earlier builds keep the recipients settled when queued.
-      if (!hasDmPartners) {
-        db.execute('ALTER TABLE outbox ADD COLUMN dm_partners TEXT');
+      // Rows from earlier builds keep the recipients settled when queued.
+      for (final name in missing) {
+        db.execute('ALTER TABLE outbox ADD COLUMN $name TEXT');
       }
       if (db.userVersion == version) return;
       // Earlier builds marked a send unconfirmed from an attempt counter and
@@ -453,6 +478,7 @@ void _migrate(Database db) {
         solo_agent TEXT,
         personal INTEGER NOT NULL,
         dm_partners TEXT,
+        mentions TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
         signed_event TEXT
       )
