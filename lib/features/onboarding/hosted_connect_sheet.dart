@@ -123,7 +123,10 @@ class HostedConnectSheet extends HookConsumerWidget {
       HostedFlowStage.browserReturned =>
         'Continue setup in your browser. Open your community in Buzz when it is ready.',
       HostedFlowStage.complete => 'Your community is ready.',
-      HostedFlowStage.blocked => hostedFlowProblemMessage(flow.problem),
+      HostedFlowStage.blocked => hostedFlowProblemMessage(
+        flow.problem,
+        repairWaitCode: flow.repairWaitCode,
+      ),
     };
     if (fullScreen && stage == HostedFlowStage.chooseCommunities) {
       return HostedCommunitySelection(
@@ -158,7 +161,12 @@ class HostedConnectSheet extends HookConsumerWidget {
         ),
         const SizedBox(height: Grid.twelve),
       ],
-      if (!fullScreen) Text(message, style: context.textTheme.bodyLarge),
+      if (!fullScreen)
+        Semantics(
+          container: stage == HostedFlowStage.blocked,
+          liveRegion: stage == HostedFlowStage.blocked,
+          child: Text(message, style: context.textTheme.bodyLarge),
+        ),
       const SizedBox(height: Grid.sm),
       if (stage == HostedFlowStage.confirmBackup) ...[
         Text(
@@ -272,7 +280,7 @@ class HostedConnectSheet extends HookConsumerWidget {
           onPressed: flow.skipConflictingCommunity,
           child: const Text('Keep saved identity and skip'),
         ),
-      if (flow.canChooseDifferentIdentity)
+      if (flow.canChooseDifferentIdentity && !flow.canRepairIdentity)
         FilledButton(
           onPressed: flow.chooseDifferentIdentity,
           child: const Text('Choose a different identity'),
@@ -295,6 +303,26 @@ class HostedConnectSheet extends HookConsumerWidget {
           '${flow.addedCommunityCount == 1 ? "community" : "communities"} added and kept.'
           '${flow.canRetry && stage == HostedFlowStage.blocked ? " Retry continues the remaining additions." : ""}',
         ),
+      if (flow.canRepairIdentity) ...[
+        if (flow.problem == HostedFlowProblem.repairWaiting &&
+            flow.repairRetryAfterSeconds != null)
+          Text(hostedRepairWaitMessage(flow.repairRetryAfterSeconds!)),
+        FilledButton(
+          onPressed: flow.repairIdentity,
+          child: Text(
+            flow.problem == HostedFlowProblem.repairWaiting
+                ? 'Check again'
+                : flow.problem == HostedFlowProblem.repairRestart
+                ? 'Restart repair'
+                : 'Re-pair identity',
+          ),
+        ),
+        if (flow.canChooseDifferentIdentity)
+          TextButton(
+            onPressed: flow.chooseDifferentIdentity,
+            child: const Text('Choose a different identity'),
+          ),
+      ],
       if (working && !fullScreen) const Center(child: BeeLoadingMark()),
       if (!working &&
           stage != HostedFlowStage.profile &&
@@ -338,6 +366,12 @@ class HostedConnectSheet extends HookConsumerWidget {
         flow.addingCommunityName == null
             ? 'Getting ready…'
             : 'Joining your community',
+      HostedFlowStage.blocked when flow.canRepairIdentity =>
+        flow.problem == HostedFlowProblem.repairConfirmation
+            ? 'Re-pair your identity'
+            : flow.problem == HostedFlowProblem.repairWaiting
+            ? 'Waiting to re-pair'
+            : 'Restart identity repair',
       HostedFlowStage.blocked =>
         flow.failedCommunityName == null
             ? 'Let’s try that again'
@@ -351,6 +385,7 @@ class HostedConnectSheet extends HookConsumerWidget {
     return OnboardingStepPage(
       title: title,
       subtitle: message,
+      announceStatus: stage == HostedFlowStage.blocked,
       onBack: onBack ?? () {},
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

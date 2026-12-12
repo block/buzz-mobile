@@ -10,6 +10,49 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+  test(
+    'public repair login requires one well-formed action identifier',
+    () async {
+      const action = '12345678-1234-1234-1234-123456789012';
+      for (final host in ['app.builderlab.xyz', 'app.builderlabstaging.xyz']) {
+        final logins = <Uri>[];
+        final auth = BrowserAuth(
+          origin: Uri.https(host),
+          openBrowser: (uri) async {
+            logins.add(uri);
+            return null;
+          },
+        );
+        try {
+          for (final invalid in [
+            '',
+            'invalid',
+            '$action\n',
+            action.toUpperCase().replaceFirst('1', 'A'),
+          ]) {
+            await expectLater(
+              auth.start({'type': 'reconnect'}, nostrIdentityActionId: invalid),
+              throwsA(BrowserAuthFailure.unavailable),
+            );
+          }
+          expect(logins, isEmpty);
+          expect(await auth.retainedIntent(), isNull);
+          await auth.start({
+            'type': 'reconnect',
+          }, nostrIdentityActionId: action);
+          expect(logins.single.path, '/api/goose/v1/auth/login');
+          expect(logins.single.queryParametersAll['nostr_identity_action_id'], [
+            action,
+          ]);
+          expect(logins.single.queryParameters['type'], 'cli');
+          expect(logins.single.queryParameters['product'], 'buzz');
+        } finally {
+          await auth.dispose();
+        }
+      }
+    },
+  );
+
   test('cold-start callback restores PKCE and intent, consumes once', () async {
     late Uri login;
     final first = BrowserAuth(

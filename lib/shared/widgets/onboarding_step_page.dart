@@ -17,6 +17,7 @@ class OnboardingStepPage extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.announceStatus = false,
     this.onConnectionOptions,
     this.foregroundProgress = 0,
     this.keyboardBottomSpacing = Grid.sm,
@@ -27,6 +28,7 @@ class OnboardingStepPage extends StatelessWidget {
 
   final String title;
   final String? subtitle;
+  final bool announceStatus;
   final VoidCallback? onConnectionOptions;
   final double foregroundProgress;
   final double keyboardBottomSpacing;
@@ -53,6 +55,39 @@ class OnboardingStepPage extends StatelessWidget {
       minimumSize: const Size.fromHeight(52),
       shape: const StadiumBorder(),
     );
+    final status = <Widget>[
+      GestureDetector(
+        key: onConnectionOptions == null
+            ? null
+            : const Key('developer-pairing-trigger'),
+        excludeFromSemantics: true,
+        child: Semantics(
+          header: true,
+          namesRoute: true,
+          customSemanticsActions: onConnectionOptions == null
+              ? null
+              : {
+                  const CustomSemanticsAction(label: 'More connection options'):
+                      onConnectionOptions!,
+                },
+          child: Text(
+            title,
+            style: OnboardingTypography.title.copyWith(
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+        ),
+      ),
+      if (subtitle != null) ...[
+        const SizedBox(height: Grid.xs),
+        Text(
+          subtitle!,
+          style: OnboardingTypography.subtitle.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    ];
     final page = Theme(
       data: theme.copyWith(
         filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
@@ -172,56 +207,26 @@ class OnboardingStepPage extends StatelessWidget {
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.stretch,
                                               children: [
-                                                GestureDetector(
-                                                  key:
-                                                      onConnectionOptions ==
-                                                          null
-                                                      ? null
-                                                      : const Key(
-                                                          'developer-pairing-trigger',
-                                                        ),
-                                                  excludeFromSemantics: true,
-                                                  child: Semantics(
+                                                if (announceStatus)
+                                                  Semantics(
+                                                    container: true,
                                                     header: true,
                                                     namesRoute: true,
-                                                    customSemanticsActions:
-                                                        onConnectionOptions ==
-                                                            null
-                                                        ? null
-                                                        : {
-                                                            const CustomSemanticsAction(
-                                                              label:
-                                                                  'More connection options',
-                                                            ): onConnectionOptions!,
-                                                          },
-                                                    child: Text(
+                                                    liveRegion: true,
+                                                    excludeSemantics: true,
+                                                    label: [
                                                       title,
-                                                      style:
-                                                          OnboardingTypography
-                                                              .title
-                                                              .copyWith(
-                                                                color: theme
-                                                                    .colorScheme
-                                                                    .onSurface,
-                                                              ),
+                                                      ?subtitle,
+                                                    ].join('\n'),
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .stretch,
+                                                      children: status,
                                                     ),
-                                                  ),
-                                                ),
-                                                if (subtitle != null) ...[
-                                                  const SizedBox(
-                                                    height: Grid.xs,
-                                                  ),
-                                                  Text(
-                                                    subtitle!,
-                                                    style: OnboardingTypography
-                                                        .subtitle
-                                                        .copyWith(
-                                                          color: theme
-                                                              .colorScheme
-                                                              .onSurfaceVariant,
-                                                        ),
-                                                  ),
-                                                ],
+                                                  )
+                                                else
+                                                  ...status,
                                                 const SizedBox(height: Grid.xs),
                                                 content,
                                                 const Spacer(),

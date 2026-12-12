@@ -1,6 +1,8 @@
 import 'package:buzz/shared/hosted/hosted_environment.dart';
 import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'dart:async';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
 import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/services.dart';
@@ -101,6 +103,10 @@ class HostedJourneyFixture {
   int discoveries = 0;
   bool expiredSession = false;
   bool denyAssertion = false;
+  int repairEligibilityStatus = 404;
+  String repairEligibilityState = 'eligible';
+  Object? repairEligibilityFailure;
+  Future<void> Function()? beforeRepairEligibilityReturn;
 
   /// The `Date` the issuer's refusal carries, when [denyAssertion] is set.
   DateTime? denialDate;
@@ -239,6 +245,23 @@ class HostedJourneyFixture {
               'uploaded': 1,
             }
           : <Object>[];
+    } else if (path.endsWith('/repair-eligibility')) {
+      await beforeRepairEligibilityReturn?.call();
+      final failure = repairEligibilityFailure;
+      if (failure != null) throw failure;
+      return http.Response(
+        jsonEncode(
+          repairEligibilityStatus == 200
+              ? {
+                  'state': repairEligibilityState,
+                  'pubkey_hex': (jsonDecode(request.body) as Map)['pubkey_hex'],
+                }
+              : {
+                  'error': {'code': 'identity_action_unavailable'},
+                },
+        ),
+        repairEligibilityStatus,
+      );
     } else if (path.endsWith('/current')) {
       if (expiredSession) return http.Response('{}', 401);
       result = {
@@ -493,6 +516,9 @@ class HostedJourneyFixture {
     bool openEntry = true,
     bool addingCommunity = true,
     bool realUploads = false,
+    bool disableAnimations = true,
+    bool realChannels = false,
+    SharedPreferences? preferences,
     PairingCredentialValidator? pairingValidator,
     PairingSocketFactory? pairingSocketFactory,
   }) async {
@@ -516,8 +542,10 @@ class HostedJourneyFixture {
     );
     await tester.pumpWidget(
       WidgetHelpers.testable(
-        disableAnimations: true,
+        disableAnimations: disableAnimations,
         overrides: [
+          if (preferences != null)
+            savedPrefsProvider.overrideWithValue(preferences),
           hostedFlowProvider.overrideWith(createFlow),
           if (!realUploads)
             mediaUploadServiceProvider.overrideWith((ref) {
@@ -602,7 +630,7 @@ class HostedJourneyFixture {
             ),
           ],
           communitySnapshotWriterProvider.overrideWithValue((_) async {}),
-          channelsProvider.overrideWith(_NoChannels.new),
+          if (!realChannels) channelsProvider.overrideWith(_NoChannels.new),
           profileProvider.overrideWith(() => _Profile(this)),
           inviteJoinRecoveryProvider.overrideWithValue(
             (scope) => _Recovery(this, scope),

@@ -1,8 +1,9 @@
 import 'hosted_flow.dart';
 
 String hostedFlowProblemMessage(
-  HostedFlowProblem? problem,
-) => switch (problem) {
+  HostedFlowProblem? problem, {
+  String? repairWaitCode,
+}) => switch (problem) {
   HostedFlowProblem.communityCreationRejected =>
     'This community could not be created. Leave setup to choose another address, or check your hosted community limit in Builderlab.',
   HostedFlowProblem.communityNameTaken =>
@@ -23,6 +24,14 @@ String hostedFlowProblemMessage(
     'This account, or the account that owns it, is restricted in this community. Contact a community administrator. If the restriction is temporary, try again after it ends.',
   HostedFlowProblem.inviteOwnerMismatch =>
     'This account does not match its recorded owner. Use the correct account or owner identity to join this community.',
+  HostedFlowProblem.repairConfirmation =>
+    'Re-pair this identity with your account? You will sign in again to confirm. Any local desktop agents will need to be re-approved in Buzz desktop.',
+  HostedFlowProblem.repairWaiting when repairWaitCode == 'too_many_attempts' =>
+    'Too many identity repair attempts. Wait before trying again. Your saved key has been kept.',
+  HostedFlowProblem.repairWaiting =>
+    'Identity re-pairing is not ready yet. Wait for the cooldown and pending disconnections to finish, then check again. Your saved key has been kept.',
+  HostedFlowProblem.repairRestart =>
+    'Your repair login expired or is no longer valid. Restart the repair to sign in again. Your saved key has been kept.',
   HostedFlowProblem.denied => 'This account does not have access.',
   HostedFlowProblem.differentAccount =>
     'Your browser signed in to a different account. Sign in to your original account on the web, then reopen setup. Your saved account and keys have been kept.',
@@ -33,7 +42,7 @@ String hostedFlowProblemMessage(
   HostedFlowProblem.requestRejected =>
     'The account service could not accept this setup request. Your saved account and identity have been kept.',
   HostedFlowProblem.identityRefused =>
-    'Builderlab no longer accepts this identity. Unpairing an identity retires it for good. Choose a different identity to continue.',
+    'Builderlab cannot re-pair this identity. Choose a different identity to continue.',
   HostedFlowProblem.identityAlreadyBound =>
     'This identity is already connected to another account, or is waiting on an approval. Try again later.',
   HostedFlowProblem.invalidResponse =>
@@ -48,3 +57,13 @@ String hostedFlowProblemMessage(
     'We could not safely recover an identity for this account. Your saved keys have been kept.',
   _ => 'We could not finish connecting. You can try again.',
 };
+
+/// Round up so the displayed wait never invites a retry before Retry-After.
+String hostedRepairWaitMessage(int seconds) {
+  final (count, unit) = seconds >= 3600
+      ? ((seconds / 3600).ceil(), 'hour')
+      : seconds >= 60
+      ? ((seconds / 60).ceil(), 'minute')
+      : (seconds, 'second');
+  return 'Try again in $count $unit${count == 1 ? '' : 's'}.';
+}

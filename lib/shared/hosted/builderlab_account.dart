@@ -35,6 +35,41 @@ enum AccountFailure {
   /// The server definitively refused this request (400/404/409/422); sending
   /// it again unchanged cannot succeed.
   rejected,
+
+  /// A purpose-bound identity login must be started again.
+  identityActionRequired,
+
+  /// The server supplied a bounded wait before an identity repair can proceed.
+  rateLimited,
+}
+
+enum IdentityRepairEligibilityState {
+  eligible,
+  waiting,
+
+  /// A definitive 404: self-service is unavailable for this key.
+  unavailable,
+
+  /// No eligibility conclusion (timeout, transport, 5xx or unexpected reply).
+  /// Explicit checks remain retryable; this is not evidence of a refusal.
+  failed,
+}
+
+/// Advisory read results carry their own metadata, never a request-global
+/// rejection that could race verification or another account request.
+class IdentityRepairEligibility {
+  const IdentityRepairEligibility(
+    this.state, {
+    this.retryAfterSeconds,
+    this.code,
+  });
+  final IdentityRepairEligibilityState state;
+  final int? retryAfterSeconds;
+  final String? code;
+
+  bool get offered =>
+      state == IdentityRepairEligibilityState.eligible ||
+      state == IdentityRepairEligibilityState.waiting;
 }
 
 class BuilderlabAccount {
@@ -110,6 +145,10 @@ class BuilderlabAccountClient {
   /// failure (`unreachable`, `insecure`, `timedOut`, `network`) or an
   /// unexpected status such as `http302`. Safe to show; callers clear it.
   String? lastUnavailableCause;
+
+  /// Safe identity-action failure metadata; never includes server text.
+  ({String path, int status, String? code, int? retryAfterSeconds})?
+  lastIdentityActionFailure;
 
   /// The key of the last relay assertion issued, which the account has bound
   /// by then. Callers clear it.
@@ -471,12 +510,118 @@ class BuilderlabAccountClient {
     String? signer,
   }) => _post(path, body, expectedSubject: expectedSubject, signer: signer);
 
+  static const repairEligibilityTimeout = Duration(seconds: 5);
+
+  /// A bounded, read-only advisory request. It deliberately bypasses the
+  /// account mutation queue and never changes session or rejection metadata.
+  Future<IdentityRepairEligibility> repairEligibility(
+    String pubkey, {
+    required String expectedSubject,
+  }) async {
+    const failed = IdentityRepairEligibility(
+      IdentityRepairEligibilityState.failed,
+    );
+    final session = _account;
+    final epoch = _sessionGeneration.value;
+    final credential = _credential;
+    if (_disposed ||
+        credential == null ||
+        session?.subject != expectedSubject ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(pubkey)) {
+      return failed;
+    }
+    final request =
+        http.Request(
+            'POST',
+            accountOrigin.replace(
+              path: '$_prefix/v1/buzz/nostr-identities/repair-eligibility',
+            ),
+          )
+          ..followRedirects = false
+          ..headers.addAll({
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'Origin': accountOrigin.toString(),
+            'X-BB-Session-Credential': credential,
+          })
+          ..body = jsonEncode({'pubkey_hex': pubkey});
+    int? status;
+    var waiting = false;
+    int? retryAfter;
+    http.Response? response;
+    try {
+      response = await boundedHttpResponse(
+        _http,
+        request,
+        timeout: repairEligibilityTimeout,
+        onHeaders: (headers) {
+          status = headers.statusCode;
+          waiting = status == 429;
+          if (waiting) {
+            final seconds = int.tryParse(headers.headers['retry-after'] ?? '');
+            retryAfter = seconds != null && seconds >= 0 ? seconds : null;
+          } else if (headers.statusCode != 200) {
+            throw AccountFailure.unavailable;
+          }
+        },
+      );
+    } catch (_) {
+      // A timeout/transport failure is not an enrollment gate. A received
+      // throttle still carries its bounded wait even if its body was lost.
+    }
+    if (_disposed ||
+        epoch != _sessionGeneration.value ||
+        _account?.subject != expectedSubject ||
+        credential != _credential) {
+      return failed;
+    }
+    if (status == 404) {
+      return const IdentityRepairEligibility(
+        IdentityRepairEligibilityState.unavailable,
+      );
+    }
+    if (waiting) {
+      return IdentityRepairEligibility(
+        IdentityRepairEligibilityState.waiting,
+        retryAfterSeconds: retryAfter,
+        code: response == null ? null : _errorCode(response.bodyBytes),
+      );
+    }
+    if (response == null) return failed;
+    try {
+      final value = jsonDecode(utf8.decode(response.bodyBytes));
+      if (value is Map<String, dynamic> &&
+          value['error'] == null &&
+          value['state'] == 'eligible') {
+        return const IdentityRepairEligibility(
+          IdentityRepairEligibilityState.eligible,
+        );
+      }
+    } on FormatException {
+      // Malformed success is also simply not offered.
+    }
+    return failed;
+  }
+
+  /// Classifies repair verification failures without changing the verify wire
+  /// body. The challenge, not verify, carries the action identifier.
+  Future<Map<String, dynamic>> verifyIdentityAction(
+    Map<String, dynamic> body, {
+    required String expectedSubject,
+  }) => _post(
+    '/v1/buzz/nostr-identities/verify',
+    body,
+    expectedSubject: expectedSubject,
+    identityAction: true,
+  );
+
   Future<Map<String, dynamic>> _post(
     String path,
     Map<String, dynamic> body, {
     String? signingKey,
     String? signer,
     String? expectedSubject,
+    bool identityAction = false,
   }) {
     if (!RegExp(r'^/v1/buzz(/[a-z0-9_-]+)+$').hasMatch(path) &&
         !_beekeeperRoutes.contains(path)) {
@@ -505,6 +650,7 @@ class BuilderlabAccountClient {
           body: body,
           signingKey: signingKey,
           signer: signer,
+          identityAction: identityAction,
         );
       } on AccountFailure catch (failure) {
         if (failure == AccountFailure.denied &&
@@ -681,6 +827,7 @@ class BuilderlabAccountClient {
     Map<String, dynamic>? body,
     String? signingKey,
     String? signer,
+    bool identityAction = false,
   }) async {
     signer ??= signingKey == null
         ? null
@@ -716,6 +863,7 @@ class BuilderlabAccountClient {
       // never hides the status. Only a verify conflict's body is read, for its
       // reason, and only for [conflictBodyTimeout] after its headers.
       var conflict = false;
+      AccountFailure? actionFailure;
       final bodyDeadline = Completer<void>();
       Timer? bodyTimer;
       final pending = boundedHttpResponse(
@@ -741,8 +889,35 @@ class BuilderlabAccountClient {
               'Builderlab ${accountOrigin.host} ${request.method} $path: HTTP $status contentType=${headers.headers['content-type']?.split(';').first}',
             );
           }
+          if ((status == 428 || status == 429) &&
+              (path == '/v1/buzz/nostr-identities/repair-eligibility' ||
+                  path.startsWith('/v1/buzz/nostr-identities/actions/') ||
+                  (path == '/v1/buzz/nostr-identities/challenge' &&
+                      body?.containsKey('nostr_identity_action_id') == true) ||
+                  (path == '/v1/buzz/nostr-identities/verify' &&
+                      identityAction))) {
+            actionFailure = status == 428
+                ? AccountFailure.identityActionRequired
+                : AccountFailure.rateLimited;
+            final seconds = int.tryParse(headers.headers['retry-after'] ?? '');
+            lastIdentityActionFailure = (
+              path: path,
+              status: status,
+              code: null,
+              retryAfterSeconds: seconds != null && seconds >= 0
+                  ? seconds
+                  : null,
+            );
+            bodyTimer = Timer(conflictBodyTimeout, bodyDeadline.complete);
+            return;
+          }
           if (status == 401) throw AccountFailure.signedOut;
-          if (status == 403) throw AccountFailure.denied;
+          if (status == 403) {
+            if (path == '/v1/buzz/nostr-identities/verify') {
+              lastRejectedRequest = (path: path, status: status, reason: null);
+            }
+            throw AccountFailure.denied;
+          }
           if (status == 409) {
             lastRejectedRequest = (path: path, status: status, reason: null);
             if (!_conflictReasonPaths.contains(path)) {
@@ -768,10 +943,21 @@ class BuilderlabAccountClient {
           ),
         ]);
       } catch (error, stackTrace) {
+        if (actionFailure != null) throw actionFailure!;
         if (conflict) throw AccountFailure.rejected;
         Error.throwWithStackTrace(error, stackTrace);
       } finally {
         bodyTimer?.cancel();
+      }
+      if (actionFailure != null) {
+        final metadata = lastIdentityActionFailure!;
+        lastIdentityActionFailure = (
+          path: path,
+          status: response.statusCode,
+          code: _errorCode(response.bodyBytes),
+          retryAfterSeconds: metadata.retryAfterSeconds,
+        );
+        throw actionFailure!;
       }
       if (conflict) {
         lastRejectedRequest = (

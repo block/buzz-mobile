@@ -16,7 +16,10 @@ class DiscoveryBrowser extends BrowserAuth {
   final callbacks = StreamController<BrowserAuthCode>.broadcast();
   Map<String, String>? startedIntent;
   @override
-  Future<void> start(Map<String, String> intent) async {
+  Future<void> start(
+    Map<String, String> intent, {
+    String? nostrIdentityActionId,
+  }) async {
     startedIntent = intent;
   }
 
