@@ -13,10 +13,12 @@ import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/features/channels/unread_messages_divider.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
@@ -537,6 +539,7 @@ void main() {
     var headerBuilds = 0;
     var messageListBuilds = 0;
     var channelPageBuilds = 0;
+    var threadPageBuilds = 0;
     var timelineBuilds = 0;
 
     final timelineSub = container.listen(
@@ -567,6 +570,7 @@ void main() {
       final widgetType = element.widget.runtimeType.toString();
       if (widgetType == '_ResolvedChannelDetailPage') channelPageBuilds++;
       if (widgetType == '_MessageList') timelineBuilds++;
+      if (element.widget is ThreadDetailPage) threadPageBuilds++;
       previousRebuildHook?.call(element, builtOnce);
     };
 
@@ -1002,9 +1006,38 @@ void main() {
     // at tap time and opens the thread; live replies then fold directly into
     // the open thread with zero additional relay queries and one publication
     // per burst (zero for a replay).
+    container
+        .read(readStateProvider.notifier)
+        .markContextRead(threadContextKey(threadRoot.id), liveTs);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('14 replies'));
     await tester.pumpAndSettle();
     expect(find.byType(ThreadDetailPage), findsOneWidget);
+    expect(find.byType(UnreadMessagesDivider), findsNothing);
+
+    threadPageBuilds = 0;
+    final unrelatedThreadBurst = [
+      for (var i = 0; i < 6; i++)
+        post(
+          'other-channel-while-thread-open-$i',
+          liveTs + i,
+          channelId: _otherChannelId,
+          author: bob,
+        ),
+    ];
+    for (final message in unrelatedThreadBurst) {
+      relay.deliver(message);
+    }
+    final channelsBeforeOtherBurst = channelsPublishes;
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+    expect(channelsPublishes, greaterThan(channelsBeforeOtherBurst));
+    expect(
+      threadPageBuilds,
+      0,
+      reason: 'unread evidence in another channel must not rebuild this thread',
+    );
+    liveTs += 20;
 
     final threadArgs = ThreadRepliesArgs(
       channelId: _channelId,

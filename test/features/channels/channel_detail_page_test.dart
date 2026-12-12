@@ -84,6 +84,7 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
+import 'package:buzz/features/channels/unread_messages_divider.dart';
 import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -4885,17 +4886,29 @@ void main() {
       expect(marked, isNot(contains('msg:m39')));
     });
 
-    testWidgets('reading a thread tail writes the thread catch-up mark', (
-      tester,
-    ) async {
+    final threadUnreadVariant = ValueVariant({
+      'direct',
+      'nested',
+      'broadcast',
+      'delayed evidence',
+    });
+    testWidgets('thread catch-up keeps the entry divider', (tester) async {
+      final variant = threadUnreadVariant.currentValue!;
+      final nestedUnread = variant == 'nested';
+      final broadcastUnread = variant == 'broadcast';
+      final delayedEvidence = variant == 'delayed evidence';
       tester.view.physicalSize = const Size(400, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final readState = _SynchronousReadStateNotifier(
-        const ReadStateState(
+        ReadStateState(
           isReady: true,
           pubkey: 'self',
-          contexts: {},
+          contexts: {
+            threadActivityContextKey(threadIdRoot): 1100,
+            if (nestedUnread) ...{'msg:reply1': 1101, 'msg:reply2': 1102},
+            if (broadcastUnread) 'msg:reply2': 1102,
+          },
           version: 0,
         ),
       );
@@ -4908,21 +4921,54 @@ void main() {
       final replies = [
         for (var i = 0; i < 3; i++)
           _textMsg(
-            id: 'reply$i',
+            id: i == 0 ? threadIdParent : 'reply$i',
             pubkey: 'bob',
             content: 'Reply $i',
             createdAt: 1100 + i,
+            extraTags: [
+              const ['e', threadIdRoot, '', 'reply'],
+              if (broadcastUnread && i == 1) const ['broadcast', '1'],
+            ],
+          ),
+        if (nestedUnread)
+          _textMsg(
+            id: 'nested-unread',
+            pubkey: 'carol',
+            content: 'Nested unread reply',
+            createdAt: 1102,
             extraTags: const [
-              ['e', threadIdRoot, '', 'reply'],
+              ['e', threadIdRoot, '', 'root'],
+              ['e', threadIdParent, '', 'reply'],
             ],
           ),
       ];
+      final observed = [
+        for (final reply in replies)
+          makeObservedUnreadEvent(
+            id: reply.id,
+            createdAt: reply.createdAt,
+            rootId: broadcastUnread && reply.id == 'reply1'
+                ? null
+                : threadIdRoot,
+            highPriority: false,
+            channelType: 'stream',
+            isThreadedReply: !broadcastUnread || reply.id != 'reply1',
+            isBroadcast: broadcastUnread && reply.id == 'reply1',
+          ),
+      ];
+      final channelsNotifier = _FakeChannelsNotifier(
+        [_testChannel],
+        observedUnread: {if (!delayedEvidence) _channelId: observed},
+      );
+      final messagesNotifier = _FakeMessagesNotifier([root]);
 
       await tester.pumpWidget(
         _buildTestable(
           messages: [root],
+          messagesNotifier: messagesNotifier,
           threadReplies: {threadIdRoot: replies},
           readStateNotifier: readState,
+          channelsNotifier: channelsNotifier,
         ),
       );
       await tester.pumpAndSettle();
@@ -4930,7 +4976,10 @@ void main() {
       expect(readState.markedContexts, {_channelId: 1000});
       readState.markedContexts.clear();
 
-      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+      final navigator = Navigator.of(
+        tester.element(find.byType(ChannelDetailPage)),
+      );
+      Future<void> openThread() => navigator.push(
         MaterialPageRoute<void>(
           builder: (_) => ThreadDetailPage(
             threadHead: formatTimeline([root]).single,
@@ -4942,19 +4991,76 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
-      await tester.pump(const Duration(milliseconds: 300));
+      // The sender's timestamps can be ahead of the device.
+      await withClock(
+        delayedEvidence
+            ? clock
+            : Clock.fixed(DateTime.fromMillisecondsSinceEpoch(1100000)),
+        () async {
+          unawaited(openThread());
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 300));
+        },
+      );
 
       // A catch-up mark reads the thread. Each visible reply keeps its own
       // mark too, as in `buzz-app`: the thread mark reads a reply only while
       // its root is loaded. The covered channel page does not read meanwhile.
       expect(readState.markedContexts, {
         threadContextKey(threadIdRoot): 1102,
-        'msg:reply0': 1100,
-        'msg:reply1': 1101,
-        'msg:reply2': 1102,
+        'msg:$threadIdParent': 1100,
+        if (!nestedUnread) 'msg:reply1': 1101,
+        if (!nestedUnread && !broadcastUnread) 'msg:reply2': 1102,
       });
-    });
+
+      final divider = find.text('New');
+      if (delayedEvidence) {
+        expect(divider, findsNothing);
+        final backdatedLiveReply = _textMsg(
+          id: 'backdated-live',
+          pubkey: 'carol',
+          content: 'Backdated live reply',
+          createdAt: 1101,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        );
+        messagesNotifier.setMessages([root, backdatedLiveReply]);
+        channelsNotifier.setObservedUnread(_channelId, [
+          makeObservedUnreadEvent(
+            id: backdatedLiveReply.id,
+            createdAt: backdatedLiveReply.createdAt,
+            rootId: threadIdRoot,
+            highPriority: false,
+            channelType: 'stream',
+            isThreadedReply: true,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(findRichText('Backdated live reply'), findsOneWidget);
+        expect(divider, findsNothing);
+        messagesNotifier.setMessages([root]);
+        channelsNotifier.setObservedUnread(_channelId, observed);
+        await tester.pumpAndSettle();
+      }
+      expect(divider, findsOneWidget);
+      final nextRow = nestedUnread
+          ? find.byKey(const ValueKey('nested-thread-summary-$threadIdParent'))
+          : findRichText('Reply 1');
+      expect(
+        tester.getCenter(divider).dy,
+        inExclusiveRange(
+          tester.getCenter(findRichText('Reply 0')).dy,
+          tester.getTopLeft(nextRow).dy,
+        ),
+      );
+
+      navigator.pop();
+      await tester.pumpAndSettle();
+      unawaited(openThread());
+      await tester.pumpAndSettle();
+      expect(divider, findsNothing);
+    }, variant: threadUnreadVariant);
 
     testWidgets('a thread opened directly reads its head', (tester) async {
       tester.view.physicalSize = const Size(400, 800);
@@ -7957,6 +8063,7 @@ void main() {
         find.byKey(const ValueKey('channel-jump-to-oldest-unread')),
         findsNothing,
       );
+      expect(find.byType(UnreadMessagesDivider), findsNothing);
     });
 
     testWidgets('jumps to the oldest unread with compact inverse controls', (
@@ -8437,6 +8544,7 @@ void main() {
           await tester.pumpWidget(
             _buildTestable(
               personalChat: personal,
+              chatColor: '#ec4899',
               messages: const [],
               messagesNotifier: messagesNotifier,
               channelsNotifier: channelsNotifier,
@@ -8471,6 +8579,28 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(findRichText('Message 21'), findsOneWidget);
+          final divider = find.text('New');
+          expect(divider, findsOneWidget);
+          expect(
+            tester.getCenter(divider).dy,
+            lessThan(tester.getCenter(findRichText('Message 21')).dy),
+          );
+          final unreadRow = find.byType(UnreadMessagesDivider);
+          final line = find.descendant(
+            of: unreadRow,
+            matching: find.byType(Divider),
+          );
+          final accent = ChatColors.of(tester.element(divider)).outgoing;
+          expect(line, findsOneWidget);
+          expect(tester.widget<Divider>(line).color, accent);
+          expect(
+            tester.getTopRight(line).dx,
+            lessThan(tester.getTopLeft(divider).dx),
+          );
+          expect(
+            tester.getTopRight(divider).dx,
+            closeTo(tester.getTopRight(unreadRow).dx, .01),
+          );
           expect(findRichText('Message 50'), findsNothing);
           expect(messagesNotifier.fetchOlderCalls, 1);
         },
@@ -27481,6 +27611,7 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
       channelId == _huddleChannelId ? backingMembers : listedMembers;
 
   final Map<String, Map<String, ObservedUnreadEvent>> _observedUnread;
+  final _unreadRevisions = ObservedUnreadRevisions();
 
   _FakeChannelsNotifier(
     this._channels, {
@@ -27493,6 +27624,15 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   @override
   Map<String, Map<String, ObservedUnreadEvent>>
   get observedUnreadEventsByChannel => _observedUnread;
+
+  @override
+  int observedUnreadRevision(String id) => _unreadRevisions.of(id);
+
+  void setObservedUnread(String id, List<ObservedUnreadEvent> events) {
+    _observedUnread[id] = {for (final event in events) event.id: event};
+    _unreadRevisions.touch(id);
+    state = AsyncData(List<Channel>.of(_channels));
+  }
 
   @override
   Future<List<Channel>> build() => SynchronousFuture(_channels);
