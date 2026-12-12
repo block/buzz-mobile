@@ -167,6 +167,17 @@ class CommunitySwitcherPage extends HookConsumerWidget {
       }
     }
 
+    void closeSwitcher() {
+      final route = ModalRoute.of(context);
+      if (route == null || !route.isActive) return;
+      final navigator = Navigator.of(context);
+      if (route.isCurrent) {
+        navigator.pop();
+      } else {
+        navigator.removeRoute(route);
+      }
+    }
+
     Future<void> selectCommunity(
       Community community,
       Rect origin, {
@@ -176,7 +187,7 @@ class CommunitySwitcherPage extends HookConsumerWidget {
       if (!arriving &&
           community.id == activeId &&
           community.id != failedCommunityId.value) {
-        Navigator.of(context).pop();
+        closeSwitcher();
         return;
       }
       error.value = null;
@@ -215,7 +226,7 @@ class CommunitySwitcherPage extends HookConsumerWidget {
               ref.read(relayConfigProvider),
             );
         if (promptVisible()) {
-          Navigator.of(context).pop();
+          closeSwitcher();
           return;
         }
         final prompt = Completer<bool>();
@@ -246,7 +257,7 @@ class CommunitySwitcherPage extends HookConsumerWidget {
         }
         if (!context.mounted) return;
         if (prompted) {
-          Navigator.of(context).pop();
+          closeSwitcher();
           return;
         }
         if (animate) {
@@ -259,7 +270,7 @@ class CommunitySwitcherPage extends HookConsumerWidget {
           reveal.value = 1;
         }
         if (!context.mounted) return;
-        Navigator.of(context).pop();
+        closeSwitcher();
       } catch (e) {
         if (!context.mounted) return;
         failedCommunityId.value = community.id;

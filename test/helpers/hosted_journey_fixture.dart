@@ -1,6 +1,8 @@
 import 'package:buzz/shared/hosted/hosted_environment.dart';
 import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'dart:async';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
 import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/services.dart';
@@ -514,6 +516,9 @@ class HostedJourneyFixture {
     bool openEntry = true,
     bool addingCommunity = true,
     bool realUploads = false,
+    bool disableAnimations = true,
+    bool realChannels = false,
+    SharedPreferences? preferences,
     PairingCredentialValidator? pairingValidator,
     PairingSocketFactory? pairingSocketFactory,
   }) async {
@@ -537,8 +542,10 @@ class HostedJourneyFixture {
     );
     await tester.pumpWidget(
       WidgetHelpers.testable(
-        disableAnimations: true,
+        disableAnimations: disableAnimations,
         overrides: [
+          if (preferences != null)
+            savedPrefsProvider.overrideWithValue(preferences),
           hostedFlowProvider.overrideWith(createFlow),
           if (!realUploads)
             mediaUploadServiceProvider.overrideWith((ref) {
@@ -623,7 +630,7 @@ class HostedJourneyFixture {
             ),
           ],
           communitySnapshotWriterProvider.overrideWithValue((_) async {}),
-          channelsProvider.overrideWith(_NoChannels.new),
+          if (!realChannels) channelsProvider.overrideWith(_NoChannels.new),
           profileProvider.overrideWith(() => _Profile(this)),
           inviteJoinRecoveryProvider.overrideWithValue(
             (scope) => _Recovery(this, scope),

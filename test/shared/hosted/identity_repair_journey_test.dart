@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 
 import 'package:buzz/shared/deeplink/deep_link.dart';
+import 'package:buzz/features/channels/channels_page.dart';
 
 import 'package:buzz/features/onboarding/hosted_connect_page.dart';
 import 'package:buzz/features/onboarding/hosted_connect_sheet.dart';
@@ -33,6 +36,7 @@ import 'package:buzz/shared/community/community_provider.dart';
 
 part 'identity_repair_regressions.dart';
 part 'identity_repair_community_regressions.dart';
+part 'identity_repair_navigation_regressions.dart';
 
 // Replace only the OS link subscription; the real browser state/PKCE handler,
 // account client, signing, secure-store owner and flow all run in this journey.
@@ -386,6 +390,7 @@ class _Fixture {
 void main() {
   repairRegressionJourneys();
   repairCommunityRegressionJourneys();
+  repairNavigationRegressionJourneys();
   test('repair wait durations round up in readable units', () {
     for (final (seconds, expected) in [
       (1, '1 second'),

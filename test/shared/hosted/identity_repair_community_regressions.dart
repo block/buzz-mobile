@@ -397,4 +397,108 @@ void repairCommunityRegressionJourneys() {
     },
     skip: !HostedEnvironment.enabled,
   );
+
+  testWidgets(
+    'reconnect repair Retry keeps its key and verified action without a fresh account login',
+    (tester) async {
+      for (final phase in [
+        'action start',
+        'restart start',
+        'verified action',
+        'expired session',
+        'saved key changed',
+      ]) {
+        final f = _Fixture();
+        await f.initialize();
+        final auth = HostedRelayAuth(
+          f.account,
+          enabled: true,
+          discover: (_) async => true,
+          onUnboundSavedIdentity: (subject, pubkey, relay) =>
+              unawaited(f.flow.offerReconnectRepair(subject, pubkey, relay)),
+        );
+        try {
+          f.eligibilityStatus = 200;
+          await f.flow.reconnectAccount();
+          await f.returnFromLogin(tester, repair: false);
+          await expectLater(
+            auth.headers(
+              RelayConfig(baseUrl: f.activeRelay, nsec: f.keys.nsec),
+            ),
+            throwsA(AccountFailure.denied),
+          );
+          await tester.pumpAndSettle();
+          expect(f.flow.problem, HostedFlowProblem.repairConfirmation);
+          if (phase == 'action start' || phase == 'saved key changed') {
+            f.startHttp = 503;
+            await f.flow.repairIdentity();
+          } else {
+            await f.flow.repairIdentity();
+            if (phase == 'restart start') {
+              f.expireRepair = true;
+              await f.returnFromLogin(tester);
+              expect(f.flow.problem, HostedFlowProblem.repairRestart);
+              f.expireRepair = false;
+              f.startHttp = 503;
+              await f.flow.repairIdentity();
+            } else {
+              f.statusHttp = 503;
+              await f.returnFromLogin(tester);
+            }
+          }
+          expect(f.flow.problem, HostedFlowProblem.retry, reason: phase);
+          final logins = f.logins.length;
+          final starts = f.count('/actions/start');
+          f.startHttp = 200;
+          f.statusHttp = 200;
+          if (phase == 'expired session') {
+            f.beforeMe = f.account.clearLocalSession;
+          }
+          if (phase == 'saved key changed') await f.swapSavedKey();
+          final retry = f.flow.retry();
+          await tester.pumpAndSettle();
+          await retry;
+          if (phase == 'expired session') {
+            expect(f.flow.stage, HostedFlowStage.signIn);
+            expect(f.logins, hasLength(logins + 1));
+            expect(
+              f.logins.last.queryParameters.containsKey(
+                'nostr_identity_action_id',
+              ),
+              isFalse,
+            );
+          } else {
+            expect(f.logins, hasLength(logins), reason: phase);
+            if (phase == 'verified action') {
+              expect(f.flow.stage, HostedFlowStage.complete);
+              expect(f.bound, f.keys.public);
+              expect(f.count('/actions/start'), starts);
+              expect(
+                f.requests
+                    .lastWhere((r) => r.path.endsWith('/actions/status'))
+                    .body['action_id'],
+                _Fixture.actionId,
+              );
+              expect(
+                f.requests
+                    .lastWhere((r) => r.path.endsWith('/challenge'))
+                    .body['nostr_identity_action_id'],
+                _Fixture.actionId,
+              );
+            } else if (phase == 'saved key changed') {
+              expect(f.flow.problem, HostedFlowProblem.identityMismatch);
+            } else {
+              expect(f.flow.problem, HostedFlowProblem.repairConfirmation);
+              expect(f.flow.canRepairIdentity, isTrue);
+            }
+          }
+          expect(await f.store.refusedKeys(), isEmpty);
+        } finally {
+          auth.dispose();
+          await f.dispose();
+        }
+      }
+    },
+    skip: !HostedEnvironment.enabled,
+  );
 }

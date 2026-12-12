@@ -1051,6 +1051,35 @@ void repairRegressionJourneys() {
                 : HostedFlowProblem.retry,
             reason: '$entry / $outcome',
           );
+          if (const {
+            '503',
+            '403',
+            '409',
+            '422',
+            'timeout',
+            'transport',
+            'unexpected',
+          }.contains(outcome)) {
+            final logins = f.logins.length;
+            f.beforeEligibility = null;
+            f.eligibilityStatus = 200;
+            f.eligibilityState = 'eligible';
+            final retry = f.flow.retry();
+            await tester.pumpAndSettle();
+            await retry;
+            expect(
+              f.logins,
+              hasLength(logins),
+              reason: 'transient repair Retry is not a new account login',
+            );
+            expect(
+              f.flow.problem,
+              HostedFlowProblem.repairConfirmation,
+              reason: '$entry / $outcome',
+            );
+            expect(f.flow.canRepairIdentity, isTrue);
+            expect(await f.store.refusedKeys(), isEmpty);
+          }
         } finally {
           auth?.dispose();
           await f.dispose();

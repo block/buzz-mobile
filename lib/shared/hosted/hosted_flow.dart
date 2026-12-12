@@ -303,6 +303,7 @@ class HostedFlow extends ChangeNotifier {
     _codes = browser.codes.listen((code) {
       final generation = _generation;
       _enqueue(() async {
+        _automaticOfferRelay = null;
         _importRequested = code.intent['import_identity'] == 'true';
         _discoverOnly = code.intent['discover_only'] == 'true';
         reconnecting = code.intent['type'] == 'reconnect';
@@ -496,6 +497,12 @@ class HostedFlow extends ChangeNotifier {
 
   Future<void> retry() async {
     retryRepairOffers();
+    if (reconnecting &&
+        _repair != null &&
+        stage == HostedFlowStage.blocked &&
+        problem == HostedFlowProblem.retry) {
+      return _retryReconnectRepair();
+    }
     if (reconnecting) return reconnectAccount();
     final target = _target;
     if (target == null && !accountOnly) return;

@@ -185,7 +185,11 @@ extension HostedFlowRepair on HostedFlow {
     return () async {
       try {
         final saved = await store.forSubject(subject).read();
-        if (!context.current(this) || saved?.pubkey != pubkey) return;
+        if (!context.current(this) ||
+            saved?.pubkey != pubkey ||
+            _repairOffers.hides(context.epoch, subject, pubkey)) {
+          return;
+        }
         final result = await _sharedEligibility(context, subject, pubkey);
         // Eligibility is account/key data even if its community went away.
         // Only presentation, not negative caching, is pinned to the relay.
@@ -197,6 +201,7 @@ extension HostedFlowRepair on HostedFlow {
           // Reads stay independent, but presentation shares the mutation queue
           // with passive restores so neither can overwrite the other's state.
           if (!context.current(this)) return;
+          _nextGeneration();
           _clearCommunityBatch();
           _pairedPubkey = null;
           pairedSensitiveActionPolicy = null;
@@ -328,6 +333,54 @@ extension HostedFlowRepair on HostedFlow {
           await _repairUnavailable(generation);
         }
       });
+    });
+  }
+
+  /// Retry the existing repair, not an ordinary account reconnect. A known
+  /// action goes through status/challenge again; without one, eligibility is
+  /// rechecked before another confirmation. A missing session still signs in.
+  Future<void> _retryReconnectRepair() {
+    final repair = _repair!;
+    final rejected = _rejectedBinding;
+    final previous = _generation;
+    final generation = _nextGeneration();
+    _repair = repair;
+    _rejectedBinding =
+        rejected != null &&
+            rejected.generation == previous &&
+            rejected.subject == repair.subject &&
+            rejected.pubkey == repair.pubkey
+        ? (
+            subject: rejected.subject,
+            pubkey: rejected.pubkey,
+            generation: generation,
+            reason: rejected.reason,
+          )
+        : null;
+    _set(HostedFlowStage.working);
+    return _enqueue(() async {
+      if (!_isCurrent(generation)()) return;
+      final restored = await account.restore();
+      if (!_isCurrent(generation)()) return;
+      if (restored == null) {
+        _repair = null;
+        _rejectedBinding = null;
+        _set(HostedFlowStage.signIn);
+        await browser.start({'type': 'reconnect'});
+        return;
+      }
+      if (restored.subject != repair.subject) {
+        _repair = null;
+        _rejectedBinding = null;
+        throw AccountFailure.differentAccount;
+      }
+      final saved = await store.forSubject(repair.subject).read();
+      if (!_isCurrent(generation)()) return;
+      if (saved?.pubkey != repair.pubkey) throw AccountIdentityFailure.mismatch;
+      if (account.account?.subject != repair.subject) {
+        throw AccountFailure.differentAccount;
+      }
+      await _continue(generation);
     });
   }
 
