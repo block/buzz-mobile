@@ -12,7 +12,9 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/composer_send_origin.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 
@@ -265,6 +267,49 @@ void main() {
     await result;
   });
 
+  test('a cold notification reply in a 1:1 DM reads no agent directory, '
+      'which main never reads there', () async {
+    final session = _PendingPublishRelaySession();
+    final signingKey = nostr.Keys.generate().nsec;
+    final sender = nostr.Keys(
+      nostr.Nip19.decode(payload: signingKey).data,
+    ).public;
+    final human = 'b' * 64;
+    var directoryBuilds = 0;
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(() => _Config(signingKey)),
+        relaySessionProvider.overrideWith(() => session),
+        channelMembersProvider.overrideWith(
+          (ref, _) async => [_member(sender), _member(human)],
+        ),
+        userCacheProvider.overrideWith(
+          () => _Cache({human: UserProfile(pubkey: human)}),
+        ),
+        // Building it starts a kind 10100 read and a kind 0 batch.
+        knownAgentPubkeysProvider.overrideWith((ref) {
+          directoryBuilds++;
+          return const {};
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final result = container.read(sendMessageProvider)(
+      channelId: _channelId,
+      content: 'replying from the notification',
+      channel: _dmChannel([sender, human]),
+      mentionPubkeys: const [],
+    );
+    await session.published;
+
+    expect(session.event.tags.where((tag) => tag.first == 'p'), isEmpty);
+    expect(directoryBuilds, 0);
+
+    session.accept();
+    await result;
+  });
+
   test('final signed event addresses the current DM agent member', () async {
     final session = _PendingPublishRelaySession();
     final signingKey = nostr.Keys.generate().nsec;
@@ -273,15 +318,10 @@ void main() {
     ).public;
     final staleAgent = 'a' * 64;
     final activeAgent = 'c' * 64;
-    final human = 'b' * 64;
     final send = SendMessage(
       signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
-      fetchMembers: (_) async => [
-        _member(sender),
-        _member(activeAgent),
-        _member(human),
-      ],
-      readUserCache: () => {human: UserProfile(pubkey: human)},
+      fetchMembers: (_) async => [_member(sender), _member(activeAgent)],
+      readUserCache: () => {staleAgent: UserProfile(pubkey: staleAgent)},
       readKnownAgentPubkeys: () => {activeAgent},
       addLocalMessage: (_, _) {},
       completeLocalMessage: (_, _) {},
@@ -293,14 +333,13 @@ void main() {
       content: 'hello without a visible mention',
       // Metadata still names the replaced agent. Delivery must follow the
       // authoritative current membership snapshot instead.
-      channel: _dmChannel([sender, staleAgent, human]),
+      channel: _dmChannel([sender, staleAgent]),
       mentionPubkeys: const [],
     );
     await session.published;
 
     expect(session.event.content, 'hello without a visible mention');
-    // The agent wakes only on a p tag; the human partner is not tagged,
-    // because a p tag is a mention and would get through their mute.
+    // The agent wakes only on a p tag.
     expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
       ['p', activeAgent],
     ]);
@@ -368,30 +407,28 @@ void main() {
     await second;
   });
 
-  test(
-    'a DM agent known from the directory or its profile is tagged',
-    () async {
+  for (final source in ['directory', 'profile owner', 'declared is_agent']) {
+    test('a 1:1 DM agent known from its $source is tagged', () async {
       final session = _PendingPublishRelaySession();
       final signingKey = nostr.Keys.generate().nsec;
       final sender = nostr.Keys(
         nostr.Nip19.decode(payload: signingKey).data,
       ).public;
-      final directoryAgent = 'a' * 64;
-      final profileAgent = 'c' * 64;
-      final human = 'b' * 64;
+      final agent = 'a' * 64;
       final send = SendMessage(
         signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
-        fetchMembers: (_) async => [
-          _member(sender),
-          _member(directoryAgent),
-          _member(profileAgent),
-          _member(human),
-        ],
+        fetchMembers: (_) async => [_member(sender), _member(agent)],
         readUserCache: () => {
-          profileAgent: UserProfile(pubkey: profileAgent, ownerPubkey: human),
-          human: UserProfile(pubkey: human),
+          agent: switch (source) {
+            'profile owner' => UserProfile(pubkey: agent, ownerPubkey: sender),
+            'declared is_agent' => UserProfile(
+              pubkey: agent,
+              declaresAgent: true,
+            ),
+            _ => UserProfile(pubkey: agent),
+          },
         },
-        readKnownAgentPubkeys: () => {directoryAgent},
+        readKnownAgentPubkeys: () => source == 'directory' ? {agent} : {},
         addLocalMessage: (_, _) {},
         completeLocalMessage: (_, _) {},
         removeLocalMessage: (_, _) {},
@@ -399,24 +436,23 @@ void main() {
 
       final result = send(
         channelId: _channelId,
-        content: 'hello agents',
-        channel: _dmChannel([sender, directoryAgent, profileAgent, human]),
+        content: 'hello agent',
+        channel: _dmChannel([sender, agent]),
         mentionPubkeys: const [],
       );
       await session.published;
 
       expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
-        ['p', directoryAgent],
-        ['p', profileAgent],
+        ['p', agent],
       ]);
 
       session.accept();
       await result;
-    },
-  );
+    });
+  }
 
-  test('a group DM with an unknown partner tags the agent and the unknown, '
-      'never the known person, without waiting', () async {
+  test('a group DM of agents, humans and an unknown partner gets no implicit '
+      'tags and reads no directory', () async {
     final session = _PendingPublishRelaySession();
     final signingKey = nostr.Keys.generate().nsec;
     final sender = nostr.Keys(
@@ -425,8 +461,8 @@ void main() {
     final unknown = 'a' * 64;
     final human = 'b' * 64;
     final agent = 'c' * 64;
+    final declared = 'd' * 64;
     var directoryReads = 0;
-    // The relay's create_dm makes every participant a member, an agent too.
     final send = SendMessage(
       signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
       fetchMembers: (_) async => [
@@ -434,8 +470,12 @@ void main() {
         _member(unknown),
         _member(human),
         _member(agent),
+        _member(declared),
       ],
-      readUserCache: () => {human: UserProfile(pubkey: human)},
+      readUserCache: () => {
+        human: UserProfile(pubkey: human),
+        declared: UserProfile(pubkey: declared, declaresAgent: true),
+      },
       readKnownAgentPubkeys: () {
         directoryReads++;
         return {agent};
@@ -447,19 +487,15 @@ void main() {
 
     final result = send(
       channelId: _channelId,
-      content: 'hello anyone',
-      channel: _dmChannel([sender, unknown, human, agent]),
+      content: 'hello everyone',
+      channel: _dmChannel([sender, unknown, human, agent, declared]),
       mentionPubkeys: const [],
     );
     await session.published;
 
-    // A missed agent wake is worse than one stray tag on someone unknown,
-    // but a known person who muted this DM is never tagged.
-    expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
-      ['p', unknown],
-      ['p', agent],
-    ]);
-    expect(directoryReads, 1);
+    // Like desktop, a group DM tags only typed mentions.
+    expect(session.event.tags.where((tag) => tag.first == 'p'), isEmpty);
+    expect(directoryReads, 0);
 
     session.accept();
     await result;
@@ -526,10 +562,9 @@ void main() {
     );
     await session.published;
 
-    // Found from metadata, and unknown to the app, so both are tagged.
+    // Found from metadata, a group, so only the typed mention is tagged.
     expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
       ['p', recipientOne],
-      ['p', recipientTwo],
     ]);
 
     session.accept();
@@ -548,11 +583,7 @@ void main() {
     final send = SendMessage(
       signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
       fetchMembers: (_) async => throw StateError('membership unavailable'),
-      readCachedMembers: (_) => [
-        _member(sender),
-        _member(human),
-        _member(agent),
-      ],
+      readCachedMembers: (_) => [_member(sender), _member(agent)],
       readUserCache: () => {human: UserProfile(pubkey: human)},
       readKnownAgentPubkeys: () => {agent},
       addLocalMessage: (_, _) {},
@@ -562,8 +593,8 @@ void main() {
 
     final result = send(
       channelId: _channelId,
-      content: 'hello group',
-      // The metadata predates the agent joining.
+      content: 'hello agent',
+      // The metadata predates the agent replacing the person.
       channel: _dmChannel([sender, human]),
       mentionPubkeys: const [],
     );
@@ -657,4 +688,23 @@ class _PendingPublishRelaySession extends RelaySessionNotifier {
 
   void reject([Object reason = 'relay rejected event']) =>
       _result.completeError(reason is String ? Exception(reason) : reason);
+}
+
+class _Config extends RelayConfigNotifier {
+  _Config(this._nsec);
+
+  final String _nsec;
+
+  @override
+  RelayConfig build() =>
+      RelayConfig(baseUrl: 'https://relay.example', nsec: _nsec);
+}
+
+class _Cache extends UserCacheNotifier {
+  _Cache(this._profiles);
+
+  final Map<String, UserProfile> _profiles;
+
+  @override
+  Map<String, UserProfile> build() => _profiles;
 }

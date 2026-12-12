@@ -224,7 +224,7 @@ void main() {
       'member read is still loading, over older metadata', () async {
     final agent = 'a' * 64;
     final human = 'b' * 64;
-    // The conversation metadata predates the agent joining.
+    // The conversation metadata predates the agent replacing the person.
     final dm = Channel(
       id: 'channel',
       name: '',
@@ -247,11 +247,9 @@ void main() {
         channelMembersProvider(
           dm.id,
         ).overrideWith((ref) => Completer<List<ChannelMember>>().future),
-        latestChannelMembersProvider(dm.id).overrideWithValue([
-          member(_keys.public),
-          member(human),
-          member(agent),
-        ]),
+        latestChannelMembersProvider(
+          dm.id,
+        ).overrideWithValue([member(_keys.public), member(agent)]),
       ],
     );
     addTearDown(container.dispose);
@@ -266,7 +264,7 @@ void main() {
       tags: const [],
     );
     reopen();
-    expect((await store.list(_scope)).single.draft.dmPartners, [human, agent]);
+    expect((await store.list(_scope)).single.draft.dmPartners, [agent]);
 
     // After a restart, the agent is tagged when the row signs.
     final relay = _Relay();
@@ -692,7 +690,8 @@ void main() {
     },
   );
 
-  test('version 3 rows read as before, with no saved DM partners', () async {
+  test('version 3 rows without DM partners read as before, and the format '
+      'stays at version 3 so builds without the column still send', () async {
     await store.enqueue(_scope, 'one', _draft('saved before upgrading'));
     final path = p.join(directory.path, 'outbox.sqlite');
     final database = sqlite3.open(path);
@@ -704,8 +703,64 @@ void main() {
     expect(upgraded.draft.text, 'saved before upgrading');
     expect(upgraded.draft.dmPartners, isNull);
     final reopened = sqlite3.open(path);
-    expect(reopened.userVersion, 4);
+    expect(reopened.userVersion, 3);
+    expect(
+      reopened
+          .select('PRAGMA table_info(outbox)')
+          .map((column) => column['name']),
+      contains('dm_partners'),
+    );
     reopened.close();
+  });
+
+  test('a database this build opened stays at version 3, so a build from '
+      'main still queues and reads text in it', () async {
+    await store.enqueue(
+      _scope,
+      'mine',
+      _draft('queued by this build', dmPartners: ['b' * 64]),
+    );
+    final path = p.join(directory.path, 'outbox.sqlite');
+    final database = sqlite3.open(path);
+    // Main opens only version 3, and inserts and reads named columns.
+    expect(database.userVersion, 3);
+    database.execute(
+      '''
+      INSERT INTO outbox (
+        id, community_id, pubkey, channel_id, parent_id, root_id, text,
+        content, recipients, tags, solo_agent, personal, signed_event
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        'main',
+        _scope.communityId,
+        _scope.pubkey,
+        'channel',
+        null,
+        null,
+        'queued by main',
+        'queued by main',
+        '[]',
+        '[]',
+        0,
+        0,
+        null,
+      ],
+    );
+    expect(
+      database
+          .select('SELECT text FROM outbox ORDER BY rowid')
+          .map((row) => row['text']),
+      ['queued by this build', 'queued by main'],
+    );
+    database.close();
+
+    final rows = await store.list(_scope);
+    expect(rows.map((row) => row.draft.text), [
+      'queued by this build',
+      'queued by main',
+    ]);
+    expect(rows.last.draft.dmPartners, isNull);
   });
 
   for (final version in [1, 2]) {
@@ -741,7 +796,7 @@ void main() {
       expect(upgraded.status, TextOutboxStatus.pending);
       expect(upgraded.signedEvent?.toJson(), original.toJson());
       final reopened = sqlite3.open(path);
-      expect(reopened.userVersion, 4);
+      expect(reopened.userVersion, 3);
       expect(
         reopened
             .select('SELECT signed_event FROM outbox')
@@ -766,12 +821,12 @@ void main() {
   test('a newer schema retains the database and its original text', () async {
     await store.enqueue(_scope, 'first', _draft('keep this'));
     final database = sqlite3.open(p.join(directory.path, 'outbox.sqlite'));
-    database.userVersion = 5;
+    database.userVersion = 4;
     database.close();
     await expectLater(store.list(_scope), throwsStateError);
 
     final reopened = sqlite3.open(p.join(directory.path, 'outbox.sqlite'));
-    expect(reopened.userVersion, 5);
+    expect(reopened.userVersion, 4);
     expect(
       reopened.select('SELECT text FROM outbox').single['text'],
       'keep this',

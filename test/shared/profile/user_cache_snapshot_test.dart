@@ -279,6 +279,48 @@ void main() {
     expect(named.profile.ownerEvidence, isNull);
   });
 
+  test('a kind:0 that declares is_agent without an owner keeps the flag '
+      'through parsing and the snapshot', () async {
+    final storage = ProfileSnapshotStorage(prefs);
+    final me = pubkeyFromNsec(_nsec)!;
+    for (final field in ['is_agent', 'isAgent']) {
+      final declared = parseProfileEvent(
+        NostrEvent.fromJson(
+          signNostrEvent(
+            kind: 0,
+            content: jsonEncode({'name': 'Helper', field: true}),
+            secretKey: _agentSecret,
+            createdAt: 20,
+            tags: const [],
+          ).toMap(),
+        ),
+      );
+      expect(declared.profile.ownerPubkey, isNull);
+      expect(declared.profile.declaresAgent, isTrue);
+      expect(declared.profile.wakesInDm, isTrue);
+      // The agent badge and owner checks still follow NIP-OA only.
+      expect(declared.profile.isAgent, isFalse);
+
+      await storage.write(storage.capture(me, _relay), [declared]);
+      expect(storage.read(me, _relay).single.profile.declaresAgent, isTrue);
+    }
+
+    final person = parseProfileEvent(
+      NostrEvent.fromJson(
+        signNostrEvent(
+          kind: 0,
+          content: jsonEncode({'name': 'Person', 'is_agent': 'true'}),
+          secretKey: _agentSecret,
+          createdAt: 21,
+          tags: const [],
+        ).toMap(),
+      ),
+    );
+    expect(person.profile.declaresAgent, isFalse);
+    await storage.write(storage.capture(me, _relay), [person]);
+    expect(storage.read(me, _relay).single.profile.declaresAgent, isFalse);
+  });
+
   test('snapshot scopes are per identity and relay, and bounded', () async {
     final storage = ProfileSnapshotStorage(prefs);
     final huge = _parsed('huge', 3, 'x' * maxProfileSnapshotEntryBytes);
