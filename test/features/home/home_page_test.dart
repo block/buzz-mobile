@@ -40,6 +40,7 @@ import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/shortcuts/home_screen_shortcuts.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/navigation_button_group.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
 import 'package:buzz/shared/extensions/extension_registry.dart';
@@ -56,6 +57,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/navigation_control_finders.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -2189,8 +2192,9 @@ void main() {
       );
       final navigation = tester.widget<IosNavigationBar>(nativeTitle);
       expect(navigation.alignCollapsedTitleToLeading, isFalse);
-      final options = find.byTooltip('Messages options');
-      final optionsAtRest = tester.getCenter(options);
+      Offset options() =>
+          nativeNavigationControlCenter(tester, 'Messages options');
+      final optionsAtRest = options();
       expect(optionsAtRest.dx, greaterThan(tester.getCenter(bar).dx));
       expect(navigation.prefersSoftTopEdge, isTrue);
       // Read the bar each time: its taps belong to the build that drew it.
@@ -2245,7 +2249,7 @@ void main() {
       await tester.drag(scrollable, const Offset(0, -250));
       await tester.pumpAndSettle();
       expect(tester.getSize(bar).height, lessThan(originalHeaderRect.height));
-      expect(tester.getCenter(options), optionsAtRest);
+      expect(options(), optionsAtRest);
       expect(
         find.byWidgetPredicate(
           (widget) =>
@@ -2283,7 +2287,7 @@ void main() {
       expect(tester.getRect(nativeTitle).left, 0);
       expect(tester.getRect(nativeTitle).right, 466);
       expect(tester.getRect(scrollable).right, closedHeaderRect.right);
-      expect(tester.getCenter(options).dy, closeTo(47.8, .01));
+      expect(options().dy, closeTo(47.8, .01));
       expect(tester.getCenter(railPlus).dx, greaterThan(390));
       expect(
         tester.widget<FrostedAppBar>(bar).alignLargeTitleWithActions,
@@ -2712,18 +2716,7 @@ void main() {
     expect(pane.selectedId, 'sample');
     expect(tester.getCenter(openNavigation).dx, greaterThan(875));
     // The header's Search is native glass; press it as UIKit would.
-    tester
-        .widget<IosGlassNavigationButton>(
-          find
-              .byWidgetPredicate(
-                (w) =>
-                    w is IosGlassNavigationButton &&
-                    w.icon == IosGlassNavigationIcon.search,
-              )
-              .hitTestable()
-              .first,
-        )
-        .onPressed!();
+    pressNativeNavigationControl(tester, 'Search');
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(SearchPage)).width, 375);
     tester.view.physicalSize = const Size(466, 678);
@@ -3359,18 +3352,7 @@ void main() {
     // result and channel page, then dispatch each shortcut through the bridge.
     Future<void> openSearchResult() async {
       // The header's Search is native glass; press it as UIKit would.
-      tester
-          .widget<IosGlassNavigationButton>(
-            find
-                .byWidgetPredicate(
-                  (w) =>
-                      w is IosGlassNavigationButton &&
-                      w.icon == IosGlassNavigationIcon.search,
-                )
-                .hitTestable()
-                .first,
-          )
-          .onPressed!();
+      pressNativeNavigationControl(tester, 'Search');
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '#');
       // Advance the production search debounce, then settle its results.
@@ -3695,6 +3677,27 @@ void main() {
     },
   );
 
+  testWidgets('Messages joins its filter and Search in one header pill', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    final pill = find.descendant(
+      of: find.byType(FrostedAppBar),
+      matching: find.byType(NavigationButtonGroup),
+    );
+    expect(pill, findsOneWidget);
+    expect(
+      tester
+          .widget<NavigationButtonGroup>(pill)
+          .items
+          .map((item) => item.semanticLabel),
+      ['Messages options', 'Search'],
+    );
+  });
+
   testWidgets(
     'Messages title keeps its whole word in the real font while it collapses',
     (tester) async {
@@ -3910,7 +3913,7 @@ void main() {
         findsOneWidget,
       );
       expect(bar.nativeActions, isEmpty);
-      expect(find.byTooltip('Messages options'), findsOneWidget);
+      expect(nativeNavigationControl('Messages options'), findsOneWidget);
       expect(
         tester
             .widget<IosMessageCreateButton>(
@@ -3926,21 +3929,16 @@ void main() {
       );
       // Search sits in the header, as on every tab, not in the list.
       expect(find.text('Search...'), findsNothing);
+      // Filter and Search share one native glass pill.
       expect(
         find.byWidgetPredicate(
           (w) =>
-              w is IosGlassNavigationButton &&
-              w.icon == IosGlassNavigationIcon.search &&
-              w.semanticLabel == 'Search',
-        ),
-        findsWidgets,
-      );
-      expect(
-        find.byWidgetPredicate(
-          (w) =>
-              w is IosGlassNavigationButton &&
-              w.icon == IosGlassNavigationIcon.filter &&
-              w.semanticLabel == 'Messages options',
+              w is NavigationButtonGroup &&
+              w.items.map((item) => (item.icon, item.semanticLabel)).join() ==
+                  [
+                    (IosGlassNavigationIcon.filter, 'Messages options'),
+                    (IosGlassNavigationIcon.search, 'Search'),
+                  ].join(),
         ),
         findsOneWidget,
       );

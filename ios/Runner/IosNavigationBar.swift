@@ -981,24 +981,12 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
         return item
       }
     }
-    let surface = UIVisualEffectView()
-    if #available(iOS 26.0, *) {
-      let glass = UIGlassEffect(style: .regular)
-      glass.isInteractive = true
-      surface.effect = glass
-      surface.cornerConfiguration = .capsule()
-    } else {
-      surface.backgroundColor = controlBackground
-    }
     // Use compact controls while retaining the 44-point minimum hit target.
     let controlSize: CGFloat = standaloneControl ? 48 : 44
-    surface.layer.cornerRadius = controlSize / 2
-    surface.layer.cornerCurve = .circular
-    surface.clipsToBounds = true
-    let stack = UIStackView()
-    stack.axis = .horizontal
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    surface.contentView.addSubview(stack)
+    let (surface, stack) = NavigationControlCapsule.make(
+      controlSize: controlSize,
+      fallbackBackground: controlBackground
+    )
     for data in actions {
       let item = makeItem(data)
       let button: UIButton
@@ -1043,12 +1031,6 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       }
       stack.addArrangedSubview(slot)
     }
-    NSLayoutConstraint.activate([
-      stack.leadingAnchor.constraint(equalTo: surface.contentView.leadingAnchor),
-      stack.trailingAnchor.constraint(equalTo: surface.contentView.trailingAnchor),
-      stack.topAnchor.constraint(equalTo: surface.contentView.topAnchor),
-      stack.bottomAnchor.constraint(equalTo: surface.contentView.bottomAnchor)
-    ])
     let item = UIBarButtonItem(customView: surface)
     #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *), actions.allSatisfy({ $0["keepInHeaderOnDuo"] as? Bool == true }) {

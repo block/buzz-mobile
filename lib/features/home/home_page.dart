@@ -512,66 +512,50 @@ class HomePage extends HookConsumerWidget {
             blurBackground: true,
             floating: true,
           );
-    Widget activityButton() => _NativeControlsGate(
-      builder: (gateContext, nativeControlsVisible) =>
-          defaultTargetPlatform == TargetPlatform.iOS && !nativeControlsVisible
-          ? const SizedBox.square(dimension: buzzNavigationActionSize)
-          : Stack(
-              alignment: Alignment.center,
-              children: [
-                NavigationIconButton(
-                  icon: IosGlassNavigationIcon.bell,
-                  materialIcon: BuzzIcons.bell,
-                  semanticLabel: inboxLabel,
-                  onPressed: openInbox,
-                ),
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: ExcludeSemantics(
-                      child: Center(
-                        child: AnimatedOpacity(
-                          opacity: hasUnreadInbox ? 1 : 0,
-                          duration: reducedMotion
-                              ? Duration.zero
-                              : const Duration(milliseconds: 150),
-                          curve: Curves.easeOut,
-                          child: SizedBox.square(
-                            key: const Key('home-inbox-badge'),
-                            dimension: 24,
-                            child: Stack(
-                              clipBehavior: Clip.none,
-                              children: [
-                                Positioned(
-                                  top: 0,
-                                  right: 2,
-                                  child: Container(
-                                    key: const Key('home-inbox-dot'),
-                                    width: 10,
-                                    height: 10,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: context.colors.primary,
-                                      border: Border.all(
-                                        color:
-                                            defaultTargetPlatform ==
-                                                TargetPlatform.android
-                                            ? context.buzz.surfaceApp
-                                            : context.controlSurface,
-                                        width: 2,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+    Widget activityButton() => NavigationIconButton(
+      icon: IosGlassNavigationIcon.bell,
+      materialIcon: BuzzIcons.bell,
+      semanticLabel: inboxLabel,
+      onPressed: openInbox,
+      overlay: ExcludeSemantics(
+        child: Center(
+          child: AnimatedOpacity(
+            opacity: hasUnreadInbox ? 1 : 0,
+            duration: reducedMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 150),
+            curve: Curves.easeOut,
+            child: SizedBox.square(
+              key: const Key('home-inbox-badge'),
+              dimension: 24,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned(
+                    top: 0,
+                    right: 2,
+                    child: Container(
+                      key: const Key('home-inbox-dot'),
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: context.colors.primary,
+                        border: Border.all(
+                          color: defaultTargetPlatform == TargetPlatform.android
+                              ? context.buzz.surfaceApp
+                              : context.controlSurface,
+                          width: 2,
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
+          ),
+        ),
+      ),
     );
     Widget catchUp(BuildContext _, {bool visible = true}) => CatchUpPage(
       key: ValueKey(communityId),

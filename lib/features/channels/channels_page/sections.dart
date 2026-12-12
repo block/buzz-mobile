@@ -618,15 +618,22 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-class _MessagesOptionsButton extends StatelessWidget {
+class _MessagesOptionsButton extends StatelessWidget
+    implements NavigationGroupable {
   const _MessagesOptionsButton({required this.onPressed});
   final VoidCallback onPressed;
 
-  @override
-  Widget build(BuildContext context) => NavigationIconButton(
+  NavigationIconButton get _button => NavigationIconButton(
     icon: IosGlassNavigationIcon.filter,
     materialIcon: BuzzIcons.filter2,
     semanticLabel: 'Messages options',
     onPressed: onPressed,
   );
+
+  // Joins Search beside it in one pill.
+  @override
+  NavigationGroupItem get groupItem => _button.groupItem;
+
+  @override
+  Widget build(BuildContext context) => _button;
 }

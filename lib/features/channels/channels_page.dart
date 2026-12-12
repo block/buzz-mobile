@@ -11,6 +11,7 @@ import 'channel_sections/section_show_more.dart';
 import 'channel_sections/pin_shortcuts.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
 import '../../shared/widgets/native_route_controls.dart';
+import '../../shared/widgets/navigation_button_group.dart';
 import '../../shared/widgets/navigation_icon_button.dart';
 import '../../shared/emoji/emoji_picker.dart';
 
@@ -146,7 +147,6 @@ part 'channels_page/skeleton.dart';
 part 'channels_page/community.dart';
 part 'channels_page/community_switcher.dart';
 part 'channels_page/community_switcher_action.dart';
-part 'channels_page/header_actions.dart';
 
 enum _QuickAction { createChannel, newDm }
 
@@ -809,14 +809,12 @@ class ChannelsPage extends HookConsumerWidget {
                       IosNavigationAction(
                         label: 'Search',
                         symbol: 'magnifyingglass',
-                        sharesBackground: false,
                         icon: BuzzIcons.search300,
                         onPressed: onSearch,
                       ),
                     IosNavigationAction(
                       label: 'Create',
                       symbol: 'plus',
-                      sharesBackground: false,
                       icon: BuzzIcons.plus,
                       children: [
                         IosNavigationAction(
@@ -917,9 +915,18 @@ class ChannelsPage extends HookConsumerWidget {
                     },
                   ]
                 : [
-                    _ChannelHeaderActions(
-                      onSearch: onSearch,
-                      onCreate: openCreateMenu,
+                    if (onSearch != null)
+                      NavigationIconButton(
+                        icon: IosGlassNavigationIcon.search,
+                        materialIcon: BuzzIcons.search300,
+                        semanticLabel: 'Search',
+                        onPressed: onSearch,
+                      ),
+                    NavigationIconButton(
+                      icon: IosGlassNavigationIcon.plus,
+                      materialIcon: BuzzIcons.plus,
+                      semanticLabel: 'Create',
+                      onPressed: openCreateMenu,
                     ),
                   ],
             bottomHeight:
