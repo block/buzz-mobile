@@ -160,6 +160,12 @@ void main() {
         );
     final subscription = host.subscriptions.single;
     expect(subscription.filters.single.kinds, [1]);
+    expect(subscription.verified, isFalse);
+    host.subscribe(const [
+      ExtensionFilter(kinds: [1]),
+    ], verified: true);
+    expect(host.subscriptions.last.verified, isTrue);
+    host.subscriptions.last.close();
     subscription
       ..add(_event('stored'))
       ..storedEventsDelivered()

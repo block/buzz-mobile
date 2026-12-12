@@ -5,6 +5,16 @@ preview: a minor version (0.1 to 0.2) may break extensions, and a patch
 version won't. Each entry says what changed in meaning, not just in shape.
 The compiler catches renames and removals; read the entry for the rest.
 
+## 0.1.1
+
+- `ExtensionHost.subscribe` takes `verified`, `false` unless set. With it,
+  the app checks each event's id against its content and its signature
+  against its id and pubkey, and drops any that fail, so a delivered
+  event's `pubkey` is its author. It doesn't guarantee nothing is missing:
+  a forged event that reuses a real event's id can hide the real one.
+  `FakeExtensionSubscription.verified` records the request. Existing
+  subscriptions are unchanged.
+
 ## 0.1.0
 
 First preview.
