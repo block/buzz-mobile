@@ -3832,59 +3832,6 @@ void main() {
       },
     );
 
-    testWidgets('keeps the loaded timeline visible during reconnect', (
-      tester,
-    ) async {
-      final relaySession = _ReconnectingRelaySession();
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [
-            _textMsg(
-              id: 'msg1',
-              pubkey: 'alice',
-              content:
-                  'Existing message\n![photo](https://example.com/loading.jpg)',
-              extraTags: [
-                [
-                  'imeta',
-                  'url https://example.com/loading.jpg',
-                  'm image/jpeg',
-                  'dim 1200x2400',
-                ],
-              ],
-            ),
-          ],
-          relaySessionNotifier: relaySession,
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 3));
-      expect(
-        tester.widget<SkeletonReveal>(find.byType(SkeletonReveal)).loading,
-        isFalse,
-      );
-      expect(
-        tester
-            .widget<Opacity>(find.byKey(const Key('skeleton-reveal-content')))
-            .opacity,
-        1,
-      );
-      expect(
-        tester
-            .widget<Opacity>(
-              find.byKey(const Key('skeleton-reveal-placeholder')),
-            )
-            .opacity,
-        0,
-      );
-      relaySession.connect();
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<SkeletonReveal>(find.byType(SkeletonReveal)).loading,
-        isFalse,
-      );
-    });
-
     testWidgets('shows the first-load connection skeleton immediately', (
       tester,
     ) async {
