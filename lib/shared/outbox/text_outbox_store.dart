@@ -429,30 +429,40 @@ void _migrate(Database db) {
   // without them: they insert and read named columns, so the version stays 3
   // and a build from main still sends after this one opened the database.
   const added = ['dm_partners', 'mentions'];
-  if (db.userVersion case 1 || 2 || 3) {
+  List<String> missingColumns() {
     final columns = {
       for (final column in db.select('PRAGMA table_info(outbox)'))
         column['name'] as String,
     };
-    final missing = [
+    return [
       for (final name in added)
         if (!columns.contains(name)) name,
     ];
-    if (db.userVersion == version && missing.isEmpty) return;
+  }
+
+  // Version 4 came from an unreleased build of this format that stored
+  // dm_partners under its own version; it holds no other change.
+  if (db.userVersion case 1 || 2 || 3 || 4) {
+    if (db.userVersion == version && missingColumns().isEmpty) return;
     _transaction(db, () {
+      // Decided again under the write lock, in case another open migrated
+      // the database first.
+      final from = db.userVersion;
       // Rows from earlier builds keep the recipients settled when queued.
-      for (final name in missing) {
+      for (final name in missingColumns()) {
         db.execute('ALTER TABLE outbox ADD COLUMN $name TEXT');
       }
-      if (db.userVersion == version) return;
-      // Earlier builds marked a send unconfirmed from an attempt counter and
-      // a read that could miss. Their saved bytes are republished instead:
-      // the relay accepts them, reports a duplicate, or refuses them as
-      // expired before a strong read decides. Their may_have_sent column is
-      // no longer read.
-      db.execute(
-        "UPDATE outbox SET status = 'pending' WHERE status = 'unconfirmed'",
-      );
+      if (from == version) return;
+      if (from case 1 || 2) {
+        // Earlier builds marked a send unconfirmed from an attempt counter
+        // and a read that could miss. Their saved bytes are republished
+        // instead: the relay accepts them, reports a duplicate, or refuses
+        // them as expired before a strong read decides. Their may_have_sent
+        // column is no longer read.
+        db.execute(
+          "UPDATE outbox SET status = 'pending' WHERE status = 'unconfirmed'",
+        );
+      }
       db.userVersion = version;
     });
     return;

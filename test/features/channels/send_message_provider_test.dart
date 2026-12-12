@@ -311,6 +311,57 @@ void main() {
     await result;
   });
 
+  test('a cold notification reply decodes no profile snapshot and repeats '
+      'no member read when that read fails', () async {
+    final session = _PendingPublishRelaySession();
+    final signingKey = nostr.Keys.generate().nsec;
+    final sender = nostr.Keys(
+      nostr.Nip19.decode(payload: signingKey).data,
+    ).public;
+    final human = 'b' * 64;
+    final other = 'c' * 64;
+    var memberReads = 0;
+    var cacheBuilds = 0;
+    var directoryBuilds = 0;
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(() => _Config(signingKey)),
+        relaySessionProvider.overrideWith(() => session),
+        // Each build is one kind 39002 request.
+        channelMembersProvider.overrideWith((ref, _) async {
+          memberReads++;
+          throw StateError('membership unavailable');
+        }),
+        // Building it decodes the saved profile snapshot.
+        userCacheProvider.overrideWith(() {
+          cacheBuilds++;
+          return _Cache(const {});
+        }),
+        knownAgentPubkeysProvider.overrideWith((ref) {
+          directoryBuilds++;
+          return const {};
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final result = container.read(sendMessageProvider)(
+      channelId: _channelId,
+      content: 'replying from the notification',
+      channel: _dmChannel([sender, human, other]),
+      mentionPubkeys: const [],
+    );
+    await session.published;
+
+    expect(session.event.tags.where((tag) => tag.first == 'p'), isEmpty);
+    expect(memberReads, 1);
+    expect(cacheBuilds, 0);
+    expect(directoryBuilds, 0);
+
+    session.accept();
+    await result;
+  });
+
   test('final signed event addresses the current DM agent member', () async {
     final session = _PendingPublishRelaySession();
     final signingKey = nostr.Keys.generate().nsec;
@@ -572,37 +623,48 @@ void main() {
     await result;
   });
 
-  test('a live DM send without a fresh roster uses the latest cached one '
-      'before older metadata', () async {
+  test('a live send to a member who joined a DM in place still sends when '
+      'the roster read fails, from the metadata as the preflight admits it, '
+      'not an older cached roster', () async {
     final session = _PendingPublishRelaySession();
     final signingKey = nostr.Keys.generate().nsec;
     final sender = nostr.Keys(
       nostr.Nip19.decode(payload: signingKey).data,
     ).public;
-    final agent = 'a' * 64;
     final human = 'b' * 64;
-    final send = SendMessage(
-      signedEventRelay: SignedEventRelay(session: session, nsec: signingKey),
-      fetchMembers: (_) async => throw StateError('membership unavailable'),
-      readCachedMembers: (_) => [_member(sender), _member(agent)],
-      readUserCache: () => {human: UserProfile(pubkey: human)},
-      readKnownAgentPubkeys: () => {agent},
-      addLocalMessage: (_, _) {},
-      completeLocalMessage: (_, _) {},
-      removeLocalMessage: (_, _) {},
+    final joined = 'c' * 64;
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(() => _Config(signingKey)),
+        relaySessionProvider.overrideWith(() => session),
+        channelMembersProvider.overrideWith(
+          (ref, _) async => throw StateError('membership unavailable'),
+        ),
+        // Cached before the member joined.
+        latestChannelMembersProvider.overrideWith(
+          (ref, _) => [_member(sender), _member(human)],
+        ),
+        userCacheProvider.overrideWith(
+          () => _Cache({
+            human: UserProfile(pubkey: human),
+            joined: UserProfile(pubkey: joined),
+          }),
+        ),
+      ],
     );
+    addTearDown(container.dispose);
 
-    final result = send(
+    final result = container.read(sendMessageProvider)(
       channelId: _channelId,
-      content: 'hello agent',
-      // The metadata predates the agent replacing the person.
-      channel: _dmChannel([sender, human]),
-      mentionPubkeys: const [],
+      content: 'welcome',
+      // The metadata already names the member who joined.
+      channel: _dmChannel([sender, human, joined]),
+      mentionPubkeys: [joined],
     );
     await session.published;
 
     expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
-      ['p', agent],
+      ['p', joined],
     ]);
 
     session.accept();

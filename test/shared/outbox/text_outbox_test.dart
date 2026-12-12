@@ -291,6 +291,84 @@ void main() {
     );
   });
 
+  test(
+    'queueing a mention of a member who joined a DM in place, after the '
+    'roster read failed, saves partners from the metadata and sends',
+    () async {
+      final human = 'b' * 64;
+      final joined = 'c' * 64;
+      // The metadata names the member who joined; the roster cached before
+      // the failed read does not.
+      final dm = Channel(
+        id: 'channel',
+        name: '',
+        channelType: 'dm',
+        visibility: 'private',
+        description: '',
+        createdBy: _keys.public,
+        createdAt: DateTime(2026),
+        memberCount: 3,
+        participantPubkeys: [_keys.public, human, joined],
+        isMember: true,
+      );
+      ChannelMember member(String pubkey) => ChannelMember(
+        pubkey: pubkey,
+        role: 'member',
+        joinedAt: DateTime(2026),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          channelMembersProvider(dm.id).overrideWith(
+            (ref) async => throw StateError('membership unavailable'),
+          ),
+          latestChannelMembersProvider(
+            dm.id,
+          ).overrideWithValue([member(_keys.public), member(human)]),
+        ],
+      );
+      addTearDown(container.dispose);
+      await expectLater(
+        container.read(channelMembersProvider(dm.id).future),
+        throwsStateError,
+      );
+      await container.read(queueConversationTextProvider)(
+        scope: _scope,
+        id: 'send',
+        channelId: dm.id,
+        channel: dm,
+        text: 'welcome',
+        content: 'welcome',
+        recipients: [joined],
+        tags: const [],
+      );
+      expect((await store.list(_scope)).single.draft.dmPartners, [
+        human,
+        joined,
+      ]);
+
+      final relay = _Relay();
+      expect(
+        await delivery(
+          relay,
+          profiles: {
+            human: UserProfile(pubkey: human),
+            joined: UserProfile(pubkey: joined),
+          },
+        ).drain(_scope, () => true),
+        isFalse,
+      );
+      expect(
+        relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+        [
+          ['p', joined],
+        ],
+      );
+      expect(await store.list(_scope), isEmpty);
+    },
+  );
+
   /// Main's own delivery, as a build from main runs it after a rollback.
   MainBuildTextOutboxDelivery mainDelivery(_Relay relay) =>
       MainBuildTextOutboxDelivery(
@@ -819,6 +897,40 @@ void main() {
     reopened.close();
   });
 
+  test('a version 4 database from an unreleased build of this branch opens, '
+      'gains the typed-mentions column and returns to version 3', () async {
+    await store.enqueue(
+      _scope,
+      'pending',
+      _draft('queued on that build', dmPartners: ['b' * 64]),
+    );
+    final path = p.join(directory.path, 'outbox.sqlite');
+    final database = sqlite3.open(path);
+    database
+      ..execute('ALTER TABLE outbox DROP COLUMN mentions')
+      // A send that build had marked unconfirmed is left as it was.
+      ..execute("UPDATE outbox SET status = 'unconfirmed'");
+    database.userVersion = 4;
+    database.close();
+
+    final upgraded = (await store.list(_scope)).single;
+    expect(upgraded.draft.text, 'queued on that build');
+    expect(upgraded.draft.dmPartners, ['b' * 64]);
+    final reopened = sqlite3.open(path);
+    expect(reopened.userVersion, 3);
+    expect(
+      reopened
+          .select('PRAGMA table_info(outbox)')
+          .map((column) => column['name']),
+      containsAll(['dm_partners', 'mentions']),
+    );
+    expect(
+      reopened.select('SELECT status FROM outbox').single['status'],
+      'unconfirmed',
+    );
+    reopened.close();
+  });
+
   test('a database this build opened stays at version 3, so a build from '
       'main still queues and reads text in it', () async {
     await store.enqueue(
@@ -929,12 +1041,12 @@ void main() {
   test('a newer schema retains the database and its original text', () async {
     await store.enqueue(_scope, 'first', _draft('keep this'));
     final database = sqlite3.open(p.join(directory.path, 'outbox.sqlite'));
-    database.userVersion = 4;
+    database.userVersion = 5;
     database.close();
     await expectLater(store.list(_scope), throwsStateError);
 
     final reopened = sqlite3.open(p.join(directory.path, 'outbox.sqlite'));
-    expect(reopened.userVersion, 4);
+    expect(reopened.userVersion, 5);
     expect(
       reopened.select('SELECT text FROM outbox').single['text'],
       'keep this',

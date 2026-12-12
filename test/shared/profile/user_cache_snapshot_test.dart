@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/features/channels/message_mention_pubkeys.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/profile/profile_snapshot.dart';
@@ -319,6 +320,65 @@ void main() {
     expect(person.profile.declaresAgent, isFalse);
     await storage.write(storage.capture(me, _relay), [person]);
     expect(storage.read(me, _relay).single.profile.declaresAgent, isFalse);
+  });
+
+  test('a declared-only agent restored from a snapshot written by main is '
+      'tagged in its 1:1 DM again once its profile is revalidated', () async {
+    final me = pubkeyFromNsec(_nsec)!;
+    final agent = derivePublicKeyHex(_agentSecret);
+    final declared = NostrEvent.fromJson(
+      signNostrEvent(
+        kind: 0,
+        content: jsonEncode({'name': 'Helper', 'is_agent': true}),
+        secretKey: _agentSecret,
+        createdAt: 20,
+        tags: const [],
+      ).toMap(),
+    );
+    // Main writes the slim entry without the agent key.
+    final storage = ProfileSnapshotStorage(prefs);
+    await storage.write(storage.capture(me, _relay), [
+      parseProfileEvent(declared),
+    ]);
+    final key = ProfileSnapshotStorage.key(me, _relay);
+    final raw = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
+    for (final entry in raw['profiles'] as List<dynamic>) {
+      (entry as Map<String, dynamic>).remove('agent');
+    }
+    await prefs.setString(key, jsonEncode(raw));
+    expect(storage.read(me, _relay).single.profile.declaresAgent, isFalse);
+
+    // The relay still has the same event: it is admitted again to learn the
+    // declaration, though it brings no owner evidence.
+    final launch = cacheScope(
+      _ProfileSession([
+        Future.value([declared]),
+      ]),
+    );
+    final cache = launch.read(userCacheProvider.notifier);
+    String? tagged() => dmImplicitPartner(
+      [agent],
+      knownAgentPubkeys: () => const {},
+      profiles: () => cache.state,
+    );
+    expect(cache.get(agent)?.declaresAgent, isFalse);
+    expect(tagged(), isNull);
+    await cache.preload([agent]);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(cache.state[agent]?.declaresAgent, isTrue);
+    expect(tagged(), agent);
+
+    // The next snapshot records the declaration, so later launches tag it
+    // before any relay read.
+    launch.dispose();
+    await pumpEventQueue();
+    expect(storage.read(me, _relay).single.profile.declaresAgent, isTrue);
+    expect(
+      ProfileSnapshotStorage.lacksAgentFlag(
+        storage.read(me, _relay).single.profile,
+      ),
+      isFalse,
+    );
   });
 
   test('snapshot scopes are per identity and relay, and bounded', () async {
