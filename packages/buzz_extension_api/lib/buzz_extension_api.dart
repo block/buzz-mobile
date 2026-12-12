@@ -44,9 +44,10 @@ abstract base class BuzzExtension {
   /// Called by the app when it builds its navigation. Keep it cheap and free
   /// of side effects; do work in the destination's widgets instead.
   ///
-  /// Every destination is listed in the app's community menu. Where there
-  /// is room, it also gets a navigation button; the order here sets which
-  /// get one first.
+  /// Every destination the user hasn't hidden (see
+  /// [ExtensionDestination.visibleByDefault]) is listed in the app's
+  /// community menu. Where there is room, it also gets a navigation button;
+  /// the order here sets which get one first.
   List<ExtensionDestination> destinations(ExtensionHost host);
 }
 
