@@ -107,8 +107,8 @@ abstract base class ExtensionHost {
   /// [onStoredEventsDelivered] is called once, after the relay has sent
   /// every stored match (its EOSE) and those events have been emitted, so an
   /// extension can tell "still loading" from "nothing stored". If the
-  /// connection drops before then, the host asks again for everything, and
-  /// the callback waits for that answer. It is not called again when the
+  /// connection drops before the relay's EOSE, the host asks again for
+  /// everything, and the callback waits for that answer. It is not called again when the
   /// host reopens the subscription, and never after the stream has emitted
   /// an error or closed.
   ///
