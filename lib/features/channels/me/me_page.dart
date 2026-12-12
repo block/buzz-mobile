@@ -401,7 +401,7 @@ class MePage extends HookConsumerWidget {
         automaticallyImplyLeading: false,
         nativeActions: [
           IosNavigationAction(
-            label: 'New project',
+            label: 'New workspace',
             icon: BuzzIcons.workspace,
             onPressed: newProject,
           ),
@@ -427,7 +427,7 @@ class MePage extends HookConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      tooltip: 'New project',
+                      tooltip: 'New workspace',
                       icon: const Icon(BuzzIcons.workspace, size: 20),
                       onPressed: newProject,
                     ),

@@ -150,7 +150,7 @@ void _messagesChipTests(
     // All hides both: they are past the recent window.
     expect(find.text(old.name), findsNothing);
     expect(find.text(muted.name), findsNothing);
-    await chip(tester, 'Project');
+    await chip(tester, 'Workspace');
     await tester.tap(find.text('Alpha').last);
     await tester.pumpAndSettle();
     expect(find.text(old.name), findsOneWidget);
@@ -179,7 +179,7 @@ void _messagesChipTests(
     ]);
     // Under Favorites no section heading shares a project's name.
     await chip(tester, 'Favorites');
-    await chip(tester, 'Project');
+    await chip(tester, 'Workspace');
     expect(find.text('Alpha'), findsOneWidget);
     expect(find.text('Beta'), findsOneWidget);
     expect(

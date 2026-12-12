@@ -269,9 +269,9 @@ void main() {
     semantics.dispose();
 
     // Filter to the Old project, which desktop's records below drop.
-    await tester.ensureVisible(find.text('Project'));
+    await tester.ensureVisible(find.text('Workspace'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Project'));
+    await tester.tap(find.text('Workspace'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Old').last);
     await tester.pumpAndSettle();
@@ -307,7 +307,7 @@ void main() {
     expect(inList('Focus'), findsNothing);
     // With its project gone, the chip falls back to All.
     expect(inList('Team'), findsOneWidget);
-    expect(find.text('Project'), findsOneWidget);
+    expect(find.text('Workspace'), findsOneWidget);
     // and stays there when the project comes back.
     for (final (offset, record) in [
       (
@@ -412,9 +412,9 @@ void main() {
     // A project chip lists its section expanded, whatever its collapsed
     // state, and only that section.
     // On a narrow phone the chip row scrolls to reveal the menu chip.
-    await tester.ensureVisible(find.text('Project'));
+    await tester.ensureVisible(find.text('Workspace'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Project'));
+    await tester.tap(find.text('Workspace'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Launch').last);
     await tester.pumpAndSettle();
