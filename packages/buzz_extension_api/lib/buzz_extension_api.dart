@@ -44,9 +44,10 @@ abstract base class BuzzExtension {
   /// Called by the app when it builds its navigation. Keep it cheap and free
   /// of side effects; do work in the destination's widgets instead.
   ///
-  /// Every destination is listed in the app's community menu. Where there
-  /// is room, it also gets a navigation button; the order here sets which
-  /// get one first.
+  /// Every destination the user hasn't hidden (see
+  /// [ExtensionDestination.visibleByDefault]) is listed in the app's
+  /// community menu. Where there is room, it also gets a navigation button;
+  /// the order here sets which get one first.
   List<ExtensionDestination> destinations(ExtensionHost host);
 }
 
@@ -57,9 +58,12 @@ final class ExtensionDestination {
     required this.label,
     required this.icon,
     required this.builder,
+    this.visibleByDefault = true,
   });
 
-  /// Identifier unique within its extension, for example `'home'`.
+  /// Identifier unique within its extension, for example `'home'`. The app
+  /// also keys the user's choice to show or hide the destination by it, so
+  /// keep it stable across releases.
   final String id;
 
   /// Short, user-visible label for the navigation entry.
@@ -70,6 +74,14 @@ final class ExtensionDestination {
 
   /// Builds the destination's page when the entry is selected.
   final WidgetBuilder builder;
+
+  /// Whether the navigation entry shows before the user has chosen.
+  ///
+  /// Settings lists every destination with a switch to show or hide it on
+  /// that device, which starts at this value and overrides it once changed.
+  /// A hidden destination has no navigation entry and isn't in the community
+  /// menu, and its page closes if it is open. Pass `false` for a destination people opt in to.
+  final bool visibleByDefault;
 }
 
 /// What the app offers an extension.
