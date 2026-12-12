@@ -51,16 +51,6 @@ class ProfileSnapshotStorage {
   /// Retirement epochs shared by every storage over the same preferences.
   static final _epochsByPrefs = Expando<Map<String, int>>();
 
-  /// Profiles restored from an entry written before the agent declaration
-  /// was stored, as by main. Their declaration is unknown until the profile
-  /// is read again.
-  static final _withoutAgentFlag = Expando<bool>();
-
-  /// Whether [profile] came from an entry that did not record whether it
-  /// declares itself an agent.
-  static bool lacksAgentFlag(UserProfile profile) =>
-      _withoutAgentFlag[profile] ?? false;
-
   Map<String, int> get _epochs => _epochsByPrefs[_prefs] ??= {};
 
   /// The scope key. `wss://`/`ws://` origins fold to `https://`/`http://`
@@ -181,8 +171,9 @@ class ProfileSnapshotStorage {
       'about': ?profile.about,
       'nip05': ?profile.nip05Handle,
       'owner': ?profile.ownerPubkey,
-      // Written both ways, so an entry without it marks older data.
-      'agent': profile.declaresAgent,
+      // Written both ways, so an entry without it marks older data. One
+      // still unknown stays unwritten until its profile is read again.
+      'agent': ?profile.declaresAgent,
     };
   }
 
@@ -199,7 +190,8 @@ class ProfileSnapshotStorage {
       about: json['about'] as String?,
       nip05Handle: json['nip05'] as String?,
       ownerPubkey: json['owner'] as String?,
-      declaresAgent: json['agent'] == true,
+      // An entry written without it, as by main, leaves it unknown.
+      declaresAgent: json.containsKey('agent') ? json['agent'] == true : null,
       ownerEvidence: _decodeEvidence(
         json['signed'],
         pubkey: pubkey,
@@ -207,7 +199,6 @@ class ProfileSnapshotStorage {
         eventId: eventId,
       ),
     );
-    if (!json.containsKey('agent')) _withoutAgentFlag[profile] = true;
     return (profile: profile, createdAt: createdAt, eventId: eventId);
   }
 
