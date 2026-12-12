@@ -230,20 +230,21 @@ void main() {
           )
           .selectTab(MobileTab.messages);
       await tester.pumpAndSettle();
-      ConversationPaneScope.maybeOf(tester.element(find.byType(ChannelsPage)))!
-          .open(
-            'sample',
-            (context) => DuoToolbarPortal(
-              strip: DuoToolbarScope.maybeStripOf(context),
-              active: true,
-              actions: const [
-                IosNavigationAction(label: 'Details', icon: Icons.info_outline),
-                IosNavigationAction(label: 'Huddle', icon: Icons.headphones),
-                IosNavigationAction(label: 'Search', icon: Icons.search),
-              ],
-              child: const ColoredBox(color: Colors.white),
-            ),
-          );
+      ConversationPaneScope.maybeOf(
+        tester.element(find.byType(ChannelsPage)),
+      )!.open(
+        'sample',
+        (context) => DuoToolbarPortal(
+          strip: DuoToolbarScope.maybeStripOf(context),
+          active: true,
+          actions: const [
+            IosNavigationAction(label: 'Details', icon: Icons.info_outline),
+            IosNavigationAction(label: 'Huddle', icon: Icons.headphones),
+            IosNavigationAction(label: 'Search', icon: Icons.search),
+          ],
+          child: const ColoredBox(color: Colors.white),
+        ),
+      );
       await tester.pumpAndSettle();
       final tabsTop = tester
           .getRect(find.byType(MessagesNavigationBar).first)
@@ -339,8 +340,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Count: 2'), findsOneWidget);
     expect(find.textContaining('Stored:'), findsNothing);
-    ProviderScope.containerOf(tester.element(find.text('Add')))
-        .invalidate(relaySessionProvider);
+    ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).invalidate(relaySessionProvider);
     await tester.pumpAndSettle();
     expect(find.text('Count: 3'), findsOneWidget);
     expect(find.text('from another member'), findsOneWidget);
@@ -440,8 +442,9 @@ void main() {
     // reopens on the new one from where it was, without repeating what it
     // already showed or signalling stored events again.
     final rebuiltAt = relay.reqs.length;
-    ProviderScope.containerOf(tester.element(find.text('Add')))
-        .invalidate(relaySessionProvider);
+    ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).invalidate(relaySessionProvider);
     await tester.pumpAndSettle();
     // It has only its own record: shortly before the newest event it saw.
     final newest = relay.stored
@@ -481,8 +484,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Count: 8'), findsOneWidget);
-    ProviderScope.containerOf(tester.element(find.text('Add')))
-        .invalidate(relaySessionProvider);
+    ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).invalidate(relaySessionProvider);
     await tester.pumpAndSettle();
     final reopened = _tallyReqs(relay.reqs.skip(skewedAt)).single;
     final reopenedFrom = reopened.first['since'] as int;
@@ -535,9 +539,9 @@ void main() {
     await tester.pumpAndSettle();
     relay.drop();
     await tester.pump();
-    ProviderScope.containerOf(tester.element(find.text('Add')))
-        .read(relayConfigProvider.notifier)
-        .update(baseUrl: 'https://relay.test');
+    ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).read(relayConfigProvider.notifier).update(baseUrl: 'https://relay.test');
     _press(tester, 'Resume');
     await tester.pumpAndSettle();
     expect(find.text('Subscription ended'), findsOneWidget);
@@ -651,9 +655,9 @@ void main() {
       content: '',
       sig: '0' * 128,
     );
-    void rebuild() =>
-        ProviderScope.containerOf(tester.element(find.text('Add')))
-            .invalidate(relaySessionProvider);
+    void rebuild() => ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).invalidate(relaySessionProvider);
     // The largest replay, newest first, after which the relay stops without
     // the rest or EOSE, as it may when it falls behind.
     final history = [for (var i = 0; i <= replay; i++) event(i, now - i)];
@@ -692,8 +696,9 @@ void main() {
 
     // More filters than the relay accepts fail at once instead of waiting
     // for an answer that never comes.
-    final host = ProviderScope.containerOf(tester.element(find.text('Add')))
-        .read(extensionHostProvider);
+    final host = ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).read(extensionHostProvider);
     expect(
       () => host.subscribe([
         for (var i = 0; i <= maxExtensionFilters; i++)
@@ -707,9 +712,9 @@ void main() {
     await tester.tap(find.text('Pause'));
     relay.closeLive(_tally$, 'restricted: not a member');
     await tester.pumpAndSettle();
-    ProviderScope.containerOf(tester.element(find.text('Add')))
-        .read(relayConfigProvider.notifier)
-        .update(baseUrl: 'https://relay.test');
+    ProviderScope.containerOf(
+      tester.element(find.text('Add')),
+    ).read(relayConfigProvider.notifier).update(baseUrl: 'https://relay.test');
     _press(tester, 'Resume');
     await tester.pumpAndSettle();
     expect(find.text('Subscription ended'), findsOneWidget);
