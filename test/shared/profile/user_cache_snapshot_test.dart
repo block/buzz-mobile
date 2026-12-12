@@ -454,6 +454,110 @@ void main() {
     expect(storage.read(me, _relay).single.profile.declaresAgent, isFalse);
   });
 
+  test('an unknown declaration a lookup omitted is asked once more when the '
+      'DM reopens, and sends never fetch', () async {
+    final me = pubkeyFromNsec(_nsec)!;
+    final person = NostrEvent.fromJson(
+      signNostrEvent(
+        kind: 0,
+        content: jsonEncode({'name': 'Person'}),
+        secretKey: _ownerSecret,
+        createdAt: 20,
+        tags: const [],
+      ).toMap(),
+    );
+    final storage = ProfileSnapshotStorage(prefs);
+    await storage.write(storage.capture(me, _relay), [
+      parseProfileEvent(person),
+    ]);
+    final key = ProfileSnapshotStorage.key(me, _relay);
+    final raw = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
+    for (final entry in raw['profiles'] as List<dynamic>) {
+      (entry as Map<String, dynamic>).remove('agent');
+    }
+    await prefs.setString(key, jsonEncode(raw));
+
+    // The first lookup omits the person; the unchanged profile is available
+    // after that.
+    final session = _ProfileSession([
+      Future.value(const []),
+      Future.value([person]),
+    ]);
+    final launch = cacheScope(session);
+    final cache = launch.read(userCacheProvider.notifier);
+    // A send reads profiles without fetching; the DM roster names the person
+    // while the metadata has no participant keys.
+    String? send() {
+      cache.get(person.pubkey);
+      return dmImplicitPartner(
+        [person.pubkey],
+        knownAgentPubkeys: () => const {},
+        profiles: () => cache.state,
+      );
+    }
+
+    await cache.preload([person.pubkey]);
+    await _until(() => session.requests == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(session.requests, 1);
+    expect(cache.state[person.pubkey]?.declaresAgent, isNull);
+    expect(send(), person.pubkey, reason: 'still unknown');
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(session.requests, 1, reason: 'a send does not fetch');
+
+    // Reopening the DM preloads its roster.
+    await cache.preload([person.pubkey]);
+    await _settled(launch, (p) => p[person.pubkey]?.declaresAgent == false);
+    expect(send(), isNull);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(session.requests, 2, reason: 'exactly one new fetch');
+    expect(cache.state[person.pubkey]?.declaresAgent, isFalse);
+
+    // Settled: further reopens and sends ask nothing.
+    await cache.preload([person.pubkey]);
+    send();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(session.requests, 2);
+  });
+
+  test('an unknown declaration the relay keeps omitting is asked once per '
+      'reopen, never in a loop', () async {
+    final me = pubkeyFromNsec(_nsec)!;
+    final person = NostrEvent.fromJson(
+      signNostrEvent(
+        kind: 0,
+        content: jsonEncode({'name': 'Person'}),
+        secretKey: _ownerSecret,
+        createdAt: 20,
+        tags: const [],
+      ).toMap(),
+    );
+    final storage = ProfileSnapshotStorage(prefs);
+    await storage.write(storage.capture(me, _relay), [
+      parseProfileEvent(person),
+    ]);
+    final key = ProfileSnapshotStorage.key(me, _relay);
+    final raw = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
+    for (final entry in raw['profiles'] as List<dynamic>) {
+      (entry as Map<String, dynamic>).remove('agent');
+    }
+    await prefs.setString(key, jsonEncode(raw));
+
+    final session = _ProfileSession([]);
+    final launch = cacheScope(session);
+    final cache = launch.read(userCacheProvider.notifier);
+    for (var reopen = 1; reopen <= 3; reopen++) {
+      await cache.preload([person.pubkey]);
+      for (var i = 0; i < 5; i++) {
+        cache.get(person.pubkey);
+      }
+      await _until(() => session.requests == reopen);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(session.requests, reopen);
+      expect(cache.state[person.pubkey]?.declaresAgent, isNull);
+    }
+  });
+
   test('snapshot scopes are per identity and relay, and bounded', () async {
     final storage = ProfileSnapshotStorage(prefs);
     final huge = _parsed('huge', 3, 'x' * maxProfileSnapshotEntryBytes);
@@ -528,6 +632,15 @@ NostrEvent _profile(String id, int createdAt, String name) => NostrEvent(
   createdAt: createdAt,
   eventId: 'e-$pubkey',
 );
+
+/// Waits for [done] when no profile changes to listen for, as when a lookup
+/// comes back empty.
+Future<void> _until(bool Function() done) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 10));
+  while (!done() && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
 
 class _Config extends RelayConfigNotifier {
   @override
