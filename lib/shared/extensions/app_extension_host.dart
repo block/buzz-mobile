@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:buzz_extension_api/buzz_extension_api.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -41,6 +42,11 @@ Future<List<bool>> _verifyInIsolate(List<NostrEvent> events) =>
 List<bool> verifyExtensionEvents(List<NostrEvent> events) => [
   for (final event in events) _authentic(event),
 ];
+
+/// The most events verified together. Sending a batch to the isolate copies
+/// it on the UI isolate, so a whole 10,000-event replay at once would stall
+/// it again.
+const extensionVerifyBatchSize = 500;
 
 final _lowerHex64 = RegExp(r'^[0-9a-f]{64}$');
 
@@ -305,11 +311,16 @@ class _ExtensionSubscription {
   final _seenOrder = Queue<String>();
 
   /// Events waiting to be verified, with the stored-events marker where EOSE
-  /// came among them, in arrival order; and the waiting events' ids.
+  /// came among them and a failure last, in arrival order; and the waiting
+  /// events' ids.
   final _pending = Queue<Object>();
   final _pendingIds = HashSet<String>();
   var _verifying = false;
   var _closed = false;
+
+  /// Whether a failure waits behind events being verified: the stream takes
+  /// nothing more and ends once they are delivered.
+  var _ending = false;
 
   /// The host's identity epoch when the stream was made.
   final int _epoch;
@@ -328,7 +339,7 @@ class _ExtensionSubscription {
   var _storedDelivered = false;
 
   /// The newest `created_at` delivered, but never later than when it was
-  /// delivered, which a reopen resumes from, and a reconnect of a verified
+  /// received, which a reopen resumes from, and a reconnect of a verified
   /// stream too. A fast clock can date an event ahead of now; resuming from
   /// it would skip other filters' on-time events.
   int? _newest;
@@ -407,7 +418,7 @@ class _ExtensionSubscription {
   }
 
   void _settleStored() {
-    if (_closed || _storedDelivered) return;
+    if (_closed || _ending || _storedDelivered) return;
     _storedDelivered = true;
     // After the stored events still being verified.
     if (!_verifying) {
@@ -417,7 +428,23 @@ class _ExtensionSubscription {
     }
   }
 
+  /// Ends the stream with [error], after the events still being verified,
+  /// which the relay sent before it.
   void _fail(Object error, [StackTrace? stackTrace]) {
+    if (_closed || _ending) return;
+    if (!_verifying) {
+      _failNow(error, stackTrace);
+      return;
+    }
+    _ending = true;
+    for (final cleanup in _cleanups) {
+      cleanup();
+    }
+    _cleanups.clear();
+    _enqueue(_Failure(error, stackTrace));
+  }
+
+  void _failNow(Object error, StackTrace? stackTrace) {
     if (_closed) return;
     _controller.addError(error, stackTrace);
     close();
@@ -427,7 +454,7 @@ class _ExtensionSubscription {
   /// before are not delivered again.
   void reopenIfDropped() {
     final owner = _owner;
-    if (_closed || owner == null) return;
+    if (_closed || _ending || owner == null) return;
     if (identical(_session().liveSubscriptionOwner, owner)) return;
     // The rebuild already forgot the old REQ.
     _cleanups.clear();
@@ -436,11 +463,12 @@ class _ExtensionSubscription {
 
   void _deliver(NostrEvent event) {
     // A repeat is dropped before it costs a verification.
-    if (_closed || _seen.contains(event.id)) return;
+    if (_closed || _ending || _seen.contains(event.id)) return;
+    final received = _Received(event, _receivedAt(event));
     if (_verify == null) {
-      _accept(event);
+      _accept(received);
     } else if (_pendingIds.add(event.id)) {
-      _enqueue(event);
+      _enqueue(received);
     }
   }
 
@@ -450,8 +478,8 @@ class _ExtensionSubscription {
   }
 
   /// Verifies the pending events in batches, one for each burst the relay
-  /// sends, and delivers them in arrival order, with the stored-events
-  /// marker where EOSE came.
+  /// sends up to [extensionVerifyBatchSize], and delivers them in arrival order, with
+  /// the stored-events marker where EOSE came and a failure last.
   Future<void> _verifyPending(ExtensionEventVerifier verify) async {
     _verifying = true;
     try {
@@ -459,23 +487,32 @@ class _ExtensionSubscription {
         // The rest of the burst arrives in the current turn and joins it.
         await Future<void>.value();
         if (_closed) return;
-        if (_pending.first is _StoredEventsDelivered) {
-          _controller.add(_pending.removeFirst());
-          continue;
+        switch (_pending.first) {
+          case _StoredEventsDelivered marker:
+            _pending.removeFirst();
+            _controller.add(marker);
+            continue;
+          case _Failure(:final error, :final stackTrace):
+            _failNow(error, stackTrace);
+            return;
         }
-        final batch = <NostrEvent>[];
-        while (_pending.isNotEmpty && _pending.first is NostrEvent) {
-          batch.add(_pending.removeFirst() as NostrEvent);
+        final batch = <_Received>[];
+        while (_pending.isNotEmpty &&
+            _pending.first is _Received &&
+            batch.length < extensionVerifyBatchSize) {
+          batch.add(_pending.removeFirst() as _Received);
         }
         final List<bool> authentic;
         try {
-          authentic = await verify(batch);
+          authentic = await verify([
+            for (final received in batch) received.event,
+          ]);
         } catch (error, stackTrace) {
-          _fail(error, stackTrace);
+          _failNow(error, stackTrace);
           return;
         } finally {
           // A failed event may still arrive again with a valid signature.
-          _pendingIds.removeAll(batch.map((event) => event.id));
+          _pendingIds.removeAll(batch.map((received) => received.event.id));
         }
         for (var index = 0; index < batch.length; index++) {
           if (_closed) return;
@@ -494,18 +531,19 @@ class _ExtensionSubscription {
     }
   }
 
-  void _accept(NostrEvent event) {
+  /// [event]'s `created_at`, but no later than now, when it is received.
+  static int _receivedAt(NostrEvent event) =>
+      min(event.createdAt, clock.now().millisecondsSinceEpoch ~/ 1000);
+
+  void _accept(_Received received) {
+    final _Received(:event, :receivedAt) = received;
     if (!_seen.add(event.id)) return;
     _seenOrder.addLast(event.id);
     if (_seenOrder.length > seenCapacity) {
       _seen.remove(_seenOrder.removeFirst());
     }
-    final arrived = min(
-      event.createdAt,
-      DateTime.now().millisecondsSinceEpoch ~/ 1000,
-    );
     final newest = _newest;
-    if (newest == null || arrived > newest) _newest = arrived;
+    if (newest == null || receivedAt > newest) _newest = receivedAt;
     _controller.add(extensionEventFrom(event));
   }
 
@@ -519,6 +557,22 @@ class _ExtensionSubscription {
     _onDone(this);
     unawaited(_controller.close());
   }
+}
+
+/// An event as received, with its `created_at` clamped to the time then.
+final class _Received {
+  const _Received(this.event, this.receivedAt);
+
+  final NostrEvent event;
+  final int receivedAt;
+}
+
+/// A failure waiting behind events being verified.
+final class _Failure {
+  const _Failure(this.error, this.stackTrace);
+
+  final Object error;
+  final StackTrace? stackTrace;
 }
 
 /// Marks the end of stored events in a subscription's internal stream.

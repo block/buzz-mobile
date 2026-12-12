@@ -21,6 +21,7 @@ import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -493,8 +494,9 @@ void main() {
     expect(reopenedFrom, greaterThanOrEqualTo(now - relayReplaySkewSeconds));
     expect(
       reopenedFrom,
+      // The host's clock, which the test's pumps move on.
       lessThanOrEqualTo(
-        DateTime.now().millisecondsSinceEpoch ~/ 1000 - relayReplaySkewSeconds,
+        clock.now().millisecondsSinceEpoch ~/ 1000 - relayReplaySkewSeconds,
       ),
     );
     expect(reopened, _resumedFrom(reopenedFrom));

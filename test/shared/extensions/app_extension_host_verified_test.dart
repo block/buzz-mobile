@@ -4,6 +4,7 @@ import 'package:buzz/shared/extensions/app_extension_host.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -224,6 +225,96 @@ void main() {
     await harness.finish(tester);
   });
 
+  testWidgets('a long replay is verified in batches of at most '
+      'extensionVerifyBatchSize events', (tester) async {
+    final batches = <int>[];
+    final harness = _Harness(
+      FakeRelay(),
+      verify: (events) async {
+        batches.add(events.length);
+        return verifyExtensionEvents(events);
+      },
+    );
+    final now = _nowSeconds();
+    final count = extensionVerifyBatchSize + 1;
+    harness.relay.seed([
+      for (var index = 0; index < count; index++)
+        harness.event(now - index, content: '$index'),
+    ]);
+    await harness.start(tester);
+    final log = harness.listen(verified: true);
+    await tester.pumpAndSettle();
+    expect(batches, [extensionVerifyBatchSize, 1]);
+    expect(log, hasLength(count + 1));
+    expect(log.last, 'stored');
+    await harness.finish(tester);
+  });
+
+  testWidgets('a relay CLOSED ends the stream after the events still being '
+      'verified', (tester) async {
+    final answer = Completer<void>();
+    final harness = _Harness(
+      FakeRelay(),
+      verify: (events) async {
+        await answer.future;
+        return verifyExtensionEvents(events);
+      },
+    );
+    final now = _nowSeconds();
+    harness.relay.seed([harness.event(now - 10, content: 'sent first')]);
+    await harness.start(tester);
+    final log = harness.listen(verified: true);
+    await tester.pumpAndSettle();
+    harness.relay.closeLive(
+      (filter) => filter['#t'] is List,
+      'restricted: not a member',
+    );
+    await tester.pumpAndSettle();
+    expect(log, isEmpty);
+
+    answer.complete();
+    await tester.pumpAndSettle();
+    expect(log, [
+      'sent first',
+      'stored',
+      'error: Relay closed the subscription: restricted: not a member',
+      'done',
+    ]);
+    await harness.finish(tester);
+  });
+
+  testWidgets('a fast-clock event moves the resume point no later than when '
+      'it was received, however long verification takes', (tester) async {
+    final answer = Completer<void>();
+    final harness = _Harness(
+      FakeRelay(),
+      verify: (events) async {
+        await answer.future;
+        return verifyExtensionEvents(events);
+      },
+    );
+    await harness.start(tester);
+    final receivedBy = clock.now().millisecondsSinceEpoch ~/ 1000;
+    final log = harness.listen(verified: true);
+    await tester.pumpAndSettle();
+    // Dated ten minutes ahead by its author's clock.
+    harness.relay.deliver(
+      harness.event(receivedBy + 600, content: 'from a fast clock'),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(minutes: 20));
+    answer.complete();
+    await tester.pumpAndSettle();
+    expect(log, ['stored', 'from a fast clock']);
+
+    final reqsBefore = harness.relay.reqs.length;
+    harness.rebuildSession();
+    await tester.pumpAndSettle();
+    final since = _sinces(harness.relay.reqs.skip(reqsBefore)).single!;
+    expect(since, lessThanOrEqualTo(receivedBy + 1 - relayReplaySkewSeconds));
+    await harness.finish(tester);
+  });
+
   test('the default verifier checks events in a background isolate', () async {
     final event = FakeRelay().sign(kind: 1, content: 'hello', tags: const []);
     final container = ProviderContainer();
@@ -292,6 +383,7 @@ class _Harness {
         .listen(
           (event) => log.add(event.content),
           onError: (Object error) => log.add('error: $error'),
+          onDone: () => log.add('done'),
         );
     return log;
   }
