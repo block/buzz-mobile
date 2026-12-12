@@ -25,6 +25,7 @@ class SendMessage {
   final SignedEventRelay _signedEventRelay;
   final Future<List<ChannelMember>> Function(String channelId) _fetchMembers;
   final Map<String, UserProfile> Function() _readUserCache;
+  final List<ChannelMember>? Function(String channelId) _readCachedMembers;
   final Set<String> Function() _readKnownAgentPubkeys;
   final void Function(String channelId, NostrEvent event) _addLocalMessage;
   final void Function(String channelId, String eventId)
@@ -38,6 +39,7 @@ class SendMessage {
     required Future<List<ChannelMember>> Function(String channelId)
     fetchMembers,
     required Map<String, UserProfile> Function() readUserCache,
+    List<ChannelMember>? Function(String channelId)? readCachedMembers,
     Set<String> Function()? readKnownAgentPubkeys,
     required void Function(String channelId, NostrEvent event) addLocalMessage,
     void Function(String channelId, String eventId)?
@@ -49,6 +51,7 @@ class SendMessage {
   }) : _signedEventRelay = signedEventRelay,
        _fetchMembers = fetchMembers,
        _readUserCache = readUserCache,
+       _readCachedMembers = readCachedMembers ?? ((_) => null),
        _readKnownAgentPubkeys = readKnownAgentPubkeys ?? (() => const {}),
        _addLocalMessage = addLocalMessage,
        _markLocalMessageForAnimation =
@@ -281,8 +284,13 @@ class SendMessage {
     try {
       members = await _fetchMembers(channelId);
     } catch (_) {
-      // Fall back to metadata below so an unavailable membership query does
-      // not block ordinary DM sends.
+      // Fall back below so an unavailable membership query does not block
+      // ordinary DM sends.
+    }
+    // Without a fresh roster, the latest cached one, as a queued send uses,
+    // and only then the conversation metadata.
+    if (members == null || members.isEmpty) {
+      members = _readCachedMembers(channelId);
     }
 
     final author = authorPubkey?.toLowerCase();
@@ -437,6 +445,8 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
     fetchMembers: (channelId) =>
         ref.read(channelMembersProvider(channelId).future),
     readUserCache: () => ref.read(userCacheProvider),
+    readCachedMembers: (channelId) =>
+        ref.read(latestChannelMembersProvider(channelId)),
     readKnownAgentPubkeys: () => ref.read(knownAgentPubkeysProvider),
     addLocalMessage: (channelId, event) {
       if (timeline) {
