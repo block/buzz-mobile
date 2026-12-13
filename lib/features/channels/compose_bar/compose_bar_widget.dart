@@ -118,17 +118,24 @@ class ComposeBar extends HookConsumerWidget {
       [iosAttachmentPopover],
     );
     final isSending = useState(false);
-    final attachments = useState<List<_PendingAttachment>>([]);
-    _useOwnedAttachmentCleanup(attachments);
     final uploadError = useState<String?>(null);
     final uploadingCount = useState(0);
     final uploadProgress = useState(0.0);
     final preparingAttachments = useState(0);
+    final attachments = _useDraftAttachments(
+      ref,
+      draftKey,
+      draftIdentity,
+      preparingAttachments,
+      uploadError,
+      queuedEdit: queuedEditText != null,
+    );
     final lockedNow = useRef(interactionLocked);
     lockedNow.value = interactionLocked;
     bool rejectsAttachment() =>
+        !attachments.current ||
         draftMembers != null &&
-        (isSending.value || uploadingCount.value > 0 || lockedNow.value);
+            (isSending.value || uploadingCount.value > 0 || lockedNow.value);
     Future<T> prepare<T>(Future<T> Function() action) =>
         _prepareComposerAttachment(context, preparingAttachments, action);
     final sending =
@@ -505,6 +512,7 @@ class ComposeBar extends HookConsumerWidget {
 
     bool canSend() =>
         preparingAttachments.value == 0 &&
+        !attachments.unavailable &&
         !interactionLocked &&
         (controller.text.trim().isNotEmpty || hasAttachments) &&
         !isSending.value &&
@@ -633,7 +641,13 @@ class ComposeBar extends HookConsumerWidget {
         outgoing.resolveOutsideChoice(choice, scan.outside);
       }
 
-      if (!context.mounted) return;
+      if (!context.mounted ||
+          !attachments.current ||
+          preparingAttachments.value != 0 ||
+          (attachments.value.isNotEmpty &&
+              draftRevision.value != submittedDraftRevision)) {
+        return;
+      }
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
         await onMissingRecipient!();
         return;
@@ -679,10 +693,12 @@ class ComposeBar extends HookConsumerWidget {
         }
 
         final draftText = controller.value;
-        final draftAttachments = List<_PendingAttachment>.of(attachments.value);
+        final release = attachments.holdForUpload();
         final draftMentions = controller.bindings;
         final draftMentionsInvalid = controller.mentionsInvalid;
-        if (queuedEditText == null) clearComposer();
+        // Clear the visible editor while the upload runs. The saved draft
+        // still owns the files until send succeeds.
+        if (queuedEditText == null) attachments.clearForUpload(clearComposer);
         final clearedDraftRevision = draftRevision.value;
         uploadingCount.value += 1;
         uploadProgress.value = 0;
@@ -693,6 +709,24 @@ class ComposeBar extends HookConsumerWidget {
         activeUploadCancellation.value = cancellation;
         unawaited(() async {
           var retainedForRetry = false;
+          void restore() {
+            if (!context.mounted ||
+                !attachments.current ||
+                queueGeneration != uploadGeneration.value ||
+                draftRevision.value != clearedDraftRevision) {
+              return;
+            }
+            attachments.restoreAfterFailure(queuedAttachments);
+            retainedForRetry = true;
+            controller.replaceDraft(
+              draftText,
+              mentions: draftMentions,
+              mentionsInvalid: draftMentionsInvalid,
+            );
+            focusNode.requestFocus();
+          }
+
+          attachments.cancel = restore;
           try {
             final uploaded = <BlobDescriptor>[];
             for (var index = 0; index < queuedAttachments.length; index++) {
@@ -728,23 +762,17 @@ class ComposeBar extends HookConsumerWidget {
               outgoing.pubkeys,
               mediaTags: [...payload.mediaTags, ...outgoing.referenceTags],
             );
+            cleanupStoredDraft();
             _reportSentGifs(queuedAttachments);
           } catch (error) {
             if (cancellation.isCancelled) return;
-            if (context.mounted) uploadError.value = _formatUploadError(error);
-            if (context.mounted &&
-                queueGeneration == uploadGeneration.value &&
-                draftRevision.value == clearedDraftRevision) {
-              attachments.value = draftAttachments;
-              retainedForRetry = true;
-              controller.replaceDraft(
-                draftText,
-                mentions: draftMentions,
-                mentionsInvalid: draftMentionsInvalid,
-              );
-              focusNode.requestFocus();
+            if (context.mounted && attachments.current) {
+              uploadError.value = _formatUploadError(error);
+              restore();
             }
           } finally {
+            release();
+            if (attachments.cancel == restore) attachments.cancel = null;
             if (!retainedForRetry) {
               await _deleteOwnedAttachments(queuedAttachments);
             }
@@ -761,28 +789,19 @@ class ComposeBar extends HookConsumerWidget {
       }
     }
 
-    final queueAttachment = useCallback((
-      XFile file,
-      _PendingAttachmentKind kind, {
-      bool deleteAfterUse = false,
-    }) {
-      if (rejectsAttachment()) {
-        if (deleteAfterUse) unawaited(_deleteXFile(file));
-        return;
-      }
-      _queueComposerAttachment(
-        file,
-        kind,
+    final queueAttachment = useCallback(
+      _singleAttachmentQueue(
+        rejectsAttachment,
         voiceNoteRef,
         attachments,
         uploadError,
         draftRevision,
-        deleteAfterUse: deleteAfterUse,
-      );
-    }, [voiceNoteRef, draftRevision, uploadError, attachments]);
+      ),
+      [voiceNoteRef, draftRevision, uploadError, attachments],
+    );
     Future<void> pickThenQueue({
       required Future<XFile?> Function() pick,
-      required _PendingAttachmentKind kind,
+      required DraftAttachmentKind kind,
     }) async {
       uploadError.value = null;
       try {
@@ -819,7 +838,7 @@ class ComposeBar extends HookConsumerWidget {
                 .read(mediaUploadServiceProvider)
                 .readClipboardImage();
             if (image != null && context.mounted) {
-              queueAttachment(image, _PendingAttachmentKind.image);
+              queueAttachment(image, DraftAttachmentKind.image);
             } else if (context.mounted) {
               uploadError.value = 'Unable to read pasted image';
             }
@@ -983,7 +1002,7 @@ class ComposeBar extends HookConsumerWidget {
           final service = ref.read(mediaUploadServiceProvider);
           return pickThenQueue(
             pick: service.pickGalleryVideo,
-            kind: _PendingAttachmentKind.video,
+            kind: DraftAttachmentKind.video,
           );
         }),
         onVoiceNote: () {
@@ -995,7 +1014,7 @@ class ComposeBar extends HookConsumerWidget {
           final service = ref.read(mediaUploadServiceProvider);
           return pickThenQueue(
             pick: service.pickAttachmentFile,
-            kind: _PendingAttachmentKind.file,
+            kind: DraftAttachmentKind.file,
           );
         }),
         onCapture: (image) async {
@@ -1109,6 +1128,7 @@ class ComposeBar extends HookConsumerWidget {
               reducedMotion: reducedMotion,
               onCancel: () {
                 activeUploadCancellation.value?.cancel();
+                attachments.cancel?.call();
                 uploadGeneration.value += 1;
                 uploadingCount.value = 0;
                 uploadProgress.value = 0;

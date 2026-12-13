@@ -8,7 +8,7 @@ void _useComposerShareDelivery({
   required WidgetRef ref,
   required String draftKey,
   required _MarkdownEditingController controller,
-  required ValueNotifier<List<_PendingAttachment>> attachments,
+  required _DraftAttachments attachments,
   required ObjectRef<int> draftRevision,
   required ObjectRef<_ComposerVoiceNote> voiceNote,
   required ValueNotifier<String?> uploadError,
@@ -33,7 +33,9 @@ void _useComposerShareDelivery({
       // One share at a time, so each gets its own Add or Replace answer.
       delivering.value = true;
       try {
-        while (context.mounted) {
+        while (context.mounted && attachments.current) {
+          await attachments.ready;
+          if (!context.mounted || !attachments.current) return;
           final share = ref
               .read(composerShareInboxProvider.notifier)
               .take(draftKey);
@@ -60,7 +62,7 @@ Future<void> _deliverShare(
   BuildContext context,
   PendingShare share,
   _MarkdownEditingController controller,
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ObjectRef<int> draftRevision,
   ObjectRef<_ComposerVoiceNote> voiceNote,
   ValueNotifier<String?> uploadError,
@@ -92,8 +94,11 @@ Future<void> _deliverShare(
   final hasDraft =
       controller.text.trim().isNotEmpty || attachments.value.isNotEmpty;
   final replace =
-      context.mounted && hasDraft && await _confirmReplaceDraft(context);
-  if (!context.mounted) {
+      context.mounted &&
+      attachments.current &&
+      hasDraft &&
+      await _confirmReplaceDraft(context);
+  if (!context.mounted || !attachments.current) {
     for (final file in files) {
       await _deleteXFile(file);
     }

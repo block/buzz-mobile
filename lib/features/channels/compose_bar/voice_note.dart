@@ -88,7 +88,7 @@ bool _voiceNoteFullWidth(
       voiceNote.transcription.pendingStop.value ||
       voiceNote.isPreparing ||
       voiceNote.isRecording ||
-      attachments.any((item) => item.kind == _PendingAttachmentKind.voiceNote);
+      attachments.any((item) => item.kind == DraftAttachmentKind.voiceNote);
 }
 
 _ComposerVoiceNote _useComposerVoiceNote({
@@ -103,7 +103,7 @@ _ComposerVoiceNote _useComposerVoiceNote({
   required ValueNotifier<_AttachmentSurface> attachmentSurface,
   required ValueNotifier<String?> uploadError,
   required ObjectRef<int> draftRevision,
-  required ValueNotifier<List<_PendingAttachment>> attachments,
+  required _DraftAttachments attachments,
 }) {
   final owner = useRef(scope)..value = scope;
   final isPreparing = useState(false);
@@ -204,16 +204,15 @@ _ComposerVoiceNote _useComposerVoiceNote({
   void complete(VoiceNoteRecording recording) {
     draftRevision.value += 1;
     uploadError.value = null;
-    attachments.value = [
-      ...attachments.value,
+    attachments.add([
       _PendingAttachment(
         file: recording.file,
-        kind: _PendingAttachmentKind.voiceNote,
+        kind: DraftAttachmentKind.voiceNote,
         deleteAfterUse: true,
         duration: recording.duration,
         waveform: recording.waveform,
       ),
-    ];
+    ]);
     isRecording.value = false;
   }
 

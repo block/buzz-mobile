@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import 'draft_attachments.dart';
 import '../mentions/bound_mentions.dart';
 import '../mentions/mention_bindings.dart';
 import '../relay/relay.dart';
@@ -99,6 +100,7 @@ class ComposeDraft {
   final String channelId;
   final String? threadHeadId;
   final String text;
+  final List<DraftAttachment> attachments;
 
   /// Picked mentions bound to exact keys at their place in [text], in text
   /// order and never overlapping. Never authorization metadata.
@@ -122,6 +124,7 @@ class ComposeDraft {
     required this.threadHeadId,
     required this.text,
     required this.updatedAt,
+    this.attachments = const [],
     this.mentions = const [],
     this.mentionsInvalid = false,
     this.transcriptionId,
@@ -133,6 +136,8 @@ class ComposeDraft {
     'channel_id': channelId,
     if (threadHeadId != null) 'thread_head_id': threadHeadId,
     'text': text,
+    if (attachments.isNotEmpty)
+      'attachments': [for (final item in attachments) item.toJson()],
     // A null list is the unreadable-record tombstone.
     'mentions': mentionsInvalid
         ? null
@@ -149,7 +154,11 @@ class ComposeDraft {
     final text = raw['text'];
     final updatedAt = raw['updated_at'];
     if (key is! String || channelId is! String || text is! String) return null;
-    if (text.trim().isEmpty) return null;
+    final attachments = [
+      if (raw['attachments'] case final List items)
+        for (final item in items) ?DraftAttachment.fromJson(item),
+    ];
+    if (text.trim().isEmpty && attachments.isEmpty) return null;
     final (mentions, invalid) = _readMentions(raw, text);
     return ComposeDraft(
       key: key,
@@ -157,6 +166,7 @@ class ComposeDraft {
       threadHeadId: raw['thread_head_id'] is String
           ? raw['thread_head_id'] as String
           : null,
+      attachments: attachments,
       mentions: mentions,
       mentionsInvalid: invalid,
       text: text,
@@ -246,6 +256,8 @@ String composeDraftKey(String channelId, {String? threadHeadId}) =>
 /// identity's draft text.
 class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   late String _prefsKey;
+  String get scope => _prefsKey;
+  Future<bool> get pendingWrite => _pendingWrite;
   Future<bool> _pendingWrite = Future.value(true);
 
   @override
@@ -256,13 +268,17 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     final pubkey = ref.watch(myPubkeyProvider) ?? 'anon';
     _prefsKey = _storeKey(config.baseUrl, pubkey);
     _pendingWrite = Future.value(true);
-    return _readStore(config, pubkey);
+    return _readStore(config, pubkey, reconcile: true);
   }
 
   static String _storeKey(String origin, String pubkey) =>
       '$_draftsPrefsKey:$origin:$pubkey';
 
-  List<ComposeDraft> _readStore(RelayConfig config, String pubkey) {
+  List<ComposeDraft> _readStore(
+    RelayConfig config,
+    String pubkey, {
+    bool reconcile = false,
+  }) {
     final prefs = ref.read(savedPrefsProvider);
     final raw = readMigratedPref<String>(
       prefs,
@@ -271,14 +287,17 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       read: prefs.getString,
       write: prefs.setString,
     );
-    if (raw == null) return const [];
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = jsonDecode(raw ?? '[]');
       if (decoded is! List) return const [];
       final drafts = decoded
           .map(ComposeDraft.fromJson)
           .whereType<ComposeDraft>()
           .toList();
+      // Unreadable metadata is not proof that its files were discarded.
+      if (reconcile && drafts.length == decoded.length) {
+        ref.read(draftFilesProvider).reconcile(_prefsKey, _leaves(drafts));
+      }
       drafts.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       return drafts;
     } catch (_) {
@@ -307,6 +326,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       channelId: channelId,
       threadHeadId: threadHeadId,
       text: existingText.isEmpty ? text : '$existingText\n\n$text',
+      attachments: existing?.attachments ?? const [],
       mentions: existing?.mentions ?? const [],
       mentionsInvalid: existing?.mentionsInvalid ?? false,
       transcriptionId: existing?.transcriptionId,
@@ -314,29 +334,40 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     );
     final next = [draft, ...drafts.where((d) => d.key != key)];
     final kept = next.length > _maxDrafts ? next.sublist(0, _maxDrafts) : next;
-    if (!selected) return _write(_storeKey(config.baseUrl, pubkey), kept);
-    state = List.unmodifiable(kept);
-    return _write(_prefsKey, kept);
+    if (!selected) {
+      return _write(_storeKey(config.baseUrl, pubkey), kept, drafts).then((
+        saved,
+      ) {
+        if (!saved) throw StateError('Could not save draft');
+      });
+    }
+    _persist(kept);
+    return _pendingWrite.then((saved) {
+      if (!saved) throw StateError('Could not save draft');
+    });
   }
 
-  /// Persist [text] for the composer identified by [key]. Empty text removes
-  /// the draft.
+  /// Persist [text] for the composer identified by [key]. An empty composer removes it.
   void save({
     required String key,
     required String channelId,
     String? threadHeadId,
     required String text,
+    List<DraftAttachment>? attachments,
     List<ComposeDraftMention> mentions = const [],
     bool mentionsInvalid = false,
     String? transcriptionId,
   }) {
-    if (text.trim().isEmpty) {
+    final existing = draftFor(key);
+    final media =
+        attachments ?? existing?.attachments ?? const <DraftAttachment>[];
+    if (text.trim().isEmpty && media.isEmpty) {
       remove(key);
       return;
     }
-    final existing = state.where((d) => d.key == key).firstOrNull;
     final insertion = transcriptionId ?? existing?.transcriptionId;
     if (existing?.text == text &&
+        listEquals(existing?.attachments, media) &&
         existing?.mentionsInvalid == mentionsInvalid &&
         existing?.transcriptionId == insertion &&
         listEquals(existing?.mentions, mentions)) {
@@ -347,6 +378,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       channelId: channelId,
       threadHeadId: threadHeadId,
       text: text,
+      attachments: media,
       mentions: List.unmodifiable(mentions),
       mentionsInvalid: mentionsInvalid,
       transcriptionId: insertion,
@@ -379,7 +411,9 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       if (selected) {
         remove(key);
       } else {
-        unawaited(_write(scope, drafts.where((d) => d.key != key).toList()));
+        unawaited(
+          _write(scope, drafts.where((d) => d.key != key).toList(), drafts),
+        );
       }
     };
   }
@@ -393,7 +427,9 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   /// Gives the current draft a durable send ID that survives a restart.
   Future<String?> claimOutboxSend(String key, String text) async {
     final draft = draftFor(key);
-    if (draft == null || draft.text != text) return null;
+    if (draft == null || draft.text != text || draft.attachments.isNotEmpty) {
+      return null;
+    }
     final id = draft.outboxId ?? const Uuid().v4();
     if (draft.outboxId == null) {
       _persist([
@@ -437,26 +473,47 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     return _pendingWrite = _writeDrafts(state);
   }
 
+  static Set<String> _leaves(List<ComposeDraft> drafts) => {
+    for (final draft in drafts)
+      for (final item in draft.attachments) ?item.leaf,
+  };
+
   void _persist(List<ComposeDraft> drafts) {
+    final previous = state;
     state = List.unmodifiable(drafts);
-    _pendingWrite = _writeDrafts(drafts);
+    _pendingWrite = _writeDrafts(drafts, previous);
   }
 
-  Future<bool> _writeDrafts(List<ComposeDraft> drafts) async {
-    final prefs = ref.read(savedPrefsProvider);
+  Future<bool> _writeDrafts(
+    List<ComposeDraft> drafts, [
+    List<ComposeDraft>? previous,
+  ]) async {
     try {
-      return await prefs.setString(
-        _prefsKey,
-        jsonEncode([for (final d in drafts) d.toJson()]),
-      );
+      return await _write(_prefsKey, drafts, previous);
     } catch (_) {
       return false;
     }
   }
 
-  Future<void> _write(String prefsKey, List<ComposeDraft> drafts) => ref
-      .read(savedPrefsProvider)
-      .setString(prefsKey, jsonEncode([for (final d in drafts) d.toJson()]));
+  // Delete only after the snapshot that no longer references a copy is on
+  // disk. A failed write or interrupted cleanup leaves it for reconciliation.
+  Future<bool> _write(
+    String key,
+    List<ComposeDraft> drafts,
+    List<ComposeDraft>? previous,
+  ) async {
+    final prefs = ref.read(savedPrefsProvider);
+    final files = ref.read(draftFilesProvider);
+    final saved = await prefs.setString(
+      key,
+      jsonEncode([for (final d in drafts) d.toJson()]),
+    );
+    if (saved && previous != null) {
+      final removed = _leaves(previous)..removeAll(_leaves(drafts));
+      if (removed.isNotEmpty) unawaited(files.remove(key, removed));
+    }
+    return saved;
+  }
 }
 
 final composeDraftsProvider =

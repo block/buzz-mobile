@@ -8,7 +8,7 @@ bool _rejectsNonVoiceAttachment(
   if (!voiceNote.isPreparing &&
       voiceNote.recorder == null &&
       !attachments.any(
-        (attachment) => attachment.kind == _PendingAttachmentKind.voiceNote,
+        (attachment) => attachment.kind == DraftAttachmentKind.voiceNote,
       )) {
     return false;
   }
@@ -18,31 +18,25 @@ bool _rejectsNonVoiceAttachment(
   return true;
 }
 
-bool _queueComposerAttachment(
-  XFile file,
-  _PendingAttachmentKind kind,
+void Function(XFile, DraftAttachmentKind) _singleAttachmentQueue(
+  bool Function() rejects,
   ObjectRef<_ComposerVoiceNote> voiceNote,
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ValueNotifier<String?> uploadError,
-  ObjectRef<int> draftRevision, {
-  bool deleteAfterUse = false,
-}) {
-  if (kind != _PendingAttachmentKind.voiceNote &&
+  ObjectRef<int> draftRevision,
+) => (file, kind) {
+  if (rejects() ||
       _rejectsNonVoiceAttachment(
         voiceNote.value,
         attachments.value,
         uploadError,
       )) {
-    return false;
+    return;
   }
-  draftRevision.value += 1;
+  draftRevision.value++;
   uploadError.value = null;
-  attachments.value = [
-    ...attachments.value,
-    _PendingAttachment(file: file, kind: kind, deleteAfterUse: deleteAfterUse),
-  ];
-  return true;
-}
+  attachments.add([_PendingAttachment(file: file, kind: kind)]);
+};
 
 final _pickedVideoExtension = RegExp(
   r'\.(mp4|mov|m4v|webm|3gp|3gpp|3g2|avi|mkv)$',
@@ -61,7 +55,7 @@ bool _isPickedVideo(XFile file) {
 bool _queueComposerImages(
   List<XFile> images,
   _ComposerVoiceNote voiceNote,
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ValueNotifier<String?> uploadError,
   ObjectRef<int> draftRevision,
   bool deleteAfterUse,
@@ -72,17 +66,16 @@ bool _queueComposerImages(
   }
   draftRevision.value += 1;
   uploadError.value = null;
-  attachments.value = [
-    ...attachments.value,
+  attachments.add([
     for (final image in images)
       _PendingAttachment(
         file: image,
         kind: _isPickedVideo(image)
-            ? _PendingAttachmentKind.video
-            : _PendingAttachmentKind.image,
+            ? DraftAttachmentKind.video
+            : DraftAttachmentKind.image,
         deleteAfterUse: deleteAfterUse,
       ),
-  ];
+  ]);
   return true;
 }
 
@@ -421,23 +414,23 @@ class _ComposeDraftPayload {
   }
 }
 
-enum _PendingAttachmentKind { image, video, voiceNote, file }
-
 @immutable
 class _PendingAttachment {
   static var _nextId = 0;
 
   final int id;
+  final DraftAttachment? saved;
   final XFile? localFile;
   XFile get file => localFile!;
   final ComposerGif? gif;
-  final _PendingAttachmentKind kind;
+  final DraftAttachmentKind kind;
   final bool deleteAfterUse;
   final Duration? duration;
   final List<double> waveform;
 
   _PendingAttachment({
-    required XFile file,
+    required XFile? file,
+    this.saved,
     required this.kind,
     this.deleteAfterUse = false,
     this.duration,
@@ -446,11 +439,11 @@ class _PendingAttachment {
        localFile = file,
        gif = null;
 
-  _PendingAttachment.gif(ComposerGif selected)
+  _PendingAttachment.gif(ComposerGif selected, {this.saved})
     : id = _nextId++,
       localFile = null,
       gif = selected,
-      kind = _PendingAttachmentKind.image,
+      kind = DraftAttachmentKind.image,
       deleteAfterUse = false,
       duration = null,
       waveform = const [];
@@ -474,18 +467,8 @@ Future<void> _deleteOwnedAttachments(
   }
 }
 
-void _useOwnedAttachmentCleanup(
-  ValueNotifier<List<_PendingAttachment>> attachments,
-) {
-  useEffect(
-    () =>
-        () => unawaited(_deleteOwnedAttachments(attachments.value)),
-    [attachments],
-  );
-}
-
 void _removePendingAttachment(
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ObjectRef<int> draftRevision,
   int id,
 ) {
@@ -514,23 +497,24 @@ Future<BlobDescriptor> _uploadPendingAttachment(
   ValueChanged<double>? onProgress,
   UploadCancellationToken? cancellationToken,
 }) => switch (attachment.kind) {
-  _PendingAttachmentKind.image => service.uploadImage(
+  DraftAttachmentKind.gif => throw StateError('GIF already hosted'),
+  DraftAttachmentKind.image => service.uploadImage(
     attachment.file,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
-  _PendingAttachmentKind.video => service.uploadVideo(
+  DraftAttachmentKind.video => service.uploadVideo(
     attachment.file,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
-  _PendingAttachmentKind.voiceNote => service.uploadVoiceNote(
+  DraftAttachmentKind.voiceNote => service.uploadVoiceNote(
     attachment.file,
     duration: attachment.duration ?? Duration.zero,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
-  _PendingAttachmentKind.file => service.uploadFile(
+  DraftAttachmentKind.file => service.uploadFile(
     attachment.file,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
@@ -765,7 +749,8 @@ class _AttachmentStrip extends StatelessWidget {
           separatorBuilder: (_, _) => const SizedBox(width: Grid.half),
           itemBuilder: (context, index) {
             final attachment = attachments[index];
-            if (attachment.kind == _PendingAttachmentKind.voiceNote) {
+            if (attachment.kind == DraftAttachmentKind.voiceNote &&
+                attachment.localFile != null) {
               return SizedBox(
                 width: constraints.maxWidth,
                 child: VoiceNoteAttachment.local(
@@ -797,9 +782,14 @@ class _AttachmentStrip extends StatelessWidget {
                             errorBuilder: (_, _, _) =>
                                 const Icon(BuzzIcons.image),
                           )
-                        : attachment.kind == _PendingAttachmentKind.video
+                        : attachment.localFile == null
+                        ? const Icon(
+                            BuzzIcons.file,
+                            semanticLabel: 'Attachment unavailable',
+                          )
+                        : attachment.kind == DraftAttachmentKind.video
                         ? _PendingVideoThumbnail(file: attachment.file)
-                        : attachment.kind == _PendingAttachmentKind.image &&
+                        : attachment.kind == DraftAttachmentKind.image &&
                               attachment.file.path.isNotEmpty
                         ? Image.file(
                             File(attachment.file.path),
@@ -812,7 +802,7 @@ class _AttachmentStrip extends StatelessWidget {
                               ),
                             ),
                           )
-                        : attachment.kind == _PendingAttachmentKind.image
+                        : attachment.kind == DraftAttachmentKind.image
                         ? _MemoryAttachmentImage(file: attachment.file)
                         : ColoredBox(
                             color: context.colors.surface,
@@ -926,7 +916,7 @@ Future<T> _prepareComposerAttachment<T>(
 
 bool Function(ComposerGif) _stageComposerGif(
   bool Function() rejects,
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ObjectRef<int> revision,
   ObjectRef<_ComposerVoiceNote> voiceNote,
   ValueNotifier<String?> error,
@@ -936,7 +926,7 @@ bool Function(ComposerGif) _stageComposerGif(
   if (_rejectsNonVoiceAttachment(voiceNote.value, attachments.value, error)) {
     return true;
   }
-  attachments.value = [...attachments.value, _PendingAttachment.gif(gif)];
+  attachments.add([_PendingAttachment.gif(gif)]);
   revision.value++;
   return true;
 };
@@ -955,7 +945,7 @@ void _reportSentGifs(List<_PendingAttachment> attachments) {
 
 void _queuePastedImage(
   KeyboardInsertedContent content,
-  void Function(XFile, _PendingAttachmentKind) queueAttachment,
+  void Function(XFile, DraftAttachmentKind) queueAttachment,
   ValueNotifier<String?> uploadError,
 ) {
   final bytes = content.data;
@@ -966,6 +956,6 @@ void _queuePastedImage(
 
   queueAttachment(
     XFile.fromData(bytes, name: 'Pasted image'),
-    _PendingAttachmentKind.image,
+    DraftAttachmentKind.image,
   );
 }
