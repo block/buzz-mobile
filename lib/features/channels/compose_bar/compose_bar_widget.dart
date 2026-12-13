@@ -206,7 +206,6 @@ class ComposeBar extends HookConsumerWidget {
       onDraftIdentityChanged: voiceNote.onDraftIdentityChanged,
     );
     final clipboardHasImage = useState(false);
-    final hasAttachments = attachments.value.isNotEmpty;
     final customEmoji = ref.watch(customEmojiListProvider);
     final reducedMotion = _useComposerReducedMotion(context);
     final composerExpansionController = useAnimationController(
@@ -374,7 +373,7 @@ class ComposeBar extends HookConsumerWidget {
       controller: controller,
       prefillText: prefillText,
       isModifyingText: isModifyingText,
-      hasAttachments: hasAttachments,
+      hasAttachments: attachments.hasMedia,
     );
 
     // Detect @mention query and broadcast typing on text / selection change.
@@ -514,7 +513,7 @@ class ComposeBar extends HookConsumerWidget {
         preparingAttachments.value == 0 &&
         !attachments.unavailable &&
         !interactionLocked &&
-        (controller.text.trim().isNotEmpty || hasAttachments) &&
+        (controller.text.trim().isNotEmpty || attachments.value.isNotEmpty) &&
         !isSending.value &&
         uploadingCount.value == 0;
 
@@ -693,12 +692,9 @@ class ComposeBar extends HookConsumerWidget {
         }
 
         final draftText = controller.value;
-        final release = attachments.holdForUpload();
         final draftMentions = controller.bindings;
         final draftMentionsInvalid = controller.mentionsInvalid;
-        // Clear the visible editor while the upload runs. The saved draft
-        // still owns the files until send succeeds.
-        if (queuedEditText == null) attachments.clearForUpload(clearComposer);
+        final finish = attachments.beginUpload(draftKey, clearComposer);
         final clearedDraftRevision = draftRevision.value;
         uploadingCount.value += 1;
         uploadProgress.value = 0;
@@ -709,6 +705,7 @@ class ComposeBar extends HookConsumerWidget {
         activeUploadCancellation.value = cancellation;
         unawaited(() async {
           var retainedForRetry = false;
+          var sent = false;
           void restore() {
             if (!context.mounted ||
                 !attachments.current ||
@@ -717,6 +714,7 @@ class ComposeBar extends HookConsumerWidget {
               return;
             }
             attachments.restoreAfterFailure(queuedAttachments);
+            finish?.call(false);
             retainedForRetry = true;
             controller.replaceDraft(
               draftText,
@@ -728,27 +726,18 @@ class ComposeBar extends HookConsumerWidget {
 
           attachments.cancel = restore;
           try {
-            final uploaded = <BlobDescriptor>[];
-            for (var index = 0; index < queuedAttachments.length; index++) {
-              final attachment = queuedAttachments[index];
-              if (attachment.gif != null) continue;
-              final descriptor = await _uploadPendingAttachment(
-                uploadService,
-                attachment,
-                onProgress: (progress) {
-                  if (context.mounted) {
-                    uploadProgress.value =
-                        (index + progress) / queuedAttachments.length;
-                  }
-                },
-                cancellationToken: cancellation,
-              );
-              if (queueGeneration != uploadGeneration.value) return;
-              uploaded.add(descriptor);
-              if (context.mounted) {
-                uploadProgress.value = (index + 1) / queuedAttachments.length;
-              }
-            }
+            final uploaded = await _uploadBatch(
+              queuedAttachments,
+              uploadService,
+              cancellation,
+              (progress) {
+                if (context.mounted &&
+                    queueGeneration == uploadGeneration.value) {
+                  uploadProgress.value = progress;
+                }
+              },
+            );
+            if (queueGeneration != uploadGeneration.value) return;
             final payload = _ComposeDraftPayload.fromDraft(
               text: _withGifMarkdown(text, queuedAttachments),
               attachments: uploaded,
@@ -757,21 +746,28 @@ class ComposeBar extends HookConsumerWidget {
             if (queueGeneration != uploadGeneration.value) return;
             await addMentionedNonMembers();
             if (queueGeneration != uploadGeneration.value) return;
+            attachments.cancel = null;
             await sendWithOrigin(
               payload.content,
               outgoing.pubkeys,
               mediaTags: [...payload.mediaTags, ...outgoing.referenceTags],
             );
-            cleanupStoredDraft();
+            sent = true;
+            if (finish == null && queuedEditText == null) {
+              cleanupStoredDraft();
+            }
             _reportSentGifs(queuedAttachments);
           } catch (error) {
             if (cancellation.isCancelled) return;
             if (context.mounted && attachments.current) {
-              uploadError.value = _formatUploadError(error);
+              uploadError.value =
+                  finish != null && draftRevision.value != clearedDraftRevision
+                  ? 'Not sent. Find the message in Drafts.'
+                  : _formatUploadError(error);
               restore();
             }
           } finally {
-            release();
+            finish?.call(sent);
             if (attachments.cancel == restore) attachments.cancel = null;
             if (!retainedForRetry) {
               await _deleteOwnedAttachments(queuedAttachments);
@@ -1126,13 +1122,12 @@ class ComposeBar extends HookConsumerWidget {
               visible: uploadingCount.value > 0,
               progress: uploadProgress.value,
               reducedMotion: reducedMotion,
-              onCancel: () {
-                activeUploadCancellation.value?.cancel();
-                attachments.cancel?.call();
-                uploadGeneration.value += 1;
-                uploadingCount.value = 0;
-                uploadProgress.value = 0;
-              },
+              onCancel: () => attachments.cancelUpload(
+                activeUploadCancellation.value,
+                uploadGeneration,
+                uploadingCount,
+                uploadProgress,
+              ),
             ),
             _ComposerOverlayPortal(
               controller: suggestionOverlayController,

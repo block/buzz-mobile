@@ -456,6 +456,7 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
+      ref.read(composeDraftsProvider.notifier).openRecovered(draft);
       openConversation(
         context,
         ConversationTarget(channel: channel, threadRootId: draft.threadHeadId),
@@ -499,8 +500,9 @@ class ActivityPage extends HookConsumerWidget {
     if (filter.value == InboxFilter.reminders) {
       bodySliver = _RemindersList(onOpen: openReminder);
     } else if (filter.value == InboxFilter.drafts) {
+      final store = ref.read(composeDraftsProvider.notifier);
       bodySliver = _DraftsList(
-        drafts: drafts,
+        drafts: drafts.where((d) => !store.isUploading(d)).toList(),
         channelById: channelById,
         myPubkey: myPk,
         onOpen: openDraft,

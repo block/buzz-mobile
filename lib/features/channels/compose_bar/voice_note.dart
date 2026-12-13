@@ -161,7 +161,7 @@ _ComposerVoiceNote _useComposerVoiceNote({
     }
     availabilityCheck.value = null;
     dictating.value = transcribe;
-    if (attachments.value.isNotEmpty) {
+    if (attachments.hasMedia) {
       uploadError.value = 'A voice note must be the only attachment.';
       return;
     }

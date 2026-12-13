@@ -491,6 +491,29 @@ Future<void> _retainAndQueueImages(
   }
 }
 
+Future<List<BlobDescriptor>> _uploadBatch(
+  List<_PendingAttachment> items,
+  MediaUploadService service,
+  UploadCancellationToken cancellation,
+  ValueChanged<double> progress,
+) async {
+  final uploaded = <BlobDescriptor>[];
+  for (final (index, item) in items.indexed) {
+    if (item.gif != null) continue;
+    uploaded.add(
+      await _uploadPendingAttachment(
+        service,
+        item,
+        onProgress: (part) => progress((index + part) / items.length),
+        cancellationToken: cancellation,
+      ),
+    );
+    if (cancellation.isCancelled) break;
+    progress((index + 1) / items.length);
+  }
+  return uploaded;
+}
+
 Future<BlobDescriptor> _uploadPendingAttachment(
   MediaUploadService service,
   _PendingAttachment attachment, {

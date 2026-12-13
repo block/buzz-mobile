@@ -46,10 +46,16 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   bool active = true;
   bool updating = false;
   bool get current => active && scope == drafts.scope;
+  // A photo-only draft is occupied even while its file is opening. Don't
+  // insert a suggested recipient or start a recording in that interval.
+  bool get hasMedia => saved.isNotEmpty || value.isNotEmpty || _adding > 0;
+  static const missingFile =
+      'Attachment unavailable. Remove it or reopen to retry.';
   bool get unavailable =>
       value.any((item) => item.localFile == null && item.gif == null);
   Future<void> _tail = Future.value();
   int _generation = 0;
+  int _adding = 0;
   List<DraftAttachment> saved = const [];
   VoidCallback? cancel;
 
@@ -79,10 +85,12 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
       return;
     }
     final ticket = _generation;
+    _adding++;
     _enqueue(() async {
       final retained = <_PendingAttachment>[];
       try {
-        if (value.length + batch.length > 32) {
+        if (value.length + batch.length > 32 ||
+            (saved.isEmpty && !drafts.hasAttachmentSlot)) {
           throw StateError('Draft attachment limit');
         }
         for (final item in batch) {
@@ -135,6 +143,8 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
           ]);
           return;
         }
+      } finally {
+        _adding--;
       }
       if (!current || ticket != _generation) {
         await files.remove(scope, [
@@ -164,7 +174,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
       value = items;
       updating = false;
       if (unavailable) {
-        error.value = 'Attachment unavailable. Remove it or reopen to retry.';
+        error.value = missingFile;
       }
     }
 
@@ -210,14 +220,29 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
     });
   }
 
-  VoidCallback holdForUpload() =>
-      files.hold(saved.map((a) => a.leaf).whereType<String>());
-
-  void clearForUpload(VoidCallback clear) {
+  void Function(bool)? beginUpload(String key, VoidCallback clear) {
+    if (queuedEdit) return null;
     updating = true;
-    clear();
-    saved = const [];
-    updating = false;
+    try {
+      clear();
+      saved = const [];
+      return drafts.beginUpload(key);
+    } finally {
+      updating = false;
+    }
+  }
+
+  void cancelUpload(
+    UploadCancellationToken? token,
+    ObjectRef<int> generation,
+    ValueNotifier<int> count,
+    ValueNotifier<double> progress,
+  ) {
+    token?.cancel();
+    cancel?.call();
+    generation.value++;
+    count.value = 0;
+    progress.value = 0;
   }
 
   void restoreAfterFailure(List<_PendingAttachment> items) {

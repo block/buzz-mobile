@@ -26,6 +26,10 @@ class DraftAttachment {
     this.preview,
   });
 
+  // Keep a future or malformed record removable and round-trip it on edits.
+  // Its serialized path can never be used to open a file.
+  factory DraftAttachment.unreadable(Object? raw) => _UnreadableAttachment(raw);
+
   final DraftAttachmentKind kind;
   final String name;
   final String? leaf;
@@ -88,6 +92,16 @@ class DraftAttachment {
   }
 }
 
+class _UnreadableAttachment extends DraftAttachment {
+  _UnreadableAttachment(this.raw)
+    : super(kind: DraftAttachmentKind.file, name: '');
+  final Object? raw;
+  @override
+  Map<String, dynamic> toJson() => raw is Map<String, dynamic>
+      ? raw as Map<String, dynamic>
+      : {'unreadable': raw};
+}
+
 // XFile on mobile ignores its name argument. Keep the document's name for
 // preview and upload without letting that name choose the destination path.
 class _DraftFile extends XFile {
@@ -106,24 +120,6 @@ class DraftFiles {
   DraftFiles(this._root);
   final Future<Directory?> Function() _root;
   final _sweeps = <String, Future<void>>{};
-
-  // The editor accepts a new draft during an upload. Its first keystroke
-  // may replace the stored draft while a later part still needs its file.
-  final _uploads = <String, Set<Completer<void>>>{};
-  void Function() hold(Iterable<String> names) {
-    final leaves = names.toList();
-    final done = Completer<void>();
-    for (final leaf in leaves) {
-      (_uploads[leaf] ??= {}).add(done);
-    }
-    return () {
-      for (final leaf in leaves) {
-        final holds = _uploads[leaf]!..remove(done);
-        if (holds.isEmpty) _uploads.remove(leaf);
-      }
-      done.complete();
-    };
-  }
 
   Future<Directory?> _directory(String scope) async {
     final root = await _root();
@@ -195,9 +191,6 @@ class DraftFiles {
       for (final leaf in leaves) {
         if (!DraftAttachment._leaf.hasMatch(leaf)) continue;
         try {
-          while (_uploads.containsKey(leaf)) {
-            await _uploads[leaf]!.first.future;
-          }
           await File(p.join(dir.path, leaf)).delete();
         } on FileSystemException {
           // Already gone or retried at startup.

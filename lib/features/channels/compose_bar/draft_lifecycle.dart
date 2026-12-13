@@ -279,6 +279,10 @@ _ComposerOutbox _useComposeDraftLifecycle({
     };
     void mediaChanged() {
       if (attachments.updating || !attachments.current) return;
+      if (!attachments.unavailable &&
+          uploadError.value == _DraftAttachments.missingFile) {
+        uploadError.value = null;
+      }
       attachments.saved = [for (final item in attachments.value) ?item.saved];
       persistDraft(mediaChanged: true);
       unawaited(
@@ -303,6 +307,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
         if (!identical(currentOwner.value, owner) || !attachments.current) {
           return;
         }
+        if (attachments.updating) return;
         attachments.restore(saved?.attachments ?? const []);
         // A queued send owns this exact draft after a restart. The runner can
         // remove it while the editor is already showing the recovered text.

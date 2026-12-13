@@ -13,6 +13,9 @@ void draftAttachmentTests() {
         nsec: nostr.Keys.generate().nsec,
       );
       final sent = <String>[];
+      final interrupted = Completer<http.Response>();
+      final failed = Completer<http.Response>();
+      var attempts = 0;
       final remove = find.byTooltip('Remove attachment');
       final service = MediaUploadService(
         baseUrl: 'https://relay.example',
@@ -21,6 +24,8 @@ void draftAttachmentTests() {
         pickGalleryVideo: () async => null,
         httpClient: http_testing.MockClient((request) async {
           expect(request.bodyBytes, _pngBytes);
+          if (++attempts == 1) return interrupted.future;
+          if (attempts == 2) return failed.future;
           return http.Response(
             jsonEncode({
               'url': 'https://relay.example/media/pick.png',
@@ -100,6 +105,59 @@ void draftAttachmentTests() {
       await close();
       await open(thread: 'reply');
       await open(text: 'Apple', photo: true);
+      // Leaving during upload must not surrender the only copy.
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp).hitTestable());
+      await _pumpUntilUpload(tester, () => attempts == 1);
+      // Same live process. The upload is already running and must not
+      // reappear as an invitation to send the same photo again.
+      await open(thread: 'reply');
+      await open();
+      await close();
+      interrupted.complete(http.Response('rejected', 400));
+      await tester.pump();
+      await _testPrefs.reload();
+      await open(text: 'Apple', photo: true);
+      expect(sent, isEmpty);
+      expect(copies().single.readAsBytesSync(), _pngBytes);
+      await close();
+      // An unavailable file never turns this into a text-only send.
+      final saved = copies().single;
+      saved.deleteSync();
+      await open(text: 'Apple', photo: true);
+      expect(find.textContaining('Attachment unavailable'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, BuzzIcons.arrowUp),
+            )
+            .onPressed,
+        isNull,
+      );
+      await close();
+      saved.writeAsBytesSync(_pngBytes);
+      await open(text: 'Apple', photo: true);
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp).hitTestable());
+      await _pumpUntilUpload(tester, () => attempts == 2);
+      await tester.enterText(find.byType(TextField), 'Next message');
+      failed.complete(http.Response('rejected', 400));
+      await tester.pumpAndSettle();
+      await close();
+      await open(text: 'Next message');
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ComposeBar)),
+      );
+      final drafts = container.read(composeDraftsProvider.notifier);
+      final recovered = container
+          .read(composeDraftsProvider)
+          .singleWhere((d) => d.recovered);
+      expect(recovered.text, 'Apple');
+      drafts.openRecovered(recovered);
+      await _pumpUntilUpload(tester, () => remove.evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Apple',
+      );
       await tester.tap(find.byIcon(BuzzIcons.arrowUp).hitTestable());
       await _pumpUntilUpload(tester, () => sent.isNotEmpty && copies().isEmpty);
       expect(
@@ -107,7 +165,7 @@ void draftAttachmentTests() {
         'Apple\n![image](https://relay.example/media/pick.png)',
       );
       await close();
-      await open();
+      await open(text: 'Next message');
       await close();
     },
   );

@@ -97,6 +97,22 @@ class ComposeDraft {
   /// `<channelId>` for channel composers, `<channelId>:<threadHeadId>` for
   /// thread composers.
   final String key;
+  String get editorKey =>
+      composeDraftKey(channelId, threadHeadId: threadHeadId);
+  bool get recovered => key.startsWith('upload:') && key != editorKey;
+
+  ComposeDraft _at(String destination) => ComposeDraft(
+    key: destination,
+    channelId: channelId,
+    threadHeadId: threadHeadId,
+    text: text,
+    attachments: attachments,
+    mentions: mentions,
+    mentionsInvalid: mentionsInvalid,
+    transcriptionId: transcriptionId,
+    updatedAt: updatedAt,
+    outboxId: outboxId,
+  );
   final String channelId;
   final String? threadHeadId;
   final String text;
@@ -154,9 +170,12 @@ class ComposeDraft {
     final text = raw['text'];
     final updatedAt = raw['updated_at'];
     if (key is! String || channelId is! String || text is! String) return null;
-    final attachments = [
+    final attachments = <DraftAttachment>[
       if (raw['attachments'] case final List items)
-        for (final item in items) ?DraftAttachment.fromJson(item),
+        for (final item in items)
+          DraftAttachment.fromJson(item) ?? DraftAttachment.unreadable(item)
+      else if (raw.containsKey('attachments'))
+        DraftAttachment.unreadable(raw['attachments']),
     ];
     if (text.trim().isEmpty && attachments.isEmpty) return null;
     final (mentions, invalid) = _readMentions(raw, text);
@@ -256,6 +275,8 @@ String composeDraftKey(String channelId, {String? threadHeadId}) =>
 /// identity's draft text.
 class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   late String _prefsKey;
+  final _uploading = <String>{};
+  bool isUploading(ComposeDraft draft) => _uploading.contains(draft.key);
   String get scope => _prefsKey;
   Future<bool> get pendingWrite => _pendingWrite;
   Future<bool> _pendingWrite = Future.value(true);
@@ -295,14 +316,44 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
           .whereType<ComposeDraft>()
           .toList();
       // Unreadable metadata is not proof that its files were discarded.
-      if (reconcile && drafts.length == decoded.length) {
+      if (reconcile &&
+          drafts.length == decoded.length &&
+          !drafts.any(
+            (d) => d.attachments.any(
+              (item) =>
+                  item.leaf == null && item.kind != DraftAttachmentKind.gif,
+            ),
+          )) {
         ref.read(draftFilesProvider).reconcile(_prefsKey, _leaves(drafts));
       }
       drafts.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      return drafts;
+      // A process restart ends every live upload. Return its draft to an
+      // empty editor. If a later draft exists, both remain in Drafts.
+      final occupied = drafts.map((d) => d.key).toSet();
+      return [
+        for (final d in drafts)
+          if (d.recovered && !isUploading(d) && occupied.add(d.editorKey))
+            d._at(d.editorKey)
+          else
+            d,
+      ];
     } catch (_) {
       return const [];
     }
+  }
+
+  // A busy text composer must never push an unsent photo out of storage.
+  // Keep the existing text limit and reserve a separate bounded set for media.
+  bool get hasAttachmentSlot =>
+      state.where((d) => d.attachments.isNotEmpty).length < _maxDrafts;
+
+  static List<ComposeDraft> _keepDrafts(List<ComposeDraft> next) {
+    if (next.length <= _maxDrafts) return next;
+    var texts = 0;
+    return [
+      for (final draft in next)
+        if (draft.attachments.isNotEmpty || ++texts <= _maxDrafts) draft,
+    ];
   }
 
   /// Adds [text] after any draft at [key] in the store of the community at
@@ -333,16 +384,12 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       updatedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
     final next = [draft, ...drafts.where((d) => d.key != key)];
-    final kept = next.length > _maxDrafts ? next.sublist(0, _maxDrafts) : next;
-    if (!selected) {
-      return _write(_storeKey(config.baseUrl, pubkey), kept, drafts).then((
-        saved,
-      ) {
-        if (!saved) throw StateError('Could not save draft');
-      });
-    }
-    _persist(kept);
-    return _pendingWrite.then((saved) {
+    final kept = _keepDrafts(next);
+    if (selected) _persist(kept);
+    final write = selected
+        ? _pendingWrite
+        : _write(_storeKey(config.baseUrl, pubkey), kept, drafts);
+    return write.then((saved) {
       if (!saved) throw StateError('Could not save draft');
     });
   }
@@ -385,12 +432,67 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       updatedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
     final next = [draft, ...state.where((d) => d.key != key)];
-    _persist(next.length > _maxDrafts ? next.sublist(0, _maxDrafts) : next);
+    _persist(
+      _keepDrafts(next),
+      mediaChanged: !identical(existing?.attachments, media),
+    );
   }
 
   void remove(String key) {
     if (!state.any((d) => d.key == key)) return;
     _persist([...state.where((d) => d.key != key)]);
+  }
+
+  /// Reserve this exact draft for an inline upload. It stays on disk but
+  /// reopening the conversation cannot send it twice. No automatic replay.
+  void Function(bool sent)? beginUpload(String key) {
+    final submitted = draftFor(key);
+    if (submitted == null || submitted.attachments.isEmpty) return null;
+    final scope = _prefsKey;
+    final config = ref.read(relayConfigProvider);
+    final pubkey = ref.read(myPubkeyProvider) ?? 'anon';
+    final id = 'upload:${const Uuid().v4()}';
+    _uploading.add(id);
+    _persist([
+      for (final d in state) d == submitted ? d._at(id) : d,
+    ], mediaChanged: false);
+    return (sent) {
+      if (!ref.mounted || !_uploading.contains(id)) return;
+      final selected = scope == _prefsKey;
+      final drafts = selected ? state : _readStore(config, pubkey);
+      _uploading.remove(id);
+      final next = drafts.where((d) => d.key != id).toList();
+      if (next.length == drafts.length) return;
+      if (!sent) {
+        next.insert(
+          0,
+          next.any((d) => d.key == key) ? submitted._at(id) : submitted,
+        );
+      }
+      if (selected) {
+        _persist(next);
+      } else {
+        _write(scope, next, drafts).ignore();
+      }
+    };
+  }
+
+  /// A failed upload and the next draft are distinct messages. Selecting
+  /// one in Drafts exchanges their places without merging text or recipients.
+  void openRecovered(ComposeDraft draft) {
+    if (!draft.recovered || isUploading(draft) || !state.contains(draft)) {
+      return;
+    }
+    final key = draft.editorKey;
+    _persist([
+      for (final d in state)
+        if (d == draft)
+          d._at(key)
+        else if (d.key == key)
+          d._at(draft.key)
+        else
+          d,
+    ], mediaChanged: false);
   }
 
   /// Bind late delivery to the submitted store and complete draft snapshot.
@@ -478,10 +580,10 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       for (final item in draft.attachments) ?item.leaf,
   };
 
-  void _persist(List<ComposeDraft> drafts) {
+  void _persist(List<ComposeDraft> drafts, {bool mediaChanged = true}) {
     final previous = state;
     state = List.unmodifiable(drafts);
-    _pendingWrite = _writeDrafts(drafts, previous);
+    _pendingWrite = _writeDrafts(drafts, mediaChanged ? previous : null);
   }
 
   Future<bool> _writeDrafts(
