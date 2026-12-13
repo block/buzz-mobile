@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/fake_relay.dart';
@@ -26,6 +27,7 @@ class AppJourney {
   final SharedPreferences _prefs;
   FakeRelay relay;
   SemanticsHandle? _semantics;
+  List<Override> _overrides = const [];
 
   /// The phone's own preferences, for saving state only this phone holds.
   SharedPreferences get prefs => _prefs;
@@ -33,12 +35,15 @@ class AppJourney {
   /// A signed-in phone whose community has [channels] (id to name), all
   /// joined and all read. Channels in [private] are private, the rest public.
   /// [beforeLaunch] runs once the channels exist and before the first launch,
-  /// to set up what the relay already holds.
+  /// to set up what the relay already holds. [overrides] replace providers
+  /// at the process boundary on every launch, for example the extensions
+  /// compiled into the build.
   static Future<AppJourney> start(
     WidgetTester tester, {
     required Map<String, String> channels,
     Set<String> private = const {},
     void Function(AppJourney app)? beforeLaunch,
+    List<Override> overrides = const [],
   }) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = const Size(390, 844);
@@ -48,7 +53,7 @@ class AppJourney {
       tester,
       await SharedPreferences.getInstance(),
       FakeRelay(),
-    );
+    ).._overrides = overrides;
     for (final MapEntry(key: id, value: name) in channels.entries) {
       journey.relay.seed([
         journey.relay.sign(
@@ -84,6 +89,7 @@ class AppJourney {
           ...relay.overrides,
           savedPrefsProvider.overrideWithValue(_prefs),
           ageSignalProvider.overrideWith(_AllowedAge.new),
+          ..._overrides,
         ],
         child: const App(),
       ),

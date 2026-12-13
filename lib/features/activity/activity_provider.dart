@@ -9,7 +9,7 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
-import '../../shared/agents/is_quiet_agent_message.dart';
+import '../../shared/agents/quiet_agent_messages.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
@@ -286,6 +286,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (generation != _subscriptionGeneration) return;
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null || !isIncomingChannelMessageFromOther(event, myPk)) return;
+    if (ref.read(quietAgentMessagesProvider).isQuiet(event)) return;
     final channelId = event.channelId;
     // Only a mute quiets a hidden DM: any message in an unmuted one
     // resurfaces it, as on main. Hidden DMs are off the channel list, so the
@@ -530,13 +531,22 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // executing the batch with bounded server-side concurrency. One request
     // here replaces the four simultaneous websocket history subscriptions that
     // otherwise compete with channel and preference startup sync.
-    // Quiet agent messages (`audience: agents`) are coordination between
-    // agents and never become Activity items, even when they tag the reader.
+    // Quiet messages (`audience: agents`, and agents' messages where an
+    // extension made them quiet) never become Activity items, even when they
+    // tag the reader. [inboxItemsProvider] applies the rule again as agents
+    // become known.
+    bool quiet(NostrEvent event) =>
+        ref.read(quietAgentMessagesProvider).isQuiet(event);
     final fetched = await _queryWithWebSocketFallback(session, filters);
-    final refill = await _refillPastQuiet(session, filters, fetched.events);
+    final refill = await _refillPastQuiet(
+      session,
+      filters,
+      fetched.events,
+      quiet,
+    );
     final events = [
       for (final event in fetched.events)
-        if (!isQuietAgentMessage(event.tags)) event,
+        if (!quiet(event)) event,
       ...refill.events,
     ];
 
@@ -631,6 +641,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     RelaySessionNotifier session,
     List<NostrFilter> filters,
     List<NostrEvent> fetched,
+    bool Function(NostrEvent event) quiet,
   ) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
@@ -653,7 +664,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       }
 
       var page = window(fetched);
-      var visible = page.where((e) => !isQuietAgentMessage(e.tags)).length;
+      var visible = page.where((e) => !quiet(e)).length;
       for (var i = 0; i < maxPages; i++) {
         if (page.length < filter.limit || visible >= filter.limit) break;
         // The relay's composite cursor, so events sharing the boundary
@@ -671,7 +682,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         complete = complete && next.complete;
         page = window(next.events);
         final kept = page
-            .where((e) => !isQuietAgentMessage(e.tags))
+            .where((e) => !quiet(e))
             .take(filter.limit - visible)
             .toList();
         found.addAll(kept);
@@ -816,21 +827,26 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   // count.
   ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
   final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
+  // Agents found after the feed was read are quiet here too.
+  final quiet = ref.watch(quietAgentMessagesProvider);
   bool quieted(FeedItem item) {
     final channelId = item.channelId;
-    if (item.category != 'activity' || channelId == null) return false;
+    if (channelId == null) return false;
+    final event = NostrEvent(
+      id: item.id,
+      pubkey: item.pubkey,
+      createdAt: item.createdAt,
+      kind: item.kind,
+      tags: item.tags,
+      content: item.content,
+      sig: '',
+    );
+    if (quiet.isQuiet(event, channelId: channelId)) return true;
+    if (item.category != 'activity') return false;
     // Plain activity is DM traffic, and an unmuted DM is never filtered.
     if (!muted.contains(channelId)) return false;
     return !channelsNotifier.admitsUnread(
-      NostrEvent(
-        id: item.id,
-        pubkey: item.pubkey,
-        createdAt: item.createdAt,
-        kind: item.kind,
-        tags: item.tags,
-        content: item.content,
-        sig: '',
-      ),
+      event,
       channelId,
       isDm: true,
       muted: muted,

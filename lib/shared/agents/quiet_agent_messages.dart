@@ -1,0 +1,164 @@
+import 'package:flutter/foundation.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+
+import '../extensions/quiet_agent_scopes.dart';
+import '../mentions/agent_identity_provider.dart';
+import '../profile/user_cache_provider.dart';
+import '../profile/user_profile.dart';
+import '../profile/verified_profile_owner.dart';
+import '../relay/relay.dart';
+import 'is_quiet_agent_message.dart';
+
+final _hex64 = RegExp(r'^[0-9a-f]{64}$');
+
+/// Messages found quiet in conversations extensions named, kept per
+/// community and identity so a message stays quiet after its conversation
+/// leaves every list. Bounded, oldest first out.
+class _QuietMemo {
+  static const _limit = 10000;
+  final quiet = <String>{};
+
+  /// Senders whose profile was asked for so their agent status is known.
+  final asked = <String>{};
+
+  void remember(String id) {
+    if (!quiet.add(id)) return;
+    if (quiet.length > _limit) quiet.remove(quiet.first);
+  }
+}
+
+final _quietMemoProvider = Provider<_QuietMemo>((ref) {
+  ref.watch(relayConfigProvider);
+  return _QuietMemo();
+});
+
+/// The verified owner of each cached profile that carries an owner
+/// attestation, so the classifier rebuilds only when one changes.
+@immutable
+class _ProfileOwners {
+  const _ProfileOwners(this.owners);
+
+  final Map<String, String> owners;
+
+  static _ProfileOwners of(Map<String, UserProfile> cache) => _ProfileOwners({
+    for (final MapEntry(:key, :value) in cache.entries)
+      if (value.ownerEvidence case final evidence?)
+        if (verifiedEvidenceOwner(evidence, key) case final owner?)
+          key: owner.toLowerCase(),
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ProfileOwners && mapEquals(other.owners, owners);
+
+  @override
+  int get hashCode => Object.hashAllUnordered(
+    owners.entries.map((entry) => Object.hash(entry.key, entry.value)),
+  );
+}
+
+/// Which messages are quiet: an `audience: agents` message anywhere, and an
+/// agent's message in a conversation an extension named quiet for agents.
+///
+/// A sender is an agent when the relay's agent directory lists it or its
+/// profile carries a verified owner attestation. A message signed by a
+/// person with one `relayed-from` tag naming an agent that person verifiably
+/// owns is that agent's, but only inside a named conversation. Anyone else,
+/// including a sender whose profile hasn't loaded, is a person. Agents'
+/// mentions of the viewer stay quiet too. A message found quiet stays quiet
+/// for this community and identity until the app quits.
+class QuietAgentMessages {
+  QuietAgentMessages._(
+    this._scopes,
+    this._memo, {
+    Set<String> directoryAgents = const {},
+    Map<String, String> directoryOwners = const {},
+    Map<String, String> profileOwners = const {},
+  }) : _directoryAgents = directoryAgents,
+       _directoryOwners = directoryOwners,
+       _profileOwners = profileOwners;
+
+  final QuietAgentScopes _scopes;
+  final _QuietMemo _memo;
+  final Set<String> _directoryAgents;
+  final Map<String, String> _directoryOwners;
+  final Map<String, String> _profileOwners;
+
+  /// Whether [event] is quiet. [channelId] overrides the event's own `h`
+  /// tag, for a caller that already knows the channel.
+  bool isQuiet(NostrEvent event, {String? channelId}) {
+    if (isQuietAgentMessage(event.tags)) return true;
+    if (_memo.quiet.contains(event.id)) return true;
+    if (!_inScope(event, channelId)) return false;
+    final signer = event.pubkey.toLowerCase();
+    if (!_isAgent(signer) && _relayedAgent(event, signer) == null) {
+      return false;
+    }
+    _memo.remember(event.id);
+    return true;
+  }
+
+  /// Whether any of [channelId]'s messages could be quiet for an agent.
+  bool names(String channelId) => _scopes.names(channelId);
+
+  /// The sender of [event] when it is in a named conversation and nothing
+  /// says yet whether it is an agent, so its profile is worth loading. Each
+  /// sender is returned once per community and identity.
+  String? unknownSender(NostrEvent event, {String? channelId}) {
+    if (!_inScope(event, channelId)) return null;
+    final signer = event.pubkey.toLowerCase();
+    if (_isAgent(signer) || !_hex64.hasMatch(signer)) return null;
+    return _memo.asked.add(signer) ? signer : null;
+  }
+
+  bool _inScope(NostrEvent event, String? channelId) {
+    if (_scopes.isEmpty) return false;
+    if (!EventKind.channelMessageEventKinds.contains(event.kind)) return false;
+    final channel = channelId ?? event.channelId;
+    if (channel == null) return false;
+    return _scopes.covers(channel, event.threadReference.rootId ?? event.id);
+  }
+
+  bool _isAgent(String pubkey) =>
+      _directoryAgents.contains(pubkey) || _profileOwners.containsKey(pubkey);
+
+  /// The agent a relayed message verifiably came from: one well-formed
+  /// `relayed-from` tag on a stream message, naming an agent whose verified
+  /// owner is the signer.
+  String? _relayedAgent(NostrEvent event, String signer) {
+    if (event.kind != EventKind.streamMessage) return null;
+    String? agent;
+    for (final tag in event.tags) {
+      if (tag.isEmpty || tag[0] != 'relayed-from') continue;
+      if (agent != null || tag.length < 2) return null;
+      agent = tag[1];
+    }
+    if (agent == null || !_hex64.hasMatch(agent) || agent == signer) {
+      return null;
+    }
+    final owner = _directoryOwners[agent] ?? _profileOwners[agent];
+    return owner?.toLowerCase() == signer ? agent : null;
+  }
+}
+
+/// The classifier for the active community and identity. It reads agent
+/// facts only while an extension names a conversation, so a build without
+/// such an extension pays nothing for it.
+final quietAgentMessagesProvider = Provider<QuietAgentMessages>((ref) {
+  final memo = ref.watch(_quietMemoProvider);
+  final scopes = ref.watch(quietAgentScopesProvider);
+  if (scopes.isEmpty) return QuietAgentMessages._(scopes, memo);
+  return QuietAgentMessages._(
+    scopes,
+    memo,
+    directoryAgents: ref.watch(knownAgentPubkeysProvider),
+    directoryOwners: {
+      for (final MapEntry(:key, :value)
+          in (ref.watch(agentOwnersProvider).asData?.value ?? const {}).entries)
+        key.toLowerCase(): value.toLowerCase(),
+    },
+    profileOwners: ref
+        .watch(userCacheProvider.select(_ProfileOwners.of))
+        .owners,
+  );
+});

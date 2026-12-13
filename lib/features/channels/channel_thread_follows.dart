@@ -347,3 +347,51 @@ final class _AdmittedEntry {
   final Set<String> authoredSet;
   final Map<String, ObservedUnreadEvent> admitted;
 }
+
+/// The user's own thread interest (threads they started or replied in),
+/// saved per identity on this phone.
+extension _ThreadInterestStores on ChannelsNotifier {
+  void _loadThreadInterestStores(String pubkey) {
+    final normalizedPubkey = pubkey.toLowerCase();
+    if (_threadInterestPubkey == normalizedPubkey) return;
+    _threadInterestPubkey = normalizedPubkey;
+    try {
+      final prefs = ref.read(savedPrefsProvider);
+      _participatedRootIds = _readRootIdSet(
+        prefs.getString('$_participatedRootIdsPrefix:$normalizedPubkey'),
+      );
+      _authoredRootIds = _readRootIdSet(
+        prefs.getString('$_authoredRootIdsPrefix:$normalizedPubkey'),
+      );
+    } catch (_) {
+      _participatedRootIds = {};
+      _authoredRootIds = {};
+    }
+  }
+
+  /// Adds [event]'s thread to the in-memory interest sets; true when new.
+  /// Callers persist with [_writeThreadInterestStores], once per batch: each
+  /// write re-encodes both whole sets on the main thread.
+  bool _addSelfThreadInterest(NostrEvent event) {
+    final ref = event.threadReference;
+    final target = ref.rootId != null ? _participatedRootIds : _authoredRootIds;
+    return target.add(ref.rootId ?? event.id);
+  }
+
+  void _writeThreadInterestStores(String pubkey) {
+    final normalizedPubkey = pubkey.toLowerCase();
+    try {
+      final prefs = ref.read(savedPrefsProvider);
+      prefs.setString(
+        '$_participatedRootIdsPrefix:$normalizedPubkey',
+        _encodeRootIdSet(_participatedRootIds),
+      );
+      prefs.setString(
+        '$_authoredRootIdsPrefix:$normalizedPubkey',
+        _encodeRootIdSet(_authoredRootIds),
+      );
+    } catch (_) {
+      // Ignore storage failures; in-memory interest still works this session.
+    }
+  }
+}

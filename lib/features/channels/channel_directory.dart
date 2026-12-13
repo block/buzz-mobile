@@ -679,9 +679,10 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
         _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) == true) {
       return (recorded: false, inserted: false);
     }
-    if (!countQuiet && isQuietAgentMessage(event.tags)) {
+    if (!countQuiet && _isQuiet(event, channel.id)) {
       return (recorded: false, inserted: false);
     }
+    if (!countQuiet) _loadUnknownSender(event, channel.id);
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.
     final isBroadcast = !countQuiet && _isBroadcastReply(event);

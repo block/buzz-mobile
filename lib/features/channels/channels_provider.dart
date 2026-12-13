@@ -27,7 +27,7 @@ import '../../shared/read_state/read_state_time.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import 'thread_follows/thread_follows_provider.dart';
 import 'unread_badge/is_high_priority_event.dart';
-import '../../shared/agents/is_quiet_agent_message.dart';
+import '../../shared/agents/quiet_agent_messages.dart';
 import 'unread_badge/observed_unread_event.dart';
 import 'unread_badge/should_notify_for_event.dart';
 
@@ -43,6 +43,7 @@ part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
 part 'channel_thread_follows.dart';
 part 'channel_latest_activity.dart';
+part 'channel_quiet_agents.dart';
 
 const _channelTypeOrder = {'stream': 0, 'forum': 1, 'dm': 2};
 const _unreadCatchUpLimit = 1000;
@@ -274,6 +275,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       if (listed == null || !ref.exists(_openedAheadProvider)) return;
       ref.read(_openedAheadProvider.notifier).dropListed(listed);
     });
+    _listenQuietAgentMessages();
     _saveSnapshot = pubkey == null
         ? null
         : _captureSnapshotWriter(pubkey, relayBaseUrl);
@@ -618,6 +620,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           )) {
         continue;
       }
+      // Quiet messages never move a conversation up the list, as live.
+      if (_isQuiet(event, channelId)) continue;
       final current = lastMessageMap[channelId];
       if (current == null || event.createdAt > current) {
         lastMessageMap[channelId] = event.createdAt;
@@ -946,50 +950,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
   Set<String> _mutedChannelIds() =>
       mutedChannelIdsOf(ref.read(channelMutesProvider));
-
-  void _loadThreadInterestStores(String pubkey) {
-    final normalizedPubkey = pubkey.toLowerCase();
-    if (_threadInterestPubkey == normalizedPubkey) return;
-    _threadInterestPubkey = normalizedPubkey;
-    try {
-      final prefs = ref.read(savedPrefsProvider);
-      _participatedRootIds = _readRootIdSet(
-        prefs.getString('$_participatedRootIdsPrefix:$normalizedPubkey'),
-      );
-      _authoredRootIds = _readRootIdSet(
-        prefs.getString('$_authoredRootIdsPrefix:$normalizedPubkey'),
-      );
-    } catch (_) {
-      _participatedRootIds = {};
-      _authoredRootIds = {};
-    }
-  }
-
-  /// Adds [event]'s thread to the in-memory interest sets; true when new.
-  /// Callers persist with [_writeThreadInterestStores], once per batch: each
-  /// write re-encodes both whole sets on the main thread.
-  bool _addSelfThreadInterest(NostrEvent event) {
-    final ref = event.threadReference;
-    final target = ref.rootId != null ? _participatedRootIds : _authoredRootIds;
-    return target.add(ref.rootId ?? event.id);
-  }
-
-  void _writeThreadInterestStores(String pubkey) {
-    final normalizedPubkey = pubkey.toLowerCase();
-    try {
-      final prefs = ref.read(savedPrefsProvider);
-      prefs.setString(
-        '$_participatedRootIdsPrefix:$normalizedPubkey',
-        _encodeRootIdSet(_participatedRootIds),
-      );
-      prefs.setString(
-        '$_authoredRootIdsPrefix:$normalizedPubkey',
-        _encodeRootIdSet(_authoredRootIds),
-      );
-    } catch (_) {
-      // Ignore storage failures; in-memory interest still works this session.
-    }
-  }
 
   void clearObservedUnreadForChannel(String channelId) {
     _latestObservedByChannel.remove(channelId);
