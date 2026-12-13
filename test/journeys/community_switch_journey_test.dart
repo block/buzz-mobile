@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/app.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../helpers/fake_relay.dart';
 import 'app_journey.dart';
@@ -70,7 +74,17 @@ void main() {
         await app.openTab('Home');
         await pick('second');
       } else {
+        // The old list is still interactive while a huddle finishes leaving.
+        // Tap again before the new community takes over.
+        final gate = Completer<void>();
+        final remove = ProviderScope.containerOf(
+          tester.element(find.byType(App)),
+          listen: false,
+        ).read(communityTransitionProvider).register(() => gate.future);
         await switchWithKeyboard(LogicalKeyboardKey.digit2);
+        await app.tapText('general');
+        gate.complete();
+        remove();
       }
       // Include delayed resubscriptions, even when the new relay accepts
       // every request. Check all tags and HTTP history as well as live REQs.

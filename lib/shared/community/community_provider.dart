@@ -36,6 +36,15 @@ import 'community_storage.dart';
 
 final class CommunityTransitionCoordinator {
   final Map<Object, Future<void> Function()> _callbacks = {};
+  final _beforeActivation = <Future<void> Function(String?)>{};
+
+  /// Runs after storage has selected the destination, before consumers such
+  /// as the relay session can see it. A failed save leaves the old UI intact.
+  void Function() beforeActivation(Future<void> Function(String?) callback) {
+    _beforeActivation.add(callback);
+    return () => _beforeActivation.remove(callback);
+  }
+
   Future<void>? _inFlight;
   Future<void> _operationTail = Future.value();
 
@@ -1089,13 +1098,18 @@ final activeCommunityProvider = FutureProvider<Community?>((ref) async {
   final storage = ref.read(communityStorageProvider);
   final activeId = await storage.loadActiveId();
 
-  if (communities.isEmpty) return null;
-
   // This projection can outlive the list it captured above. Never persist a
   // fallback here: a newer authentication may already have selected a community
   // absent from that list. Authentication owns durable active-ID repair.
-  return communities.firstWhere(
-    (community) => community.id == activeId,
-    orElse: () => communities.first,
-  );
+  final next = communities.isEmpty
+      ? null
+      : communities.firstWhere(
+          (community) => community.id == activeId,
+          orElse: () => communities.first,
+        );
+  if (ref.mounted) {
+    final callbacks = ref.read(communityTransitionProvider)._beforeActivation;
+    await Future.wait(callbacks.map((prepare) => prepare(next?.id)));
+  }
+  return next;
 });

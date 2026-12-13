@@ -245,6 +245,7 @@ class ConversationPaneController extends ChangeNotifier {
 
   // Kept by the one pane hosting this controller.
   GlobalKey<NavigatorState>? _navigator;
+  bool _retiring = false;
   bool _detailActive = false;
   bool _compactSelection = false;
 
@@ -291,7 +292,7 @@ class ConversationPaneController extends ChangeNotifier {
     bool animate = true,
     bool reopen = false,
   }) {
-    if (onOpen?.call(id, reopen) == false) return;
+    if (_retiring || onOpen?.call(id, reopen) == false) return;
     if (id == selectedId && !reopen) return;
     // Keyed by controller too: two panes' first opens of a chat must differ.
     _selectionKey = ValueKey((this, id, ++_request));
@@ -485,14 +486,26 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     // Not disposed with the pane: a detail unmounting with the pane reports
     // after the frame, once the pane is gone.
     final mountedDetails = useMemoized(() => ValueNotifier(0), stackKeys);
+    final communityId = ref.watch(
+      activeCommunityProvider.select((s) => s.value?.id),
+    );
     useEffect(
-      () => ref.read(communityTransitionProvider).register(() async {
+      () => ref.read(communityTransitionProvider).beforeActivation((
+        next,
+      ) async {
+        if (next == communityId) return;
+        if (controller._retiring) return WidgetsBinding.instance.endOfFrame;
         if (controller.selectedId == null && mountedDetails.value == 0) return;
-        controller.clear();
-        reset.value++;
-        await WidgetsBinding.instance.endOfFrame;
+        controller._retiring = true;
+        try {
+          controller.clear();
+          reset.value++;
+          await WidgetsBinding.instance.endOfFrame;
+        } finally {
+          controller._retiring = false;
+        }
       }),
-      stackKeys,
+      [...stackKeys, communityId],
     );
     final routeObserver = useMemoized(
       appRouteObserver.createNestedObserver,
