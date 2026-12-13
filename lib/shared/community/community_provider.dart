@@ -36,17 +36,17 @@ import 'community_storage.dart';
 
 final class CommunityTransitionCoordinator {
   final Map<Object, Future<void> Function()> _callbacks = {};
-  final _beforeActivation = <Future<void> Function(String?)>{};
+  final _beforeActivation = <Future<void> Function()>{};
+  String? _activeId;
+  Future<void>? _inFlight;
+  Future<void> _operationTail = Future.value();
 
   /// Runs after storage has selected the destination, before consumers such
   /// as the relay session can see it. A failed save leaves the old UI intact.
-  void Function() beforeActivation(Future<void> Function(String?) callback) {
+  void Function() beforeActivation(Future<void> Function() callback) {
     _beforeActivation.add(callback);
     return () => _beforeActivation.remove(callback);
   }
-
-  Future<void>? _inFlight;
-  Future<void> _operationTail = Future.value();
 
   void Function() register(Future<void> Function() callback) {
     final owner = Object();
@@ -1108,8 +1108,13 @@ final activeCommunityProvider = FutureProvider<Community?>((ref) async {
           orElse: () => communities.first,
         );
   if (ref.mounted) {
-    final callbacks = ref.read(communityTransitionProvider)._beforeActivation;
-    await Future.wait(callbacks.map((prepare) => prepare(next?.id)));
+    final transition = ref.read(communityTransitionProvider);
+    // A cold-start share can already have its destination open when the
+    // first community loads. Only retire routes when leaving a community.
+    if (transition._activeId != null && transition._activeId != next?.id) {
+      await Future.wait(transition._beforeActivation.map((close) => close()));
+    }
+    if (ref.mounted) transition._activeId = next?.id;
   }
   return next;
 });

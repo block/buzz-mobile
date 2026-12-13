@@ -486,14 +486,8 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     // Not disposed with the pane: a detail unmounting with the pane reports
     // after the frame, once the pane is gone.
     final mountedDetails = useMemoized(() => ValueNotifier(0), stackKeys);
-    final communityId = ref.watch(
-      activeCommunityProvider.select((s) => s.value?.id),
-    );
     useEffect(
-      () => ref.read(communityTransitionProvider).beforeActivation((
-        next,
-      ) async {
-        if (next == communityId) return;
+      () => ref.read(communityTransitionProvider).beforeActivation(() async {
         if (controller._retiring) return WidgetsBinding.instance.endOfFrame;
         if (controller.selectedId == null && mountedDetails.value == 0) return;
         controller._retiring = true;
@@ -505,7 +499,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
           controller._retiring = false;
         }
       }),
-      [...stackKeys, communityId],
+      stackKeys,
     );
     final routeObserver = useMemoized(
       appRouteObserver.createNestedObserver,
