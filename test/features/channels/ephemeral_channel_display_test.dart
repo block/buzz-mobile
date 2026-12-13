@@ -1,6 +1,7 @@
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/ephemeral_channel_display.dart';
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -89,6 +90,40 @@ void main() {
         expect(labels(ms - step + 1), labels(ms), reason: 'at $ms ms');
       }
     }
+  });
+
+  testWidgets('the native header label only counts down on iOS', (
+    tester,
+  ) async {
+    final channel = Channel(
+      id: 'temporary',
+      name: 'temporary',
+      channelType: 'stream',
+      visibility: 'open',
+      description: '',
+      createdBy: 'abc',
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      isMember: true,
+      ttlDeadline: clock.now().add(const Duration(minutes: 30)),
+    );
+    final labels = <TargetPlatform, String?>{};
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+      debugDefaultTargetPlatformOverride = platform;
+      await tester.pumpWidget(
+        HookBuilder(
+          builder: (context) {
+            labels[platform] = useEphemeralTooltipLabel(channel).value;
+            return const SizedBox();
+          },
+        ),
+      );
+      await tester.pumpWidget(const SizedBox());
+    }
+    debugDefaultTargetPlatformOverride = null;
+    // Only the iOS native header reads it, so Android arms nothing.
+    expect(labels[TargetPlatform.android], isNull);
+    expect(labels[TargetPlatform.iOS], contains('in 30 minutes'));
   });
 
   group('a mounted countdown', () {

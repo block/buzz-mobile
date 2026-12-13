@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/saved_message_store.dart';
+import '../../shared/community/community_provider.dart';
+import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_event_order.dart';
 import 'channel_open_timing.dart';
@@ -18,6 +20,7 @@ import 'timeline_message.dart';
 
 part 'channel_messages_provider/thread_summaries.dart';
 part 'channel_messages_provider/pagination.dart';
+part 'channel_messages_provider/timeline_snapshot.dart';
 part 'channel_messages_provider/notices.dart';
 part 'channel_messages_provider/live_delivery.dart';
 
@@ -138,12 +141,17 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   RelaySessionNotifier get _summarySession =>
       ref.read(relaySessionProvider.notifier);
 
+  // The channels notifier prunes Home itself, once per catch-up response.
   void _pruneSavedTargets(
     SavedMessageScope scope,
     Set<String> targets, {
     required bool edited,
-  }) =>
-      pruneSavedMessageTargets(ref, scope, channelId, targets, edited: edited);
+  }) {
+    if (scope == ref.read(savedMessageScopeProvider)) {
+      pruneHomeFeedTargets(ref, targets);
+    }
+    pruneSavedMessageTargets(ref, scope, channelId, targets, edited: edited);
+  }
 
   void _foldLiveThreadReplies(String root, List<NostrEvent> replies) {
     final args = ThreadRepliesArgs(channelId: channelId, rootId: root);
@@ -259,6 +267,28 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     ..._queryThreadSummaries,
     ..._overflowFloors,
   };
+
+  ValueNotifier<List<NostrEvent>?>? _previewSnapshot;
+
+  @override
+  void runBuild() {
+    if (!flatTimeline) {
+      final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
+      if (_previewSnapshot != null && _previewSnapshot != snapshot) {
+        _clearRetainedHistory();
+        _accessDenial = null;
+      }
+      _previewSnapshot = snapshot;
+      listenSelf((_, next) {
+        if (isAccessDenied) {
+          snapshot.value = null;
+        } else if (next.asData case final data?) {
+          snapshot.value = data.value;
+        }
+      });
+    }
+    super.runBuild();
+  }
 
   @override
   AsyncValue<List<NostrEvent>> build() {
@@ -503,16 +533,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _openTimer,
   );
 
-  void _denyAccess(
-    Object error,
-    StackTrace stackTrace,
-    SavedMessageStore cache,
-    SavedMessageScope? scope, [
-    ChannelOpenTimer? openTimer,
-  ]) {
-    _detachLive();
-    _openTimer = null;
-    openTimer?.finish(error: error);
+  void _clearRetainedHistory() {
     _lastKnownMessages = null;
     _hasLoadedHistory = false;
     _resetWindowStore();
@@ -524,6 +545,19 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _deepLinkEvents.clear();
     _notices.clear();
     _noticeAux.clear();
+  }
+
+  void _denyAccess(
+    Object error,
+    StackTrace stackTrace,
+    SavedMessageStore cache,
+    SavedMessageScope? scope, [
+    ChannelOpenTimer? openTimer,
+  ]) {
+    _detachLive();
+    _openTimer = null;
+    openTimer?.finish(error: error);
+    _clearRetainedHistory();
     if (scope != null) {
       unawaited(cache.removeChannel(scope, channelId));
       invalidateSavedMessagePreviews(ref, channelId);
@@ -532,93 +566,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _accessDenial = denial;
     state = denial;
     _notifySummaryListeners();
-  }
-
-  Future<(List<NostrEvent>, List<NostrEvent>)> _fetchNewestHistory(
-    RelaySessionNotifier session,
-    int initVersion,
-  ) async {
-    if (flatTimeline) {
-      _usingChannelWindow = false;
-      final history = await session.fetchHistory(
-        NostrFilters.messages(channelId),
-      );
-      history.sort(compareChannelTimelineEventsChronologically);
-      return (history, history.reversed.toList());
-    }
-    try {
-      _initialWindowQueryInFlight = true;
-      final pageVersion = ++_threadQuerySerial;
-      final wireEvents = await session.queryRelay([_channelWindowFilter(null)]);
-      if (!_isCurrentInit(initVersion)) {
-        return const (<NostrEvent>[], <NostrEvent>[]);
-      }
-      final page = parseChannelWindowResponse(wireEvents, channelId, null);
-      _initialWindowQueryInFlight = false;
-      _updateWindowStore(
-        (store) => replaceNewestChannelWindow(
-          store,
-          page,
-          retainLiveSummaryRootIds: _liveSummaryRootsDuringInitialWindowQuery,
-        ),
-      );
-      _reconnectSummaries = const {};
-      _liveSummaryRootsDuringInitialWindowQuery.clear();
-      bool isTimelineRow(NostrEvent event) =>
-          EventKind.channelTimelineContentKinds.contains(event.kind);
-      final buffered = [
-        for (final event in _liveEventsDuringInitialWindowQuery)
-          if (isTimelineRow(event) ||
-              EventKind.channelAuxEventKinds.contains(event.kind))
-            event,
-      ];
-      _liveEventsDuringInitialWindowQuery.clear();
-      final knownIds = {for (final event in _windowStore.liveOverlay) event.id};
-      // The page's snapshot predates these replies, so they are no evidence
-      // against its counts. Their live summaries reconcile them instead.
-      final liveReplyIds = {
-        for (final event in buffered)
-          if (!knownIds.contains(event.id)) event.id,
-      };
-      // One merge: a burst during a slow query must not sort once per event.
-      _updateWindowStore(
-        (store) => mergeLiveChannelWindowEvents(
-          store,
-          buffered,
-          isTimelineRow: isTimelineRow,
-          retainOutsideWindow: (event) =>
-              event.threadReference.parentId != null &&
-              _retainedDeepLinkEventIds.contains(event.threadReference.rootId),
-        ),
-      );
-      _pruneOffWindowReplies();
-      _usingChannelWindow = true;
-      _reconcilePageSummaries(page, pageVersion, liveReplyIds: liveReplyIds);
-      // After the page's counts, so the floors of evicted threads survive.
-      _trimReplyOverlay();
-      _reachedOldest = !channelWindowHasMore(_windowStore);
-      return (_windowEvents(), wireEvents);
-    } catch (error) {
-      if (!_isCurrentInit(initVersion)) rethrow;
-      _initialWindowQueryInFlight = false;
-      _liveSummaryRootsDuringInitialWindowQuery.clear();
-      _liveEventsDuringInitialWindowQuery.clear();
-      // Legacy history would re-run the timed-out work another way.
-      // An access refusal must reach the outer cache-clearing handler. A
-      // second transport cannot turn that refusal into a transient failure.
-      if (isRelayDeadlineError(error) || isRelayChannelAccessDenied(error)) {
-        rethrow;
-      }
-      debugPrint(
-        '[ChannelMessagesNotifier] channel window unavailable for $channelId, falling back to WS history: $error',
-      );
-      _usingChannelWindow = false;
-      final history = await session.fetchHistory(
-        NostrFilters.messages(channelId),
-      );
-      history.sort(compareChannelTimelineEventsChronologically);
-      return (history, history.reversed.toList());
-    }
   }
 
   void _handleLiveEvent(
@@ -983,8 +930,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     final remaining = current
         .where((event) => !missing.contains(event.id))
         .toList();
-    _lastKnownMessages = remaining;
-    state = AsyncData(remaining);
+    _publishThreadScanMessages(remaining);
     final aggregate = {
       ...{for (final event in replies) event.id: event},
       ...{for (final event in later) event.id: event},
@@ -1011,6 +957,26 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     return true;
   }
 
+  /// A thread scan usually confirms what the timeline already shows, and a
+  /// new list would rebuild every reader of this channel for nothing.
+  void _publishThreadScanMessages(List<NostrEvent> events) {
+    final current = state;
+    if (current is AsyncData<List<NostrEvent>> && !current.isLoading) {
+      final shown = current.value;
+      var unchanged = shown.length == events.length;
+      for (var index = 0; unchanged && index < events.length; index += 1) {
+        // Equal by id: a relay answer carries new copies of signed events.
+        unchanged = shown[index] == events[index];
+      }
+      if (unchanged) {
+        _lastKnownMessages = shown;
+        return;
+      }
+    }
+    _lastKnownMessages = events;
+    state = AsyncData(events);
+  }
+
   /// Caches confirmed thread replies before their optimistic overlay is cleared.
   /// Thread queries must not invalidate themselves as live relay events do.
   void cacheConfirmedThreadReplies(Iterable<NostrEvent> replies) {
@@ -1033,9 +999,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     } else {
       events ??= state.value ?? _lastKnownMessages ?? const <NostrEvent>[];
     }
-    events = _boundEventReplies(events);
-    _lastKnownMessages = events;
-    state = AsyncData(events);
+    _publishThreadScanMessages(_boundEventReplies(events));
     _confirmIndexedLocalReplies(replies.map((event) => event.id));
     _notifySummaryListeners();
   }

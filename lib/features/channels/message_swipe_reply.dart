@@ -95,16 +95,15 @@ class MessageSwipeReply extends HookConsumerWidget {
       }
       final messages = readAllMessages?.call() ?? allMessages;
       if (messages == null) return;
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ThreadDetailPage(
-            threadHead: message,
-            allMessages: messages,
-            channelId: channelId,
-            currentPubkey: currentPubkey,
-            isMember: isMember,
-            isArchived: isArchived,
-          ),
+      pushThreadPage(
+        context,
+        ThreadDetailPage(
+          threadHead: message,
+          allMessages: messages,
+          channelId: channelId,
+          currentPubkey: currentPubkey,
+          isMember: isMember,
+          isArchived: isArchived,
         ),
       );
     }

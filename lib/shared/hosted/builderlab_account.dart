@@ -111,6 +111,10 @@ class BuilderlabAccountClient {
   /// unexpected status such as `http302`. Safe to show; callers clear it.
   String? lastUnavailableCause;
 
+  /// The key of the last relay assertion issued, which the account has bound
+  /// by then. Callers clear it.
+  String? lastAssertedPubkey;
+
   /// Runs [operation], giving it the clock hint of the last refusal (403) that
   /// its own requests to any account client received: how many minutes the
   /// local clock looked off from the server's `Date` when its headers arrived,
@@ -175,6 +179,11 @@ class BuilderlabAccountClient {
   // Advances at each sign-out, so a request already in flight cannot adopt or
   // save a session afterwards.
   int _sessionEpoch = 0;
+  // Advances whenever a rejected session is cleared. Only a restore checks it:
+  // a request running outside the queue can clear the session while a restore
+  // is verifying it, and the restore must not adopt it back. Unlike
+  // [_sessionEpoch], it does not fence a sign-in already in flight.
+  int _rejections = 0;
 
   /// How long after sign-out [pushStopAssertion] can still issue.
   static const pushStopWindow = Duration(minutes: 10);
@@ -223,8 +232,8 @@ class BuilderlabAccountClient {
   Future<BuilderlabAccount?> _restore() => _serial(() async {
     // Read behind any sign-out still clearing, so this never adopts the
     // session it is deleting.
-    final (epoch, record) = await _storageQueue.run(
-      () async => (_sessionEpoch, await _readRecord()),
+    final (epoch, rejections, record) = await _storageQueue.run(
+      () async => (_sessionEpoch, _rejections, await _readRecord()),
     );
     if (record == null) {
       // Retries a removal that failed after an earlier sign-out.
@@ -235,6 +244,13 @@ class BuilderlabAccountClient {
       final verified = await _verify(record.credential);
       // Signed out while the check was pending.
       if (epoch != _sessionEpoch) return null;
+      if (rejections != _rejections) {
+        // The session was rejected while the check was pending. Waits for
+        // that clear and retries it if it failed, so a signed-out answer
+        // never leaves the rejected session behind.
+        await _clearSince(epoch, credential: record.credential);
+        return null;
+      }
       if (verified.subject != record.subject) {
         throw AccountFailure.invalidResponse;
       }
@@ -470,18 +486,22 @@ class BuilderlabAccountClient {
         'not an allowed Builderlab route',
       );
     }
+    // Only the session snapshot waits in the queue. The request itself runs
+    // outside it, so a slow call (an agent listing) never delays a relay's
+    // sign-in assertion queued behind it.
     return _serial(() async {
-      final epoch = _sessionEpoch;
       final credential = _credential;
       if (credential == null) throw AccountFailure.signedOut;
       _share();
       if (expectedSubject != null && _account?.subject != expectedSubject) {
         throw AccountFailure.denied;
       }
+      return (epoch: _sessionEpoch, credential: credential);
+    }).then((session) async {
       try {
         return await _request(
           path,
-          credential: credential,
+          credential: session.credential,
           body: body,
           signingKey: signingKey,
           signer: signer,
@@ -496,9 +516,11 @@ class BuilderlabAccountClient {
       // Routes also answer 401 for authorization failures, so only a rejected
       // session check ends the session.
       try {
-        await _verify(credential);
+        await _verify(session.credential);
       } on AccountFailure catch (failure) {
-        if (failure == AccountFailure.signedOut) await _clearSince(epoch);
+        if (failure == AccountFailure.signedOut) {
+          await _clearSince(session.epoch, credential: session.credential);
+        }
         rethrow;
       }
       throw AccountFailure.denied;
@@ -511,15 +533,17 @@ class BuilderlabAccountClient {
     String relay,
     String nsec, {
     required String expectedSubject,
-  }) => _post(
-    '/v1/buzz/identity/assertions',
-    {
-      'relay_url': relay,
-      'nostr_pubkey': AccountIdentityStore.publicKeyForNsec(nsec),
-    },
-    signingKey: nsec,
-    expectedSubject: expectedSubject,
-  );
+  }) async {
+    final pubkey = AccountIdentityStore.publicKeyForNsec(nsec);
+    final value = await _post(
+      '/v1/buzz/identity/assertions',
+      {'relay_url': relay, 'nostr_pubkey': pubkey},
+      signingKey: nsec,
+      expectedSubject: expectedSubject,
+    );
+    lastAssertedPubkey = pubkey;
+    return value;
+  }
 
   /// A relay assertion from the session that signed out within
   /// [pushStopWindow], for a push-stop request only. That session is never
@@ -564,20 +588,26 @@ class BuilderlabAccountClient {
   }
 
   /// Ends a session a request found rejected, unless a sign-out already did.
-  Future<void> _clearSince(int epoch) => _storageQueue.run(() async {
-    if (epoch != _sessionEpoch) return;
-    if (readOnlySession) {
-      _credential = null;
-      _unshared = null;
-      _account = null;
-      if (!_disposed) {
-        _subject.value = null;
-        _sessionGeneration.value++;
-      }
-      return;
-    }
-    await _clear();
-  });
+  /// With [credential], only while that is still the adopted session: a
+  /// request running outside the queue can learn its session was rejected
+  /// after a newer sign-in replaced it.
+  Future<void> _clearSince(int epoch, {String? credential}) =>
+      _storageQueue.run(() async {
+        if (epoch != _sessionEpoch) return;
+        if (credential != null && _credential != credential) return;
+        _rejections++;
+        if (readOnlySession) {
+          _credential = null;
+          _unshared = null;
+          _account = null;
+          if (!_disposed) {
+            _subject.value = null;
+            _sessionGeneration.value++;
+          }
+          return;
+        }
+        await _clear();
+      });
   Future<void> _clear() async {
     // A session saved but not yet restored (an offline launch) still backs
     // the push stops that follow, so read it before deleting it.

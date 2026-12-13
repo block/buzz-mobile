@@ -653,11 +653,31 @@ void main() {
       );
     });
 
-    testWidgets('long press opens action sheet with Copy text', (tester) async {
+    testWidgets('long press and Post actions open the action sheet', (
+      tester,
+    ) async {
       await tester.pumpWidget(_buildPostCard(post: _makePost()));
       await tester.pumpAndSettle();
 
       await tester.longPress(find.byType(ForumPostCard));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Copy text'), findsOneWidget);
+
+      await tester.tapAt(Offset.zero);
+      await tester.pumpAndSettle();
+      expect(find.text('Copy text'), findsNothing);
+
+      await tester.tap(find.byTooltip('Post actions'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy text'), findsOneWidget);
+    });
+
+    testWidgets('holding Post actions opens the action sheet', (tester) async {
+      await tester.pumpWidget(_buildPostCard(post: _makePost()));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.byTooltip('Post actions'));
       await tester.pumpAndSettle();
 
       expect(find.text('Copy text'), findsOneWidget);
@@ -976,6 +996,10 @@ void main() {
 
       expect(find.text('1 reply'), findsOneWidget);
       expect(find.text('Bob'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Reply actions'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy text'), findsOneWidget);
     });
 
     testWidgets('constrains post and reply timestamps at large text sizes', (

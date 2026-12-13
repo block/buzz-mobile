@@ -12,6 +12,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../../shared/relay/app_lifecycle_provider.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'voice_note_recording.dart';
 import 'voice_note_waveform.dart';
 
@@ -92,6 +93,15 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
       }
       return () => voiceNoteRouteObserver.unsubscribe(routeAware);
     }, [routeAware, ...routes]);
+    // A chat hidden behind another tab stops recording, as a covered one does.
+    final paneActive = ConversationPaneScope.isActiveOf(context);
+    useEffect(() {
+      if (paneActive) return null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) onCancel();
+      });
+      return null;
+    }, [paneActive]);
 
     Future<void> finish() async {
       if (!isStarted.value || isStopping.value || error.value != null) return;

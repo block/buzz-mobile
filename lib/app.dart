@@ -372,10 +372,10 @@ class App extends HookConsumerWidget {
     final themeMode = restricted
         ? defaultCommunityTheme.mode
         : ref.watch(appearanceModeProvider);
-    // The app rebuilds on every lifecycle change. A new ThemeData never
-    // equals the last one, so MaterialApp would animate between identical
-    // themes, and each frame of that makes every message re-parse its
-    // markdown. Build the themes only when the accent changes.
+    // A new ThemeData never equals the last one, so on any App rebuild
+    // MaterialApp would animate between identical themes, and each frame of
+    // that makes every message re-parse its markdown. Build the themes only
+    // when the accent changes.
     final accent = communityTheme.accent;
     final lightTheme = useMemoized(
       () => mobileAppearanceTheme(Brightness.light, accent),
@@ -389,10 +389,31 @@ class App extends HookConsumerWidget {
     final pairedCommunity = ref.watch(pairedCommunityLandingProvider);
 
     useEffect(() {
+      // A launch with no scene still draws a first frame, but has nothing to
+      // show the age check on, and the check runs once. Ask once the app is
+      // first in front.
+      AppLifecycleListener? untilForeground;
+      void request() =>
+          unawaited(ref.read(ageSignalProvider.notifier).request());
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(ref.read(ageSignalProvider.notifier).request());
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        if (lifecycle == null || lifecycle == AppLifecycleState.resumed) {
+          request();
+          return;
+        }
+        untilForeground = AppLifecycleListener(
+          onResume: () => Future.microtask(() {
+            if (untilForeground == null || !isSettledResume()) return;
+            untilForeground?.dispose();
+            untilForeground = null;
+            request();
+          }),
+        );
       });
-      return null;
+      return () {
+        untilForeground?.dispose();
+        untilForeground = null;
+      };
     }, const []);
 
     // A quick action menu can outlive its session (the app stopped during
@@ -408,14 +429,16 @@ class App extends HookConsumerWidget {
     // authenticated. These providers connect and manage the websocket.
     if (ageSignalState != AgeSignalState.restricted &&
         authState.value?.status == AuthStatus.authenticated) {
-      ref.watch(relaySessionProvider);
+      // Listen, not watch: an App rebuild rebuilds every route, and resume
+      // changes both the lifecycle and the session.
+      ref.listen(relaySessionProvider, (_, _) {});
       if (ref.watch(textOutboxSupportedProvider)) {
         ref.listen(textOutboxRunnerProvider, (_, _) {});
       }
       // Listen, not watch: these publish often, and an App rebuild rebuilds
       // every route, including an open chat.
       ref.listen(observerRelayProvider, (_, _) {});
-      ref.watch(appLifecycleProvider);
+      ref.listen(appLifecycleProvider, (_, _) {});
       ref.listen(userStatusCacheProvider, (_, _) {});
       // Presence heartbeats run only while something holds this provider.
       ref.listen(presenceProvider, (_, _) {});
@@ -465,6 +488,19 @@ class App extends HookConsumerWidget {
             child: FailedClearNotice(
               child: HomePage(
                 onAgents: showAgents,
+                agentsTabBuilder:
+                    (
+                      _, {
+                      required leading,
+                      required actions,
+                      required reselected,
+                      required shown,
+                    }) => AgentsTab(
+                      leading: leading,
+                      actions: actions,
+                      tabReselection: reselected,
+                      shown: shown,
+                    ),
                 openBestieConversation: openBestieConversation,
                 mePageBuilder: (_, chat, workspace) => MePage(
                   sliver: true,

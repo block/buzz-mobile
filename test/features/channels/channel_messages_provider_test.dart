@@ -53,6 +53,64 @@ void test(String description, Future<void> Function() body) {
 void main() {
   group('coalesced live batches', () {
     test(
+      'a thread scan that confirms what is shown publishes nothing',
+      () async {
+        final relay = _RecordingRelaySessionNotifier();
+        final container = _buildContainer(relay);
+        addTearDown(container.dispose);
+        final provider = channelMessagesProvider(_channelId);
+        var messagePublishes = 0;
+        container.listen(provider, (_, _) => messagePublishes += 1);
+        await relay.subscribed;
+        relay.completeHistory([_event(id: threadIdRoot, createdAt: 10)]);
+        await _pumpEventQueue();
+        var summaryPublishes = 0;
+        container.listen(
+          channelThreadSummariesProvider((
+            channelId: _channelId,
+            personal: false,
+          )),
+          (_, _) => summaryPublishes += 1,
+        );
+        final notifier = container.read(provider.notifier);
+        final reply = _event(
+          id: threadIdReplyZero,
+          createdAt: 20,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        );
+        notifier.cacheCompleteThreadQuery(threadIdRoot, {}, [reply]);
+        await _pumpEventQueue();
+        expect(summaryPublishes, 1);
+        final shown = container.read(provider).value;
+
+        // Opening the thread again runs the same scan, and the relay answers
+        // with its own copy of the reply.
+        messagePublishes = 0;
+        notifier.cacheCompleteThreadQuery(
+          threadIdRoot,
+          {threadIdReplyZero},
+          [
+            _event(
+              id: threadIdReplyZero,
+              createdAt: 20,
+              extraTags: const [
+                ['e', threadIdRoot, '', 'reply'],
+              ],
+            ),
+          ],
+        );
+        await _pumpEventQueue();
+
+        expect(messagePublishes, 0);
+        expect(summaryPublishes, 1);
+        expect(container.read(provider).value, same(shown));
+        expect(notifier.threadSummaries[threadIdRoot]?.descendantCount, 1);
+      },
+    );
+
+    test(
       'WebSocket fallback deleting the only reply drops the footer',
       () async {
         final relay = _RecordingRelaySessionNotifier();
@@ -715,6 +773,35 @@ void main() {
     });
   }
 
+  test('switching relay scope isolates queued live events', () async {
+    final relay = _RecordingRelaySessionNotifier(
+      queryResults: [
+        [_event(id: 'old-history', createdAt: 10), _bounds()],
+        [_event(id: 'new-history', createdAt: 30), _bounds()],
+      ],
+    );
+    final container = _buildContainer(relay);
+    addTearDown(container.dispose);
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
+    await _pumpEventQueue();
+    final provider = channelTimelineSnapshotProvider(_channelId);
+    final old = container.read(provider);
+    final history = old.value;
+    expect(history!.single.id, 'old-history');
+    final late = _event(id: 'late', createdAt: 20);
+    relay.emit(late);
+    container
+        .read(relayConfigProvider.notifier)
+        .update(baseUrl: 'https://other.example.org');
+    final current = container.read(provider);
+    expect(current, isNot(same(old)));
+    // Deliver the pending publication before the old timeline rebuilds.
+    old.value = [...history, late];
+    await _pumpEventQueue();
+    expect(old.value, same(history));
+    expect(current.value!.single.id, 'new-history');
+  });
+
   test(
     'window access denial cannot be masked by a transient WS fallback',
     () async {
@@ -734,14 +821,30 @@ void main() {
         container.read(provider).requireValue.single.id,
         'private-transcript',
       );
+      final snapshot = container.read(
+        channelTimelineSnapshotProvider(_channelId),
+      );
+      expect(snapshot.value!.single.id, 'private-transcript');
       relay.historyError = Exception('connection reset');
       relay.setConnected(false);
       await _pumpEventQueue();
       relay.setConnected(true);
       await _pumpEventQueue();
+      expect(snapshot.value, isNull);
       expect(container.read(provider).error, same(denial));
       expect(container.read(provider).value, isNull);
       expect(relay.historyFilters, isEmpty);
+      relay.setConnected(false);
+      await _pumpEventQueue();
+      container
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'https://other.example.org');
+      await _pumpEventQueue();
+      final switched = container.read(
+        channelTimelineSnapshotProvider(_channelId),
+      );
+      expect(switched, isNot(same(snapshot)));
+      expect(switched.value, isEmpty);
     },
   );
 
@@ -7867,13 +7970,15 @@ void main() {
             ),
           ],
           [
-            _event(
-              id: 'z-older',
-              createdAt: 20,
-              extraTags: [
-                ['ms', '500'],
-              ],
-            ),
+            // A relay can repeat an event within one page.
+            for (var copy = 0; copy < 2; copy++)
+              _event(
+                id: 'z-older',
+                createdAt: 20,
+                extraTags: [
+                  ['ms', '500'],
+                ],
+              ),
           ],
           [],
         ],

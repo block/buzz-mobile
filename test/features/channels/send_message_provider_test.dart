@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+
+import 'package:clock/clock.dart';
 import 'package:buzz/features/channels/queued_event_journal.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
+import 'package:uuid/uuid.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
@@ -224,6 +227,40 @@ void main() {
     expect(fallbacks, isEmpty);
     expect(journaled?.toJson(), session.event.toJson());
     expect(removed, [session.event.id]);
+  });
+
+  test('signed event carries a client-id and its millisecond offset', () async {
+    final session = _PendingPublishRelaySession();
+    final send = SendMessage(
+      signedEventRelay: SignedEventRelay(
+        session: session,
+        nsec: nostr.Keys.generate().nsec,
+      ),
+      fetchMembers: (_) async => const [],
+      readUserCache: () => const {},
+      addLocalMessage: (_, _) {},
+      completeLocalMessage: (_, _) {},
+      removeLocalMessage: (_, _) {},
+    );
+
+    final result = withClock(
+      Clock.fixed(DateTime.fromMillisecondsSinceEpoch(1700000000123)),
+      () => send(channelId: _channelId, content: 'hello'),
+    );
+    await session.published;
+
+    final tags = session.event.tags;
+    final clientIds = tags.where((tag) => tag.first == 'client-id').toList();
+    expect(clientIds, hasLength(1));
+    expect(clientIds.single, hasLength(2));
+    expect(Uuid.isValidUUID(fromString: clientIds.single[1]), isTrue);
+    expect(tags.where((tag) => tag.first == 'ms'), [
+      ['ms', '123'],
+    ]);
+    expect(session.event.createdAt, 1700000000);
+
+    session.accept();
+    await result;
   });
 
   test('final signed event addresses the current DM agent member', () async {

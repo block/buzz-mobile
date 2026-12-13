@@ -301,6 +301,7 @@ class _MemberTile extends ConsumerWidget {
       trailing: showMenu
           ? IconButton(
               icon: const Icon(BuzzIcons.ellipsis, size: 18),
+              tooltip: 'Member actions',
               onPressed: () => _showMemberActions(
                 context,
                 ref,
