@@ -60,6 +60,10 @@ abstract base class BuzzExtension {
   /// list. It still draws as an ordinary message. People's messages there are
   /// unaffected. Push notifications are unchanged.
   ///
+  /// Direct messages are never quiet: the app ignores a named channel, or a
+  /// thread in one, that is a direct message, and treats a channel whose
+  /// type it doesn't know yet the same way, so an agent's DM always counts.
+  ///
   /// The extension only names conversations; the app decides who is an
   /// agent. A sender is an agent when its agent directory entry or its
   /// profile's verified owner attestation says so, or when a message carries

@@ -67,6 +67,12 @@ class _ProfileOwners {
 /// including a sender whose profile hasn't loaded, is a person. Agents'
 /// mentions of the viewer stay quiet too. A message found quiet stays quiet
 /// for this community and identity until the app quits.
+///
+/// Direct messages are never quiet for an agent, even in a named channel:
+/// callers pass the channel's type, and a DM, or a channel whose type isn't
+/// known yet, counts as before. The scopes can't drop DMs themselves,
+/// because channel types come from the channel list, which reads this
+/// classifier.
 class QuietAgentMessages {
   QuietAgentMessages._(
     this._scopes,
@@ -84,12 +90,17 @@ class QuietAgentMessages {
   final Map<String, String> _directoryOwners;
   final Map<String, String> _profileOwners;
 
-  /// Whether [event] is quiet. [channelId] overrides the event's own `h`
+  /// Whether [event] is quiet. [channelType] is the type of its channel
+  /// (`null` when not known yet). [channelId] overrides the event's own `h`
   /// tag, for a caller that already knows the channel.
-  bool isQuiet(NostrEvent event, {String? channelId}) {
+  bool isQuiet(
+    NostrEvent event, {
+    required String? channelType,
+    String? channelId,
+  }) {
     if (isQuietAgentMessage(event.tags)) return true;
     if (_memo.quiet.contains(event.id)) return true;
-    if (!_inScope(event, channelId)) return false;
+    if (!_inScope(event, channelId, channelType)) return false;
     final signer = event.pubkey.toLowerCase();
     if (!_isAgent(signer) && _relayedAgent(event, signer) == null) {
       return false;
@@ -104,15 +115,21 @@ class QuietAgentMessages {
   /// The sender of [event] when it is in a named conversation and nothing
   /// says yet whether it is an agent, so its profile is worth loading. Each
   /// sender is returned once per community and identity.
-  String? unknownSender(NostrEvent event, {String? channelId}) {
-    if (!_inScope(event, channelId)) return null;
+  String? unknownSender(
+    NostrEvent event, {
+    required String? channelType,
+    String? channelId,
+  }) {
+    if (!_inScope(event, channelId, channelType)) return null;
     final signer = event.pubkey.toLowerCase();
     if (_isAgent(signer) || !_hex64.hasMatch(signer)) return null;
     return _memo.asked.add(signer) ? signer : null;
   }
 
-  bool _inScope(NostrEvent event, String? channelId) {
+  bool _inScope(NostrEvent event, String? channelId, String? channelType) {
     if (_scopes.isEmpty) return false;
+    // Unknown counts as a DM until the channel list says otherwise.
+    if (channelType == null || channelType == 'dm') return false;
     if (!EventKind.channelMessageEventKinds.contains(event.kind)) return false;
     final channel = channelId ?? event.channelId;
     if (channel == null) return false;

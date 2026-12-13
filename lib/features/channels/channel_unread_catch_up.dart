@@ -436,7 +436,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         )) {
           continue;
         }
-        if (_isQuiet(event, channelId)) {
+        if (_isQuiet(event, channel)) {
           final oldest = oldestQuietByChannel[channelId];
           if (oldest == null || event.createdAt < oldest.createdAt) {
             oldestQuietByChannel[channelId] = event;
@@ -627,7 +627,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         final root = event.threadReference.rootId;
         if (!EventKind.channelMessageEventKinds.contains(event.kind) ||
             event.pubkey.toLowerCase() == myPk.toLowerCase() ||
-            _isQuiet(event) ||
+            _isQuiet(event, channelById[channel]) ||
             channel == null ||
             !channelById.containsKey(channel) ||
             root == null ||
@@ -706,7 +706,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
                 true ||
             !_authoredRootIds.contains(event.threadReference.rootId) ||
             event.pubkey == myPk ||
-            _isQuiet(event, channel.id) ||
+            _isQuiet(event, channel) ||
             event.createdAt <=
                 (_lifecycleRef
                         .read(readStateProvider)

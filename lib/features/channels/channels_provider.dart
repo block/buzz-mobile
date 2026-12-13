@@ -621,7 +621,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         continue;
       }
       // Quiet messages never move a conversation up the list, as live.
-      if (_isQuiet(event, channelId)) continue;
+      if (_isQuiet(event, channel)) continue;
       final current = lastMessageMap[channelId];
       if (current == null || event.createdAt > current) {
         lastMessageMap[channelId] = event.createdAt;

@@ -286,7 +286,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (generation != _subscriptionGeneration) return;
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null || !isIncomingChannelMessageFromOther(event, myPk)) return;
-    if (ref.read(quietAgentMessagesProvider).isQuiet(event)) return;
+    // Hidden DMs are off the channel list, so the classifier is told this
+    // one is a DM: only `audience: agents` quiets it.
+    if (ref
+        .read(quietAgentMessagesProvider)
+        .isQuiet(event, channelType: 'dm')) {
+      return;
+    }
     final channelId = event.channelId;
     // Only a mute quiets a hidden DM: any message in an unmuted one
     // resurfaces it, as on main. Hidden DMs are off the channel list, so the
@@ -535,8 +541,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // extension made them quiet) never become Activity items, even when they
     // tag the reader. [inboxItemsProvider] applies the rule again as agents
     // become known.
-    bool quiet(NostrEvent event) =>
-        ref.read(quietAgentMessagesProvider).isQuiet(event);
+    final channelTypes = _channelTypes(ref.read(channelsProvider));
+    bool quiet(NostrEvent event) => ref
+        .read(quietAgentMessagesProvider)
+        .isQuiet(event, channelType: channelTypes[event.channelId]);
     final fetched = await _queryWithWebSocketFallback(session, filters);
     final refill = await _refillPastQuiet(
       session,
@@ -827,8 +835,10 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   // count.
   ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
   final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
-  // Agents found after the feed was read are quiet here too.
+  // Agents found after the feed was read are quiet here too. The channel
+  // list is watched anyway (see [_inboxRows]).
   final quiet = ref.watch(quietAgentMessagesProvider);
+  final channelTypes = _channelTypes(ref.watch(channelsProvider));
   bool quieted(FeedItem item) {
     final channelId = item.channelId;
     if (channelId == null) return false;
@@ -841,7 +851,13 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
       content: item.content,
       sig: '',
     );
-    if (quiet.isQuiet(event, channelId: channelId)) return true;
+    if (quiet.isQuiet(
+      event,
+      channelType: channelTypes[channelId],
+      channelId: channelId,
+    )) {
+      return true;
+    }
     if (item.category != 'activity') return false;
     // Plain activity is DM traffic, and an unmuted DM is never filtered.
     if (!muted.contains(channelId)) return false;
@@ -864,6 +880,13 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   };
   return _inboxRows(ref, byId.values);
 });
+
+/// Each listed channel's type, for the quiet classifier: a channel that isn't
+/// listed has no type yet, so agents there aren't quiet.
+Map<String, String> _channelTypes(AsyncValue<List<Channel>> channels) => {
+  for (final channel in channels.asData?.value ?? const <Channel>[])
+    channel.id: channel.channelType,
+};
 
 /// Inbox rows for only the events the channel list received. The icon reads
 /// these while the feed loads, because a loading feed can still hold the

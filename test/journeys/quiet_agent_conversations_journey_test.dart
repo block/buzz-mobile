@@ -15,6 +15,7 @@ import 'app_journey.dart';
 
 const _general = '11111111-1111-4111-8111-111111111111';
 const _launch = '22222222-2222-4222-8222-222222222222';
+const _dm = '33333333-3333-4333-8333-333333333333';
 
 void main() {
   testWidgets('agents are quiet in a channel an extension names: no badge, '
@@ -147,6 +148,54 @@ void main() {
     posts.by(newcomer, _general, 'and now I count');
     await app.settle();
     expect(app.badges, {'general': 'Unread'});
+    await app.quit();
+  });
+
+  testWidgets('an agent\'s direct message always counts, even when an '
+      'extension names its channel', (tester) async {
+    final scout = nostr.Keys.generate();
+    final extension = _QuietExtension();
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: _overrides(extension),
+      beforeLaunch: (app) => app.relay.seed([
+        _directoryEntry(app, scout),
+        app.relay.sign(
+          kind: 39002,
+          tags: [
+            ['d', _dm],
+            ['p', app.relay.pubkey],
+            ['p', scout.public],
+          ],
+        ),
+        app.relay.sign(
+          kind: 39000,
+          tags: [
+            ['d', _dm],
+            ['name', 'scout'],
+            ['t', 'dm'],
+            ['private'],
+            ['p', app.relay.pubkey],
+            ['p', scout.public],
+          ],
+        ),
+      ]),
+    );
+    final posts = _Posts(app);
+    await app.openTab('Messages');
+    extension.name(const [
+      QuietAgentConversation.channel(_general),
+      QuietAgentConversation.channel(_dm),
+    ]);
+    await app.settle();
+    expect(app.badges, isEmpty);
+
+    posts.by(scout, _general, 'build finished');
+    posts.by(scout, _dm, 'your build finished');
+    await app.settle();
+    expect(app.badges.keys, isNot(contains('general')));
+    expect(app.badges.values, ['Needs your attention'], reason: 'the DM');
     await app.quit();
   });
 

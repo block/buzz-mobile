@@ -8,16 +8,26 @@ part of 'channels_provider.dart';
 /// attention, reaches Activity or the Home recap, or moves its conversation
 /// up the list.
 extension _ChannelQuietAgents on ChannelsNotifier {
-  bool _isQuiet(NostrEvent event, [String? channelId]) =>
-      ref.read(quietAgentMessagesProvider).isQuiet(event, channelId: channelId);
+  /// Whether [event], read in [channel] (null when not known), is quiet.
+  bool _isQuiet(NostrEvent event, Channel? channel) => ref
+      .read(quietAgentMessagesProvider)
+      .isQuiet(
+        event,
+        channelType: channel?.channelType,
+        channelId: channel?.id,
+      );
 
   /// Asks for the profile of a sender in a named conversation whose agent
   /// status isn't known, so a later [_requiet] can tell. Its messages count
   /// meanwhile, as a person's.
-  void _loadUnknownSender(NostrEvent event, String channelId) {
+  void _loadUnknownSender(NostrEvent event, Channel channel) {
     final sender = ref
         .read(quietAgentMessagesProvider)
-        .unknownSender(event, channelId: channelId);
+        .unknownSender(
+          event,
+          channelType: channel.channelType,
+          channelId: channel.id,
+        );
     if (sender == null) return;
     scheduleMicrotask(() {
       if (ref.mounted) {
@@ -35,15 +45,25 @@ extension _ChannelQuietAgents on ChannelsNotifier {
   /// stays.
   void _requiet(QuietAgentMessages quiet) {
     final removed = <String>{};
+    final channelTypes = {
+      for (final channel in state.asData?.value ?? const <Channel>[])
+        channel.id: channel.channelType,
+    };
     for (final MapEntry(key: channelId, value: events)
         in _observedUnreadEventsByChannel.entries.toList()) {
       if (!quiet.names(channelId)) continue;
+      final channelType = channelTypes[channelId];
       final before = events.length;
       events.removeWhere((id, observed) {
         // A backlog marker carries no event: it stands in for older unread
         // messages, not for its own.
         final event = observed.recapEvent;
-        if (event == null || !quiet.isQuiet(event, channelId: channelId)) {
+        if (event == null ||
+            !quiet.isQuiet(
+              event,
+              channelType: channelType,
+              channelId: channelId,
+            )) {
           return false;
         }
         removed.add(id);
