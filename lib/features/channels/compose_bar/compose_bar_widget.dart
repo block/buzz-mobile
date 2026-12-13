@@ -167,10 +167,7 @@ class ComposeBar extends HookConsumerWidget {
     );
     usePinPopGuard(
       context,
-      () =>
-          attachments.value.isNotEmpty ||
-          preparingAttachments.value > 0 ||
-          uploadingCount.value > 0,
+      () => attachments.holdsWork || uploadingCount.value > 0,
       lostWhenCovered: () => voiceNote.isPreparing || voiceNote.isRecording,
     );
     final voiceNoteRef = useRef(voiceNote)..value = voiceNote;

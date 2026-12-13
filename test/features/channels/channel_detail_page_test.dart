@@ -16,6 +16,7 @@ import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/drafts/draft_attachments.dart';
 import 'package:buzz/shared/share/pending_share.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -21812,7 +21813,23 @@ void main() {
       final draftRow = find.byKey(
         ValueKey('draft-row-$_channelId:$threadIdRoot'),
       );
+      const photo = DraftAttachment(
+        kind: DraftAttachmentKind.image,
+        name: 'parent.png',
+        leaf: '0123456789abcdef0123456789abcdef.png',
+      );
       for (var attempt = 0; attempt < 2; attempt++) {
+        // On reopen the channel also has a saved photo. Its restoration
+        // must not block the transition to the selected thread.
+        if (attempt == 1) {
+          drafts.save(
+            key: _channelId,
+            channelId: _channelId,
+            text: 'Parent caption',
+            attachments: const [photo],
+          );
+          await tester.pumpAndSettle();
+        }
         await tester.tap(draftRow);
         await tester.pumpAndSettle();
         expect(
@@ -21827,6 +21844,7 @@ void main() {
         expect(find.byType(ThreadDetailPage), findsNothing);
         expect(draftRow, findsOneWidget);
       }
+      expect(drafts.draftFor(_channelId)?.attachments, [photo]);
       expect(tester.takeException(), isNull);
     });
 

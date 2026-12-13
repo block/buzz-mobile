@@ -56,6 +56,14 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   Future<void> _tail = Future.value();
   int _generation = 0;
   int _adding = 0;
+  int _restoring = 0;
+  bool _stagedHere = false;
+
+  // An initial thread route briefly builds the parent composer. Loading its
+  // existing draft is safe to interrupt. Picking or staging new media isn't.
+  bool get holdsWork =>
+      preparing.value > _restoring || (_stagedHere && value.isNotEmpty);
+
   List<DraftAttachment> saved = const [];
   VoidCallback? cancel;
 
@@ -66,9 +74,11 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
     super.dispose();
   }
 
-  void _enqueue(Future<void> Function() operation) {
+  void _enqueue(Future<void> Function() operation, {bool restoring = false}) {
+    if (restoring) _restoring++;
     preparing.value++;
     _tail = _tail.then((_) => operation()).whenComplete(() {
+      if (restoring) _restoring--;
       if (context.mounted) preparing.value--;
     });
   }
@@ -80,6 +90,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
       unawaited(_deleteOwnedAttachments(batch));
       return;
     }
+    _stagedHere = true;
     if (queuedEdit) {
       value = [...value, ...batch];
       return;
@@ -166,6 +177,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   void restore(List<DraftAttachment> records) {
     if (listEquals(records, saved)) return;
     final ticket = ++_generation;
+    _stagedHere = false;
     saved = records;
     void replace(List<_PendingAttachment> items) {
       if (!current || ticket != _generation) return;
@@ -217,7 +229,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
         );
       }
       replace(items);
-    });
+    }, restoring: true);
   }
 
   void Function(bool)? beginUpload(String key, VoidCallback clear) {
