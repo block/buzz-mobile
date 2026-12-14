@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show FrameTiming;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/utility_surface_theme.dart';
@@ -9,7 +10,7 @@ final _sessions =
     <
       int,
       ({
-        VoidCallback dismiss,
+        void Function({bool interactive}) dismiss,
         Future<void> closed,
         ValueNotifier<bool> expanded,
         ValueNotifier<double> compactVisibility,
@@ -143,7 +144,7 @@ Future<T?> showNativeProfileSheet<T>({
   _channel.setMethodCallHandler((call) async {
     final args = call.arguments as Map;
     final session = _sessions[args['id']];
-    if (call.method == 'dismissed') session?.dismiss();
+    if (call.method == 'dismissed') session?.dismiss(interactive: true);
     if (call.method == 'compactVisibility') {
       session?.compactVisibility.value = (args['value'] as num).toDouble();
     }
@@ -155,10 +156,12 @@ Future<T?> showNativeProfileSheet<T>({
     }
   });
   var cancelled = false;
+  var interactiveDismissal = false;
   final restored = Completer<void>();
   _sessions[id] = (
     closed: restored.future,
-    dismiss: () {
+    dismiss: ({bool interactive = false}) {
+      interactiveDismissal |= interactive;
       cancelled = true;
       if (route.isActive) navigator.removeRoute(route);
     },
@@ -199,7 +202,11 @@ Future<T?> showNativeProfileSheet<T>({
           'id': id,
         });
         if (needsFrame == true) {
-          await WidgetsBinding.instance.endOfFrame;
+          if (interactiveDismissal) {
+            await _nextRasterizedFrame();
+          } else {
+            await WidgetsBinding.instance.endOfFrame;
+          }
           await _channel.invokeMethod<void>('reveal', {'id': id});
         }
       }
@@ -212,4 +219,29 @@ Future<T?> showNativeProfileSheet<T>({
     offset.dispose();
   }
   return !cancelled && context.mounted ? await fallback() : null;
+}
+
+// endOfFrame only guarantees submission. On interactive dismissal the raster
+// thread can still be displaying the sheet's last frame at full-window size.
+Future<void> _nextRasterizedFrame() async {
+  final binding = WidgetsBinding.instance;
+  final rasterized = Completer<void>();
+  int? target;
+  void onTimings(List<FrameTiming> frames) {
+    if (target != null &&
+        !rasterized.isCompleted &&
+        frames.any((frame) => frame.frameNumber >= target!)) {
+      rasterized.complete();
+    }
+  }
+
+  binding.addTimingsCallback(onTimings);
+  try {
+    binding.scheduleFrameCallback((_) {
+      target = binding.platformDispatcher.frameData.frameNumber;
+    });
+    await rasterized.future;
+  } finally {
+    binding.removeTimingsCallback(onTimings);
+  }
 }

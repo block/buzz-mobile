@@ -23,7 +23,7 @@ import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/profile_contrast.dart';
-import 'dart:ui' show SemanticsAction;
+import 'dart:ui' show FrameTiming, SemanticsAction;
 import 'package:buzz/shared/custom_emoji/custom_emoji_render.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:flutter/material.dart';
@@ -671,6 +671,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, ['prepare', 'present', 'dismiss']);
       restored.complete(true);
+      await tester.pumpAndSettle();
+      expect(calls.last, 'dismiss');
+      tester.platformDispatcher.onReportTimings!([
+        FrameTiming(
+          vsyncStart: 1,
+          buildStart: 2,
+          buildFinish: 3,
+          rasterStart: 4,
+          rasterFinish: 5,
+          rasterFinishWallTime: 5,
+          frameNumber: tester.platformDispatcher.frameData.frameNumber,
+        ),
+      ]);
       await tester.pumpAndSettle();
       expect(calls.last, 'reveal');
     },
