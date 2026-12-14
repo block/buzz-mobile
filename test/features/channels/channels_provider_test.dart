@@ -4513,7 +4513,12 @@ void main() {
           _membership(_channelB, myPk),
         ],
         metadata: [
-          _meta(id: _channelA, name: 'active', unlisted: true),
+          _meta(
+            id: _channelA,
+            name: 'active',
+            unlisted: true,
+            membershipAuthority: 'b' * 64,
+          ),
           _meta(
             id: _channelB,
             name: 'expired-ttl',
@@ -4536,6 +4541,11 @@ void main() {
       // name in the relay's listed-name rule (starter setup relies on it).
       expect(active.isUnlisted, isTrue);
       expect(expired.isUnlisted, isFalse);
+      // NIP-MA: the key that signs the member list reaches the list and
+      // survives the saved channel list.
+      expect(active.membershipAuthority, 'b' * 64);
+      expect(Channel.fromJson(active.toJson()).membershipAuthority, 'b' * 64);
+      expect(expired.membershipAuthority, isNull);
     },
   );
 
@@ -4922,6 +4932,7 @@ NostrEvent _meta({
   String? description,
   bool archived = false,
   bool unlisted = false,
+  String? membershipAuthority,
   List<String> participants = const [],
 }) => NostrEvent(
   id: 'meta-$id',
@@ -4939,6 +4950,8 @@ NostrEvent _meta({
     if (ttlSeconds != null) ['ttl', '$ttlSeconds'],
     if (archived) ['archived', 'true'],
     if (unlisted) ['unlisted'],
+    if (membershipAuthority != null)
+      ['membership_authority', membershipAuthority],
     for (final participant in participants) ['p', participant],
   ],
   content: '',
