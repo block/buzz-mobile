@@ -456,7 +456,15 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      ref.read(composeDraftsProvider.notifier).openRecovered(draft);
+      if (!ref.read(composeDraftsProvider.notifier).openRecovered(draft)) {
+        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+          const SnackBar(
+            content: Text('Finish or discard your current attachment first.'),
+          ),
+          kind: ToastKind.error,
+        );
+        return;
+      }
       openConversation(
         context,
         ConversationTarget(channel: channel, threadRootId: draft.threadHeadId),

@@ -210,7 +210,7 @@ _ComposerVoiceNote _useComposerVoiceNote({
         kind: DraftAttachmentKind.voiceNote,
         deleteAfterUse: true,
         duration: recording.duration,
-        waveform: recording.waveform,
+        waveform: normalizeVoiceNoteWaveform(recording.waveform),
       ),
     ]);
     isRecording.value = false;

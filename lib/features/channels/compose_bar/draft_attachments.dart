@@ -7,6 +7,8 @@ _DraftAttachments _useDraftAttachments(
   ValueNotifier<int> preparing,
   ValueNotifier<String?> error, {
   required bool queuedEdit,
+  required String channelId,
+  required String? threadHeadId,
 }) {
   final items = useMemoized(
     () => _DraftAttachments(
@@ -16,6 +18,9 @@ _DraftAttachments _useDraftAttachments(
       error,
       queuedEdit,
       ref.context,
+      key,
+      channelId,
+      threadHeadId,
     ),
     [key, identity],
   );
@@ -33,6 +38,9 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
     this.error,
     this.queuedEdit,
     this.context,
+    this.key,
+    this.channelId,
+    this.threadHeadId,
   ) : scope = drafts.scope,
       super(const []);
 
@@ -43,12 +51,24 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   final ValueNotifier<String?> error;
   final bool queuedEdit;
   final BuildContext context;
+  final String key;
+  final String channelId;
+  final String? threadHeadId;
   bool active = true;
   bool updating = false;
   bool get current => active && scope == drafts.scope;
   // A photo-only draft is occupied even while its file is opening. Don't
   // insert a suggested recipient or start a recording in that interval.
   bool get hasMedia => saved.isNotEmpty || value.isNotEmpty || _adding > 0;
+  bool _addingVoice = false;
+  bool get hasVoiceNote =>
+      _addingVoice ||
+      saved.any((item) => item.kind == DraftAttachmentKind.voiceNote) ||
+      value.any((item) => item.kind == DraftAttachmentKind.voiceNote);
+  bool get unsaved =>
+      preparing.value > _restoring ||
+      saved.any((item) => item.temporary != null) ||
+      value.any((item) => item.saved == null);
   static const missingFile =
       'Attachment unavailable. Remove it or reopen to retry.';
   bool get unavailable =>
@@ -95,17 +115,21 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
       value = [...value, ...batch];
       return;
     }
+    final keep = drafts.pendingCopy(key, channelId, threadHeadId);
     final ticket = _generation;
+    final voice = batch.any(
+      (item) => item.kind == DraftAttachmentKind.voiceNote,
+    );
+    if (voice) _addingVoice = true;
     _adding++;
     _enqueue(() async {
       final retained = <_PendingAttachment>[];
       try {
-        if (value.length + batch.length > 32 ||
-            (saved.isEmpty && !drafts.hasAttachmentSlot)) {
-          throw StateError('Draft attachment limit');
-        }
+        final full =
+            value.length + batch.length > 32 ||
+            (!saved.any((item) => item.leaf != null) &&
+                !drafts.hasAttachmentSlot);
         for (final item in batch) {
-          if (!current || ticket != _generation) break;
           if (item.gif case final gif?) {
             retained.add(
               _PendingAttachment.gif(
@@ -120,23 +144,35 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
             );
             continue;
           }
-          final copy = await files.copy(scope, item.file);
-          if (copy == null) {
-            // Hosts without a mobile storage directory retain their temporary files.
-            retained.add(item);
-            continue;
+          XFile? copy;
+          try {
+            if (!full) {
+              copy = await files.copy(scope, item.file);
+              if (copy == null) {
+                // Hosts without a mobile storage directory keep temporary files.
+                retained.add(item);
+                continue;
+              }
+            }
+          } catch (_) {
+            // Keep this source for retry alongside successfully copied items.
+          }
+          if (copy == null && current) {
+            error.value = 'Couldn’t save attachments. Send before leaving.';
           }
           final record = DraftAttachment(
             kind: item.kind,
             name: item.file.name,
-            leaf: p.basename(copy.path),
+            leaf: copy == null ? null : p.basename(copy.path),
+            temporary: copy == null ? item.file : null,
+            ownsTemporary: copy == null && item.deleteAfterUse,
             mime: item.file.mimeType,
             duration: item.duration,
             waveform: item.waveform,
           );
           retained.add(
             _PendingAttachment(
-              file: copy,
+              file: copy ?? item.file,
               kind: item.kind,
               saved: record,
               duration: item.duration,
@@ -144,31 +180,22 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
             ),
           );
         }
-      } catch (_) {
-        if (current && ticket == _generation) {
-          // The source is still usable. Leave it available for an immediate send.
-          value = [...value, ...batch];
-          error.value = 'Couldn’t save attachments. Send before leaving.';
-          await files.remove(scope, [
-            for (final item in retained) ?item.saved?.leaf,
-          ]);
-          return;
-        }
       } finally {
         _adding--;
+        if (voice) _addingVoice = false;
       }
+      final records = [for (final item in retained) ?item.saved];
       if (!current || ticket != _generation) {
-        await files.remove(scope, [
-          for (final item in retained) ?item.saved?.leaf,
-        ]);
-        await _deleteOwnedAttachments(batch);
-        return;
+        if (records.isEmpty || !await keep(records)) return;
+      } else {
+        value = [...value, ...retained];
+        if (!await drafts.pendingWrite) return;
       }
-      value = [...value, ...retained];
-      await drafts.pendingWrite;
-      await _deleteOwnedAttachments(
-        batch.where((item) => item.deleteAfterUse && !retained.contains(item)),
-      );
+      for (var i = 0; i < retained.length; i++) {
+        if (batch[i].deleteAfterUse && retained[i].saved?.leaf != null) {
+          await _deleteXFile(batch[i].file);
+        }
+      }
     });
   }
 
@@ -232,7 +259,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
     }, restoring: true);
   }
 
-  void Function(bool)? beginUpload(String key, VoidCallback clear) {
+  Future<bool> Function(bool)? beginUpload(VoidCallback clear) {
     if (queuedEdit) return null;
     updating = true;
     try {
@@ -263,4 +290,25 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
     value = items;
     updating = false;
   }
+}
+
+Future<void> _finishAttachmentUpload(
+  Future<bool> Function(bool)? finish,
+  bool sent,
+  ScaffoldMessengerState? messenger,
+) async {
+  if (finish == null ||
+      await finish(sent) ||
+      !sent ||
+      messenger?.mounted != true) {
+    return;
+  }
+  messenger!.showFeedbackSnackBar(
+    const SnackBar(
+      content: Text(
+        'Sent, but the draft may reappear. Check the conversation before resending.',
+      ),
+    ),
+    kind: ToastKind.error,
+  );
 }

@@ -129,6 +129,8 @@ class ComposeBar extends HookConsumerWidget {
       preparingAttachments,
       uploadError,
       queuedEdit: queuedEditText != null,
+      channelId: channelId,
+      threadHeadId: threadHeadId,
     );
     final lockedNow = useRef(interactionLocked);
     lockedNow.value = interactionLocked;
@@ -525,6 +527,9 @@ class ComposeBar extends HookConsumerWidget {
       final bindings = [
         for (final m in controller.bindings) m.toDraft().toJson(),
       ];
+      final fingerprint = draftMembers != null && attachments.saved.isNotEmpty
+          ? attachments.drafts.draftFor(draftKey)?.fingerprint
+          : null;
       late final String wireText;
       Future<void> sendWithOrigin(
         String content,
@@ -537,12 +542,12 @@ class ComposeBar extends HookConsumerWidget {
           bindings,
           wireText,
           () => onSend(content, mentionPubkeys, mediaTags: mediaTags),
+          mediaFingerprint: fingerprint,
         ),
       );
       final submittedDraftRevision = draftRevision.value;
-      final cleanupStoredDraft = ref
-          .read(composeDraftsProvider.notifier)
-          .cleanupAfterSend(draftKey);
+      final submittedMedia = attachments.value;
+      final cleanupStoredDraft = attachments.drafts.cleanupAfterSend(draftKey);
       // Resolved before any await: see
       // `_reportSendCancelledByCommunitySwitch`.
       final messenger = ScaffoldMessenger.maybeOf(context);
@@ -640,7 +645,8 @@ class ComposeBar extends HookConsumerWidget {
       if (!context.mounted ||
           !attachments.current ||
           preparingAttachments.value != 0 ||
-          (attachments.value.isNotEmpty &&
+          !identical(submittedMedia, attachments.value) ||
+          (submittedMedia.isNotEmpty &&
               draftRevision.value != submittedDraftRevision)) {
         return;
       }
@@ -649,7 +655,7 @@ class ComposeBar extends HookConsumerWidget {
         return;
       }
 
-      final queuedAttachments = List<_PendingAttachment>.of(attachments.value);
+      final queuedAttachments = List<_PendingAttachment>.of(submittedMedia);
 
       // An add that was refused doesn't block the message: it is reported and
       // the un-added mentions are demoted to reference tags so the send lands.
@@ -691,7 +697,7 @@ class ComposeBar extends HookConsumerWidget {
         final draftText = controller.value;
         final draftMentions = controller.bindings;
         final draftMentionsInvalid = controller.mentionsInvalid;
-        final finish = attachments.beginUpload(draftKey, clearComposer);
+        final finish = attachments.beginUpload(clearComposer);
         final clearedDraftRevision = draftRevision.value;
         uploadingCount.value += 1;
         uploadProgress.value = 0;
@@ -710,8 +716,11 @@ class ComposeBar extends HookConsumerWidget {
                 draftRevision.value != clearedDraftRevision) {
               return;
             }
+            if (finish != null) {
+              unawaited(finish(false));
+              return;
+            }
             attachments.restoreAfterFailure(queuedAttachments);
-            finish?.call(false);
             retainedForRetry = true;
             controller.replaceDraft(
               draftText,
@@ -764,7 +773,7 @@ class ComposeBar extends HookConsumerWidget {
               restore();
             }
           } finally {
-            finish?.call(sent);
+            await _finishAttachmentUpload(finish, sent, messenger);
             if (attachments.cancel == restore) attachments.cancel = null;
             if (!retainedForRetry) {
               await _deleteOwnedAttachments(queuedAttachments);
@@ -859,7 +868,7 @@ class ComposeBar extends HookConsumerWidget {
     void chooseAttachment(
       Future<void> Function() choose, {
       String? errorMessage,
-    }) => _rejectsNonVoiceAttachment(voiceNote, attachments.value, uploadError)
+    }) => _rejectsNonVoiceAttachment(voiceNote, attachments, uploadError)
         ? attachmentSurface.value = _AttachmentSurface.closed
         : _chooseComposerAttachment(
             context,

@@ -2,14 +2,12 @@ part of '../compose_bar.dart';
 
 bool _rejectsNonVoiceAttachment(
   _ComposerVoiceNote voiceNote,
-  List<_PendingAttachment> attachments,
+  _DraftAttachments attachments,
   ValueNotifier<String?> uploadError,
 ) {
   if (!voiceNote.isPreparing &&
       voiceNote.recorder == null &&
-      !attachments.any(
-        (attachment) => attachment.kind == DraftAttachmentKind.voiceNote,
-      )) {
+      !attachments.hasVoiceNote) {
     return false;
   }
   uploadError.value = voiceNote.recorder != null || voiceNote.isPreparing
@@ -26,11 +24,7 @@ void Function(XFile, DraftAttachmentKind) _singleAttachmentQueue(
   ObjectRef<int> draftRevision,
 ) => (file, kind) {
   if (rejects() ||
-      _rejectsNonVoiceAttachment(
-        voiceNote.value,
-        attachments.value,
-        uploadError,
-      )) {
+      _rejectsNonVoiceAttachment(voiceNote.value, attachments, uploadError)) {
     return;
   }
   draftRevision.value++;
@@ -61,7 +55,7 @@ bool _queueComposerImages(
   bool deleteAfterUse,
 ) {
   if (images.isEmpty ||
-      _rejectsNonVoiceAttachment(voiceNote, attachments.value, uploadError)) {
+      _rejectsNonVoiceAttachment(voiceNote, attachments, uploadError)) {
     return false;
   }
   draftRevision.value += 1;
@@ -946,7 +940,7 @@ bool Function(ComposerGif) _stageComposerGif(
 ) => (gif) {
   if (rejects()) return false;
   // Dismiss the picker to reveal the voice-note error in the composer.
-  if (_rejectsNonVoiceAttachment(voiceNote.value, attachments.value, error)) {
+  if (_rejectsNonVoiceAttachment(voiceNote.value, attachments, error)) {
     return true;
   }
   attachments.add([_PendingAttachment.gif(gif)]);

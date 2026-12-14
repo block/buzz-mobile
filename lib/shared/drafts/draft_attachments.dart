@@ -19,6 +19,8 @@ class DraftAttachment {
     required this.kind,
     required this.name,
     this.leaf,
+    this.temporary,
+    this.ownsTemporary = false,
     this.mime,
     this.duration,
     this.waveform = const [],
@@ -33,15 +35,22 @@ class DraftAttachment {
   final DraftAttachmentKind kind;
   final String name;
   final String? leaf;
+  // A failed copy can still be sent from this process. Never serialize a
+  // picker path. A restart must show the missing item and block partial send.
+  final XFile? temporary;
+  final bool ownsTemporary;
   final String? mime;
   final Duration? duration;
   final List<double> waveform;
   final String? url;
   final String? preview;
 
+  bool get unreadable => this is _UnreadableAttachment;
+
   Map<String, dynamic> toJson() => {
     'kind': kind.name,
     'name': name,
+    if (leaf == null && kind != DraftAttachmentKind.gif) 'unavailable': true,
     if (leaf != null) 'file': leaf,
     if (mime != null) 'mime': mime,
     if (duration != null) 'ms': duration!.inMilliseconds,
@@ -75,6 +84,9 @@ class DraftAttachment {
       );
     }
     final leaf = raw['file'];
+    if (leaf == null && raw['unavailable'] == true) {
+      return DraftAttachment(kind: kind, name: name);
+    }
     if (leaf is! String || !_leaf.hasMatch(leaf)) return null;
     return DraftAttachment(
       kind: kind,
@@ -171,6 +183,7 @@ class DraftFiles {
   }
 
   Future<XFile> open(String scope, DraftAttachment item) async {
+    if (item.temporary case final source?) return source;
     final dir = await _directory(scope);
     if (dir == null) throw StateError('Draft storage unavailable');
     if (!DraftAttachment._leaf.hasMatch(item.leaf ?? '')) {
@@ -182,6 +195,15 @@ class DraftFiles {
       throw StateError('Draft file unavailable');
     }
     return _DraftFile(path, item.name, mimeType: item.mime);
+  }
+
+  Future<void> release(DraftAttachment item) async {
+    if (!item.ownsTemporary || item.temporary == null) return;
+    try {
+      await File(item.temporary!.path).delete();
+    } on FileSystemException {
+      // The OS may already have reclaimed this temporary capture.
+    }
   }
 
   Future<void> remove(String scope, Iterable<String> leaves) async {

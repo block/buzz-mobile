@@ -69,6 +69,7 @@ import 'package:buzz/shared/mentions/mention_bindings.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/share/pending_share.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/drafts/draft_attachments.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
@@ -8743,80 +8744,6 @@ void main() {
       );
       expect(find.text('extra.txt'), findsNothing);
     });
-
-    testWidgets(
-      'starting a voice note prevents a failed upload from restoring its draft',
-      (tester) async {
-        final uploadService = _FakeVoiceNoteUploadService()
-          ..pendingVoiceNoteUpload = Completer<BlobDescriptor>();
-        final recorders = [
-          _FakeVoiceNoteRecorder(path: '/tmp/first-voice-note.m4a'),
-          _FakeVoiceNoteRecorder(path: '/tmp/second-voice-note.m4a'),
-        ];
-        await tester.pumpWidget(
-          _buildComposeBar(
-            uploadService: uploadService,
-            voiceNoteRecorderFactory: () => recorders.removeAt(0),
-            voiceNotePlayerFactory: _FakeVoiceNotePlayer.new,
-            onSend: (_, _, {mediaTags = const <List<String>>[]}) async {},
-          ),
-        );
-
-        await _openAttachmentMenu(tester);
-        await tester.tap(find.text('Voice note'));
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey('voice-note-recorder-stop')),
-        );
-        await tester.pumpAndSettle();
-        final sendButton = find
-            .ancestor(
-              of: find.byIcon(BuzzIcons.arrowUp),
-              matching: find.byType(IconButton),
-            )
-            .hitTestable();
-        await tester.tap(sendButton);
-        await tester.pump();
-        expect(
-          uploadService.uploadedRecording?.file.path,
-          '/tmp/first-voice-note.m4a',
-        );
-
-        await _openAttachmentMenu(tester);
-        await tester.tap(find.text('Voice note'));
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('voice-note-recorder')),
-          findsOneWidget,
-        );
-
-        uploadService.pendingVoiceNoteUpload!.completeError(
-          Exception('upload failed'),
-        );
-        await tester.pumpAndSettle();
-
-        expect(
-          find.byKey(const ValueKey('voice-note-recorder')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(
-            const ValueKey('voice-note-attachment:/tmp/first-voice-note.m4a'),
-          ),
-          findsNothing,
-        );
-        await tester.tap(
-          find.byKey(const ValueKey('voice-note-recorder-stop')),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(
-            const ValueKey('voice-note-attachment:/tmp/second-voice-note.m4a'),
-          ),
-          findsOneWidget,
-        );
-      },
-    );
 
     testWidgets('covering the route cancels its active voice-note recorder', (
       tester,
