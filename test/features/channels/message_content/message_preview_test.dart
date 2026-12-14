@@ -225,6 +225,7 @@ void main() {
     for (final (content, shown) in [
       ('${'word ' * 40}:e0: :e1:', 0),
       (':e0: hello', 1),
+      ('${'word ' * 40}:e1:', 0),
     ]) {
       await tester.pumpWidget(
         _testable(
@@ -265,6 +266,21 @@ void main() {
       _testable(MessagePreview(content: content, maxLines: 3)),
     );
     expect(_plainText(tester).length, greaterThan(601));
+  });
+
+  testWidgets('the 600-character cut keeps links whole', (tester) async {
+    await tester.pumpWidget(
+      _testable(
+        MessagePreview(
+          content: '${'a ' * 290}https://example.org/${'p' * 200}',
+          maxLines: 3,
+          openLinks: true,
+        ),
+      ),
+    );
+
+    expect(_plainText(tester), isNot(contains('example.org')));
+    expect(_plainText(tester), endsWith(' …'));
   });
 
   testWidgets('renders nothing for empty content', (tester) async {

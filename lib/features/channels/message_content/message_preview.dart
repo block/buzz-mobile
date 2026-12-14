@@ -222,7 +222,11 @@ Widget _customEmoji(String shortcode, String url, {required bool whenPainted}) {
     size: kCustomEmojiInlineSize,
   );
   return whenPainted
-      ? _BuildWhenPainted(size: kCustomEmojiInlineSize, child: image)
+      ? _BuildWhenPainted(
+          key: ValueKey(url),
+          size: kCustomEmojiInlineSize,
+          child: image,
+        )
       : image;
 }
 
@@ -235,7 +239,7 @@ class _BuildWhenPainted extends HookWidget {
   final double size;
   final Widget child;
 
-  const _BuildWhenPainted({required this.size, required this.child});
+  const _BuildWhenPainted({super.key, required this.size, required this.child});
 
   @override
   Widget build(BuildContext context) {
@@ -267,27 +271,19 @@ class _OnPaint extends CustomPainter {
   bool shouldRepaint(_OnPaint oldDelegate) => false;
 }
 
-/// At most [_maxLinkedSourceLength] UTF-16 units of [source], ending at a
-/// word break when one is near the cut, then `…`. Links mode draws only a
-/// few lines, so a longer source would only cost parsing.
+/// [source] cut at its last whitespace within [_maxLinkedSourceLength]
+/// UTF-16 units, then ` …`. Links mode draws only a few lines, so a longer
+/// source would only cost parsing. Cutting between words keeps every link
+/// whole; a source with no whitespace there stays as is.
 String _linkedSource(String source) {
   if (source.length <= _maxLinkedSourceLength) return source;
-  var end = _maxLinkedSourceLength;
-  final space = source
-      .substring(end - _linkedSourceWordWindow, end)
+  final end = source
+      .substring(0, _maxLinkedSourceLength)
       .lastIndexOf(RegExp(r'\s'));
-  if (space >= 0) {
-    end = end - _linkedSourceWordWindow + space;
-  } else if (_isHighSurrogate(source.codeUnitAt(end - 1))) {
-    end--;
-  }
-  return '${source.substring(0, end)}…';
+  return end < 0 ? source : '${source.substring(0, end)} …';
 }
 
-bool _isHighSurrogate(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
-
 const _maxLinkedSourceLength = 600;
-const _linkedSourceWordWindow = 100;
 
 TextStyle? _emphasisStyle(PreviewEmphasis? emphasis) => switch (emphasis) {
   null => null,
