@@ -524,6 +524,11 @@ void main() {
       expect(previewCutNear(long, 600), 590);
     });
 
+    test('reads a bracket inside a bare link as part of it', () {
+      final url = 'https://example.org/?filter=[${'a' * 700}]';
+      expect(previewCutNear('$url after', 600), url.length);
+    });
+
     test('never splits a surrogate pair', () {
       expect(previewCutNear('${'a' * 599}😀${'b' * 10}', 600), 599);
     });

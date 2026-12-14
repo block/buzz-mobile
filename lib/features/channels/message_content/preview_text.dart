@@ -207,15 +207,18 @@ int previewCutNear(String source, int limit) {
     if (link == null || link.end <= space) return space;
     return link.end <= _maxLinkedCutExtension ? link.end : link.start;
   }
-  if (_unfinishedLink.firstMatch(head) case final open?) {
+  final open = _unfinishedLink.firstMatch(head);
+  final bare = _bareLinkTail.firstMatch(head);
+  // A `[` inside a bare link is part of its address, not a Markdown link.
+  if (bare != null && (open == null || bare.start < open.start)) {
+    final link = _bareLink.matchAsPrefix(source, bare.start)!;
+    return link.end <= _maxLinkedCutExtension ? link.end : bare.start;
+  }
+  if (open != null) {
     final link = _link.matchAsPrefix(source, open.start);
     return link != null && link.end <= _maxLinkedCutExtension
         ? link.end
         : open.start;
-  }
-  if (_bareLinkTail.firstMatch(head) case final bare?) {
-    final link = _bareLink.matchAsPrefix(source, bare.start)!;
-    return link.end <= _maxLinkedCutExtension ? link.end : bare.start;
   }
   return hard;
 }
