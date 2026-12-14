@@ -174,6 +174,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
         kind: item.kind,
         name: item.file.name,
         leaf: leaf,
+        reservedLeaf: item.deleteAfterUse ? null : files.newLeaf(item.file),
         temporary: leaf == null ? item.file : null,
         ownsTemporary: leaf == null && item.deleteAfterUse,
         mime: item.file.mimeType,
@@ -279,7 +280,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
       if (unavailable) error.value = missingFile;
     }
 
-    // A background copy finished. Switch paths without reopening unrelated
+    // A background copy finished. Switch upload paths without reopening other
     // files, interrupting a send, or replacing a GIF's share callback.
     if (same &&
         value.length == records.length &&
@@ -288,10 +289,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
         )) {
       replace([
         for (final (i, item) in records.indexed)
-          if (item == value[i].saved)
-            value[i]
-          else
-            _fromFile(item, item.copyFile),
+          if (item == value[i].saved) value[i] else value[i].copied(item),
       ]);
       return;
     }

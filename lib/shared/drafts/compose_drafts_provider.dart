@@ -360,13 +360,14 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       final scope = _storeKey(config.baseUrl, pubkey);
       return [
         for (final draft in drafts)
-          if (draft.attachments.any((a) => a.id != null && a.leaf == null))
+          if (draft.attachments.any((a) => _sources.containsKey((scope, a.id))))
             draft._at(
               draft.key,
               media: [
                 for (final item in draft.attachments)
-                  if (item.leaf == null && item.id != null)
-                    _sources[(scope, item.id!)] ?? item
+                  if (_sources[(scope, item.id)] case final source?
+                      when source.reservedLeaf == item.leaf)
+                    source
                   else
                     item,
               ],
@@ -506,7 +507,11 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     final files = ref.read(draftFilesProvider);
     _sources[(scope, item.id!)] = item;
     try {
-      final copy = await files.copy(scope, item.temporary!);
+      final copy = await files.copy(
+        scope,
+        item.temporary!,
+        reservedLeaf: item.reservedLeaf,
+      );
       if (copy == null || !ref.mounted) return true;
       final leaf = p.basename(copy.path);
       final selected = scope == _prefsKey;
@@ -531,6 +536,13 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
           else
             draft,
       ];
+      if (item.reservedLeaf == leaf) {
+        // The on-disk snapshot already names this file. Only live readers
+        // need the handoff from the picker source to the private copy.
+        _sources.remove((scope, item.id!));
+        if (selected) state = List.unmodifiable(next);
+        return true;
+      }
       if (!selected) return await _write(scope, next, drafts);
       _persist(next);
       return await _pendingWrite;

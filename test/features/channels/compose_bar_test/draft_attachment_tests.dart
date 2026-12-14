@@ -8,11 +8,15 @@ class _ControlledDraftFiles extends DraftFiles {
   int copies = 0;
 
   @override
-  Future<XFile?> copy(String scope, XFile source) async {
+  Future<XFile?> copy(
+    String scope,
+    XFile source, {
+    String? reservedLeaf,
+  }) async {
     copies++;
     if (copying case final hold?) await hold.future;
     if (fail) throw const FileSystemException('copy refused');
-    return super.copy(scope, source);
+    return super.copy(scope, source, reservedLeaf: reservedLeaf);
   }
 
   @override

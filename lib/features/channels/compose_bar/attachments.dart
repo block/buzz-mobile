@@ -416,6 +416,18 @@ class _PendingAttachment {
   final DraftAttachment? saved;
   final XFile? localFile;
   XFile get file => localFile!;
+  XFile get uploadFile => saved?.copyFile ?? file;
+
+  _PendingAttachment copied(DraftAttachment record) => _PendingAttachment(
+    id: id,
+    saved: record,
+    // A recording can be deleted after copying. Keep picker previews
+    // mounted on the same image provider or video poster.
+    file: saved?.ownsTemporary == true ? record.copyFile : localFile,
+    kind: kind,
+    duration: duration,
+    waveform: waveform,
+  );
   final ComposerGif? gif;
   final DraftAttachmentKind kind;
   final bool deleteAfterUse;
@@ -423,13 +435,14 @@ class _PendingAttachment {
   final List<double> waveform;
 
   _PendingAttachment({
+    int? id,
     required XFile? file,
     this.saved,
     required this.kind,
     this.deleteAfterUse = false,
     this.duration,
     this.waveform = const [],
-  }) : id = _nextId++,
+  }) : id = id ?? _nextId++,
        localFile = file,
        gif = null;
 
@@ -551,23 +564,23 @@ Future<BlobDescriptor> _uploadPendingAttachment(
 }) => switch (attachment.kind) {
   DraftAttachmentKind.gif => throw StateError('GIF already hosted'),
   DraftAttachmentKind.image => service.uploadImage(
-    attachment.file,
+    attachment.uploadFile,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
   DraftAttachmentKind.video => service.uploadVideo(
-    attachment.file,
+    attachment.uploadFile,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
   DraftAttachmentKind.voiceNote => service.uploadVoiceNote(
-    attachment.file,
+    attachment.uploadFile,
     duration: attachment.duration ?? Duration.zero,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
   DraftAttachmentKind.file => service.uploadFile(
-    attachment.file,
+    attachment.uploadFile,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),

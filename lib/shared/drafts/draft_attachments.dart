@@ -19,6 +19,7 @@ class DraftAttachment {
     required this.kind,
     required this.name,
     this.leaf,
+    this.reservedLeaf,
     this.id,
     this.temporary,
     this.copyFile,
@@ -37,6 +38,9 @@ class DraftAttachment {
   final DraftAttachmentKind kind;
   final String name;
   final String? leaf;
+  // A picker source stays readable while its private file is staged. Save
+  // the final name immediately. Until the rename, reopen fails closed.
+  final String? reservedLeaf;
   // A pick has an identity before it has a private file. Moving the draft,
   // editing its caption and completing the copy all preserve that identity.
   final String? id;
@@ -69,8 +73,10 @@ class DraftAttachment {
     'kind': kind.name,
     if (id != null) 'id': id,
     'name': name,
-    if (leaf == null && kind != DraftAttachmentKind.gif) 'unavailable': true,
-    if (leaf != null) 'file': leaf,
+    if (leaf ?? reservedLeaf case final file?)
+      'file': file
+    else if (kind != DraftAttachmentKind.gif)
+      'unavailable': true,
     if (mime != null) 'mime': mime,
     if (duration != null) 'ms': duration!.inMilliseconds,
     if (waveform.isNotEmpty) 'waveform': waveform,
@@ -198,13 +204,20 @@ class DraftFiles {
   String? adoptedLeaf(XFile source) =>
       source is _DraftFile ? p.basename(source.path) : null;
 
-  Future<XFile?> copy(String scope, XFile source) =>
-      _store(scope, source, move: false);
+  String newLeaf(XFile source) {
+    final ext = p.extension(source.path);
+    final id = const Uuid().v4().replaceAll('-', '');
+    return DraftAttachment._leaf.hasMatch('$id$ext') ? '$id$ext' : id;
+  }
+
+  Future<XFile?> copy(String scope, XFile source, {String? reservedLeaf}) =>
+      _store(scope, source, move: false, reservedLeaf: reservedLeaf);
 
   Future<XFile?> _store(
     String scope,
     XFile source, {
     required bool move,
+    String? reservedLeaf,
   }) async {
     await _sweeps[scope];
     final dir = await _directory(scope);
@@ -213,19 +226,25 @@ class DraftFiles {
       throw StateError('Draft attachment too large');
     }
     await dir.create(recursive: true);
-    final ext = p.extension(source.path);
-    final id = const Uuid().v4().replaceAll('-', '');
-    final leaf = DraftAttachment._leaf.hasMatch('$id$ext') ? '$id$ext' : id;
+    final leaf = reservedLeaf ?? newLeaf(source);
+    if (!DraftAttachment._leaf.hasMatch(leaf)) {
+      throw StateError('Invalid draft file');
+    }
+    // A partial file must never be mistaken for a finished pick after a
+    // crash. The ordinary orphan sweep can collect an interrupted staging file.
+    final staging = reservedLeaf == null ? leaf : newLeaf(source);
     final path = p.join(dir.path, leaf);
     try {
       if (move) {
         await File(source.path).rename(path);
       } else {
-        await source.saveTo(path);
+        final temporary = p.join(dir.path, staging);
+        await source.saveTo(temporary);
+        if (staging != leaf) await File(temporary).rename(path);
       }
       return _DraftFile(path, source.name, mimeType: source.mimeType);
     } catch (_) {
-      await remove(scope, [leaf]);
+      await remove(scope, [staging]);
       rethrow;
     }
   }

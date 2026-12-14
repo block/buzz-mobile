@@ -63,6 +63,7 @@ class _ComposerSpeechPrefs extends Fake implements SharedPreferences {
   final hiddenKeys = <String>{};
   final cachedWrites = <String, String>{};
   int removalCalls = 0;
+  int draftWrites = 0;
 
   @override
   Future<void> reload() async {
@@ -102,6 +103,7 @@ class _ComposerSpeechPrefs extends Fake implements SharedPreferences {
 
   @override
   Future<bool> setString(String key, String value) async {
+    if (key.startsWith('compose_drafts_v1:')) draftWrites++;
     if (key.startsWith('compose_drafts_v1:') && holdNextDraftWrite != null) {
       final hold = holdNextDraftWrite!;
       holdNextDraftWrite = null;
