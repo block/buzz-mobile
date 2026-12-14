@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
 import 'buzz_sheet_header.dart';
-import 'native_profile_sheet.dart';
 import 'ios_composition_layer.dart';
 import 'duo_toolbar.dart';
 import 'ios_navigation_bar.dart';
@@ -46,7 +45,6 @@ Future<T?> showBuzzModalBottomSheet<T>({
   Color? barrierColor,
   bool nativeIosBarrier = false,
   bool detentCorners = false,
-  bool initiallyExpanded = false,
   bool isScrollControlled = false,
   double scrollControlDisabledMaxHeightRatio = 9.0 / 16.0,
   bool useRootNavigator = false,
@@ -266,14 +264,6 @@ Future<T?> showBuzzModalBottomSheet<T>({
     );
   }
 
-  if (isIos && detentCorners && !startsFullWidth) {
-    return showNativeProfileSheet<T>(
-      context: context,
-      builder: builder,
-      fallback: flutterSheet,
-      initiallyExpanded: initiallyExpanded,
-    );
-  }
   return flutterSheet();
 }
 

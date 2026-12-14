@@ -195,11 +195,13 @@ class ProfileSectionLabel extends StatelessWidget {
       overflow: singleLine ? TextOverflow.ellipsis : null,
       textAlign: center ? TextAlign.center : TextAlign.start,
     );
-    if (opaqueTitle) return Semantics(header: true, child: text);
+    if (opaqueTitle) {
+      return title ? Semantics(headingLevel: 2, child: text) : text;
+    }
     if (!labelOverArtwork ||
         defaultTargetPlatform != TargetPlatform.iOS ||
         MediaQuery.highContrastOf(context)) {
-      return text;
+      return title ? Semantics(headingLevel: 2, child: text) : text;
     }
 
     final size = MediaQuery.textScalerOf(context).scale(style.fontSize!);
@@ -220,7 +222,7 @@ class ProfileSectionLabel extends StatelessWidget {
         : null;
     final rtl = Directionality.of(context) == TextDirection.rtl;
     return Semantics(
-      header: !body,
+      headingLevel: title ? 2 : null,
       label: label,
       child: ExcludeSemantics(
         child: Stack(

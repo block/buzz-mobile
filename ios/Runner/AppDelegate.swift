@@ -1347,6 +1347,7 @@ private final class ProfileGlobe: NSObject, FlutterPlatformView {
   private final class Viewport: UIView {
     var officeMap: ProfileCityMap?
     var cornerBlur: UIVisualEffectView?
+    var innerStroke: UIVisualEffectView?
     private var maskSize = CGSize.zero
     override func layoutSubviews() {
       super.layoutSubviews()
@@ -1378,6 +1379,15 @@ private final class ProfileGlobe: NSObject, FlutterPlatformView {
       }
       // UIVisualEffectView propagates a UIView mask to its backdrop filters.
       blur.mask = UIImageView(image: image)
+      if let innerStroke {
+        innerStroke.frame = bounds
+        let mask = UIView(frame: bounds)
+        mask.layer.cornerCurve = .continuous
+        mask.layer.cornerRadius = 22
+        mask.layer.borderWidth = 1
+        mask.layer.borderColor = UIColor.white.withAlphaComponent(0.07).cgColor
+        innerStroke.mask = mask
+      }
     }
   }
   private let viewport = Viewport()
@@ -1410,6 +1420,22 @@ private final class ProfileGlobe: NSObject, FlutterPlatformView {
       blur.isUserInteractionEnabled = false
       viewport.addSubview(blur)
       viewport.cornerBlur = blur
+
+      let material = UIBlurEffect(style: .systemUltraThinMaterial)
+      let stroke = UIVisualEffectView(effect: material)
+      stroke.frame = viewport.bounds
+      stroke.isUserInteractionEnabled = false
+      stroke.accessibilityElementsHidden = true
+      let vibrant = UIVisualEffectView(effect: UIVibrancyEffect(blurEffect: material, style: .label))
+      vibrant.frame = stroke.bounds
+      vibrant.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      let ink = UIView(frame: vibrant.bounds)
+      ink.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      ink.backgroundColor = .label
+      vibrant.contentView.addSubview(ink)
+      stroke.contentView.addSubview(vibrant)
+      viewport.addSubview(stroke)
+      viewport.innerStroke = stroke
     } else {
       map.translatesAutoresizingMaskIntoConstraints = false
       NSLayoutConstraint.activate([

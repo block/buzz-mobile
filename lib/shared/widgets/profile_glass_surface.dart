@@ -16,7 +16,7 @@ class ProfileGlassSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final surface = CustomPaint(
-      foregroundPainter: _GlassRim(shape),
+      foregroundPainter: solidFill == null ? _GlassRim(shape) : null,
       child: ColoredBox(
         color:
             solidFill ??

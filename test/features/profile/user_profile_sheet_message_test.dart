@@ -67,6 +67,9 @@ void main() {
         darkColorScheme.primary,
       );
       expect(tester.getCenter(find.text('Message')).dx, rect.center.dx);
+      final label = tester.widget<Text>(find.text('Message'));
+      expect(label.style?.fontSize, 16);
+      expect(label.style?.color, AppTheme.dark().scaffoldBackgroundColor);
     },
   );
 

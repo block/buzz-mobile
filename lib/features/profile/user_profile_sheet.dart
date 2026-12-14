@@ -74,7 +74,6 @@ Future<void> showUserProfileSheet(
       showCloseButton: false,
       showRailCloseButton: true,
       detentCorners: true,
-      initiallyExpanded: expanded,
       builder: (sheetContext) {
         final person = current;
         if (person != null && person.pubkey == null) {
@@ -240,6 +239,7 @@ class UserProfileSheet extends HookConsumerWidget {
     final swipeStart = useRef<Offset?>(null);
     final pointers = useMemoized(() => <int>{}, [photoOpen.value]);
     final portraitKey = useMemoized(GlobalKey.new);
+    final nameKey = useMemoized(GlobalKey.new);
 
     final isAgent = agentPresentation || profile?.isAgent == true;
     final copied = useState(false);
@@ -269,7 +269,7 @@ class UserProfileSheet extends HookConsumerWidget {
         ? displayName
         : verified?.fullName ?? displayName;
     final avatarUrl = profile?.avatarUrl ?? initialAvatarUrl;
-    final nip05 = profile?.nip05Handle;
+    final nip05 = profile?.nip05Handle?.trim();
     final initial =
         profile?.initial ?? (pubkey.isNotEmpty ? pubkey[0].toUpperCase() : '?');
 
@@ -339,6 +339,8 @@ class UserProfileSheet extends HookConsumerWidget {
     final edgeToEdgeRoster =
         !isAgent && Theme.of(context).platform == TargetPlatform.iOS;
     return ProfileSheetLayout(
+      nameKey: nameKey,
+      navigationName: isAgent ? null : titleName,
       avatarUrl: avatarUrl,
       agent: isAgent,
       embedded: embedded,
@@ -433,6 +435,7 @@ class UserProfileSheet extends HookConsumerWidget {
             const SizedBox(height: 14),
             Builder(
               builder: (context) => ProfileSectionLabel(
+                key: nameKey,
                 label: titleName,
                 opaqueTitle: !isAgent,
                 center: true,
@@ -514,6 +517,13 @@ class UserProfileSheet extends HookConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (isAgent) ...[
+                if (verified != null && verified.username.isNotEmpty)
+                  AppListCard.sheet(
+                    label: 'Username',
+                    children: [Text(verified.username)],
+                  ),
+                if (nip05 != null && nip05.isNotEmpty)
+                  AppListCard.sheet(label: 'NIP-05', children: [Text(nip05)]),
                 if (agentIdentity != null) Builder(builder: agentIdentity!),
                 if (showPublicKey)
                   AppListCard.sheet(
@@ -583,7 +593,8 @@ class UserProfileSheet extends HookConsumerWidget {
                   details: effectiveDetails,
                   about: about,
                   ldap: verified?.username,
-                  username: verified?.username ?? nip05,
+                  username: verified?.username,
+                  nip05: nip05,
                   avatarUrl: avatarUrl,
                   publicKey: showPublicKey ? npub ?? 'Unavailable' : null,
                   onLead: onLead ?? (lead) => _openLead(context, lead),

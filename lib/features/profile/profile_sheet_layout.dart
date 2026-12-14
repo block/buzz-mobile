@@ -31,6 +31,8 @@ class ProfileSheetLayout extends HookConsumerWidget {
     this.photoOpen = false,
     this.enlargedPhoto,
     this.portraitKey,
+    this.nameKey,
+    this.navigationName,
     this.onPhotoBack,
     this.onPhotoClosed,
     this.status,
@@ -45,7 +47,8 @@ class ProfileSheetLayout extends HookConsumerWidget {
   final Widget hero, body;
   final bool photoOpen;
   final Widget? enlargedPhoto, status, memberActions, leading;
-  final GlobalKey? portraitKey;
+  final GlobalKey? portraitKey, nameKey;
+  final String? navigationName;
   final VoidCallback? onPhotoBack, onPhotoClosed;
   final String? avatarUrl;
   final bool embedded, sheetControls, initiallyExpanded, agent;
@@ -65,6 +68,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
         (!agent && Theme.of(context).platform == TargetPlatform.iOS
             ? 4.0
             : 0.0);
+    final titleThreshold = useState(double.infinity);
     final documentKey = useMemoized(GlobalKey.new);
     final headerDrag = useRef<Drag?>(null);
     useEffect(
@@ -119,6 +123,17 @@ class ProfileSheetLayout extends HookConsumerWidget {
                 : 0.0);
         if (extra != compactExtraHeight.value) compactExtraHeight.value = extra;
         final document = documentKey.currentContext?.findRenderObject();
+        final name = nameKey?.currentContext?.findRenderObject();
+        if (navigationName != null &&
+            document is RenderBox &&
+            name is RenderBox &&
+            document.hasSize &&
+            name.hasSize) {
+          final bottom = name
+              .localToGlobal(Offset(0, name.size.height), ancestor: document)
+              .dy;
+          titleThreshold.value = contentTopInset + bottom - _navigationHeight;
+        }
         if (native != null &&
             native.focused &&
             box is RenderBox &&
@@ -241,6 +256,42 @@ class ProfileSheetLayout extends HookConsumerWidget {
         );
       },
     );
+    Widget titledHeader(ScrollController controller, Widget header) {
+      final title = navigationName;
+      if (title == null) return header;
+      return Stack(
+        alignment: Alignment.center,
+        children: [
+          header,
+          Positioned.fill(
+            left: 64,
+            right: 64,
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: controller,
+                builder: (context, _) {
+                  if (!controller.hasClients ||
+                      controller.offset <= 0 ||
+                      controller.offset < titleThreshold.value) {
+                    return const SizedBox.shrink();
+                  }
+                  return Center(
+                    child: Text(
+                      title,
+                      key: const ValueKey('profile-navigation-name'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     Widget panel(ScrollController? scroll, Widget header) => PopScope(
       canPop: !photoOpen,
       onPopInvokedWithResult: (didPop, _) {
@@ -346,7 +397,11 @@ class ProfileSheetLayout extends HookConsumerWidget {
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: fade(_ProfileNavigationHeader(child: header)),
+                  child: fade(
+                    _ProfileNavigationHeader(
+                      child: titledHeader(scroll ?? embeddedScroll, header),
+                    ),
+                  ),
                 ),
               if (enlargedPhoto != null)
                 Positioned.fill(

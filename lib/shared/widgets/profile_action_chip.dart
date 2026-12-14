@@ -31,12 +31,15 @@ class ProfileActionChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final buttonColors = dark ? darkColorScheme : lightColorScheme;
-    final labelStyle = context.textTheme.labelMedium?.copyWith(
-      fontWeight: FontWeight.w500,
-      height: 20 / 14,
-      letterSpacing: 0.035,
-      color: sampled ? buttonColors.onPrimary : null,
-    );
+    final ink = Theme.of(context).scaffoldBackgroundColor;
+    final labelStyle =
+        (sampled ? context.textTheme.labelLarge : context.textTheme.labelMedium)
+            ?.copyWith(
+              fontWeight: FontWeight.w500,
+              height: sampled ? 20 / 16 : 20 / 14,
+              letterSpacing: 0.035,
+              color: sampled ? ink : null,
+            );
     final content = Row(
       mainAxisSize: useThreeButtonWidth ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
@@ -44,9 +47,7 @@ class ProfileActionChip extends StatelessWidget {
         if (leading != null) ...[
           ExcludeSemantics(
             child: IconTheme.merge(
-              data: IconThemeData(
-                color: sampled ? buttonColors.onPrimary : null,
-              ),
+              data: IconThemeData(color: sampled ? ink : null),
               child: leading!,
             ),
           ),
@@ -143,9 +144,7 @@ class ProfileActionChip extends StatelessWidget {
           padding: EdgeInsets.zero,
           minimumSize: const Size(48, 48),
           shape: const StadiumBorder(),
-          foregroundColor: sampled
-              ? buttonColors.onPrimary
-              : context.colors.onSurface,
+          foregroundColor: sampled ? ink : context.colors.onSurface,
         ),
         child: useThreeButtonWidth && !sampled
             ? DecoratedBox(

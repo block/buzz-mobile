@@ -180,7 +180,12 @@ void main() {
           ProviderScope(
             overrides: [
               userCacheProvider.overrideWith(
-                () => _UserCache({scout: UserProfile(pubkey: scout)}),
+                () => _UserCache({
+                  scout: UserProfile(
+                    pubkey: scout,
+                    nip05Handle: 'scout@example.org',
+                  ),
+                }),
               ),
             ],
             child: MaterialApp(
@@ -191,6 +196,8 @@ void main() {
             ),
           ),
         );
+        expect(find.text('scout@example.org'), findsOneWidget);
+        expect(find.text('@scout@example.org'), findsNothing);
         final scope = ProviderScope.containerOf(
           tester.element(find.byType(UserProfileSheet)),
         );
@@ -546,6 +553,36 @@ void main() {
     expect(scroll.offset, bottom);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets('opening an iOS profile keeps the app engine attached', (
+    tester,
+  ) async {
+    const nativeChannel = MethodChannel('buzz/profile_sheet');
+    final calls = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(nativeChannel, (call) async {
+      calls.add(call.method);
+      return false;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(nativeChannel, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showUserProfileSheet(context, scout),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(find.byType(UserProfileSheet), findsOneWidget);
+    expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+    expect(calls, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets(
     'sheet opens at the end of the header and expands before scrolling',
     (tester) async {
@@ -676,6 +713,15 @@ void main() {
       await tester.drag(viewport, const Offset(0, -180));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(details).dy, lessThan(detailsTop));
+      final navigationName = find.byKey(
+        const ValueKey('profile-navigation-name'),
+      );
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pump();
+      expect(navigationName, findsOneWidget);
+      scroll.jumpTo(0);
+      await tester.pump();
+      expect(navigationName, findsNothing);
       expect(sheet.controller!.size, closeTo(1, .001));
     },
   );
