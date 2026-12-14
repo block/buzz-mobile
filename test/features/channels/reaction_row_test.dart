@@ -1091,6 +1091,108 @@ void main() {
     },
   );
 
+  testWidgets(
+    'native sheet loads an emoji it has no bytes for, waiting out a 503',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final retryDelay = MediaImageProvider.debugVariantRetryDelay;
+      MediaImageProvider.debugVariantRetryDelay = Duration.zero;
+      addTearDown(() => MediaImageProvider.debugVariantRetryDelay = retryDelay);
+      // The media loads reach the app's connectivity listener.
+      const connectivity = MethodChannel(
+        'dev.fluttercommunity.plus/connectivity_status',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(connectivity, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(connectivity, null));
+      const shortcode = ':bee:';
+      final url = 'https://relay.example/media/${'be' * 32}.png';
+      final variantUrl = url.replaceFirst('.png', '.emoji.webp');
+      final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      );
+      final requests = <String>[];
+      final updates = <Map<Object?, Object?>>[];
+      Map<Object?, Object?>? payload;
+      final completion = Completer<Map<String, Object?>>();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        NativeMessagePresentation.channel,
+        (call) async {
+          if (call.method == 'reactions') {
+            payload = call.arguments as Map<Object?, Object?>;
+            return completion.future;
+          }
+          if (call.method == 'updateReactions') {
+            updates.add(call.arguments as Map<Object?, Object?>);
+          }
+          return <String, Object?>{};
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          NativeMessagePresentation.channel,
+          null,
+        ),
+      );
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            emojiDatasetOrEmptyProvider.overrideWithValue(_dataset),
+            mediaGetAuthServiceProvider.overrideWithValue(
+              MediaGetAuthService(baseUrl: 'https://relay.example', nsec: null),
+            ),
+            mediaHttpClientProvider.overrideWithValue(
+              MockClient((request) async {
+                requests.add(request.url.toString());
+                // The relay is still building the emoji copy at first.
+                return requests.length == 1
+                    ? http.Response('', 503, headers: {'retry-after': '0'})
+                    : http.Response.bytes(png, 200);
+              }),
+            ),
+          ],
+          child: ReactionRow(
+            messageId: _messageId,
+            channelId: 'channel',
+            reactions: [
+              TimelineReaction(
+                emoji: shortcode,
+                count: 1,
+                reactedByCurrentUser: false,
+                userPubkeys: const [_alice],
+                emojiUrl: url,
+              ),
+            ],
+            onToggle: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.longPress(
+        find.byKey(const ValueKey('reaction-pill-$shortcode')),
+      );
+      await tester.pump();
+
+      final reaction = (payload!['reactions'] as List).single as Map;
+      expect(reaction['url'], variantUrl);
+      expect(reaction['bytes'], isNull);
+      for (var i = 0; i < 50 && updates.isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      // The pill loads the same copy; nothing asks for the original.
+      expect(requests, everyElement(variantUrl));
+      final updated = (updates.last['reactions'] as List).single as Map;
+      expect(updated['bytes'], png);
+      completion.complete(<String, Object?>{});
+      await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
   group('ReactionRow', () {
     testWidgets('shows the count even at one, matching desktop', (
       tester,

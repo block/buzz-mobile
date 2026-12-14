@@ -211,9 +211,15 @@ Future<void> _presentIosEmojiPicker({
         // Only downloads wait for a slot; saved emoji load at once.
         var admittedLoad = false;
         try {
-          final saved =
-              relayVariantUrl(url, mediaAuth, MediaVariant.emoji) ?? url;
-          if (await mediaDiskCache?.contains(saved) ?? false) {
+          final variantUrl = relayVariantUrl(
+            url,
+            mediaAuth,
+            MediaVariant.emoji,
+          );
+          final cache = mediaDiskCache;
+          if (cache != null &&
+              (await cache.contains(url) ||
+                  variantUrl != null && await cache.contains(variantUrl))) {
             // Read from disk below without a slot.
           } else if (activeMediaLoads < _maxNativeMediaLoads) {
             activeMediaLoads++;

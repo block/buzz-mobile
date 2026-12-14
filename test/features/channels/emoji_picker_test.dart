@@ -895,6 +895,18 @@ void main() {
             _pngBytes,
           );
           expect(mediaClient.requests, hasLength(4));
+          // Nor does a relay emoji an older build saved under its original
+          // URL, before it had an emoji copy.
+          final savedOriginal = _relayEmojiUrl.replaceFirst('bee0', '5a0e');
+          await diskCache.write(savedOriginal, _pngBytes, immutable: true);
+          expect(
+            await _sendNativeEmojiPickerCall(tester, 'mediaBytes', {
+              'id': 16,
+              'url': savedOriginal,
+            }),
+            _pngBytes,
+          );
+          expect(mediaClient.requests, hasLength(4));
           await _sendNativeEmojiPickerCall(tester, 'cancelMediaBytes', 14);
           await queued;
           for (var id = 10; id < 14; id++) {

@@ -15,6 +15,7 @@ import '../../shared/hosted/builderlab_account.dart';
 import '../../shared/hosted/hosted_relay_auth.dart';
 import '../../shared/hosted/native_media_headers.dart';
 import '../../shared/relay/media_auth.dart';
+import '../../shared/relay/media_disk_cache.dart';
 import '../../shared/relay/media_image.dart';
 import '../../shared/relay/relay_provider.dart';
 import '../../shared/relay/relay_session_types.dart';
@@ -1090,8 +1091,6 @@ Future<bool> _showNativeReactionDetails(
     final dataset = container.read(emojiDatasetOrEmptyProvider);
     final emojiBytes = container.read(customEmojiBytesCacheProvider);
     final mediaAuth = container.read(mediaGetAuthServiceProvider);
-    // The sheet has no fallback to the original, so on a relay without
-    // variants an emoji it downloads itself shows its placeholder.
     String nativeEmojiUrl(String url) =>
         relayVariantUrl(url, mediaAuth, MediaVariant.emoji) ?? url;
     List<Map<String, Object?>> reactionData() => [
@@ -1133,11 +1132,49 @@ Future<bool> _showNativeReactionDetails(
       }
     }
 
-    reactions.addListener(updateReactions);
+    // The sheet's own download gives up on an emoji variant the relay is
+    // still building (503) or lacks (404), so load each emoji it has no
+    // bytes for here too, through the loader that retries and falls back,
+    // and resend the rows once the bytes arrive.
+    final closed = Completer<void>();
+    final loadingEmoji = <String>{};
+    void loadMissingEmoji() {
+      // An unmounted row empties the list, possibly after its container is
+      // disposed, so there is nothing to load and nothing safe to read.
+      if (reactions.value.isEmpty) return;
+      final palette = container.read(customEmojiListProvider);
+      for (final reaction in reactions.value) {
+        final url = _reactionImageUrl(reaction, palette);
+        if (url == null || emojiBytes.lookup(url) != null) continue;
+        if (!loadingEmoji.add(url)) continue;
+        unawaited(() async {
+          try {
+            final bytes = await MediaImageProvider(
+              url: url,
+              auth: mediaAuth,
+              client: container.read(mediaHttpClientProvider),
+              diskCache: container.read(mediaDiskCacheProvider),
+              variant: MediaVariant.emoji,
+            ).loadEncodedBytes(cancel: closed.future);
+            emojiBytes.remember(url, bytes);
+            updateReactions();
+          } on Object {
+            // The row keeps whatever the sheet's own download showed.
+          }
+        }());
+      }
+    }
+
+    void refreshReactions() {
+      updateReactions();
+      loadMissingEmoji();
+    }
+
+    reactions.addListener(refreshReactions);
     // A tagless shortcode shows the placeholder until the palette arrives.
     final paletteSubscription = container.listen(
       customEmojiListProvider,
-      (_, _) => updateReactions(),
+      (_, _) => refreshReactions(),
     );
     // Native headers read the cached assertion synchronously, and that cache
     // reads as empty inside its refresh margin while the live socket is still
@@ -1175,12 +1212,14 @@ Future<bool> _showNativeReactionDetails(
         'reactions': reactionData(),
       }, onReaction: onToggle);
       container.read(userCacheProvider.notifier).preload(pubkeys());
+      loadMissingEmoji();
       final result = await pending;
       addRequested = result?['action'] == 'addReaction';
       return result != null;
     } finally {
       disposed = true;
-      reactions.removeListener(updateReactions);
+      closed.complete();
+      reactions.removeListener(refreshReactions);
       timer?.cancel();
       subscription.close();
       namesSubscription.close();

@@ -148,7 +148,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   /// Keyed like [_inFlight] minus auth: a direct load's failure must not stop
   /// a fallback to the same URL from recording a missing thumbnail.
-  static final Map<(String, bool, MediaVariant?), DateTime> _cooldownUntil = {};
+  static final Map<(String, bool), DateTime> _cooldownUntil = {};
   static final Map<
     (String, MediaGetAuthService, bool, MediaVariant?),
     _SharedFetch
@@ -196,11 +196,22 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   static Iterable<String> get debugCooldownUrls =>
       _cooldownUntil.keys.map((key) => key.$1);
 
-  (String, bool, MediaVariant?) get _cooldownKey =>
-      (url, isThumbnailFallback, variant);
+  /// Cooldowns follow the URL actually requested, so loads of the same
+  /// file share one whichever variant they asked for.
+  (String, bool) _cooldownKey(String source) => (source, isThumbnailFallback);
 
   (String, MediaGetAuthService, bool, MediaVariant?) get _fetchKey =>
-      (url, auth, isThumbnailFallback, variant);
+      (url, auth, isThumbnailFallback, _sharedVariant);
+
+  /// [variant] when it changes what downloads, so loads of a URL with no
+  /// variant to load share one download with loads of the original.
+  MediaVariant? get _sharedVariant {
+    final variantUrl = _variantUrl;
+    if (variantUrl == null || _missingVariants.contains(variantUrl)) {
+      return null;
+    }
+    return variant;
+  }
 
   /// The relay URL of [variant], or null when this loads [url] itself.
   String? get _variantUrl {
@@ -313,21 +324,48 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   }
 
   /// The bytes of [variant] when the relay has it, else of [url]. A saved
-  /// copy of either shows without waiting on the network, so an original
-  /// an older build saved still shows at once, and offline.
+  /// copy shows without waiting on the network, so an original an older
+  /// build saved, or another size a different layout saved, shows at once,
+  /// and offline.
   Future<Uint8List> _loadBytes(_SharedFetch fetch) async {
     final variantUrl = _variantUrl;
     if (variantUrl == null || _missingVariants.contains(variantUrl)) {
       return _loadSource(url, fetch);
     }
     final saved =
-        await _readSaved(variantUrl, fetch) ?? await _readSaved(url, fetch);
+        await _readSaved(variantUrl, fetch) ??
+        await _readSaved(url, fetch) ??
+        await _readSavedSibling(variantUrl, fetch);
     if (saved != null) return saved;
     try {
       return await _download(variantUrl, fetch);
     } on _MissingVariantException {
       return _download(url, fetch);
     }
+  }
+
+  /// A saved copy of another photo size: a larger one as is, or a smaller
+  /// one while [variantUrl] downloads in the background for the next load.
+  Future<Uint8List?> _readSavedSibling(
+    String variantUrl,
+    _SharedFetch fetch,
+  ) async {
+    final variant = this.variant!;
+    final cache = diskCache;
+    if (cache == null || !MediaVariant.photos.contains(variant)) return null;
+    for (final sibling in MediaVariant.photos.reversed) {
+      if (sibling == variant) continue;
+      final saved = await _readSaved(
+        relayVariantUrl(url, auth, sibling)!,
+        fetch,
+      );
+      if (saved == null) continue;
+      if (sibling.longEdge < variant.longEdge) {
+        fetch.onDecoded = () => _scheduleRefresh(cache, variantUrl);
+      }
+      return saved;
+    }
+    return null;
   }
 
   /// [source]'s bytes from [diskCache] when saved there, else downloaded.
@@ -396,7 +434,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       final bytes = await _fetchBytes(source, cache.closed);
       // Nothing displays these bytes yet, so check they decode before they
       // replace the saved copy.
-      await _checkDecodes(bytes);
+      await _checkDecodes(bytes, source);
       await cache.write(source, bytes, immutable: _isContentAddressed(source));
     } on Object catch (error) {
       // The stale bytes stay; the next load after the cooldown retries.
@@ -441,7 +479,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
     if (cancelled) throw StateError('Media bytes load cancelled');
     try {
-      await _checkDecodes(bytes);
+      await _checkDecodes(bytes, url);
     } on Object {
       fetch.settle(decoded: false);
       rethrow;
@@ -450,9 +488,9 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     return bytes;
   }
 
-  /// Throws, and puts [url] on cooldown, when [bytes] do not decode. A tiny
-  /// target keeps the check from allocating a full-resolution frame.
-  Future<void> _checkDecodes(Uint8List bytes) async {
+  /// Throws, and puts [source] on cooldown, when [bytes] do not decode. A
+  /// tiny target keeps the check from allocating a full-resolution frame.
+  Future<void> _checkDecodes(Uint8List bytes, String source) async {
     try {
       final codec = await ui.instantiateImageCodec(
         bytes,
@@ -467,7 +505,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       }
     } on Object {
       // A body that never decodes is a failed fetch: back off.
-      _cooldownUntil[_cooldownKey] = debugNow().add(_defaultCooldown);
+      _cooldownUntil[_cooldownKey(source)] = debugNow().add(_defaultCooldown);
       rethrow;
     }
   }
@@ -484,17 +522,18 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// every load waiting for this download was abandoned, so the URL is not
   /// put on cooldown.
   Future<Uint8List> _fetchBytes(String source, Future<void> abort) async {
-    final until = _cooldownUntil[_cooldownKey];
+    final cooldownKey = _cooldownKey(source);
+    final until = _cooldownUntil[cooldownKey];
     if (until != null) {
       if (debugNow().isBefore(until)) {
         throw MediaImageCooldownException(url: url, until: until);
       }
-      _cooldownUntil.remove(_cooldownKey);
+      _cooldownUntil.remove(cooldownKey);
     }
 
     final uri = Uri.parse(source);
     final isVariant = source != url;
-    var response = await _get(uri, abort);
+    var response = await _get(uri, abort, cooldownKey);
     // 503 means the relay is building the variant. Falling back would fetch
     // the large original the variant exists to avoid, so wait for it.
     for (
@@ -503,7 +542,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       retry++
     ) {
       await _waitForVariant(uri, response, retry, abort);
-      response = await _get(uri, abort);
+      response = await _get(uri, abort, cooldownKey);
     }
     if (response.statusCode == 404 && isVariant) {
       MediaImage._rememberBounded(_missingVariants, source);
@@ -518,7 +557,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       throw NetworkImageLoadException(statusCode: 404, uri: uri);
     }
     if (response.statusCode != 200) {
-      _cooldownUntil[_cooldownKey] = debugNow().add(_cooldownFor(response));
+      _cooldownUntil[cooldownKey] = debugNow().add(_cooldownFor(response));
       throw NetworkImageLoadException(
         statusCode: response.statusCode,
         uri: uri,
@@ -526,13 +565,17 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
     final bytes = response.bytes;
     if (bytes.isEmpty) {
-      _cooldownUntil[_cooldownKey] = debugNow().add(_defaultCooldown);
+      _cooldownUntil[cooldownKey] = debugNow().add(_defaultCooldown);
       throw NetworkImageLoadException(statusCode: 200, uri: uri);
     }
     return bytes;
   }
 
-  Future<BoundedResponse> _get(Uri uri, Future<void> abort) async {
+  Future<BoundedResponse> _get(
+    Uri uri,
+    Future<void> abort,
+    (String, bool) cooldownKey,
+  ) async {
     try {
       return await boundedGet(
         client,
@@ -547,7 +590,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       final wasAbandoned = error is FetchCancelledException;
       // Nobody wanted the image any more; the URL itself did not fail.
       if (!wasAbandoned) {
-        _cooldownUntil[_cooldownKey] = debugNow().add(_defaultCooldown);
+        _cooldownUntil[cooldownKey] = debugNow().add(_defaultCooldown);
       }
       rethrow;
     }
@@ -833,6 +876,9 @@ enum MediaVariant {
 
   /// The variant's longer side, in pixels.
   final int longEdge;
+
+  /// The variants sized for photos, smallest first.
+  static const photos = [medium, large];
 
   /// The smallest photo variant that covers an image of [aspectRatio]
   /// (width / height) drawn [physicalWidth] device pixels wide, or null when

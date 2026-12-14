@@ -355,6 +355,113 @@ void main() {
       expect(requested, isEmpty);
     });
 
+    test('shows a saved copy of another size at once', () async {
+      final directory = await Directory.systemTemp.createTemp('media_variant');
+      final cache = MediaDiskCache.open(directory);
+      addTearDown(() async {
+        await cache.dispose();
+        await directory.delete(recursive: true);
+      });
+      final original = '$_relayBase/media/${'5e' * 32}.png';
+      String sized(String name) => original.replaceFirst('.png', '.$name.webp');
+      await cache.write(sized('medium'), _pngBytes, immutable: true);
+      final requested = <String>[];
+      final release = Completer<void>();
+      final client = http_testing.MockClient((request) async {
+        requested.add(request.url.toString());
+        await release.future;
+        return http.Response.bytes(_pngBytes, 200);
+      });
+      MediaImageProvider load(MediaVariant variant) => MediaImageProvider(
+        url: original,
+        auth: _auth(),
+        client: client,
+        diskCache: cache,
+        variant: variant,
+      );
+
+      // A wider layout asks for large: the saved medium copy shows while
+      // large downloads for the next load.
+      expect(
+        await load(
+          MediaVariant.large,
+        ).loadEncodedBytes(cancel: Completer<void>().future),
+        _pngBytes,
+      );
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (requested.isEmpty && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(requested, [sized('large')]);
+      release.complete();
+      while (!await cache.contains(sized('large')) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(await cache.contains(sized('large')), isTrue);
+
+      // A saved larger copy covers a smaller request as is.
+      await cache.remove(sized('medium'));
+      requested.clear();
+      expect(
+        await load(
+          MediaVariant.medium,
+        ).loadEncodedBytes(cancel: Completer<void>().future),
+        _pngBytes,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(requested, isEmpty);
+    });
+
+    test(
+      'a URL without a variant to load shares downloads and cooldowns',
+      () async {
+        MediaImageProvider.debugResetCooldowns();
+        addTearDown(MediaImageProvider.debugResetCooldowns);
+        const url = 'https://example.test/photo.png';
+        var status = 200;
+        final requested = <String>[];
+        final release = Completer<void>();
+        final client = http_testing.MockClient((request) async {
+          requested.add(request.url.toString());
+          await release.future;
+          return status == 200
+              ? http.Response.bytes(_pngBytes, 200)
+              : http.Response('', status);
+        });
+        final auth = _auth();
+        MediaImageProvider load(MediaVariant? variant) => MediaImageProvider(
+          url: url,
+          auth: auth,
+          client: client,
+          variant: variant,
+        );
+
+        final loads = [
+          load(
+            MediaVariant.medium,
+          ).loadEncodedBytes(cancel: Completer<void>().future),
+          load(null).loadEncodedBytes(cancel: Completer<void>().future),
+        ];
+        release.complete();
+        expect(await Future.wait(loads), [_pngBytes, _pngBytes]);
+        expect(requested, [url]);
+
+        status = 500;
+        await expectLater(
+          load(null).loadEncodedBytes(cancel: Completer<void>().future),
+          throwsA(isA<NetworkImageLoadException>()),
+        );
+        await expectLater(
+          load(
+            MediaVariant.medium,
+          ).loadEncodedBytes(cancel: Completer<void>().future),
+          throwsA(isA<MediaImageCooldownException>()),
+        );
+        expect(requested, [url, url]);
+      },
+    );
+
     test(
       'oversized image streams abort before decode and preserve the client',
       () async {
