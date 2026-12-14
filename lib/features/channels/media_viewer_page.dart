@@ -586,12 +586,38 @@ class MediaImageViewerPage extends HookConsumerWidget {
                               Size(constraints.maxWidth, constraints.maxHeight),
                               image.aspectRatio,
                             );
+                            final dpr = MediaQuery.devicePixelRatioOf(context);
+                            Widget viewerImage(
+                              double? decodeWidth, {
+                              Key? key,
+                              required ImageErrorWidgetBuilder errorBuilder,
+                            }) => MediaImage(
+                              key: key,
+                              url: image.url,
+                              decodeWidth: decodeWidth,
+                              variant: decodeWidth == null
+                                  ? null
+                                  : MediaVariant.covering(
+                                      decodeWidth * dpr,
+                                      image.aspectRatio,
+                                    ),
+                              boundDecodeToLayout: false,
+                              fit: BoxFit.contain,
+                              semanticLabel: image.semanticLabel,
+                              errorBuilder: errorBuilder,
+                            );
+                            Widget failure(_, _, _) => const _MediaLoadFailure(
+                              message: 'Failed to load image',
+                              icon: BuzzIcons.imageOff,
+                            );
+                            final preview = image.previewDecodeWidth;
                             // Until a pinch asks for full resolution, show
-                            // the timeline's copy so the hero reuses it.
-                            final previewWidth =
-                                fullResolutionIndices.value.contains(index)
-                                ? null
-                                : image.previewDecodeWidth;
+                            // the timeline's copy so the hero reuses it. The
+                            // original may not be saved, so if it fails to
+                            // load, that copy stays.
+                            final upgraded =
+                                preview != null &&
+                                fullResolutionIndices.value.contains(index);
                             return GestureDetector(
                               key: ValueKey(
                                 'message-media-image-viewer-gesture:$index',
@@ -630,29 +656,17 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                           index == safeInitialIndex,
                                       child: MediaViewerHero(
                                         tag: image.heroTag,
-                                        child: MediaImage(
+                                        child: viewerImage(
+                                          upgraded ? null : preview,
                                           key: ValueKey(
                                             'message-media-image-viewer-image:$index',
                                           ),
-                                          url: image.url,
-                                          decodeWidth: previewWidth,
-                                          variant: previewWidth == null
-                                              ? null
-                                              : MediaVariant.covering(
-                                                  previewWidth *
-                                                      MediaQuery.devicePixelRatioOf(
-                                                        context,
-                                                      ),
-                                                  image.aspectRatio,
-                                                ),
-                                          boundDecodeToLayout: false,
-                                          fit: BoxFit.contain,
-                                          semanticLabel: image.semanticLabel,
-                                          errorBuilder: (_, _, _) =>
-                                              const _MediaLoadFailure(
-                                                message: 'Failed to load image',
-                                                icon: BuzzIcons.imageOff,
-                                              ),
+                                          errorBuilder: upgraded
+                                              ? (_, _, _) => viewerImage(
+                                                  preview,
+                                                  errorBuilder: failure,
+                                                )
+                                              : failure,
                                         ),
                                       ),
                                     ),

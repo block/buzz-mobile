@@ -159,6 +159,71 @@ void main() {
     expect(requests, hasLength(1));
   });
 
+  testWidgets('a pinch keeps the medium copy when the original fails', (
+    tester,
+  ) async {
+    final url = '$_base/media/${'cd' * 32}.png';
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      requests.add(request.url.toString());
+      if (request.url.toString() == url) return http.Response('', 500);
+      return http.Response.bytes(base64Decode(mediaCodecFixtures['png']!), 200);
+    });
+    await tester.pumpWidget(
+      _app(
+        '![photo]($url)',
+        tags: [
+          ['imeta', 'url $url', 'm image/png', 'dim 4000x3000', 'alt Photo'],
+        ],
+        overrides: [
+          mediaHttpClientProvider.overrideWithValue(client),
+          mediaGetAuthServiceProvider.overrideWithValue(
+            MediaGetAuthService(baseUrl: _base, nsec: null),
+          ),
+        ],
+      ),
+    );
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('message-media-image-preview:$url')));
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+
+    final center = tester.getCenter(
+      find.byKey(const ValueKey('message-media-image-viewer-image:0')),
+    );
+    final left = await tester.startGesture(
+      center - const Offset(30, 0),
+      pointer: 1,
+    );
+    final right = await tester.startGesture(
+      center + const Offset(30, 0),
+      pointer: 2,
+    );
+    for (var step = 1; step <= 8; step++) {
+      await left.moveTo(center - Offset(30.0 + step * 20, 0));
+      await right.moveTo(center + Offset(30.0 + step * 20, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await left.up();
+    await right.up();
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+
+    expect(requests, contains(url));
+    expect(find.text('Failed to load image'), findsNothing);
+    expect(
+      tester
+          .widgetList<RawImage>(find.byType(RawImage))
+          .any((image) => image.image != null),
+      isTrue,
+    );
+  });
+
   for (final title in ['(Video title)', r'"A \"preview\""']) {
     for (final item in [
       ('mp4', 'video/mp4'),
