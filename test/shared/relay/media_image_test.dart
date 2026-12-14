@@ -777,6 +777,66 @@ void main() {
       }
     });
 
+    test('a stand-in whose requested size the relay lacks takes the '
+        'original', () async {
+      MediaImageProvider.debugResetMissingVariants();
+      final directory = await Directory.systemTemp.createTemp('media_variant');
+      final cache = MediaDiskCache.open(directory);
+      addTearDown(() async {
+        await cache.dispose();
+        await directory.delete(recursive: true);
+      });
+      final original = '$_relayBase/media/${'eb' * 32}.png';
+      await cache.write(
+        original.replaceFirst('.png', '.medium.webp'),
+        _pngBytes,
+        immutable: true,
+      );
+      final large = await _square(4);
+      final requested = <String>[];
+      final client = http_testing.MockClient((request) async {
+        requested.add(request.url.path);
+        if (request.url.path.endsWith('.large.webp')) {
+          return http.Response('', 404);
+        }
+        return http.Response.bytes(
+          large,
+          200,
+          headers: {'content-type': 'image/png'},
+        );
+      });
+      Future<List<int>> show(int frames) async {
+        final widths = <int>[];
+        final stream = MediaImageProvider(
+          url: original,
+          auth: _auth(),
+          client: client,
+          diskCache: cache,
+          variant: MediaVariant.large,
+        ).resolve(ImageConfiguration.empty);
+        final listener = ImageStreamListener(
+          (image, _) => widths.add(image.image.width),
+        );
+        stream.addListener(listener);
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (widths.length < frames && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        stream.removeListener(listener);
+        return widths;
+      }
+
+      expect(await show(2), [1, 4]);
+      expect(requested, [endsWith('.large.webp'), endsWith('.png')]);
+      // A later load reads the saved original without asking for the
+      // missing variant again.
+      PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages();
+      expect(await show(1), [4]);
+      expect(requested, hasLength(2));
+    });
+
     test('a background download of the original shares it with a '
         'full-resolution load, whichever starts first', () async {
       final auth = _auth();

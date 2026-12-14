@@ -393,13 +393,25 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       if (saved == null) continue;
       if (requested == null || size.longEdge < requested.longEdge) {
         // Repeat calls share the queued download.
-        final sharper = fetch.sharper = () =>
-            _scheduleRefresh(cache, variantUrl ?? url);
+        final sharper = fetch.sharper = () => _upgrade(cache, variantUrl);
         fetch.onDecoded = () => unawaited(sharper());
       }
       return saved;
     }
     return null;
+  }
+
+  /// The requested copy for a smaller stand-in, downloaded in the background:
+  /// [variantUrl], or the original once the relay says it has no such
+  /// variant. A variant still being built is left for a later show to retry,
+  /// since the stand-in already shows and the original is the large file the
+  /// variant exists to avoid.
+  Future<Uint8List?> _upgrade(MediaDiskCache cache, String? variantUrl) async {
+    if (variantUrl != null && !_missingVariants.contains(variantUrl)) {
+      final bytes = await _scheduleRefresh(cache, variantUrl);
+      if (bytes != null || !_missingVariants.contains(variantUrl)) return bytes;
+    }
+    return _scheduleRefresh(cache, url);
   }
 
   /// [source]'s bytes downloaded, and saved once they decode.
