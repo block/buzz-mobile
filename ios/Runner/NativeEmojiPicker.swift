@@ -293,6 +293,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     let onScroll: (CGFloat) -> Void
     weak var root: BuzzRootController?
     var reportHeight: ((CGFloat) -> Void)?
+    var fitsVisibleSheet = false
     var documentHeight: CGFloat = 340
     override var shouldAutomaticallyForwardAppearanceMethods: Bool { false }
     init(surface: FlutterViewController, onScroll: @escaping (CGFloat) -> Void) {
@@ -341,7 +342,9 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       let size = scroll.bounds.size
       if view.window != nil { reportHeight?(size.height) }
       guard surface.parent === self, let window = view.window else { return }
-      let height = max(window.bounds.height - window.safeAreaInsets.top, size.height)
+      // A minimized call pins its controls below the navigator. Give that shell
+      // the visible height so those controls stay inside the compact detent.
+      let height = fitsVisibleSheet ? size.height : max(window.bounds.height - window.safeAreaInsets.top, size.height)
       let content = CGSize(width: size.width, height: max(height, documentHeight))
       if scroll.contentSize != content { scroll.contentSize = content }
       surface.view.frame = CGRect(x: 0, y: 0, width: size.width, height: height)
@@ -368,6 +371,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       self.surface = surface
     }
   }
+  var interruptOverlays: ((UIViewController) -> Void)?
   private var sessions = [Session]()
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "buzz/profile_sheet", binaryMessenger: messenger)
@@ -381,7 +385,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
         guard self.sessions.isEmpty, let window, let source = window.rootViewController as? BuzzRootController,
               source.presentedViewController == nil,
               source.surface.engine.viewController === source.surface,
-              let backdrop = self.chatBackdrop(for: source.view) else { result(false); return }
+              let backdrop = source.view.snapshotView(afterScreenUpdates: false) else { result(false); return }
         backdrop.frame = source.view.bounds
         backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         backdrop.isUserInteractionEnabled = true
@@ -465,6 +469,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
             } else {
               s.host.rosterRect = .zero
             }
+            s.host.fitsVisibleSheet = args["fitsVisibleSheet"] as? Bool == true
             s.host.documentHeight = document
             let active = args["active"] as? Bool ?? true
             if s.host.scroll.isScrollEnabled != active { s.host.scroll.isScrollEnabled = active }
@@ -479,45 +484,37 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       case "dismiss":
         guard let s = self.sessions.last, s.id == id else { result(nil); return }
         if s.host.presentingViewController == nil {
-          self.restore(s)
-          result(nil)
+          self.restoreSurface(s)
+          result(true)
         } else {
           if let snapshot = s.surface.view.snapshotView(afterScreenUpdates: false) {
             s.host.view.addSubview(snapshot)
           }
-          s.source.attachSurface(to: s.source)
-          s.source.view.bringSubviewToFront(s.backdrop)
-          s.host.dismiss(animated: true) { self.restore(s); result(nil) }
+          self.interruptOverlays?(s.host)
+          self.restoreSurface(s)
+          s.source.dismiss(animated: true) { result(true) }
         }
+      case "reveal":
+        if let s = self.sessions.last, s.id == id {
+          self.sessions.removeLast()
+          s.backdrop.removeFromSuperview()
+          s.source.presentingProfile = false
+        }
+        result(nil)
       default: result(FlutterMethodNotImplemented)
       }
     }
   }
 
-  // Capture the window while the chat and its material backdrops are still
-  // composited together, before the Flutter surface moves into the sheet.
-  private func chatBackdrop(for view: UIView) -> UIView? {
-    guard let window = view.window, !view.bounds.isEmpty else { return nil }
-    let frame = view.convert(view.bounds, to: window)
-    var captured = false
-    let image = UIGraphicsImageRenderer(size: frame.size).image { context in
-      context.cgContext.translateBy(x: -frame.minX, y: -frame.minY)
-      captured = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-    }
-    guard captured else { return nil }
-    return UIImageView(image: image)
-  }
-
-  private func restore(_ session: Session) {
-    guard sessions.last === session else { return }
-    sessions.removeLast()
+  private func restoreSurface(_ session: Session) {
     session.source.attachSurface(to: session.source)
-    session.backdrop.removeFromSuperview()
-    session.source.presentingProfile = false
+    session.source.view.bringSubviewToFront(session.backdrop)
   }
   func presentationControllerDidDismiss(_ controller: UIPresentationController) {
     guard let s = sessions.last, controller.presentedViewController === s.host else { return }
-    restore(s)
+    // Keep the chat snapshot covering Flutter until Dart removes the profile
+    // route and submits a full-window frame.
+    restoreSurface(s)
     channel.invokeMethod("dismissed", arguments: ["id": s.id])
   }
   func sheetPresentationControllerDidChangeSelectedDetentIdentifier(_ sheet: UISheetPresentationController) {

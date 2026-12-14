@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
@@ -13936,7 +13937,39 @@ void main() {
             closeTo(drawerControlCenter - 8, 0.01),
           );
         }
+        const profileBridge = MethodChannel('buzz/profile_sheet');
+        final restoration = Completer<bool>();
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          profileBridge,
+          (call) async {
+            if (call.method == 'dismiss') return restoration.future;
+            return true;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            profileBridge,
+            null,
+          ),
+        );
+        unawaited(
+          showNativeProfileSheet<void>(
+            context: tester.element(find.widgetWithText(FilledButton, 'Open')),
+            builder: (context) {
+              expect(NativeProfileSheet.maybeOf(context)!.bottomInset, 80);
+              return const Text('Profile above call controls');
+            },
+            fallback: () async {},
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Profile above call controls'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('huddle-drawer-expand')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+        restoration.complete(true);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(
           hapticCalls.where(

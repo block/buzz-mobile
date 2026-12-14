@@ -58,7 +58,9 @@ class ProfileSheetLayout extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final native = NativeProfileSheet.maybeOf(context);
     final showGrabber = !useValueListenable(buzzToastVisibleOf(context));
-    final lastDimensions = useRef<(double, double, bool, bool, Rect?)?>(null);
+    final lastDimensions = useRef<(double, double, bool, bool, Rect?, double)?>(
+      null,
+    );
     // An empty person header only needs clearance for the sheet grabber.
     final emptyStatusInsetReduction = sheetControls && !agent && status == null
         ? 36.0
@@ -153,6 +155,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
             active,
             showGrabber,
             roster,
+            native.bottomInset,
           );
           if (lastDimensions.value != dimensions) {
             lastDimensions.value = dimensions;

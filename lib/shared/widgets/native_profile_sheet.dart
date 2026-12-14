@@ -27,6 +27,24 @@ Future<void>? dismissNativeProfilesForNavigation() {
   return Future.wait(sessions.map((s) => s.closed));
 }
 
+/// Space reserved below the navigator by the persistent call controls.
+class ProfileSheetBottomInset extends InheritedWidget {
+  const ProfileSheetBottomInset({
+    required this.height,
+    required super.child,
+    super.key,
+  });
+  final double height;
+  static double of(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<ProfileSheetBottomInset>()
+          ?.height ??
+      0;
+  @override
+  bool updateShouldNotify(ProfileSheetBottomInset oldWidget) =>
+      height != oldWidget.height;
+}
+
 class NativeProfileSheet extends InheritedWidget {
   const NativeProfileSheet({
     required this.id,
@@ -35,12 +53,14 @@ class NativeProfileSheet extends InheritedWidget {
     this.rosterKey,
     this.compactVisibility,
     this.focused = true,
+    this.bottomInset = 0,
     required super.child,
     super.key,
   });
 
   final ValueNotifier<double>? compactVisibility;
   final bool focused;
+  final double bottomInset;
   final int id;
   final GlobalKey? rosterKey;
   final bool expanded;
@@ -68,7 +88,8 @@ class NativeProfileSheet extends InheritedWidget {
     Rect? roster,
   }) => _channel.invokeMethod('height', {
     'id': id,
-    'height': height,
+    'height': height + bottomInset,
+    'fitsVisibleSheet': bottomInset > 0,
     'document': document,
     'active': active,
     'roster': roster == null
@@ -80,6 +101,7 @@ class NativeProfileSheet extends InheritedWidget {
   @override
   bool updateShouldNotify(NativeProfileSheet oldWidget) =>
       oldWidget.focused != focused ||
+      oldWidget.bottomInset != bottomInset ||
       oldWidget.expanded != expanded ||
       oldWidget.id != id;
 }
@@ -103,6 +125,7 @@ Future<T?> showNativeProfileSheet<T>({
       valueListenable: expanded,
       builder: (routeContext, large, child) => NativeProfileSheet(
         id: id,
+        bottomInset: ProfileSheetBottomInset.of(routeContext),
         expanded: large,
         compactVisibility: compactVisibility,
         offset: offset,
@@ -171,7 +194,15 @@ Future<T?> showNativeProfileSheet<T>({
   } finally {
     if (route.isActive) navigator.removeRoute(route);
     try {
-      if (presented) await _channel.invokeMethod<void>('dismiss', {'id': id});
+      if (presented) {
+        final needsFrame = await _channel.invokeMethod<bool>('dismiss', {
+          'id': id,
+        });
+        if (needsFrame == true) {
+          await WidgetsBinding.instance.endOfFrame;
+          await _channel.invokeMethod<void>('reveal', {'id': id});
+        }
+      }
     } finally {
       _sessions.remove(id);
       restored.complete();

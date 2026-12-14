@@ -434,6 +434,14 @@ import os.log
       )
     }
     profileSheets = ProfileSheetPresenter(messenger: messenger)
+    profileSheets?.interruptOverlays = { [weak self] host in
+      var child = host.presentedViewController
+      while let controller = child {
+        self?.nativeConfirmationDialogCoordinator?.interrupt(controller)
+        self?.nativeProfileTextEditorCoordinator?.interrupt(controller)
+        child = controller.presentedViewController
+      }
+    }
     engine.registrar(forPlugin: "BuzzNativePresenceMenu")?.register(
       NativePresenceMenuFactory(messenger: messenger), withId: "buzz/presence_menu"
     )

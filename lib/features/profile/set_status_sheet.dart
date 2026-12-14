@@ -20,6 +20,7 @@ import '../../shared/widgets/app_list_card.dart';
 import '../../shared/widgets/buzz_titled_sheet_layout.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/emoji/emoji_picker.dart';
+import '../../shared/relay/relay.dart';
 import 'user_status.dart';
 import 'user_status_provider.dart';
 
@@ -48,6 +49,14 @@ enum _StatusDuration {
 }
 
 bool _nativeStatusEditorOpen = false;
+
+// Retain an interrupted edit only within its original account and community.
+final _interruptedStatusDraft = Provider((ref) {
+  ref.watch(
+    relayConfigProvider.select((config) => (config.baseUrl, config.nsec)),
+  );
+  return <String, dynamic>{};
+});
 
 Future<void> showSetStatusSheet(
   BuildContext context, {
@@ -100,6 +109,7 @@ Future<void> _showNativeStatusEditor(
     };
   }
 
+  final interrupted = container.read(_interruptedStatusDraft);
   var draft = <String, dynamic>{
     'text': currentStatus?.text ?? '',
     'emoji': currentStatus?.emoji ?? '',
@@ -107,12 +117,14 @@ Future<void> _showNativeStatusEditor(
     'expiresAt': currentExpiration == null
         ? null
         : currentExpiration.millisecondsSinceEpoch / 1000,
+    ...interrupted,
     'hasExistingStatus': currentStatus != null && !currentStatus.isEmpty,
     'brightness': sheetTheme.brightness.name,
     'pageBackgroundArgb': sheetTheme.colorScheme.surface.toARGB32(),
     'containerBackgroundArgb': sheetTheme.colorScheme.surfaceContainerHighest
         .toARGB32(),
   };
+  interrupted.clear();
   channel.setMethodCallHandler((call) async {
     if (call.method != 'chooseStatusEmoji' || !context.mounted) return null;
     // Resolve the palette before opening the picker: its Flutter loading
@@ -144,6 +156,13 @@ Future<void> _showNativeStatusEditor(
         {...draft, ...selection(draft['emoji'] as String)},
       );
       if (value == null) return;
+      if (value['interrupted'] == true) {
+        interrupted.addAll({
+          for (final key in ['text', 'emoji', 'duration', 'expiresAt'])
+            key: value[key],
+        });
+        return;
+      }
       final expiration = _nativeStatusExpiration(value['expiresAt']);
       if (value['clear'] != true && expiration == null) {
         // Preserve the edit, but replace the invalid date with the default preset

@@ -25,7 +25,15 @@ void main() {
             expect(call.method, 'presentStatus');
             calls.add(call.arguments as Map<dynamic, dynamic>);
             if (calls.length == 3) return {'clear': true};
-            if (calls.length == 4) return null;
+            if (calls.length == 4) {
+              return {
+                'interrupted': true,
+                'text': 'In progress',
+                'emoji': '🐝',
+                'duration': 3600,
+              };
+            }
+            if (calls.length == 5) return null;
             return {
               'text': 'Focused',
               'emoji': ':buzz:',
@@ -79,6 +87,12 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
       expect(calls, hasLength(4));
+      expect(notifier.savedText, '');
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(calls.last['text'], 'In progress');
+      expect(calls.last['emoji'], '🐝');
+      expect(calls.last['duration'], 3600);
       expect(notifier.savedText, '');
       debugDefaultTargetPlatformOverride = null;
     },

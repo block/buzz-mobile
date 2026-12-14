@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
 import 'package:buzz/features/channels/channel_sections/pin_shortcuts.dart';
 import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
@@ -3370,7 +3371,38 @@ void main() {
       final beforeChat = created;
       final beforeBestie = opened.length;
       final beforeDm = dmStates.length;
-      await tap(shortcut.type);
+      if (shortcut == HomeScreenShortcut.newChat) {
+        const profileBridge = MethodChannel('buzz/profile_sheet');
+        final restored = Completer<bool>();
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          profileBridge,
+          (call) async {
+            if (call.method == 'dismiss') return restored.future;
+            return true;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            profileBridge,
+            null,
+          ),
+        );
+        unawaited(
+          showNativeProfileSheet<void>(
+            context: tester.element(find.byType(ChannelDetailPage)),
+            builder: (_) => const Text('Open profile'),
+            fallback: () async {},
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Open profile'), findsOneWidget);
+        await tap(shortcut.type);
+        expect(created, beforeChat);
+        restored.complete(true);
+        await tester.pumpAndSettle();
+      } else {
+        await tap(shortcut.type);
+      }
       expect(find.byType(ChannelDetailPage), findsNothing);
       expect(find.byType(SearchPage), findsNothing);
       expect(pendingHomeScreenShortcut.value, isNull);

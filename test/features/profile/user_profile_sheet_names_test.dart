@@ -619,9 +619,60 @@ void main() {
       );
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
-      expect(calls, ['prepare', 'present', 'dismiss', 'fallback']);
+      expect(calls, ['prepare', 'present', 'dismiss', 'reveal', 'fallback']);
       expect(find.text('Native profile'), findsNothing);
       expect(find.text('Open').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'interactive dismissal reveals the chat after the profile route leaves',
+    (tester) async {
+      const bridge = MethodChannel('buzz/profile_sheet');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final restored = Completer<bool>();
+      final calls = <String>[];
+      int? id;
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        calls.add(call.method);
+        id = call.arguments['id'] as int;
+        if (call.method == 'dismiss') return restored.future;
+        if (call.method == 'reveal') {
+          expect(find.text('Chat').hitTestable(), findsOneWidget);
+          expect(find.text('Profile'), findsNothing);
+          return null;
+        }
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () => showNativeProfileSheet<void>(
+                context: ctx,
+                builder: (_) => const Text('Profile'),
+                fallback: () async {},
+              ),
+              child: const Text('Chat'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Chat'));
+      await tester.pumpAndSettle();
+      await messenger.handlePlatformMessage(
+        bridge.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('dismissed', {'id': id}),
+        ),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+      expect(calls, ['prepare', 'present', 'dismiss']);
+      restored.complete(true);
+      await tester.pumpAndSettle();
+      expect(calls.last, 'reveal');
     },
   );
 
