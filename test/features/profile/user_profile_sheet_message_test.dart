@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_glass_surface.dart';
 import 'package:buzz/features/profile/profile_edit_page.dart';
 import 'package:buzz/shared/widgets/profile_action_chip.dart';
 import 'dart:async';
@@ -51,7 +52,7 @@ void main() {
       );
       final glass = find.descendant(
         of: find.byType(ProfileActionChip),
-        matching: find.byType(BackdropFilter),
+        matching: find.byType(ProfileGlassSurface),
       );
       final rect = tester.getRect(glass);
       expect(rect.width, 114);
@@ -63,7 +64,7 @@ void main() {
               find.descendant(of: glass, matching: find.byType(ColoredBox)),
             )
             .color,
-        const Color(0x851C1C1C),
+        darkColorScheme.primary,
       );
       expect(tester.getCenter(find.text('Message')).dx, rect.center.dx);
     },

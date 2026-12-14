@@ -292,6 +292,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     let scroll = ProfileScrollView()
     let surface: FlutterViewController
     let onScroll: (CGFloat) -> Void
+    var reportHeight: ((CGFloat) -> Void)?
     var documentHeight: CGFloat = 340
     var viewportHeight: CGFloat
     init(surface: FlutterViewController, viewportHeight: CGFloat, onScroll: @escaping (CGFloat) -> Void) {
@@ -340,6 +341,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
         ancestor = current.superview
       }
       let size = scroll.bounds.size
+      if view.window != nil { reportHeight?(size.height) }
       let height = max(viewportHeight, size.height)
       let content = CGSize(width: size.width, height: max(height, documentHeight))
       if scroll.contentSize != content { scroll.contentSize = content }
@@ -356,6 +358,8 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     let surface: FlutterViewController
     let host: ProfileHost
     var ordinaryDetents: [UISheetPresentationController.Detent] = []
+    var maximumHeight: CGFloat = 0
+    var lastVisibility: CGFloat?
     var height: CGFloat = 340
     init(id: Int, source: FlutterViewController, backdrop: UIView, surface: FlutterViewController, host: ProfileHost) {
       self.host = host
@@ -393,10 +397,20 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
         }
         host.modalPresentationStyle = .pageSheet
         let session = Session(id: id, source: source, backdrop: backdrop, surface: surface, host: host)
+        host.reportHeight = { [weak self, weak session] height in
+          guard let session, session.maximumHeight > session.height else { return }
+          let visibility = min(1, max(0, (session.maximumHeight - height) /
+            (session.maximumHeight - session.height)))
+          guard session.lastVisibility != visibility else { return }
+          session.lastVisibility = visibility
+          self?.channel.invokeMethod("compactVisibility", arguments: ["id": id, "value": visibility])
+        }
         self.sessions.append(session)
         if let sheet = host.sheetPresentationController {
           sheet.detents = [.custom(identifier: self.compact) { [weak session] context in
-            min(context.maximumDetentValue, max(1, (session?.height ?? 340) - (session?.source.view.safeAreaInsets.bottom ?? 0)))
+            let bottom = session?.source.view.safeAreaInsets.bottom ?? 0
+            session?.maximumHeight = context.maximumDetentValue + bottom
+            return min(context.maximumDetentValue, max(1, (session?.height ?? 340) - bottom))
           }, .large()]
           session.ordinaryDetents = sheet.detents
           sheet.selectedDetentIdentifier = args["expanded"] as? Bool == true ? .large : self.compact

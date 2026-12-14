@@ -268,9 +268,6 @@ class UserProfileSheet extends HookConsumerWidget {
     final titleName = agentPresentation
         ? displayName
         : verified?.fullName ?? displayName;
-    final secondaryName = titleName != displayName && identityNames.hasName(pk)
-        ? displayName
-        : null;
     final avatarUrl = profile?.avatarUrl ?? initialAvatarUrl;
     final nip05 = profile?.nip05Handle;
     final initial =
@@ -349,7 +346,12 @@ class UserProfileSheet extends HookConsumerWidget {
       initiallyExpanded: initiallyExpanded,
       leading: headerLeading,
       contentPadding: contentPadding,
-      status: status.isEmpty ? null : _ThoughtBubble(text: status),
+      status: status.isEmpty
+          ? null
+          : Theme(
+              data: appTheme,
+              child: _ThoughtBubble(text: status),
+            ),
       memberActions: !agentPresentation && contextualActions != null
           ? Builder(builder: contextualActions!)
           : null,
@@ -442,14 +444,6 @@ class UserProfileSheet extends HookConsumerWidget {
                     : context.textTheme.titleMedium,
               ),
             ),
-            if (secondaryName != null)
-              ProfileSectionLabel(
-                label: secondaryName,
-                center: true,
-                body: true,
-                translucent: true,
-                textStyle: context.textTheme.bodySmall,
-              ),
             if (isAgent && about.isNotEmpty)
               ProfileSectionLabel(
                 label: about,
@@ -460,11 +454,13 @@ class UserProfileSheet extends HookConsumerWidget {
             if (!isAgent &&
                 (effectiveDetails.city != null ||
                     effectiveDetails.timeZone != null))
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: ProfileHeaderClock(
-                  city: effectiveDetails.city,
-                  zoneName: effectiveDetails.timeZone,
+              CompactProfileSummary(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: ProfileHeaderClock(
+                    city: effectiveDetails.city,
+                    zoneName: effectiveDetails.timeZone,
+                  ),
                 ),
               ),
             SizedBox(height: edgeToEdgeRoster ? Grid.xs : Grid.xxs),
@@ -720,7 +716,7 @@ class _ProfileAvatar extends HookWidget {
                         )
                       : AvatarImageContent(
                           imageUrl: animatedAvatar?.posterUrl ?? avatarUrl,
-                          preferThumbnail: true,
+                          fallbackWhileLoading: true,
                           fallback: fallback,
                         );
                   return AvatarClip(
@@ -769,7 +765,9 @@ class _ThoughtBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = context.colors.surface;
+    final color = Theme.of(context).brightness == Brightness.light
+        ? Colors.white
+        : context.colors.surface;
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Stack(

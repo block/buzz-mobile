@@ -25,8 +25,6 @@ import '../../shared/widgets/native_profile_sheet.dart';
 import '../../shared/widgets/app_list.dart';
 import '../../shared/widgets/app_list_card.dart';
 
-part 'profile_local_sky.dart';
-
 // Midpoint in zoom levels between the global and regional previews.
 const _mapLongitudeSpan = 164.0;
 
@@ -224,9 +222,16 @@ class ProfileDetailsCards extends StatelessWidget {
                         textStyle: _profileBodyTextStyle,
                       ),
                     if (description.isNotEmpty && identity.isNotEmpty)
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 32),
                     if (identity.isNotEmpty) _FactRows(fields: identity),
-                    const SizedBox(height: 30),
+                    SizedBox(
+                      height:
+                          description.isNotEmpty &&
+                              identity.isEmpty &&
+                              hasContact
+                          ? 60
+                          : 30,
+                    ),
                   ],
                   if (hasContact) ...[
                     const ProfileSectionLabel(
@@ -702,19 +707,6 @@ class _LocationCard extends HookWidget {
                   Uri.https('maps.apple.com', '/', {'q': mapQuery}),
                 ),
         ),
-      if (coords == null)
-        AspectRatio(
-          aspectRatio: flat ? 1 : 2.6,
-          child: local != null
-              ? _LocalSky(local: local)
-              : ColoredBox(
-                  color: water,
-                  child: SvgPicture.asset(
-                    'assets/images/profile-world.svg',
-                    colorFilter: ColorFilter.mode(land, BlendMode.srcIn),
-                  ),
-                ),
-        ),
       if (coords != null)
         Semantics(
           label: city == null
@@ -934,11 +926,14 @@ class _LocationCard extends HookWidget {
           ],
         );
       }
-      final sky = coords == null && local != null;
-      final captionColor =
-          sky && _skyColors(local).last.computeLuminance() > .179
-          ? Colors.black
-          : Colors.white;
+      if (coords == null) {
+        return _FactRows(
+          fields: [
+            if (location.isNotEmpty) (label: 'Location', value: location),
+            if (local != null) (label: 'Local time', value: caption),
+          ],
+        );
+      }
       return ClipRSuperellipse(
         borderRadius: BorderRadius.circular(22),
         child: Stack(
@@ -949,25 +944,24 @@ class _LocationCard extends HookWidget {
                   ? ColoredBox(color: water)
                   : children.first,
             ),
-            if (!sky)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: const BoxDecoration(
-                      gradient: RadialGradient(
-                        center: Alignment.bottomLeft,
-                        radius: 1.4,
-                        colors: [
-                          Color(0xAA000000),
-                          Color(0x65000000),
-                          Colors.transparent,
-                        ],
-                        stops: [0, .5, 1],
-                      ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    gradient: RadialGradient(
+                      center: Alignment.bottomLeft,
+                      radius: 1.4,
+                      colors: [
+                        Color(0xAA000000),
+                        Color(0x65000000),
+                        Colors.transparent,
+                      ],
+                      stops: [0, .5, 1],
                     ),
                   ),
                 ),
               ),
+            ),
             ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 148),
               child: Padding(
@@ -983,7 +977,7 @@ class _LocationCard extends HookWidget {
                           ),
                     child: DefaultTextStyle(
                       style: context.textTheme.bodySmall!.copyWith(
-                        color: captionColor,
+                        color: Colors.white,
                         height: 1.1,
                       ),
                       textAlign: TextAlign.left,
@@ -993,11 +987,9 @@ class _LocationCard extends HookWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            place.isEmpty
-                                ? (sky ? 'Local time' : 'Office location')
-                                : place,
+                            place.isEmpty ? 'Office location' : place,
                             style: context.textTheme.titleMedium?.copyWith(
-                              color: captionColor,
+                              color: Colors.white,
                               height: 1.1,
                               fontWeight: FontWeight.w700,
                             ),

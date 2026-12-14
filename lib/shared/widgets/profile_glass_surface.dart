@@ -7,24 +7,33 @@ class ProfileGlassSurface extends StatelessWidget {
     required this.shape,
     required this.child,
     this.dark = false,
+    this.solidFill,
   });
   final ShapeBorder shape;
   final Widget child;
   final bool dark;
+  final Color? solidFill;
   @override
-  Widget build(BuildContext context) => ClipPath(
-    clipper: ShapeBorderClipper(shape: shape),
-    child: BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-      child: CustomPaint(
-        foregroundPainter: _GlassRim(shape),
-        child: ColoredBox(
-          color: dark ? const Color(0x851C1C1C) : const Color(0x85FFFFFF),
-          child: child,
-        ),
+  Widget build(BuildContext context) {
+    final surface = CustomPaint(
+      foregroundPainter: _GlassRim(shape),
+      child: ColoredBox(
+        color:
+            solidFill ??
+            (dark ? const Color(0x851C1C1C) : const Color(0x85FFFFFF)),
+        child: child,
       ),
-    ),
-  );
+    );
+    return ClipPath(
+      clipper: ShapeBorderClipper(shape: shape),
+      child: solidFill == null
+          ? BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+              child: surface,
+            )
+          : surface,
+    );
+  }
 }
 
 /// The desktop glass material has one-point inset highlights on opposite edges.

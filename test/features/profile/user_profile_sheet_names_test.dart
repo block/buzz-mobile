@@ -581,7 +581,7 @@ void main() {
       await tester.tap(find.text('Open profile'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Thinking'), findsNothing);
-      expect(find.byType(NavigationBackdrop), findsOneWidget);
+      expect(find.byType(NavigationBackdrop), findsNothing);
       final artwork = find.descendant(
         of: find.byKey(const ValueKey('profile-artwork-backdrop')),
         matching: find.byType(AvatarImageContent),
@@ -666,6 +666,7 @@ void main() {
         find.byType(DraggableScrollableSheet),
       );
       expect(sheet.controller!.size, closeTo(1, .001));
+      expect(find.byType(NavigationBackdrop), findsOneWidget);
       final scroll = tester.widget<SingleChildScrollView>(viewport).controller!;
       expect(scroll.position.maxScrollExtent, greaterThan(0));
       scroll.jumpTo(0);
@@ -730,7 +731,7 @@ void main() {
     expect(find.text('Scout'), findsOneWidget);
     expect(find.text(suffixed), findsNothing);
 
-    // A community full name becomes the title, with the display name below.
+    // A community full name becomes the title, replacing the display name.
     for (final checked in [true, false]) {
       verified.replace({
         scout: VerifiedProfile(
@@ -745,21 +746,8 @@ void main() {
       });
       await tester.pump();
       final title = find.text('Scout Example');
-      final subtitle = find.text('Scout');
       expect(title, findsOneWidget);
-      expect(subtitle, findsOneWidget);
-      expect(
-        tester.getTopLeft(title).dy,
-        lessThan(tester.getTopLeft(subtitle).dy),
-      );
-      expect(
-        tester.getCenter(title).dx,
-        closeTo(tester.getCenter(subtitle).dx, 1),
-      );
-      expect(
-        tester.widget<Text>(title).style!.fontSize,
-        greaterThan(tester.widget<Text>(subtitle).style!.fontSize!),
-      );
+      expect(find.text('Scout'), findsNothing);
       expect(find.byKey(const ValueKey('verified-mark')), findsNothing);
       expect(find.textContaining('Name verified'), findsNothing);
       expect(find.textContaining('Last verified'), findsNothing);

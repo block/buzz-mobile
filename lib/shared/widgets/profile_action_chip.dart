@@ -29,18 +29,27 @@ class ProfileActionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final buttonColors = dark ? darkColorScheme : lightColorScheme;
     final labelStyle = context.textTheme.labelMedium?.copyWith(
       fontWeight: FontWeight.w500,
       height: 20 / 14,
       letterSpacing: 0.035,
-      color: sampled ? context.colors.onSurface : null,
+      color: sampled ? buttonColors.onPrimary : null,
     );
     final content = Row(
       mainAxisSize: useThreeButtonWidth ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         if (leading != null) ...[
-          ExcludeSemantics(child: leading!),
+          ExcludeSemantics(
+            child: IconTheme.merge(
+              data: IconThemeData(
+                color: sampled ? buttonColors.onPrimary : null,
+              ),
+              child: leading!,
+            ),
+          ),
           const SizedBox(width: Grid.half),
         ],
         Flexible(
@@ -57,7 +66,6 @@ class ProfileActionChip extends StatelessWidget {
         ),
       ],
     );
-    final dark = Theme.of(context).brightness == Brightness.dark;
     const padding = EdgeInsets.symmetric(
       horizontal: Grid.xs,
       vertical: Grid.twelve / 2,
@@ -66,7 +74,7 @@ class ProfileActionChip extends StatelessWidget {
     if (sampled) {
       capsule = ProfileGlassSurface(
         shape: const StadiumBorder(),
-        dark: dark,
+        solidFill: buttonColors.primary,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),
           child: Padding(padding: padding, child: content),
@@ -136,7 +144,7 @@ class ProfileActionChip extends StatelessWidget {
           minimumSize: const Size(48, 48),
           shape: const StadiumBorder(),
           foregroundColor: sampled
-              ? lightColorScheme.onSurface
+              ? buttonColors.onPrimary
               : context.colors.onSurface,
         ),
         child: useThreeButtonWidth && !sampled

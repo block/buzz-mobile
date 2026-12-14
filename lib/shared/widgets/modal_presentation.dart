@@ -240,7 +240,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
       barrierLabel: barrierLabel,
       elevation: elevation,
       shape: shape,
-      clipBehavior: clipBehavior,
+      clipBehavior: isIos ? Clip.none : clipBehavior,
       // The route must permit expansion; the builder owns the live width cap.
       constraints: isIos && useDuoFullWidth
           ? const BoxConstraints(maxWidth: double.infinity)

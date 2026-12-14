@@ -10,6 +10,7 @@ final _sessions =
       ({
         VoidCallback dismiss,
         ValueNotifier<bool> expanded,
+        ValueNotifier<double> compactVisibility,
         ValueNotifier<double> offset,
       })
     >{};
@@ -20,11 +21,13 @@ class NativeProfileSheet extends InheritedWidget {
     required this.expanded,
     required this.offset,
     this.rosterKey,
+    this.compactVisibility,
     this.focused = true,
     required super.child,
     super.key,
   });
 
+  final ValueNotifier<double>? compactVisibility;
   final bool focused;
   final int id;
   final GlobalKey? rosterKey;
@@ -77,6 +80,7 @@ Future<T?> showNativeProfileSheet<T>({
   final rosterKey = GlobalKey();
   final offset = ValueNotifier(0.0);
   final expanded = ValueNotifier(initiallyExpanded);
+  final compactVisibility = ValueNotifier(initiallyExpanded ? 0.0 : 1.0);
   final route = PageRouteBuilder<T>(
     transitionDuration: Duration.zero,
     reverseTransitionDuration: Duration.zero,
@@ -85,6 +89,7 @@ Future<T?> showNativeProfileSheet<T>({
       builder: (routeContext, large, child) => NativeProfileSheet(
         id: id,
         expanded: large,
+        compactVisibility: compactVisibility,
         offset: offset,
         rosterKey: rosterKey,
         child: Material(
@@ -101,6 +106,9 @@ Future<T?> showNativeProfileSheet<T>({
     final args = call.arguments as Map;
     final session = _sessions[args['id']];
     if (call.method == 'dismissed') session?.dismiss();
+    if (call.method == 'compactVisibility') {
+      session?.compactVisibility.value = (args['value'] as num).toDouble();
+    }
     if (call.method == 'scroll') {
       session?.offset.value = (args['offset'] as num).toDouble();
     }
@@ -113,6 +121,7 @@ Future<T?> showNativeProfileSheet<T>({
       if (route.isActive) navigator.removeRoute(route);
     },
     expanded: expanded,
+    compactVisibility: compactVisibility,
     offset: offset,
   );
   var presented = false;
@@ -144,6 +153,7 @@ Future<T?> showNativeProfileSheet<T>({
     if (route.isActive) navigator.removeRoute(route);
     _sessions.remove(id);
     if (presented) await _channel.invokeMethod<void>('dismiss', {'id': id});
+    compactVisibility.dispose();
     expanded.dispose();
     offset.dispose();
   }

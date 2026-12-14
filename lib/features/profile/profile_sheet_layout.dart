@@ -55,8 +55,13 @@ class ProfileSheetLayout extends HookConsumerWidget {
     final native = NativeProfileSheet.maybeOf(context);
     final showGrabber = !useValueListenable(buzzToastVisibleOf(context));
     final lastDimensions = useRef<(double, double, bool, bool, Rect?)?>(null);
+    // An empty person header only needs clearance for the sheet grabber.
+    final emptyStatusInsetReduction = sheetControls && !agent && status == null
+        ? 36.0
+        : 0.0;
+    final headerInset = _navigationHeight - emptyStatusInsetReduction;
     final contentTopInset =
-        (sheetControls ? _navigationHeight : 0.0) +
+        (sheetControls ? headerInset : 0.0) +
         (!agent && Theme.of(context).platform == TargetPlatform.iOS
             ? 4.0
             : 0.0);
@@ -89,7 +94,8 @@ class ProfileSheetLayout extends HookConsumerWidget {
     final largerPortrait =
         !agent && Theme.of(context).platform == TargetPlatform.iOS;
     final baseHeight =
-        _compactHeight +
+        _compactHeight -
+        emptyStatusInsetReduction +
         (largerPortrait ? teamPortraitSize - profilePortraitSize + 8 : 0);
     final compactHeight = baseHeight + compactExtraHeight.value;
     final heroKey = useMemoized(GlobalKey.new);
@@ -290,7 +296,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
                                   key: heroKey,
                                   constraints: BoxConstraints(
                                     minHeight: useDetents
-                                        ? compactHeight - _navigationHeight
+                                        ? compactHeight - headerInset
                                         : 0,
                                   ),
                                   child: Align(
@@ -340,9 +346,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: fade(
-                    NavigationBackdrop(prefersSoftTopEdge: true, child: header),
-                  ),
+                  child: fade(_ProfileNavigationHeader(child: header)),
                 ),
               if (enlargedPhoto != null)
                 Positioned.fill(
@@ -455,6 +459,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
           nativeScroll,
           BuzzSheetHeader(
             leading: leading,
+            onClose: () => Navigator.of(context, rootNavigator: true).pop(),
             closeControlSize: buzzNavigationActionSize,
           ),
         ),
@@ -480,7 +485,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
       builder: (context, box) {
         final height = box.maxHeight;
         final compact = (compactHeight / height).clamp(.12, 1.0);
-        return DraggableScrollableSheet(
+        final sheet = DraggableScrollableSheet(
           controller: detents,
           initialChildSize: initiallyExpanded ? 1 : compact,
           minChildSize: compact,
@@ -488,39 +493,121 @@ class ProfileSheetLayout extends HookConsumerWidget {
           expand: false,
           snap: true,
           shouldCloseOnMinExtent: false,
-          builder: (context, scroll) => panel(
-            scroll,
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onVerticalDragStart: (details) {
-                headerDrag.value = scroll.position.drag(
-                  details,
-                  () => headerDrag.value = null,
-                );
-              },
-              onVerticalDragUpdate: (details) =>
-                  headerDrag.value?.update(details),
-              onVerticalDragCancel: () => headerDrag.value?.cancel(),
-              onVerticalDragEnd: (details) {
-                final dismiss =
-                    detents.isAttached &&
-                    detents.size <= compact + .001 &&
-                    scroll.offset <= 0 &&
-                    details.velocity.pixelsPerSecond.dy > 500;
-                headerDrag.value?.end(details);
-                if (dismiss) Navigator.of(context).maybePop();
-              },
-              child: BuzzSheetHeader(
-                leading: leading,
-                showDragHandle: showGrabber,
-                closeControlSize: buzzNavigationActionSize,
-              ),
-            ),
+          builder: (context, scroll) => LayoutBuilder(
+            builder: (context, bounds) {
+              final visibility = compact >= 1
+                  ? 0.0
+                  : ((1 - bounds.maxHeight / height) / (1 - compact)).clamp(
+                      0.0,
+                      1.0,
+                    );
+              return _CompactProfileScope(
+                visibility: visibility,
+                child: panel(
+                  scroll,
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onVerticalDragStart: (details) {
+                      headerDrag.value = scroll.position.drag(
+                        details,
+                        () => headerDrag.value = null,
+                      );
+                    },
+                    onVerticalDragUpdate: (details) =>
+                        headerDrag.value?.update(details),
+                    onVerticalDragCancel: () => headerDrag.value?.cancel(),
+                    onVerticalDragEnd: (details) {
+                      final dismiss =
+                          detents.isAttached &&
+                          detents.size <= compact + .001 &&
+                          scroll.offset <= 0 &&
+                          details.velocity.pixelsPerSecond.dy > 500;
+                      headerDrag.value?.end(details);
+                      if (dismiss) Navigator.of(context).maybePop();
+                    },
+                    child: BuzzSheetHeader(
+                      leading: leading,
+                      showDragHandle: showGrabber,
+                      closeControlSize: buzzNavigationActionSize,
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         );
+        return sheet;
       },
     );
   }
+}
+
+class _ProfileNavigationHeader extends StatelessWidget {
+  const _ProfileNavigationHeader({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final native = NativeProfileSheet.maybeOf(context);
+    final compact = context
+        .dependOnInheritedWidgetOfExactType<_CompactProfileScope>();
+    final expanded = native?.expanded ?? ((compact?.visibility ?? 0) <= 0);
+    return Stack(
+      children: [
+        if (expanded)
+          const Positioned.fill(
+            child: IgnorePointer(
+              child: NavigationBackdrop(
+                prefersSoftTopEdge: true,
+                child: SizedBox.expand(),
+              ),
+            ),
+          ),
+        child,
+      ],
+    );
+  }
+}
+
+class _CompactProfileScope extends InheritedWidget {
+  const _CompactProfileScope({required this.visibility, required super.child});
+
+  final double visibility;
+
+  @override
+  bool updateShouldNotify(_CompactProfileScope oldWidget) =>
+      visibility != oldWidget.visibility;
+}
+
+/// A summary repeated in the details below the expanded profile header.
+class CompactProfileSummary extends StatelessWidget {
+  const CompactProfileSummary({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<_CompactProfileScope>();
+    final native = NativeProfileSheet.maybeOf(context);
+    if (native?.compactVisibility case final visibility?) {
+      return ValueListenableBuilder<double>(
+        valueListenable: visibility,
+        child: child,
+        builder: (_, value, content) => _fade(value, content!),
+      );
+    }
+    if (scope == null && native == null) return child;
+    return _fade(scope?.visibility ?? (native!.expanded ? 0 : 1), child);
+  }
+
+  Widget _fade(double visibility, Widget content) => ClipRect(
+    child: Align(
+      heightFactor: visibility,
+      child: Opacity(opacity: visibility, child: content),
+    ),
+  );
 }
 
 // UIKit supplies every offset, including deceleration and rubber-banding.
