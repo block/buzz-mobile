@@ -47,7 +47,8 @@ class MessagePreview extends HookConsumerWidget {
     final palette = ref.watch(customEmojiListProvider);
     final pieces = useMemoized(
       () {
-        final source = messagePreviewSource(content, maxLines: maxLines);
+        final kept = messagePreviewSource(content, maxLines: maxLines);
+        final source = openLinks ? _linkedSource(kept) : kept;
         return messagePreviewPieces(
           normalizeBareLinks(source),
           maxLines: maxLines,
@@ -265,6 +266,28 @@ class _OnPaint extends CustomPainter {
   @override
   bool shouldRepaint(_OnPaint oldDelegate) => false;
 }
+
+/// At most [_maxLinkedSourceLength] UTF-16 units of [source], ending at a
+/// word break when one is near the cut, then `…`. Links mode draws only a
+/// few lines, so a longer source would only cost parsing.
+String _linkedSource(String source) {
+  if (source.length <= _maxLinkedSourceLength) return source;
+  var end = _maxLinkedSourceLength;
+  final space = source
+      .substring(end - _linkedSourceWordWindow, end)
+      .lastIndexOf(RegExp(r'\s'));
+  if (space >= 0) {
+    end = end - _linkedSourceWordWindow + space;
+  } else if (_isHighSurrogate(source.codeUnitAt(end - 1))) {
+    end--;
+  }
+  return '${source.substring(0, end)}…';
+}
+
+bool _isHighSurrogate(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
+
+const _maxLinkedSourceLength = 600;
+const _linkedSourceWordWindow = 100;
 
 TextStyle? _emphasisStyle(PreviewEmphasis? emphasis) => switch (emphasis) {
   null => null,

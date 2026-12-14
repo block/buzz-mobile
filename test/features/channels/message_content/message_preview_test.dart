@@ -252,6 +252,21 @@ void main() {
     }
   });
 
+  testWidgets('a linked preview parses at most 600 characters', (tester) async {
+    final content = '_b ' * 2000;
+    await tester.pumpWidget(
+      _testable(MessagePreview(content: content, maxLines: 3, openLinks: true)),
+    );
+    final linked = _plainText(tester);
+    expect(linked.length, lessThanOrEqualTo(601));
+    expect(linked, endsWith('…'));
+
+    await tester.pumpWidget(
+      _testable(MessagePreview(content: content, maxLines: 3)),
+    );
+    expect(_plainText(tester).length, greaterThan(601));
+  });
+
   testWidgets('renders nothing for empty content', (tester) async {
     await tester.pumpWidget(_testable(const MessagePreview(content: '')));
 
