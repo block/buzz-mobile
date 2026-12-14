@@ -230,4 +230,50 @@ void main() {
       await app.quit();
     });
   }
+
+  testWidgets('a switch between communities with the same key sends nothing '
+      'more to the one left behind', (tester) async {
+    Community? first;
+    Community? second;
+    final app = await AppJourney.start(
+      tester,
+      channels: const {_channel: 'general'},
+      useSavedCommunities: true,
+      beforeLaunch: (app) {
+        Community community(String name) => Community.create(
+          name: name,
+          relayUrl: 'https://$name.test',
+          nsec: app.relay.keys.nsec,
+          pubkey: app.relay.pubkey,
+        );
+        first = community('first');
+        second = community('second');
+        app.relay.otherHosts['second.test'] = FakeRelay(keys: app.relay.keys);
+        FlutterSecureStorage.setMockInitialValues({
+          'buzz_communities': jsonEncode([first, second]),
+          'buzz_active_community_id': first!.id,
+        });
+      },
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    await app.openTab('Messages');
+    expect(container.read(activeCommunityProvider).value?.id, first!.id);
+
+    final firstRelay = app.relay;
+    final requests = firstRelay.reqs.length;
+    final queries = firstRelay.queries.length;
+    await container
+        .read(communityListProvider.notifier)
+        .switchCommunity(second!.id);
+    await tester.idle();
+    await app.settle();
+    expect(container.read(activeCommunityProvider).value?.id, second!.id);
+
+    expect(firstRelay.reqs.skip(requests), isEmpty);
+    expect(firstRelay.queries.skip(queries), isEmpty);
+    await app.quit();
+  });
 }
