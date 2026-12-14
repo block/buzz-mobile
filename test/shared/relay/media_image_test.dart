@@ -57,6 +57,15 @@ Future<Uint8List> _square(int size) async {
 MediaGetAuthService _auth({String? nsec, DateTime Function()? now}) =>
     MediaGetAuthService(baseUrl: _relayBase, nsec: nsec, now: now);
 
+/// Polls [done] until it holds, failing after five seconds.
+Future<void> _until(bool Function() done) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  while (!done()) {
+    if (DateTime.now().isAfter(deadline)) fail('timed out');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -746,32 +755,49 @@ void main() {
           diskCache: cache,
           variant: MediaVariant.large,
         );
-        Future<List<int>> show(int frames, {required bool stay}) async {
+        final stream = provider.resolve(ImageConfiguration.empty);
+        Future<List<int>> show(int frames) async {
           final widths = <int>[];
-          final stream = provider.resolve(ImageConfiguration.empty);
           final listener = ImageStreamListener(
             (image, _) => widths.add(image.image.width),
           );
           stream.addListener(listener);
-          final deadline = DateTime.now().add(const Duration(seconds: 5));
-          while (widths.length < frames && DateTime.now().isBefore(deadline)) {
-            await Future<void>.delayed(const Duration(milliseconds: 10));
-          }
-          if (!stay) stream.removeListener(listener);
+          addTearDown(() => stream.removeListener(listener));
+          await _until(() => widths.length >= frames);
           return widths;
         }
 
         // The medium shows, then scrolls away before large arrives.
-        expect(await show(1, stay: false), [1]);
+        final shown = ImageStreamListener((_, _) {});
+        stream.addListener(shown);
+        await _until(() => requests == 1);
+        stream.removeListener(shown);
         release.complete();
-        await Future<void>.delayed(const Duration(milliseconds: 100));
         if (failFirst) {
-          // Shown again after the failure's cooldown, it retries.
+          // The failure puts the URL on cooldown just before the stand-in
+          // marks itself for a retry.
+          final largeUrl = original.replaceFirst('.png', '.large.webp');
+          await _until(
+            () => MediaImageProvider.debugCooldownUrls.contains(largeUrl),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          // Shown again after the cooldown, it retries.
           now = now.add(const Duration(hours: 1));
-          expect(await show(2, stay: true), [1, 4], reason: 'retried');
+          expect(await show(2), [1, 4], reason: 'retried');
           expect(requests, 2);
         } else {
-          expect(await show(1, stay: true), [4], reason: 'kept off screen');
+          // Probing the current frame starts nothing when no retry waits.
+          await _until(() {
+            int? width;
+            final probe = ImageStreamListener((image, _) {
+              width = image.image.width;
+            });
+            stream
+              ..addListener(probe)
+              ..removeListener(probe);
+            return width == 4;
+          });
+          expect(await show(1), [4], reason: 'kept off screen');
           expect(requests, 1);
         }
       }
