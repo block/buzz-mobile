@@ -103,7 +103,16 @@ ValueNotifier<bool> _useCommunityHandoff(WidgetRef ref) {
   useEffect(
     () => ref.read(communityTransitionProvider).beforeActivation(() async {
       retiring.value = true;
-      await WidgetsBinding.instance.endOfFrame;
+      // No frame is drawn while the app is hidden, and the switch must not
+      // wait for the next foreground. The old chats then close with the
+      // next frame, as they did before this handoff.
+      final binding = WidgetsBinding.instance;
+      if (binding.framesEnabled) {
+        await binding.endOfFrame.timeout(
+          const Duration(seconds: 1),
+          onTimeout: () {},
+        );
+      }
       if (context.mounted) retiring.value = false;
     }),
     const [],

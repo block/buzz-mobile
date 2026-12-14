@@ -7,6 +7,7 @@ import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -159,6 +160,73 @@ void main() {
       await app.openTab('Messages');
       await app.tapText('general');
       app.expectSees(['Only in the first community']);
+      await app.quit();
+    });
+  }
+
+  for (final midWait in [false, true]) {
+    testWidgets('a switch finishes when the app is backgrounded '
+        '${midWait ? 'during' : 'before'} the handoff frame', (tester) async {
+      final other = FakeRelay();
+      Community community(String name, FakeRelay relay) => Community.create(
+        name: name,
+        relayUrl: 'https://$name.test',
+        nsec: relay.keys.nsec,
+        pubkey: relay.pubkey,
+      );
+      final second = community('second', other);
+      final app = await AppJourney.start(
+        tester,
+        channels: {_channel: 'general'},
+        useSavedCommunities: true,
+        beforeLaunch: (app) {
+          app.relay.otherHosts['second.test'] = other;
+          final first = community('first', app.relay);
+          FlutterSecureStorage.setMockInitialValues({
+            'buzz_communities': jsonEncode([first, second]),
+            'buzz_active_community_id': first.id,
+          });
+        },
+      );
+      await app.openTab('Messages');
+      await app.settle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(App)),
+        listen: false,
+      );
+      void background() {
+        for (final state in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+      }
+
+      final switched = container
+          .read(communityListProvider.notifier)
+          .switchCommunity(second.id);
+      if (midWait) {
+        // Storage has switched and Home is waiting for its frame.
+        await tester.binding.delayed(const Duration(milliseconds: 50));
+        expect(container.read(activeCommunityProvider).isLoading, isTrue);
+      }
+      background();
+      // No frame is drawn in the background.
+      await tester.binding.delayed(const Duration(seconds: 2));
+      await switched;
+      final active = container.read(activeCommunityProvider);
+      expect(active.isLoading, isFalse);
+      expect(active.value?.id, second.id);
+
+      for (final state in [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
       await app.quit();
     });
   }
