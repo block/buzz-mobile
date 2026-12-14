@@ -25,12 +25,13 @@ part of '../compose_bar.dart';
   return (messageId: latest.id, pubkeys: pubkeys);
 }
 
-/// The viewer's own agent that alone wrote the thread [messages] show,
+/// The viewer's own agent that alone wrote the thread level [messages] show,
 /// keyed by its head [headId] so the agent's later replies keep the key.
 ///
-/// [messages] must be the whole thread, head first. Any other author,
-/// including another agent, means no agent: the viewer's latest message, if
-/// any, decides instead.
+/// [messages] must be the whole level, head first: the head and its direct
+/// replies. Replies nested under those are another level and don't count.
+/// Any other author, including another agent, means no agent: the viewer's
+/// latest message, if any, decides instead.
 ({String messageId, List<String> pubkeys})? agentOnlyThreadMentions(
   List<TimelineMessage> messages, {
   required String headId,
@@ -68,9 +69,9 @@ TimelineMessage? latestOwnTimelineMessage(
 
 /// Prefills an empty composer with the agents the viewer's latest message in
 /// this conversation notified, matching desktop's "remember mentioned agents".
-/// With [threadHeadId], [scopeMessages] are that whole thread, and a thread
-/// the viewer hasn't written in prefills their agent if it alone wrote there
-/// (see [agentOnlyThreadMentions]).
+/// With [threadHeadId], [scopeMessages] are that head's whole level, and a
+/// level the viewer hasn't written in prefills their agent if it alone wrote
+/// there (see [agentOnlyThreadMentions]).
 ///
 /// The prefill is not a draft: [prefillText] holds it so the draft saver skips
 /// it until the viewer edits. Any edit ends the prefill for that message, so a
