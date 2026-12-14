@@ -425,7 +425,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
         guard s.source.viewIfLoaded?.window != nil,
               s.source.presentedViewController == nil,
               !s.source.isBeingDismissed else { result(false); return }
-        s.source.present(s.host, animated: true)
+        s.source.present(s.host, animated: !UIAccessibility.isReduceMotionEnabled)
         result(s.host.presentingViewController != nil)
       case "photo":
         if let s = self.sessions.last, s.id == id, let sheet = s.host.sheetPresentationController,
@@ -446,7 +446,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       case "showCompactProfile":
         if let s = self.sessions.last, s.id == id, let sheet = s.host.sheetPresentationController {
           s.host.scroll.setContentOffset(.zero, animated: false)
-          sheet.animateChanges { sheet.selectedDetentIdentifier = self.compact }
+          self.selectDetent(self.compact, in: sheet)
           self.channel.invokeMethod("expanded", arguments: ["id": id, "expanded": false])
         }
         result(nil)
@@ -458,7 +458,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       case "expand":
         if let s = self.sessions.last, s.id == id, let sheet = s.host.sheetPresentationController,
            sheet.selectedDetentIdentifier != .large {
-          sheet.animateChanges { sheet.selectedDetentIdentifier = .large }
+          self.selectDetent(.large, in: sheet)
         }
         result(nil)
       case "height":
@@ -492,7 +492,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
           }
           self.interruptOverlays?(s.host)
           self.restoreSurface(s)
-          s.source.dismiss(animated: true) { result(true) }
+          s.source.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { result(true) }
         }
       case "reveal":
         if let s = self.sessions.last, s.id == id {
@@ -503,6 +503,15 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
         result(nil)
       default: result(FlutterMethodNotImplemented)
       }
+    }
+  }
+
+  private func selectDetent(_ id: UISheetPresentationController.Detent.Identifier,
+                            in sheet: UISheetPresentationController) {
+    if UIAccessibility.isReduceMotionEnabled {
+      sheet.selectedDetentIdentifier = id
+    } else {
+      sheet.animateChanges { sheet.selectedDetentIdentifier = id }
     }
   }
 
