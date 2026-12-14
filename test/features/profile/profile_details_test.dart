@@ -61,14 +61,19 @@ void main() {
       );
       if (latitude == null) {
         expect(globe, findsNothing);
-        expect(find.text('Time zone'), findsOneWidget);
-        expect(find.text('Local time'), findsOneWidget);
+        if (city != null) {
+          expect(find.text('Time zone'), findsOneWidget);
+          expect(find.text('Local time'), findsOneWidget);
+        }
         if (city == null) {
-          expect(find.byIcon(Icons.public), findsOneWidget);
+          expect(find.byIcon(BuzzIcons.world), findsOneWidget);
+          expect(find.byType(Divider), findsOneWidget);
+          expect(find.bySemanticsLabel('Time zone'), findsOneWidget);
+          expect(find.bySemanticsLabel('Local time'), findsOneWidget);
           expect(find.byIcon(BuzzIcons.clock), findsOneWidget);
           expect(
             tester.getTopLeft(find.text('About')).dy,
-            lessThan(tester.getTopLeft(find.text('Time zone')).dy),
+            lessThan(tester.getTopLeft(find.text(label)).dy),
           );
           expect(find.text('Office Location'), findsNothing);
           expect(find.text('Current time'), findsNothing);

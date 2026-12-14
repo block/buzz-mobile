@@ -188,8 +188,7 @@ class ProfileDetailsCards extends StatelessWidget {
                         body: true,
                         textStyle: _profileBodyTextStyle,
                       ),
-                    if (description.isNotEmpty &&
-                        (identity.isNotEmpty || timeOnly))
+                    if (description.isNotEmpty && identity.isNotEmpty)
                       const SizedBox(height: 32),
                     if (identity.isNotEmpty) _FactRows(fields: identity),
                     if (timeOnly) ...[
@@ -197,6 +196,7 @@ class ProfileDetailsCards extends StatelessWidget {
                       _LocationCard(
                         details: details,
                         avatarUrl: avatarUrl,
+                        followsBio: description.isNotEmpty && identity.isEmpty,
                         flat: true,
                       ),
                     ],
