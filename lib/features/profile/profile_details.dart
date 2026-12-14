@@ -18,8 +18,6 @@ import 'package:flutter/services.dart';
 import '../../shared/widgets/buzz_toast.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/agent_artwork_panel.dart' show teamPortraitSize;
-import '../../shared/widgets/modal_presentation.dart';
-import 'profile_sheet_layout.dart';
 import 'profile_country_codes.dart';
 import '../../shared/widgets/native_profile_sheet.dart';
 import '../../shared/widgets/app_list.dart';
@@ -39,48 +37,6 @@ final _profileBodyTextStyle = messageBodyTextStyle.copyWith(height: 22 / 17);
 typedef ProfileField = ({String label, String value});
 
 typedef ProfileLead = ({String name, String? avatarUrl, String? pubkey});
-Future<void> showLeadProfile(BuildContext context, ProfileLead lead) =>
-    showBuzzModalBottomSheet<void>(
-      context: context,
-      backgroundColor: utilitySurfaceThemeData(
-        Theme.of(context),
-      ).scaffoldBackgroundColor,
-      showCloseButton: false,
-      showRailCloseButton: true,
-      detentCorners: true,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (_) => leadProfileContent(lead),
-    );
-
-Widget leadProfileContent(
-  ProfileLead lead, {
-  Widget? leading,
-  bool initiallyExpanded = false,
-}) => ProfileSheetLayout(
-  leading: leading,
-  initiallyExpanded: initiallyExpanded,
-  avatarUrl: lead.avatarUrl,
-  hero: Column(
-    children: [
-      SizedBox.square(
-        dimension: 80,
-        child: ClipOval(
-          child: AvatarImageContent(
-            imageUrl: lead.avatarUrl,
-            fallback: const Icon(BuzzIcons.user),
-          ),
-        ),
-      ),
-      const SizedBox(height: 12),
-      Builder(
-        builder: (context) =>
-            Text(lead.name, style: Theme.of(context).textTheme.titleMedium),
-      ),
-    ],
-  ),
-  body: const SizedBox.shrink(),
-);
 
 class ProfileDetails {
   const ProfileDetails({

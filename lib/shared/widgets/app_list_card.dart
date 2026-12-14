@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../theme/theme.dart';
+import '../theme/profile_contrast.dart';
 import 'app_list_inset.dart';
 import 'profile_glass_surface.dart';
 
@@ -188,14 +189,26 @@ class ProfileSectionLabel extends StatelessWidget {
                   : context.colors.onSurfaceVariant,
               fontWeight: FontWeight.w600,
             );
+    // Profile body copy sits on a flat sampled surface. Paint its tinted
+    // glyphs in the text layer so a clock tick or a new sample is one repaint.
+    final sampledBody =
+        messageTypography &&
+        labelOverArtwork &&
+        defaultTargetPlatform == TargetPlatform.iOS;
     final text = Text(
       label,
-      style: style,
+      style: sampledBody
+          ? style.copyWith(
+              color: MediaQuery.highContrastOf(context)
+                  ? profileForeground(context.colors.surface)
+                  : profileBodyInk(context.colors.surface),
+            )
+          : style,
       maxLines: singleLine ? 1 : null,
       overflow: singleLine ? TextOverflow.ellipsis : null,
       textAlign: center ? TextAlign.center : TextAlign.start,
     );
-    if (opaqueTitle) {
+    if (opaqueTitle || sampledBody) {
       return title ? Semantics(headingLevel: 2, child: text) : text;
     }
     if (!labelOverArtwork ||
@@ -216,10 +229,6 @@ class ProfileSectionLabel extends StatelessWidget {
         (secondary.computeLuminance() + .05) /
                 (surface.computeLuminance() + .05) <
             4.5;
-    final artworkHue = HSLColor.fromColor(surface);
-    final glyphTint = messageTypography && artworkHue.saturation > .015
-        ? artworkHue.withSaturation(1).withLightness(.5).toColor().toARGB32()
-        : null;
     final rtl = Directionality.of(context) == TextDirection.rtl;
     return Semantics(
       headingLevel: title ? 2 : null,
@@ -242,8 +251,6 @@ class ProfileSectionLabel extends StatelessWidget {
                     translucent,
                     strongerSecondary,
                     body,
-                    messageTypography,
-                    glyphTint,
                     context.colors.onSurface,
                     center,
                     style.fontWeight,
@@ -264,16 +271,6 @@ class ProfileSectionLabel extends StatelessWidget {
                     'translucent': translucent,
                     'strongerSecondary': strongerSecondary,
                     'body': body,
-                    'glyphTint': glyphTint,
-                    'inkColor':
-                        (messageTypography && !dark
-                                ? context.colors.onSurfaceVariant
-                                : context.colors.onSurface)
-                            .toARGB32(),
-                    if (messageTypography) ...{
-                      'messageLineHeight': size * style.height!,
-                      'tracking': style.letterSpacing,
-                    },
                     'center': center,
                     'singleLine': singleLine,
                     'weight': style.fontWeight?.value ?? 400,

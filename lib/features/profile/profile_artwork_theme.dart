@@ -6,6 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/app_theme.dart';
+import '../../shared/theme/profile_contrast.dart';
 import '../../shared/theme/utility_surface_theme.dart';
 import '../../shared/widgets/avatar_image.dart';
 
@@ -59,19 +60,19 @@ ThemeData useProfileArtworkTheme(
   if (!enabled) return utilitySurfaceThemeData(ambient);
   if (sampled == null) return utilitySurfaceThemeData(ambient);
   if (personProfile) {
-    final lightInk =
-        ThemeData.estimateBrightnessForColor(sampled) == Brightness.dark;
+    final lightInk = profileForeground(sampled) == Colors.white;
     final base = utilitySurfaceThemeData(
       lightInk ? AppTheme.dark() : AppTheme.light(),
     ).copyWith(platform: ambient.platform);
     final ink = lightInk ? Colors.white : Colors.black;
+    final secondary = Color.alphaBlend(ink.withValues(alpha: .8), sampled);
     return base.copyWith(
       scaffoldBackgroundColor: sampled,
       colorScheme: base.colorScheme.copyWith(
         surface: sampled,
         onSurface: ink,
         onSurfaceVariant: lightInk
-            ? Color.alphaBlend(ink.withValues(alpha: .8), sampled)
+            ? (profileContrast(secondary, sampled) >= 4.5 ? secondary : ink)
             : profileDarkInk(sampled),
       ),
     );

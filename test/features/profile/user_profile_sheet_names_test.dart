@@ -1,4 +1,7 @@
+import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/profile/profile_details.dart';
+import 'package:buzz/features/profile/status_mention.dart';
+import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/features/profile/user_status_cache_provider.dart';
 import 'package:buzz/features/profile/user_status.dart';
@@ -18,6 +21,10 @@ import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/theme/profile_contrast.dart';
+import 'dart:ui' show SemanticsAction;
+import 'package:buzz/shared/custom_emoji/custom_emoji_render.dart';
+import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -50,6 +57,92 @@ class _VerifiedProfiles extends VerifiedProfilesNotifier {
 void main() {
   final scout = 'a' * 64;
   final other = 'b' * 64;
+
+  test('sampled profile headings and buttons meet normal text contrast', () {
+    for (final sample in [
+      const Color(0xffc85569),
+      for (var channel = 0; channel < 256; channel++)
+        Color.fromARGB(255, channel, channel, channel),
+    ]) {
+      expect(
+        profileContrast(sample, profileForeground(sample)),
+        greaterThanOrEqualTo(4.5),
+      );
+    }
+  });
+
+  testWidgets('native bottom bounce survives a profile relayout', (
+    tester,
+  ) async {
+    final offset = ValueNotifier(0.0);
+    final height = ValueNotifier(1100.0);
+    addTearDown(offset.dispose);
+    addTearDown(height.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: NativeProfileSheet(
+            id: 1,
+            expanded: true,
+            offset: offset,
+            child: ValueListenableBuilder<double>(
+              valueListenable: height,
+              builder: (_, h, _) => ProfileSheetLayout(
+                hero: const SizedBox(height: 100),
+                body: SizedBox(height: h),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final position = tester
+        .widget<SingleChildScrollView>(find.byType(SingleChildScrollView).first)
+        .controller!
+        .position;
+    final edge = position.maxScrollExtent;
+    offset.value = edge + 35;
+    height.value += 1;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(position.pixels, edge + 35);
+    offset.value = edge + 1;
+    await tester.pump();
+    expect(position.pixels, position.maxScrollExtent);
+  });
+
+  testWidgets('scrolling status exposes one accessible link action', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(body: UserProfileSheet(pubkey: scout)),
+        ),
+      ),
+    );
+    final context = tester.element(find.byType(UserProfileSheet));
+    ProviderScope.containerOf(context)
+        .read(userStatusCacheProvider.notifier)
+        .updateStatus(
+          scout,
+          const UserStatus(
+            text:
+                'Read [the notes](https://example.org) before our meeting this afternoon',
+            emoji: '',
+            updatedAt: 1,
+          ),
+        );
+    await tester.pumpAndSettle();
+    final nodes = tester.semantics.simulatedAccessibilityTraversal();
+    final links = nodes.where(
+      (node) =>
+          node.label.contains('the notes') &&
+          node.getSemanticsData().hasAction(SemanticsAction.tap),
+    );
+    expect(links, hasLength(1), reason: nodes.map((n) => n.label).join('|'));
+  });
 
   testWidgets('a member can share and withdraw their time zone', (
     tester,
@@ -128,6 +221,115 @@ void main() {
       findsNothing,
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('profile status renders an identity mention with its avatar', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          userCacheProvider.overrideWith(
+            () => _UserCache({
+              scout: UserProfile(pubkey: scout),
+              other: UserProfile(pubkey: other, displayName: 'River'),
+            }),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(body: UserProfileSheet(pubkey: scout)),
+        ),
+      ),
+    );
+    final element = tester.element(find.byType(UserProfileSheet));
+    ProviderScope.containerOf(element)
+        .read(userStatusCacheProvider.notifier)
+        .updateStatus(
+          scout,
+          UserStatus(
+            text: 'With @River',
+            emoji: '',
+            updatedAt: 1,
+            renderTags: [
+              ['p', other],
+            ],
+          ),
+        );
+    await tester.pumpAndSettle();
+    final pill = find.byWidgetPredicate(
+      (w) => w is MessageMentionPill && w.pubkey == other,
+    );
+    expect(
+      find.descendant(of: pill, matching: find.byType(AvatarImage)),
+      findsWidgets,
+    );
+  });
+
+  testWidgets(
+    'untagged handles render person and dotted agent portrait chips',
+    (tester) async {
+      final person = 'c' * 64;
+      final agent = 'd' * 64;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            statusMentionProvider(
+              'river',
+            ).overrideWith((_) async => DirectoryUser(pubkey: person)),
+            statusMentionProvider('team.chief').overrideWith(
+              (_) async => DirectoryUser(pubkey: agent, isAgent: true),
+            ),
+            userCacheProvider.overrideWith(
+              () => _UserCache({
+                person: UserProfile(pubkey: person),
+                agent: UserProfile(
+                  pubkey: agent,
+                  avatarUrl: 'data:image/svg+xml,%3Csvg/%3E',
+                ),
+              }),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: UserProfileSheet(pubkey: scout)),
+          ),
+        ),
+      );
+      ProviderScope.containerOf(tester.element(find.byType(UserProfileSheet)))
+          .read(userStatusCacheProvider.notifier)
+          .updateStatus(
+            scout,
+            UserStatus.fromEvent(
+              NostrEvent(
+                id: 'status',
+                pubkey: scout,
+                createdAt: 1,
+                kind: 30315,
+                sig: '',
+                content: '[ plz include @river + @team.chief ]',
+                tags: const [
+                  ['emoji', ':busy-bee:', 'https://example.org/bee.gif'],
+                ],
+              ),
+            ),
+          );
+      await tester.pumpAndSettle();
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is CustomEmojiImage && w.url == 'https://example.org/bee.gif',
+        ),
+        findsWidgets,
+      );
+      for (final key in [person, agent]) {
+        final pill = find.byWidgetPredicate(
+          (w) => w is MessageMentionPill && w.pubkey == key,
+        );
+        expect(
+          find.descendant(of: pill, matching: find.byType(AvatarImage)),
+          findsWidgets,
+        );
+      }
+    },
+  );
 
   testWidgets('people profiles copy the full npub from the compact label', (
     tester,
@@ -229,7 +431,7 @@ void main() {
 
   for (final hasPubkey in [true, false]) {
     testWidgets(
-      'Led by replaces the profile sheet at full height (lead has pubkey: $hasPubkey)',
+      'Led by opens the standard compact profile (lead has pubkey: $hasPubkey)',
       (tester) async {
         await tester.pumpWidget(
           ProviderScope(
@@ -262,6 +464,14 @@ void main() {
         final route = ModalRoute.of(
           tester.element(find.byType(UserProfileSheet)),
         );
+        final originalPortrait = tester.getSize(
+          find.byKey(const ValueKey('selected-profile-avatar')),
+        );
+        final originalDetent = tester
+            .widget<DraggableScrollableSheet>(
+              find.byType(DraggableScrollableSheet),
+            )
+            .initialChildSize;
         sheet.onLead!((
           name: 'Lead',
           avatarUrl: null,
@@ -277,8 +487,13 @@ void main() {
                 find.byType(DraggableScrollableSheet),
               )
               .initialChildSize,
-          1,
+          originalDetent,
         );
+        expect(
+          tester.getSize(find.byKey(const ValueKey('selected-profile-avatar'))),
+          originalPortrait,
+        );
+        expect(find.text('Message'), findsOneWidget);
         if (hasPubkey) {
           tester
               .widget<UserProfileSheet>(find.byType(UserProfileSheet))
@@ -553,7 +768,7 @@ void main() {
     expect(scroll.offset, bottom);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  testWidgets('opening an iOS profile keeps the app engine attached', (
+  testWidgets('iOS profiles request native presentation before fallback', (
     tester,
   ) async {
     const nativeChannel = MethodChannel('buzz/profile_sheet');
@@ -580,8 +795,67 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(UserProfileSheet), findsOneWidget);
     expect(find.byType(DraggableScrollableSheet), findsOneWidget);
-    expect(calls, isEmpty);
+    expect(calls, ['prepare']);
+    await tester.drag(
+      find.byType(SingleChildScrollView).first,
+      const Offset(0, 120),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(UserProfileSheet), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Android dismisses a compact profile with a slow body drag', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showUserProfileSheet(context, scout),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.timedDrag(
+      find.byType(SingleChildScrollView).first,
+      const Offset(0, 96),
+      const Duration(milliseconds: 600),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(UserProfileSheet), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+    'agent sheet keeps scroll content inside landscape and bottom insets',
+    (tester) async {
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(padding: EdgeInsets.fromLTRB(24, 0, 32, 18)),
+              child: Scaffold(
+                body: ProfileSheetLayout(
+                  agent: true,
+                  hero: Text('Agent'),
+                  body: Text('Last field'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final view = tester.widget<SingleChildScrollView>(
+        find.byType(SingleChildScrollView).first,
+      );
+      expect(view.padding, const EdgeInsets.fromLTRB(24, 60, 32, 18));
+    },
+  );
 
   testWidgets(
     'sheet opens at the end of the header and expands before scrolling',
@@ -718,7 +992,7 @@ void main() {
       );
       scroll.jumpTo(scroll.position.maxScrollExtent);
       await tester.pump();
-      expect(navigationName, findsOneWidget);
+      expect(navigationName, findsNothing);
       scroll.jumpTo(0);
       await tester.pump();
       expect(navigationName, findsNothing);

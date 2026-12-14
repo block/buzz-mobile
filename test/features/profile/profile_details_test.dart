@@ -121,7 +121,8 @@ void main() {
       final labels = find.byWidgetPredicate(
         (w) => w is UiKitView && w.viewType == 'buzz/profile_vibrant_label',
       );
-      expect(labels, findsWidgets);
+      expect(labels, findsNothing);
+      expect(find.text('Profile bio'), findsOneWidget);
       for (final view in [
         tester.widget<UiKitView>(globe),
         ...tester.widgetList<UiKitView>(labels),

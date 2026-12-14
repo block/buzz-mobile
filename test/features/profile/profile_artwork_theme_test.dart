@@ -58,11 +58,11 @@ void main() {
             greaterThanOrEqualTo(4.5),
           );
         } else {
-          expect(ink, Colors.white);
+          expect(ink, rgb == 0xff20132b ? Colors.white : Colors.black);
         }
         expect(
           profile.brightness,
-          rgb == 0xffeee3b8 ? Brightness.light : Brightness.dark,
+          rgb == 0xff20132b ? Brightness.dark : Brightness.light,
         );
       });
     });

@@ -39,6 +39,7 @@ import 'profile_edit_page.dart';
 import 'profile_details.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import 'user_status_cache_provider.dart';
+import 'status_mention.dart';
 
 /// Show a user profile bottom sheet for the given [pubkey].
 ///
@@ -49,20 +50,21 @@ import 'user_status_cache_provider.dart';
 /// the identity is compared only with itself.
 Future<void> showUserProfileSheet(
   BuildContext context,
-  String pubkey, {
+  String? pubkey, {
+  ProfileLead? initialPerson,
   bool initiallyExpanded = false,
   ProviderListenable<IdentityNames>? names,
   WidgetBuilder? contextualActions,
   ProfileDetails details = const ProfileDetails(),
 }) async {
   final rootNavigator = Navigator.of(context, rootNavigator: true);
-  ProfileLead? current;
+  ProfileLead? current = initialPerson;
   var editRequested = false;
   Channel? channel;
   do {
     ProfileLead? next;
     TransitionRoute<dynamic>? closingRoute;
-    final expanded = initiallyExpanded || current != null;
+    final expanded = current == null && initiallyExpanded;
     channel = await showBuzzModalBottomSheet<Channel>(
       context: context,
       isScrollControlled: true,
@@ -74,13 +76,13 @@ Future<void> showUserProfileSheet(
       showCloseButton: false,
       showRailCloseButton: true,
       detentCorners: true,
+      initiallyExpanded: expanded,
       builder: (sheetContext) {
         final person = current;
-        if (person != null && person.pubkey == null) {
-          return leadProfileContent(person, initiallyExpanded: expanded);
-        }
         return UserProfileSheet(
-          pubkey: person?.pubkey ?? pubkey,
+          pubkey: person == null ? pubkey : person.pubkey,
+          rosterName: person?.name,
+          initialAvatarUrl: person?.avatarUrl,
           sheetControls: true,
           initiallyExpanded: expanded,
           details: person == null ? details : const ProfileDetails(),
@@ -125,12 +127,11 @@ Future<void> showUserProfileSheet(
 }
 
 Future<void> _openLead(BuildContext context, ProfileLead lead) =>
-    lead.pubkey != null
-    ? showUserProfileSheet(context, lead.pubkey!)
-    : showLeadProfile(context, lead);
+    showUserProfileSheet(context, lead.pubkey, initialPerson: lead);
 
 class UserProfileSheet extends HookConsumerWidget {
-  final String pubkey;
+  final String? pubkey;
+  final String? rosterName;
   final bool sheetControls, initiallyExpanded;
   final VoidCallback? onEditProfile;
   final ValueChanged<ProfileLead>? onLead;
@@ -175,6 +176,7 @@ class UserProfileSheet extends HookConsumerWidget {
   const UserProfileSheet({
     super.key,
     required this.pubkey,
+    this.rosterName,
     this.sheetControls = false,
     this.initiallyExpanded = false,
     this.onEditProfile,
@@ -198,13 +200,14 @@ class UserProfileSheet extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final pk = pubkey.toLowerCase();
+    final pk = pubkey?.toLowerCase();
     final currentPubkey = ref.watch(currentPubkeyProvider);
 
     // Watch cached profile, presence, and user status.
-    final profile =
-        ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
-        ref.read(userCacheProvider.notifier).get(pk);
+    final profile = pk == null
+        ? null
+        : ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
+              ref.read(userCacheProvider.notifier).get(pk);
     final effectiveDetails = details.withSharedTimeZone(profile?.timeZone);
     final presenceMap = ref.watch(presentedPresenceProvider);
     final presence = presenceMap[pk];
@@ -213,14 +216,16 @@ class UserProfileSheet extends HookConsumerWidget {
 
     // Fetch about from the user's kind:0 profile event.
     final aboutFuture = useMemoized(
-      () => ref
-          .read(relaySessionProvider.notifier)
-          .fetchHistory(NostrFilters.profile(pk))
-          .then<String?>((events) {
-            if (events.isEmpty) return null;
-            return ProfileData.fromEvent(events.first).about ?? '';
-          })
-          .catchError((_) => null),
+      () => pk == null
+          ? null
+          : ref
+                .read(relaySessionProvider.notifier)
+                .fetchHistory(NostrFilters.profile(pk))
+                .then<String?>((events) {
+                  if (events.isEmpty) return null;
+                  return ProfileData.fromEvent(events.first).about ?? '';
+                })
+                .catchError((_) => null),
       [pk],
     );
     final aboutSnapshot = useFuture(aboutFuture, preserveState: false);
@@ -228,6 +233,7 @@ class UserProfileSheet extends HookConsumerWidget {
 
     // Ensure presence and status are tracked.
     useEffect(() {
+      if (pk == null) return null;
       final release = ref.read(presenceCacheProvider.notifier).track([pk]);
       ref.read(userStatusCacheProvider.notifier).track([pk]);
       ref.read(userCacheProvider.notifier).preload([pk]);
@@ -239,7 +245,6 @@ class UserProfileSheet extends HookConsumerWidget {
     final swipeStart = useRef<Offset?>(null);
     final pointers = useMemoized(() => <int>{}, [photoOpen.value]);
     final portraitKey = useMemoized(GlobalKey.new);
-    final nameKey = useMemoized(GlobalKey.new);
 
     final isAgent = agentPresentation || profile?.isAgent == true;
     final copied = useState(false);
@@ -254,14 +259,18 @@ class UserProfileSheet extends HookConsumerWidget {
     final showPublicKey =
         !(OrganizationEnvironment.protects(relay) ||
             HostedEnvironment.requiresAuth(relay.host));
-    final npub = showPublicKey ? fullNpub(pubkey) : null;
+    final npub = showPublicKey && pk != null ? fullNpub(pk) : null;
 
     // Keep the opening surface's comparison context and qualified identity.
     final opener = names;
-    final identityNames = opener != null
+    final identityNames = pk == null
+        ? null
+        : opener != null
         ? ref.watch(opener)
         : watchIdentityNames(ref, {pk});
-    final displayName = identityNames.labelFor(pk);
+    final displayName = pk == null
+        ? rosterName ?? '?'
+        : identityNames!.labelFor(pk);
     final verified = ref.watch(
       verifiedProfilesProvider.select((all) => all[pk]),
     );
@@ -271,7 +280,9 @@ class UserProfileSheet extends HookConsumerWidget {
     final avatarUrl = profile?.avatarUrl ?? initialAvatarUrl;
     final nip05 = profile?.nip05Handle?.trim();
     final initial =
-        profile?.initial ?? (pubkey.isNotEmpty ? pubkey[0].toUpperCase() : '?');
+        profile?.initial ??
+        displayName.characters.firstOrNull?.toUpperCase() ??
+        '?';
 
     final copyGeneration = useRef(0);
 
@@ -293,6 +304,13 @@ class UserProfileSheet extends HookConsumerWidget {
 
     Future<void> openDirectMessage() async {
       if (isOpeningDirectMessage.value) return;
+      if (pk == null) {
+        showBuzzToast(
+          context,
+          'No verified Buzz account found for this person',
+        );
+        return;
+      }
       isOpeningDirectMessage.value = true;
       try {
         final channel = await ref
@@ -322,6 +340,9 @@ class UserProfileSheet extends HookConsumerWidget {
       if (userStatus != null) userStatus.text,
     ].where((part) => part.trim().isNotEmpty).join(' ');
     final appTheme = Theme.of(context);
+    final statusFill = appTheme.brightness == Brightness.light
+        ? Colors.white
+        : appTheme.colorScheme.surface;
     Widget actionChip({
       required String label,
       required VoidCallback? onPressed,
@@ -339,8 +360,6 @@ class UserProfileSheet extends HookConsumerWidget {
     final edgeToEdgeRoster =
         !isAgent && Theme.of(context).platform == TargetPlatform.iOS;
     return ProfileSheetLayout(
-      nameKey: nameKey,
-      navigationName: isAgent ? null : titleName,
       avatarUrl: avatarUrl,
       agent: isAgent,
       embedded: embedded,
@@ -352,7 +371,11 @@ class UserProfileSheet extends HookConsumerWidget {
           ? null
           : Theme(
               data: appTheme,
-              child: _ThoughtBubble(text: status),
+              child: _ThoughtBubble(
+                text: status,
+                color: statusFill,
+                tags: userStatus!.renderTags,
+              ),
             ),
       memberActions: !agentPresentation && contextualActions != null
           ? Builder(builder: contextualActions!)
@@ -420,7 +443,7 @@ class UserProfileSheet extends HookConsumerWidget {
                           child: IgnorePointer(
                             child: DecoratedBox(
                               decoration: BoxDecoration(
-                                color: context.colors.surface,
+                                color: statusFill,
                                 shape: BoxShape.circle,
                               ),
                               child: SizedBox.square(dimension: dot.size),
@@ -435,7 +458,6 @@ class UserProfileSheet extends HookConsumerWidget {
             const SizedBox(height: 14),
             Builder(
               builder: (context) => ProfileSectionLabel(
-                key: nameKey,
                 label: titleName,
                 opaqueTitle: !isAgent,
                 center: true,
@@ -473,7 +495,7 @@ class UserProfileSheet extends HookConsumerWidget {
               runSpacing: Grid.xxs,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (pk == currentPubkey && !isAgent) ...[
+                if (pk != null && pk == currentPubkey && !isAgent) ...[
                   actionChip(
                     label: 'Edit profile',
                     onPressed:
@@ -489,7 +511,8 @@ class UserProfileSheet extends HookConsumerWidget {
                     onPressed: () =>
                         showSetStatusSheet(context, currentStatus: userStatus),
                   ),
-                ] else if (pk != currentPubkey)
+                ] else if (rosterName != null ||
+                    (pk != null && pk != currentPubkey))
                   actionChip(
                     label: isOpeningDirectMessage.value
                         ? 'Opening…'
@@ -596,7 +619,9 @@ class UserProfileSheet extends HookConsumerWidget {
                   username: verified?.username,
                   nip05: nip05,
                   avatarUrl: avatarUrl,
-                  publicKey: showPublicKey ? npub ?? 'Unavailable' : null,
+                  publicKey: showPublicKey && pk != null
+                      ? npub ?? 'Unavailable'
+                      : null,
                   onLead: onLead ?? (lead) => _openLead(context, lead),
                   onCopyKey: npub == null ? null : copyPublicKey,
                   copied: copied.value,
@@ -771,14 +796,17 @@ class _AvatarFallback extends StatelessWidget {
 }
 
 class _ThoughtBubble extends StatelessWidget {
-  const _ThoughtBubble({required this.text});
+  const _ThoughtBubble({
+    required this.text,
+    required this.color,
+    required this.tags,
+  });
+  final Color color;
+  final List<List<String>> tags;
   final String text;
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).brightness == Brightness.light
-        ? Colors.white
-        : context.colors.surface;
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Stack(
@@ -799,7 +827,7 @@ class _ThoughtBubble extends StatelessWidget {
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: _StatusTicker(text: text),
+              child: _StatusTicker(text: text, tags: tags),
             ),
           ),
         ],
@@ -808,12 +836,38 @@ class _ThoughtBubble extends StatelessWidget {
   }
 }
 
-class _StatusTicker extends HookWidget {
-  const _StatusTicker({required this.text});
+class _StatusTicker extends HookConsumerWidget {
+  const _StatusTicker({required this.text, required this.tags});
+  final List<List<String>> tags;
   final String text;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final keys = tags
+        .where(
+          (tag) =>
+              tag.length >= 2 && (tag.first == 'p' || tag.first == 'mention'),
+        )
+        .map((tag) => tag[1].toLowerCase())
+        .toSet();
+    final cache = ref.watch(userCacheProvider);
+    final names = {for (final key in keys) key: ?cache[key]?.displayName};
+    final agents = <String>{};
+    if (keys.isEmpty) {
+      for (final handle in statusHandles(text)) {
+        final match = ref.watch(statusMentionProvider(handle)).asData?.value;
+        if (match == null) continue;
+        names[match.pubkey] = handle;
+        if (match.isAgent) agents.add(match.pubkey);
+      }
+    }
+    final resolvedKeys = {...keys, ...names.keys}.join(',');
+    useEffect(() {
+      if (resolvedKeys.isNotEmpty) {
+        ref.read(userCacheProvider.notifier).preload(resolvedKeys.split(','));
+      }
+      return null;
+    }, [resolvedKeys]);
     final reducedMotion = profileReduceMotion(context);
     final line = text.replaceAll(RegExp(r'\s+'), ' ').trim();
     final scroll = useScrollController();
@@ -844,7 +898,13 @@ class _StatusTicker extends HookWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           if (reducedMotion) {
-            return MessageContent(content: text, textAlign: TextAlign.center);
+            return MessageContent(
+              content: text,
+              tags: tags,
+              agentMentionPubkeys: agents,
+              mentionNames: names,
+              textAlign: TextAlign.center,
+            );
           }
           WidgetsBinding.instance.addPostFrameCallback((_) {
             final size = copy.currentContext?.size;
@@ -854,23 +914,32 @@ class _StatusTicker extends HookWidget {
                 : 0.0;
             if (next != distance.value) distance.value = next;
           });
-          final ticker = Semantics(
-            label: text,
-            excludeSemantics: true,
-            child: SingleChildScrollView(
-              controller: scroll,
-              physics: const NeverScrollableScrollPhysics(),
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  MessageContent(key: copy, content: line),
-                  if (distance.value > 0) ...[
-                    const SizedBox(width: 48),
-                    MessageContent(content: line),
-                  ],
+          final ticker = SingleChildScrollView(
+            controller: scroll,
+            physics: const NeverScrollableScrollPhysics(),
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MessageContent(
+                  key: copy,
+                  content: line,
+                  tags: tags,
+                  agentMentionPubkeys: agents,
+                  mentionNames: names,
+                ),
+                if (distance.value > 0) ...[
+                  const SizedBox(width: 48),
+                  ExcludeSemantics(
+                    child: MessageContent(
+                      content: line,
+                      tags: tags,
+                      agentMentionPubkeys: agents,
+                      mentionNames: names,
+                    ),
+                  ),
                 ],
-              ),
+              ],
             ),
           );
           if (distance.value == 0) return ticker;

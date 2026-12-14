@@ -325,7 +325,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       rosterPan.delegate = self
       rosterPan.cancelsTouchesInView = false
       rosterPan.delaysTouchesEnded = false
-      surface.view.addGestureRecognizer(rosterPan)
+      view.addGestureRecognizer(rosterPan)
       scroll.panGestureRecognizer.require(toFail: rosterPan)
       surface.didMove(toParent: self)
     }
@@ -353,7 +353,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
   }
   private final class Session {
     let id: Int
-    let source: FlutterViewController
+    let source: UIViewController
     let backdrop: UIView
     let surface: FlutterViewController
     let host: ProfileHost
@@ -361,7 +361,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     var maximumHeight: CGFloat = 0
     var lastVisibility: CGFloat?
     var height: CGFloat = 340
-    init(id: Int, source: FlutterViewController, backdrop: UIView, surface: FlutterViewController, host: ProfileHost) {
+    init(id: Int, source: UIViewController, backdrop: UIView, surface: FlutterViewController, host: ProfileHost) {
       self.host = host
       self.id = id
       self.source = source
@@ -377,26 +377,26 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       guard let self, let args = call.arguments as? [String: Any], let id = args["id"] as? Int else { result(false); return }
       switch call.method {
       case "prepare":
-        let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-          .flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
-        guard let source = self.sessions.last?.surface ?? root as? FlutterViewController,
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+          .flatMap(\.windows).first(where: \.isKeyWindow)
+        guard self.sessions.isEmpty, let window, let source = window.rootViewController as? FlutterViewController,
               source.presentedViewController == nil,
               source.engine.viewController === source,
               let backdrop = self.chatBackdrop(for: source.view) else { result(false); return }
         backdrop.frame = source.view.bounds
         backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        backdrop.isUserInteractionEnabled = false
-        source.view.addSubview(backdrop)
-        let engine = source.engine
-        engine.viewController = nil
-        let surface = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
-        let host = ProfileHost(surface: surface,
-          viewportHeight: (source.view.window?.bounds.height ?? source.view.bounds.height) - source.view.safeAreaInsets.top
+        backdrop.isUserInteractionEnabled = true
+        let viewportHeight = window.bounds.height - source.view.safeAreaInsets.top
+        let presenter = UIViewController()
+        presenter.view = backdrop
+        window.rootViewController = presenter
+        let surface = source
+        let host = ProfileHost(surface: surface, viewportHeight: viewportHeight
         ) { [weak self] offset in
           self?.channel.invokeMethod("scroll", arguments: ["id": id, "offset": offset])
         }
         host.modalPresentationStyle = .pageSheet
-        let session = Session(id: id, source: source, backdrop: backdrop, surface: surface, host: host)
+        let session = Session(id: id, source: presenter, backdrop: backdrop, surface: surface, host: host)
         host.reportHeight = { [weak self, weak session] height in
           guard let session, session.maximumHeight > session.height else { return }
           let visibility = min(1, max(0, (session.maximumHeight - height) /
@@ -502,13 +502,11 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
   private func restore(_ session: Session) {
     guard sessions.last === session else { return }
     sessions.removeLast()
-    let engine = session.surface.engine
-    engine.viewController = session.source
-    session.source.beginAppearanceTransition(true, animated: false)
-    session.source.view.setNeedsLayout()
-    session.source.view.layoutIfNeeded()
-    session.source.endAppearanceTransition()
-    session.backdrop.removeFromSuperview()
+    let window = session.source.view.window
+    session.surface.willMove(toParent: nil)
+    session.surface.view.removeFromSuperview()
+    session.surface.removeFromParent()
+    window?.rootViewController = session.surface
   }
   func presentationControllerDidDismiss(_ controller: UIPresentationController) {
     guard let s = sessions.last, controller.presentedViewController === s.host else { return }

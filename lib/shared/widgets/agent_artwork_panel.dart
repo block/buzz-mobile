@@ -59,12 +59,39 @@ class AgentArtworkPanel extends StatelessWidget {
                     child: RepaintBoundary(
                       child: ShaderMask(
                         blendMode: BlendMode.dstIn,
-                        shaderCallback: (bounds) => LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: const [Colors.white, Colors.transparent],
-                          stops: [extendsThroughHeader ? 0.75 : 0.05, 1.0],
-                        ).createShader(bounds),
+                        shaderCallback: (bounds) {
+                          // Ease the portrait into the sheet color with a shallow slope at both ends.
+                          final gradient = extendsThroughHeader
+                              ? const LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  stops: [
+                                    0.22,
+                                    0.40,
+                                    0.54,
+                                    0.67,
+                                    0.79,
+                                    0.90,
+                                    1.0,
+                                  ],
+                                  colors: [
+                                    Colors.white,
+                                    Color(0xecffffff),
+                                    Color(0xbdffffff),
+                                    Color(0x80ffffff),
+                                    Color(0x42ffffff),
+                                    Color(0x13ffffff),
+                                    Colors.transparent,
+                                  ],
+                                )
+                              : const LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [Colors.white, Colors.transparent],
+                                  stops: [0.05, 1.0],
+                                );
+                          return gradient.createShader(bounds);
+                        },
                         child: Opacity(
                           opacity:
                               personProfile &&

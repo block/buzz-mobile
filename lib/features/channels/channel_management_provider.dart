@@ -365,7 +365,6 @@ List<String> relayMemberPubkeysFromEvents(List<NostrEvent> events) {
 /// The directory listing is alphabetized. Search results pass
 /// [alphabetize] false to keep the relay's order, which ranks the best name
 /// match first.
-@visibleForTesting
 List<DirectoryUser> directoryUsersFromSearch(
   List<SearchedPerson> people, {
   bool alphabetize = true,

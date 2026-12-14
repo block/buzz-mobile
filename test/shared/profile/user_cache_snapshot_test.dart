@@ -60,6 +60,16 @@ void main() {
     launch1.dispose();
     await pumpEventQueue();
 
+    final unchanged = cacheScope(
+      _ProfileSession([
+        Future.value([_profile('v1', 1, 'Alice', zone: 'Europe/Paris')]),
+      ]),
+    );
+    final restored = unchanged.read(userCacheProvider);
+    await unchanged.read(userCacheProvider.notifier).resolve(const [_alice]);
+    expect(unchanged.read(userCacheProvider), same(restored));
+    unchanged.dispose();
+
     // Second launch, relay unreachable: the stored name renders immediately
     // and the failed revalidation leaves it in place for another attempt.
     final offline = _ProfileSession([], fail: true);

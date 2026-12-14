@@ -1188,17 +1188,6 @@ private final class ProfileVibrantLabel: NSObject, FlutterPlatformView {
     let singleLine = parameters["singleLine"] as? Bool == true
     label.numberOfLines = singleLine ? 1 : 0
     label.lineBreakMode = singleLine ? .byTruncatingTail : .byWordWrapping
-    let messageLineHeight = parameters["messageLineHeight"] as? CGFloat
-    if let lineHeight = messageLineHeight {
-      let font = NativeAttachmentMenuTypography.interFont(size: label.font.pointSize) ?? label.font!
-      let paragraph = NSMutableParagraphStyle()
-      paragraph.alignment = label.textAlignment
-      paragraph.minimumLineHeight = lineHeight
-      paragraph.maximumLineHeight = lineHeight
-      label.attributedText = NSAttributedString(string: label.text ?? "", attributes: [
-        .font: font, .paragraphStyle: paragraph, .kern: parameters["tracking"] as? CGFloat ?? 0,
-      ])
-    }
     if UIAccessibility.isReduceTransparencyEnabled {
       label.textColor = .label
       container.addSubview(label)
@@ -1219,21 +1208,7 @@ private final class ProfileVibrantLabel: NSObject, FlutterPlatformView {
     let ink = UIView(frame: vibrancy.bounds)
     ink.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     ink.backgroundColor = .label
-    if let tint = (parameters["glyphTint"] as? NSNumber)?.uint32Value,
-       let target = (parameters["inkColor"] as? NSNumber)?.uint32Value {
-      // Tint the finished material inside the glyph mask. Primary vibrancy
-      // alone resolves to white on a flat dark surface.
-      let wash = UIView(frame: backdrop.bounds)
-      wash.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      wash.backgroundColor = UIColor(red: CGFloat((tint >> 16) & 255) / 255,
-                                     green: CGFloat((tint >> 8) & 255) / 255,
-                                     blue: CGFloat(tint & 255) / 255,
-                                     alpha: parameters["dark"] as? Bool == true ? 0.13 : CGFloat(max((target >> 16) & 255, (target >> 8) & 255, target & 255)) / 255)
-      backdrop.contentView.addSubview(wash)
-    } else if messageLineHeight != nil {
-      // Blend the finished vibrant glyph with the artwork, including its hue.
-      backdrop.alpha = 0.86
-    } else if strongerSecondary {
+    if strongerSecondary {
       ink.alpha = 0.84
     } else if parameters["body"] as? Bool == true {
       ink.alpha = 0.88

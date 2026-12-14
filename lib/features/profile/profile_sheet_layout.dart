@@ -31,8 +31,6 @@ class ProfileSheetLayout extends HookConsumerWidget {
     this.photoOpen = false,
     this.enlargedPhoto,
     this.portraitKey,
-    this.nameKey,
-    this.navigationName,
     this.onPhotoBack,
     this.onPhotoClosed,
     this.status,
@@ -47,8 +45,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
   final Widget hero, body;
   final bool photoOpen;
   final Widget? enlargedPhoto, status, memberActions, leading;
-  final GlobalKey? portraitKey, nameKey;
-  final String? navigationName;
+  final GlobalKey? portraitKey;
   final VoidCallback? onPhotoBack, onPhotoClosed;
   final String? avatarUrl;
   final bool embedded, sheetControls, initiallyExpanded, agent;
@@ -68,8 +65,11 @@ class ProfileSheetLayout extends HookConsumerWidget {
         (!agent && Theme.of(context).platform == TargetPlatform.iOS
             ? 4.0
             : 0.0);
-    final titleThreshold = useState(double.infinity);
     final documentKey = useMemoized(GlobalKey.new);
+    final compactDragDistance = useRef<double?>(null);
+    final safe = sheetControls && !embedded
+        ? MediaQuery.paddingOf(context)
+        : EdgeInsets.zero;
     final headerDrag = useRef<Drag?>(null);
     useEffect(
       () =>
@@ -123,17 +123,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
                 : 0.0);
         if (extra != compactExtraHeight.value) compactExtraHeight.value = extra;
         final document = documentKey.currentContext?.findRenderObject();
-        final name = nameKey?.currentContext?.findRenderObject();
-        if (navigationName != null &&
-            document is RenderBox &&
-            name is RenderBox &&
-            document.hasSize &&
-            name.hasSize) {
-          final bottom = name
-              .localToGlobal(Offset(0, name.size.height), ancestor: document)
-              .dy;
-          titleThreshold.value = contentTopInset + bottom - _navigationHeight;
-        }
+
         if (native != null &&
             native.focused &&
             box is RenderBox &&
@@ -151,7 +141,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
               : null;
           final dimensions = (
             baseHeight + extra,
-            contentTopInset + document.size.height,
+            contentTopInset + document.size.height + safe.bottom,
             active,
             showGrabber,
             roster,
@@ -256,42 +246,6 @@ class ProfileSheetLayout extends HookConsumerWidget {
         );
       },
     );
-    Widget titledHeader(ScrollController controller, Widget header) {
-      final title = navigationName;
-      if (title == null) return header;
-      return Stack(
-        alignment: Alignment.center,
-        children: [
-          header,
-          Positioned.fill(
-            left: 64,
-            right: 64,
-            child: IgnorePointer(
-              child: AnimatedBuilder(
-                animation: controller,
-                builder: (context, _) {
-                  if (!controller.hasClients ||
-                      controller.offset <= 0 ||
-                      controller.offset < titleThreshold.value) {
-                    return const SizedBox.shrink();
-                  }
-                  return Center(
-                    child: Text(
-                      title,
-                      key: const ValueKey('profile-navigation-name'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-        ],
-      );
-    }
-
     Widget panel(ScrollController? scroll, Widget header) => PopScope(
       canPop: !photoOpen,
       onPopInvokedWithResult: (didPop, _) {
@@ -321,11 +275,18 @@ class ProfileSheetLayout extends HookConsumerWidget {
                   child: SingleChildScrollView(
                     controller:
                         scroll ?? (movesWithPortrait ? embeddedScroll : null),
-                    padding: EdgeInsets.only(top: contentTopInset),
+                    padding: EdgeInsets.fromLTRB(
+                      safe.left,
+                      contentTopInset,
+                      safe.right,
+                      safe.bottom,
+                    ),
                     physics: native != null
                         ? const NeverScrollableScrollPhysics()
                         : useDetents
-                        ? const AlwaysScrollableScrollPhysics()
+                        ? const ClampingScrollPhysics(
+                            parent: AlwaysScrollableScrollPhysics(),
+                          )
                         : null,
                     child: NotificationListener<SizeChangedLayoutNotification>(
                       onNotification: (_) {
@@ -397,11 +358,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: fade(
-                    _ProfileNavigationHeader(
-                      child: titledHeader(scroll ?? embeddedScroll, header),
-                    ),
-                  ),
+                  child: fade(_ProfileNavigationHeader(child: header)),
                 ),
               if (enlargedPhoto != null)
                 Positioned.fill(
@@ -591,7 +548,37 @@ class ProfileSheetLayout extends HookConsumerWidget {
             },
           ),
         );
-        return sheet;
+        return NotificationListener<ScrollNotification>(
+          onNotification: (event) {
+            if (event.depth != 0 || event.metrics.axis != Axis.vertical) {
+              return false;
+            }
+            if (event is ScrollStartNotification) {
+              compactDragDistance.value =
+                  event.dragDetails != null &&
+                      detents.isAttached &&
+                      detents.size <= compact + .001 &&
+                      event.metrics.extentBefore == 0
+                  ? 0
+                  : null;
+            } else if (event is OverscrollNotification &&
+                event.dragDetails != null &&
+                compactDragDistance.value != null &&
+                event.overscroll < 0) {
+              compactDragDistance.value =
+                  compactDragDistance.value! - event.overscroll;
+              if (compactDragDistance.value! >= 36) {
+                compactDragDistance.value = null;
+                Navigator.of(context).maybePop();
+              }
+            } else if (event is ScrollEndNotification ||
+                event is ScrollUpdateNotification) {
+              compactDragDistance.value = null;
+            }
+            return false;
+          },
+          child: sheet,
+        );
       },
     );
   }
@@ -685,6 +672,20 @@ class _NativeScrollPosition extends ScrollPositionWithSingleContext {
     required super.context,
     super.oldPosition,
   });
+  // The native UIScrollView owns both the bounce and its resting offset.
+  // Flutter's single-child viewport otherwise clamps overscroll at layout.
+  @override
+  void correctBy(double correction) {}
+
+  @override
+  bool correctForNewDimensions(
+    ScrollMetrics oldPosition,
+    ScrollMetrics newPosition,
+  ) => true;
+
+  @override
+  void goBallistic(double velocity) => goIdle();
+
   void follow(double offset) {
     if (pixels != offset) forcePixels(offset);
   }

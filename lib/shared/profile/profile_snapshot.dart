@@ -12,7 +12,7 @@ import 'profile_event_parser.dart';
 import 'user_profile.dart';
 
 const _keyPrefix = 'buzz.profiles.v1';
-const _version = 1;
+const _version = 2;
 
 /// Profiles beyond these bounds are not stored; they load from the relay.
 const maxProfileSnapshotProfiles = 2000;
@@ -63,7 +63,11 @@ class ProfileSnapshotStorage {
   }
 
   /// Returns the scope's profiles, or an empty list when absent or unusable.
-  List<ParsedProfileEvent> read(String pubkey, String relayUrl) {
+  List<ParsedProfileEvent> read(
+    String pubkey,
+    String relayUrl, {
+    Set<String>? needsRefresh,
+  }) {
     final key = ProfileSnapshotStorage.key(pubkey, relayUrl);
     final raw = _prefs.getString(key);
     if (raw == null) return const [];
@@ -73,14 +77,25 @@ class ProfileSnapshotStorage {
         throw const FormatException('size');
       }
       final json = jsonDecode(raw) as Map<String, dynamic>;
-      if (json['v'] != _version) throw const FormatException('version');
+      final legacy = json['v'] == 1;
+      if (!legacy && json['v'] != _version) {
+        throw const FormatException('version');
+      }
       final profiles = json['profiles'] as List<dynamic>;
       if (profiles.length > maxProfileSnapshotProfiles) {
         throw const FormatException('count');
       }
-      return [
-        for (final entry in profiles) ?_decode(entry as Map<String, dynamic>),
-      ];
+      final result = <ParsedProfileEvent>[];
+      for (final rawEntry in profiles) {
+        final entry = rawEntry as Map<String, dynamic>;
+        final parsed = _decode(entry);
+        if (parsed == null) continue;
+        result.add(parsed);
+        if (legacy || entry['needs_refresh'] == true) {
+          needsRefresh?.add(parsed.profile.pubkey);
+        }
+      }
+      return result;
     } catch (_) {
       // Unusable cache: drop it without retiring the live writer.
       _prefs.remove(key).ignore();
@@ -98,8 +113,9 @@ class ProfileSnapshotStorage {
   /// bounds. Returns false when [token] was retired or storage rejected it.
   Future<bool> write(
     ProfileSnapshotToken token,
-    Iterable<ParsedProfileEvent> profiles,
-  ) async {
+    Iterable<ParsedProfileEvent> profiles, {
+    Set<String> needsRefresh = const {},
+  }) async {
     if ((_epochs[token._key] ?? 0) != token._epoch) return false;
     final newestFirst = profiles.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -108,13 +124,18 @@ class ProfileSnapshotStorage {
     var bytes = 32;
     for (final profile in newestFirst) {
       if (entries.length == maxProfileSnapshotProfiles) break;
-      var entry = jsonEncode(_encode(profile));
+      String encode({bool evidence = true}) => jsonEncode({
+        ..._encode(profile, evidence: evidence),
+        if (needsRefresh.contains(profile.profile.pubkey))
+          'needs_refresh': true,
+      });
+      var entry = encode();
       var entryBytes = utf8.encode(entry).length;
       if (entryBytes > maxProfileSnapshotEntryBytes &&
           profile.profile.ownerEvidence != null) {
         // The name and avatar may still fit without the signed copy; the
         // owner stays unverified until the profile is fetched again.
-        entry = jsonEncode(_encode(profile, evidence: false));
+        entry = encode(evidence: false);
         entryBytes = utf8.encode(entry).length;
       }
       if (entryBytes > maxProfileSnapshotEntryBytes) continue;

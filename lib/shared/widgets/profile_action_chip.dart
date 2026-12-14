@@ -5,6 +5,7 @@ import 'profile_glass_surface.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
+import '../theme/profile_contrast.dart';
 
 /// Compact desktop-style profile capsule with a mobile-sized touch target.
 class ProfileActionChip extends StatelessWidget {
@@ -30,7 +31,6 @@ class ProfileActionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final buttonColors = dark ? darkColorScheme : lightColorScheme;
     final ink = Theme.of(context).scaffoldBackgroundColor;
     final labelStyle =
         (sampled ? context.textTheme.labelLarge : context.textTheme.labelMedium)
@@ -75,7 +75,7 @@ class ProfileActionChip extends StatelessWidget {
     if (sampled) {
       capsule = ProfileGlassSurface(
         shape: const StadiumBorder(),
-        solidFill: buttonColors.primary,
+        solidFill: profileForeground(ink),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),
           child: Padding(padding: padding, child: content),

@@ -146,16 +146,18 @@ class UserStatusCacheNotifier extends Notifier<Map<String, UserStatus?>> {
   Future<void> _fetchStatuses(List<String> pubkeys) async {
     try {
       final session = ref.read(relaySessionProvider.notifier);
-      final events = await session.fetchHistory(
-        NostrFilter(
-          kinds: const [EventKind.userStatus],
-          authors: pubkeys,
-          tags: const {
-            '#d': ['general'],
-          },
-          limit: pubkeys.length,
-        ),
+      final filter = NostrFilter(
+        kinds: const [EventKind.userStatus],
+        authors: pubkeys,
+        tags: const {
+          '#d': ['general'],
+        },
+        limit: pubkeys.length,
       );
+      final events =
+          ref.read(relaySessionProvider).status == SessionStatus.connected
+          ? await session.fetchHistory(filter)
+          : await session.queryRelay([filter]);
 
       final updated = Map<String, UserStatus?>.from(state);
 

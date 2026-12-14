@@ -278,6 +278,7 @@ class NostrFilter {
 @immutable
 class ProfileData {
   final String pubkey;
+  final String? name;
   final String? displayName;
   final String? avatarUrl;
   final String? about;
@@ -286,6 +287,7 @@ class ProfileData {
 
   const ProfileData({
     required this.pubkey,
+    this.name,
     this.displayName,
     this.avatarUrl,
     this.about,
@@ -301,6 +303,7 @@ class ProfileData {
     } catch (_) {}
     return ProfileData(
       pubkey: event.pubkey,
+      name: meta['name'] as String?,
       displayName:
           (meta['display_name'] as String?) ?? (meta['name'] as String?),
       avatarUrl: meta['picture'] as String?,
