@@ -6537,7 +6537,7 @@ void main() {
                 expect(busy, isTrue);
                 sentContent = content;
                 sentMediaTags = mediaTags;
-                await delivery.future;
+                if (!delivery.isCompleted) await delivery.future;
               },
         ),
       );
@@ -6578,7 +6578,16 @@ void main() {
       delivery.completeError(Exception('First send failed'));
       await tester.pumpAndSettle();
       expect(busy, isFalse);
-      expect(find.byTooltip('Remove attachment'), findsOneWidget);
+      expect(find.byTooltip('Remove attachment'), findsNothing);
+      expect(find.text('Not sent'), findsOneWidget);
+      expect(uploadedBytes, _pngBytes);
+      uploadedBytes = null;
+      sentContent = null;
+      await tester.tap(find.text('Retry'));
+      await _pumpUntilUpload(tester, () => sentContent != null);
+      await tester.pumpAndSettle();
+      expect(find.text('Not sent'), findsNothing);
+      expect(busy, isFalse);
       expect(uploadedBytes, _pngBytes);
       expect(uploadedMimeType, 'image/png');
       expect(sentContent, '\n![image](https://relay.example/media/pasted.png)');

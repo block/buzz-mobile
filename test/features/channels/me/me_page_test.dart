@@ -788,10 +788,20 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(find.byType(ComposeBar), findsOneWidget);
       expect(pendingHomeScreenShortcut.value, isNull);
-      // A failed upload restores the message into the draft that kept it.
+      // Retry stays with the original Solo conversation, outside the editor.
       upload.result.completeError(Exception('offline'));
       await tester.pumpAndSettle();
-      expect(find.text('Keep this first message'), findsOneWidget);
+      expect(find.textContaining('Keep this first message'), findsOneWidget);
+      expect(find.text('Not sent'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(upload.calls, 2);
+      expect(find.textContaining('Keep this first message'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
