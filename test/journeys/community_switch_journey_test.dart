@@ -15,6 +15,7 @@ import '../helpers/fake_relay.dart';
 import 'app_journey.dart';
 
 const _channel = '11111111-1111-4111-8111-111111111111';
+const _otherChannel = '22222222-2222-4222-8222-222222222222';
 
 void main() {
   for (final hidden in [true, false]) {
@@ -30,7 +31,7 @@ void main() {
       final second = community('second', other);
       final app = await AppJourney.start(
         tester,
-        channels: {_channel: 'general'},
+        channels: {_channel: 'general', if (!hidden) _otherChannel: 'projects'},
         useSavedCommunities: true,
         beforeLaunch: (app) {
           app.relay.otherHosts['second.test'] = other;
@@ -50,14 +51,17 @@ void main() {
       await app.tapText('general');
       app.expectSees(['Only in the first community']);
 
-      Future<void> switchWithKeyboard(LogicalKeyboardKey digit) async {
+      Future<void> switchWithKeyboard(
+        LogicalKeyboardKey digit, {
+        bool settle = true,
+      }) async {
         final mod = commandIsShortcutModifier
             ? LogicalKeyboardKey.metaLeft
             : LogicalKeyboardKey.controlLeft;
         await tester.sendKeyDownEvent(mod);
         await tester.sendKeyEvent(digit);
         await tester.sendKeyUpEvent(mod);
-        await app.settle();
+        if (settle) await app.settle();
       }
 
       Future<void> pick(String name) async {
@@ -70,17 +74,29 @@ void main() {
         await app.tapText(name);
       }
 
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(App)),
+        listen: false,
+      );
+      final oldIds = {_channel};
       if (hidden) {
         await app.openTab('Home');
+        final mention = app.teammatePosts(
+          _channel,
+          'Can you review this?',
+          mentionsMe: true,
+        );
+        await app.settle();
+        app.expectSees(['Can you review this?']);
+        oldIds.add(mention.id);
         await pick('second');
       } else {
         // The old list is still interactive while a huddle finishes leaving.
         // Tap again before the new community takes over.
         final gate = Completer<void>();
-        final remove = ProviderScope.containerOf(
-          tester.element(find.byType(App)),
-          listen: false,
-        ).read(communityTransitionProvider).register(() => gate.future);
+        final remove = container
+            .read(communityTransitionProvider)
+            .register(() => gate.future);
         await switchWithKeyboard(LogicalKeyboardKey.digit2);
         await app.tapText('general');
         gate.complete();
@@ -90,12 +106,54 @@ void main() {
       // every request. Check all tags and HTTP history as well as live REQs.
       await app.settle(const Duration(seconds: 9));
       expect(other.reqs, isNotEmpty);
-      final requests = [...other.reqs, ...other.queries, ...other.published];
-      expect(requests.where((r) => jsonEncode(r).contains(_channel)), isEmpty);
+      void expectIsolated() {
+        final requests = [...other.reqs, ...other.queries, ...other.published];
+        for (final id in oldIds) {
+          expect(requests.where((r) => jsonEncode(r).contains(id)), isEmpty);
+        }
+      }
+
+      expectIsolated();
 
       if (hidden) {
         await pick('first');
       } else {
+        await switchWithKeyboard(LogicalKeyboardKey.digit1);
+
+        // Activity has a chat, but Messages is empty. Release a tap in
+        // Messages after storage changes, before Flutter draws a frame.
+        app.teammatePosts(_otherChannel, 'A different conversation');
+        final mention = app.teammatePosts(
+          _channel,
+          'Review the plan',
+          mentionsMe: true,
+        );
+        await app.settle();
+        await app.openTab('Activity');
+        app.expectSees(['Review the plan']);
+        await tester.tap(
+          find
+              .textContaining('Review the plan', findRichText: true)
+              .hitTestable()
+              .first,
+        );
+        await app.settle();
+        app.expectSees(['Only in the first community']);
+        await app.openTab('Messages');
+        expect(app.sees('Only in the first community'), isFalse);
+        app.expectSees(['projects']);
+        final tap = await tester.startGesture(
+          tester.getCenter(find.text('projects').first),
+        );
+        await switchWithKeyboard(LogicalKeyboardKey.digit2, settle: false);
+        await tester.idle();
+        expect(container.read(activeCommunityProvider).isLoading, isTrue);
+        final before = other.reqs.length;
+        await tap.up();
+        await app.settle(const Duration(seconds: 9));
+        expect(other.reqs.length, greaterThan(before));
+        oldIds.addAll([_otherChannel, mention.id]);
+        expectIsolated();
         await switchWithKeyboard(LogicalKeyboardKey.digit1);
       }
       await app.openTab('Messages');

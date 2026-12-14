@@ -105,18 +105,11 @@ class HomePage extends HookConsumerWidget {
     final communityId = ref.watch(
       activeCommunityProvider.select((value) => value.value?.id),
     );
-    final conversations = useMemoized(ConversationPaneController.new, [
-      communityId,
-    ]);
-    useEffect(() => conversations.dispose, [conversations]);
-    useListenable(conversations);
-    // Activity's own conversation, beside its list or over it. Like
-    // Messages', it stays open while another tab is shown.
-    final activityConversations = useMemoized(ConversationPaneController.new, [
-      communityId,
-    ]);
-    useEffect(() => activityConversations.dispose, [activityConversations]);
-    useListenable(activityConversations);
+    final retiring = _useCommunityHandoff(ref);
+    final paneKeys = [communityId, retiring.value];
+    final conversations = _useConversationPane(paneKeys);
+    // Activity keeps its own conversation while another tab is shown.
+    final activityConversations = _useConversationPane(paneKeys);
     final strip = FoldGeometry.of(context).strip;
     final wide = usesConversationPanes(context, strip: strip);
     final sidebarWidth =
@@ -341,6 +334,7 @@ class HomePage extends HookConsumerWidget {
     // Every open in a pane. Messages' chat shows only on Messages when the
     // current tab hides it, so the open switches there first.
     openInLater.value = (pane, id, reopen) {
+      if (retiring.value) return false;
       final reveal =
           pane == conversations &&
           (revealMessagesOnOpen.value ||
@@ -764,7 +758,7 @@ class HomePage extends HookConsumerWidget {
               child: OverflowBox(
                 minWidth: fullWidthHome ? window.width : null,
                 maxWidth: fullWidthHome ? window.width : null,
-                child: homeFeed,
+                child: retiring.value ? null : homeFeed,
               ),
             ),
           ),

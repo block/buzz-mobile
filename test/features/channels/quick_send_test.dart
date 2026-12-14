@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
@@ -15,9 +16,26 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _EmptyChannels extends ChannelsNotifier {
+class _Channels extends ChannelsNotifier {
   @override
   Future<List<Channel>> build() async => [];
+
+  void cacheDm(String owner, String peer) {
+    state = AsyncData([
+      Channel(
+        id: _Relay.dmId,
+        name: 'DM',
+        channelType: 'dm',
+        visibility: 'private',
+        description: '',
+        createdBy: owner,
+        createdAt: DateTime.utc(2026),
+        memberCount: 2,
+        participantPubkeys: [owner, peer],
+        isMember: true,
+      ),
+    ]);
+  }
 }
 
 class _Lifecycle extends AppLifecycleNotifier {
@@ -183,10 +201,15 @@ void main() {
     final owner = nostr.Keys.generate(), bestie = nostr.Keys.generate();
     final relay = _Relay(owner);
     String? chosenBestie;
+    final handoff = Completer<Never>();
+    var switching = false;
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           savedPrefsProvider.overrideWithValue(prefs),
+          activeCommunityProvider.overrideWith(
+            (ref) => switching ? handoff.future : null,
+          ),
           relayConfigProvider.overrideWith(
             () => _Config(
               RelayConfig(baseUrl: 'https://relay.test', nsec: owner.nsec),
@@ -196,7 +219,7 @@ void main() {
           defaultAgentProvider.overrideWith(
             (ref) => Stream.value(chosenBestie),
           ),
-          channelsProvider.overrideWith(_EmptyChannels.new),
+          channelsProvider.overrideWith(_Channels.new),
           appLifecycleProvider.overrideWith(_Lifecycle.new),
         ],
         child: MaterialApp(
@@ -351,6 +374,25 @@ void main() {
     });
     expect(dropped?.message, contains('Check your Bestie DM'));
     expect(drafts.textFor(_Relay.dmId), 'Half a @Sam\n\nCall back\n\nThen Sam');
+
+    // A background switch is waiting for Home to unmount the old chat.
+    // The old Bestie, DM and relay scope are still available to Siri.
+    (container.read(channelsProvider.notifier) as _Channels).cacheDm(
+      owner.public,
+      bestie.public,
+    );
+    switching = true;
+    container.invalidate(activeCommunityProvider);
+    final before = relay.published.length;
+    final (_, lookup) = await siri('bestie');
+    final (_, refused) = await siri('send', {
+      'text': 'For the new community',
+      'bestie': bestie.public,
+      'scope': scope,
+    });
+    expect(refused?.message, contains('switched communities'));
+    expect(relay.published, hasLength(before));
+    expect(lookup?.message, contains('switched communities'));
 
     // Leaving Home, for example on sign-out, takes the handler with it.
     await tester.pumpWidget(const SizedBox());

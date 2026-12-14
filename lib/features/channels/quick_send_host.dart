@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/community/community_provider.dart';
 import '../../shared/me/default_agent.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
@@ -88,8 +89,14 @@ Future<Map<String, String?>> _bestie(WidgetRef ref) async {
 }
 
 /// The account and community a looked-up Bestie belongs to.
-String _scope(WidgetRef ref) =>
-    '${ref.read(relayConfigProvider).baseUrl} ${ref.read(myPubkeyProvider)}';
+String _scope(WidgetRef ref) {
+  // While Home waits for a frame in the background, the relay can still
+  // name the previous community even though storage has switched.
+  if (ref.read(activeCommunityProvider).isLoading) {
+    throw const _QuickSendRefused('Buzz switched communities. Try again.');
+  }
+  return '${ref.read(relayConfigProvider).baseUrl} ${ref.read(myPubkeyProvider)}';
+}
 
 /// Refuses a send whose Bestie was looked up in another account or community.
 void _ensureScope(WidgetRef ref, String scope) {
