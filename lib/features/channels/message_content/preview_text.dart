@@ -450,11 +450,40 @@ class _PreviewBuilder {
     return end;
   }
 
+  /// With [links], each outermost emphasis run keeps its style, even across
+  /// links inside it; emphasis nested inside it is unwrapped.
   void _inline(String text) {
     final source = shieldMarkdownEscapes(text);
     var start = 0;
+    final spans = [for (final m in _link.allMatches(source)) (m.start, m.end)];
+    bool cutsLink(int i) => spans.any((s) => s.$1 < i && i < s.$2);
+    while (links) {
+      ({Match match, PreviewEmphasis kind})? first;
+      for (final (index, pattern) in _emphasis.indexed) {
+        final match = pattern
+            .allMatches(source, start)
+            .where((m) => !cutsLink(m.start) && !cutsLink(m.end))
+            .firstOrNull;
+        if (match != null &&
+            (first == null || match.start < first.match.start)) {
+          first = (match: match, kind: _emphasisKinds[index]);
+        }
+      }
+      if (first == null) break;
+      _linked(source.substring(start, first.match.start));
+      _style = first.kind;
+      _linked(first.match[1]!);
+      _style = null;
+      start = first.match.end;
+    }
+    _linked(source.substring(start));
+  }
+
+  /// Shielded [source] with its links.
+  void _linked(String source) {
+    var start = 0;
     for (final match in _link.allMatches(source)) {
-      _prose(source.substring(start, match.start));
+      _tokens(_unwrapEmphasis(source.substring(start, match.start)));
       start = match.end;
       final isImage = match[1]!.isNotEmpty;
       final label = reescapeMarkdownEscapes(match[2]!);
@@ -502,33 +531,10 @@ class _PreviewBuilder {
           ),
         );
       } else if (short != null) {
-        this.text(short);
+        text(short);
       } else {
         _tokens(_unwrapEmphasis(shieldMarkdownEscapes(shown)));
       }
-    }
-    _prose(source.substring(start));
-  }
-
-  /// Shielded prose between links. With [links], each outermost emphasis run
-  /// keeps its style; emphasis nested inside it is unwrapped.
-  void _prose(String source) {
-    var start = 0;
-    while (links) {
-      ({Match match, PreviewEmphasis kind})? first;
-      for (final (index, pattern) in _emphasis.indexed) {
-        final match = pattern.allMatches(source, start).firstOrNull;
-        if (match != null &&
-            (first == null || match.start < first.match.start)) {
-          first = (match: match, kind: _emphasisKinds[index]);
-        }
-      }
-      if (first == null) break;
-      _tokens(_unwrapEmphasis(source.substring(start, first.match.start)));
-      _style = first.kind;
-      _tokens(_unwrapEmphasis(first.match[1]!));
-      _style = null;
-      start = first.match.end;
     }
     _tokens(_unwrapEmphasis(source.substring(start)));
   }

@@ -372,6 +372,21 @@ void main() {
       );
     });
 
+    test('emphasis around a link keeps its style', () {
+      expect(
+        messagePreviewPieces(
+          '**See [docs](https://x.y/docs) for help**',
+          maxLines: 2,
+          links: true,
+        ),
+        [
+          const PreviewText('See ', PreviewEmphasis.bold),
+          const PreviewLink('docs', 'https://x.y/docs'),
+          const PreviewText(' for help', PreviewEmphasis.bold),
+        ],
+      );
+    });
+
     test('media links become their kind', () {
       expect(_pieces('look ![](https://x.y/a.png) [clip](https://x.y/b.mp4)'), [
         const PreviewText('look '),
