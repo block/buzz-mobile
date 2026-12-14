@@ -85,9 +85,12 @@ class MessagePreview extends HookConsumerWidget {
     final recognizers = useMemoized(
       () => {
         for (final piece in pieces.whereType<PreviewLink>())
-          piece: TapGestureRecognizer()
-            ..onTap = () =>
-                unawaited(_openLink(context, ref, piece, channelTap.value)),
+          // Files on the relay stay readable text until the shared
+          // attachment opener bounds its download.
+          if (!ref.read(mediaGetAuthServiceProvider).isRelayMediaUrl(piece.url))
+            piece: TapGestureRecognizer()
+              ..onTap = () =>
+                  unawaited(_openLink(ref, piece, channelTap.value)),
       },
       [pieces],
     );
@@ -127,21 +130,22 @@ class MessagePreview extends HookConsumerWidget {
                             cacheOnly: true,
                           )),
                         ),
-                  style:
-                      TextStyle(
-                            color: context.colors.tertiary,
-                            decoration: TextDecoration.underline,
-                          )
-                          .merge(_emphasisStyle(emphasis))
-                          .copyWith(
-                            decoration:
-                                emphasis == PreviewEmphasis.strikethrough
-                                ? TextDecoration.combine([
-                                    TextDecoration.underline,
-                                    TextDecoration.lineThrough,
-                                  ])
-                                : TextDecoration.underline,
-                          ),
+                  style: !recognizers.containsKey(piece)
+                      ? _emphasisStyle(emphasis)
+                      : TextStyle(
+                          color: context.colors.tertiary,
+                          fontWeight: emphasis == PreviewEmphasis.bold
+                              ? FontWeight.w600
+                              : null,
+                          fontStyle: emphasis == PreviewEmphasis.italic
+                              ? FontStyle.italic
+                              : null,
+                          decoration: TextDecoration.combine([
+                            TextDecoration.underline,
+                            if (emphasis == PreviewEmphasis.strikethrough)
+                              TextDecoration.lineThrough,
+                          ]),
+                        ),
                   recognizer: recognizers[piece],
                 ),
               PreviewMessageLink(:final link) => TextSpan(
@@ -219,10 +223,8 @@ TextStyle? _emphasisStyle(PreviewEmphasis? emphasis) => switch (emphasis) {
 };
 
 /// Opens [link] as the thread view does: channels through [onChannelTap],
-/// message and invite links through the dispatcher, files on the current
-/// relay through the authenticated downloader, and other web links outside.
+/// message and invite links through the dispatcher, and web links outside.
 Future<void> _openLink(
-  BuildContext context,
   WidgetRef ref,
   PreviewLink link,
   void Function(String channelId)? onChannelTap,
@@ -238,24 +240,7 @@ Future<void> _openLink(
     }
     return;
   }
-  final auth = ref.read(mediaGetAuthServiceProvider);
-  if (!auth.isRelayMediaUrl(link.url)) {
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
-    return;
-  }
-  try {
-    await ref.read(openDownloadedFileProvider)(
-      link.url,
-      auth.headersFor(link.url),
-      link.label,
-    );
-  } catch (_) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
-      const SnackBar(content: Text('Could not open attachment')),
-      kind: ToastKind.error,
-    );
-  }
+  await launchUrl(uri, mode: LaunchMode.externalApplication);
 }
 
 /// The palette entries [content] names, so a large community palette does

@@ -177,6 +177,42 @@ void main() {
     );
   });
 
+  testWidgets('relay files stay readable text, web links stay tappable', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          mediaGetAuthServiceProvider.overrideWithValue(
+            MediaGetAuthService(
+              baseUrl: 'https://relay.example.org',
+              nsec: null,
+            ),
+          ),
+        ],
+        child: _testable(
+          const MessagePreview(
+            content:
+                '[report.pdf](https://relay.example.org/media/report.pdf) '
+                '[docs](https://example.org/docs)',
+            openLinks: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(_plainText(tester), 'report.pdf docs');
+    final tappable = <String?>[];
+    tester.widget<RichText>(find.byType(RichText).first).text.visitChildren((
+      span,
+    ) {
+      if (span is TextSpan && span.recognizer != null) tappable.add(span.text);
+      return true;
+    });
+    expect(tappable, ['docs']);
+  });
+
   testWidgets('renders nothing for empty content', (tester) async {
     await tester.pumpWidget(_testable(const MessagePreview(content: '')));
 

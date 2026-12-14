@@ -170,8 +170,11 @@ List<PreviewPiece> messagePreviewPieces(
   for (final line in _keptLines(content, maxLines)) {
     if (index > 0) builder.text('\n');
     // The line past maxLines only forces the ellipsis and is never drawn,
-    // so it stays plain text and loads no images.
-    if (line.code || index == maxLines) {
+    // so a short marker stands in for it, loading nothing and reading
+    // nothing extra to screen readers.
+    if (index == maxLines) {
+      builder.text('…');
+    } else if (line.code) {
       builder.text(line.text);
     } else {
       builder.line(line.text);

@@ -103,7 +103,7 @@ void main() {
         messagePreviewSource(content, maxLines: 2),
         '# a\n\n```\ncode\n```\nb',
       );
-      expect(_text(messagePreviewSource(content, maxLines: 2)), 'a\ncode\nb');
+      expect(_text(messagePreviewSource(content, maxLines: 2)), 'a\ncode\n…');
     });
 
     test('the source prefix of a short message is the message', () {
@@ -113,11 +113,11 @@ void main() {
 
     test('reads only maxLines + 1 kept lines', () {
       final content = List.generate(1000, (i) => 'line $i').join('\n');
-      expect(_text(content), 'line 0\nline 1\nline 2');
+      expect(_text(content), 'line 0\nline 1\n…');
     });
 
     test('dropped lines do not count', () {
-      expect(_text('# a\n\n---\n- b\nc\nd'), 'a\nb\nc');
+      expect(_text('# a\n\n---\n- b\nc\nd'), 'a\nb\n…');
     });
 
     test('stops reading after a long run of lines that do not render', () {
