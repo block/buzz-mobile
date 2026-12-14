@@ -40,6 +40,7 @@ import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
 import '../activity/activity_page.dart';
 import '../activity/inbox_unread_provider.dart';
 import '../channels/channels_page.dart';
+import '../channels/open_channel_routes.dart';
 import '../search/search_page.dart';
 import 'catch_up_feed.dart';
 import 'catch_up_page.dart';
@@ -763,7 +764,7 @@ class HomePage extends HookConsumerWidget {
             ),
           ),
         // Activity keeps its own pane at every width, kept across resizes.
-        if (visited.contains(MobileTab.activity))
+        if (!retiring.value && visited.contains(MobileTab.activity))
           _HiddenTab(
             hidden: !activitySelected,
             // Its chat and sheets get a Messages chat's room, the list the bar's.

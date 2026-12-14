@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/community/community_storage.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
@@ -15,9 +18,26 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _EmptyChannels extends ChannelsNotifier {
+class _Channels extends ChannelsNotifier {
   @override
   Future<List<Channel>> build() async => [];
+
+  void cacheDm(String owner, String peer) {
+    state = AsyncData([
+      Channel(
+        id: _Relay.dmId,
+        name: 'DM',
+        channelType: 'dm',
+        visibility: 'private',
+        description: '',
+        createdBy: owner,
+        createdAt: DateTime.utc(2026),
+        memberCount: 2,
+        participantPubkeys: [owner, peer],
+        isMember: true,
+      ),
+    ]);
+  }
 }
 
 class _Lifecycle extends AppLifecycleNotifier {
@@ -27,11 +47,26 @@ class _Lifecycle extends AppLifecycleNotifier {
   void background() => state = AppLifecycleState.paused;
 }
 
-class _Config extends RelayConfigNotifier {
-  _Config(this.config);
-  final RelayConfig config;
+class _Storage extends CommunityStorage {
+  _Storage(this.communities);
+  final List<Community> communities;
+  late String active = communities.first.id;
+  Completer<void>? reading;
+
   @override
-  RelayConfig build() => config;
+  Future<List<Community>> loadAll() async => communities;
+
+  @override
+  Future<String?> loadActiveId() async {
+    await reading?.future;
+    return active;
+  }
+
+  @override
+  Future<void> saveActiveId(String id) async {
+    active = id;
+    reading = Completer<void>();
+  }
 }
 
 /// A relay that is not connected until the test says so, accepts every
@@ -45,7 +80,7 @@ class _Relay extends RelaySessionNotifier {
   var rateLimitNextMessage = false;
 
   /// Loses the next message's answer, so it may or may not have landed.
-  var timeOutNextMessage = false;
+  VoidCallback? timeOutNextMessage;
 
   /// Drops the socket just before the next message goes out.
   var dropBeforeNextMessage = false;
@@ -122,8 +157,9 @@ class _Relay extends RelaySessionNotifier {
       dropBeforeNextMessage = false;
       throw StateError('Relay session is not connected');
     }
-    if (event.kind == 9 && timeOutNextMessage) {
-      timeOutNextMessage = false;
+    if (event.kind == 9 && timeOutNextMessage != null) {
+      timeOutNextMessage!();
+      timeOutNextMessage = null;
       throw TimeoutException('no OK');
     }
     published.add(event);
@@ -183,20 +219,26 @@ void main() {
     final owner = nostr.Keys.generate(), bestie = nostr.Keys.generate();
     final relay = _Relay(owner);
     String? chosenBestie;
+    final storage = _Storage([
+      for (final name in ['relay', 'other'])
+        Community.create(
+          name: name,
+          relayUrl: 'https://$name.test',
+          nsec: owner.nsec,
+          pubkey: owner.public,
+        ),
+    ]);
     await tester.pumpWidget(
       ProviderScope(
+        retry: (_, _) => null,
         overrides: [
           savedPrefsProvider.overrideWithValue(prefs),
-          relayConfigProvider.overrideWith(
-            () => _Config(
-              RelayConfig(baseUrl: 'https://relay.test', nsec: owner.nsec),
-            ),
-          ),
+          communityStorageProvider.overrideWithValue(storage),
           relaySessionProvider.overrideWith(() => relay),
           defaultAgentProvider.overrideWith(
             (ref) => Stream.value(chosenBestie),
           ),
-          channelsProvider.overrideWith(_EmptyChannels.new),
+          channelsProvider.overrideWith(_Channels.new),
           appLifecycleProvider.overrideWith(_Lifecycle.new),
         ],
         child: MaterialApp(
@@ -238,6 +280,7 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(QuickSendHost)),
     );
+    await container.read(activeCommunityProvider.future);
     container.read(relaySessionProvider);
     relay.connect();
     await tester.pump();
@@ -309,13 +352,17 @@ void main() {
       mentions: [ComposeDraftMention(start: 7, end: 11, pubkey: 'a' * 64)],
     );
 
-    // A second quick send goes to the same DM.
+    // An ordinary metadata refresh should still send to the same DM.
+    storage.reading = Completer<void>();
+    container.invalidate(activeCommunityProvider);
+    Timer(const Duration(milliseconds: 150), () => storage.reading!.complete());
     final (_, again) = await siri('send', {
       'text': 'And buy milk',
       'bestie': bestie.public,
       'scope': scope,
     });
     expect(again, isNull);
+    storage.reading = null;
     final messages = relay.published.where((e) => e.kind == 9).toList();
     expect(messages.map((e) => e.content), [
       'Remind me to call Sam',
@@ -326,7 +373,11 @@ void main() {
 
     // When Buzz can't tell whether a send landed, the text stays in the DM's
     // draft, after the person's own, and Siri says to check before resending.
-    relay.timeOutNextMessage = true;
+    relay.timeOutNextMessage = () {
+      storage.reading = Completer<void>();
+      container.invalidate(activeCommunityProvider);
+      expectSync(container.read(activeCommunityProvider).isLoading, isTrue);
+    };
     final (_, unsure) = await siri('send', {
       'text': 'Call back',
       'bestie': bestie.public,
@@ -336,6 +387,9 @@ void main() {
       unsure?.message,
       "Buzz isn't sure that sent. Check your Bestie DM before trying again.",
     );
+    storage.reading!.complete();
+    storage.reading = null;
+    await tester.pumpAndSettle();
     final kept = drafts.draftFor(_Relay.dmId)!;
     expect(kept.text, 'Half a @Sam\n\nCall back');
     expect(kept.mentions, [
@@ -351,6 +405,37 @@ void main() {
     });
     expect(dropped?.message, contains('Check your Bestie DM'));
     expect(drafts.textFor(_Relay.dmId), 'Half a @Sam\n\nCall back\n\nThen Sam');
+
+    // B was saved but reading it back stalls, then fails.
+    // The old Bestie, DM and relay scope are still available to Siri.
+    (container.read(channelsProvider.notifier) as _Channels).cacheDm(
+      owner.public,
+      bestie.public,
+    );
+    final next = storage.communities.last.id;
+    await container.read(communityListProvider.notifier).switchCommunity(next);
+    await tester.pump();
+    expect(storage.active, next);
+    final before = relay.published.length;
+    for (final failed in [false, true]) {
+      if (failed) {
+        storage.reading!.completeError(StateError('Read failed'));
+        await tester.pumpAndSettle();
+      }
+      final selection = container.read(activeCommunityProvider);
+      expect(selection.isLoading, !failed);
+      expect(selection.hasError, failed);
+      expect(selection.value?.id, storage.communities.first.id);
+      final (_, lookup) = await siri('bestie');
+      final (_, refused) = await siri('send', {
+        'text': 'For the new community',
+        'bestie': bestie.public,
+        'scope': scope,
+      });
+      expect(relay.published, hasLength(before));
+      expect(refused?.message, contains('switched communities'));
+      expect(lookup?.message, contains('switched communities'));
+    }
 
     // Leaving Home, for example on sign-out, takes the handler with it.
     await tester.pumpWidget(const SizedBox());

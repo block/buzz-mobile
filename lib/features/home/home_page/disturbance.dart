@@ -103,16 +103,16 @@ ValueNotifier<bool> _useCommunityHandoff(WidgetRef ref) {
   useEffect(
     () => ref.read(communityTransitionProvider).beforeActivation(() async {
       retiring.value = true;
-      // No frame is drawn while the app is hidden, and the switch must not
-      // wait for the next foreground. The old chats then close with the
-      // next frame, as they did before this handoff.
+      // Hidden apps get no vsync. Ask Flutter for a warm-up frame so the
+      // outgoing listeners still unmount before the relay changes. The
+      // timer covers the app going into the background during the wait.
       final binding = WidgetsBinding.instance;
-      if (binding.framesEnabled) {
-        await binding.endOfFrame.timeout(
-          const Duration(seconds: 1),
-          onTimeout: () {},
-        );
-      }
+      final fallback = Timer(
+        binding.framesEnabled ? const Duration(seconds: 1) : Duration.zero,
+        binding.scheduleWarmUpFrame,
+      );
+      await binding.endOfFrame;
+      fallback.cancel();
       if (context.mounted) retiring.value = false;
     }),
     const [],

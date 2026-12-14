@@ -5,6 +5,7 @@ import 'package:buzz/app.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -18,31 +19,49 @@ import 'app_journey.dart';
 const _channel = '11111111-1111-4111-8111-111111111111';
 const _otherChannel = '22222222-2222-4222-8222-222222222222';
 
+Future<(AppJourney, FakeRelay, Community, Community)> _start(
+  WidgetTester tester, {
+  bool projects = false,
+  bool sameKey = false,
+}) async {
+  late Community first, second;
+  late FakeRelay other;
+  Community community(String name, FakeRelay relay) => Community.create(
+    name: name,
+    relayUrl: 'https://$name.test',
+    nsec: relay.keys.nsec,
+    pubkey: relay.pubkey,
+  );
+  final app = await AppJourney.start(
+    tester,
+    channels: {_channel: 'general', if (projects) _otherChannel: 'projects'},
+    useSavedCommunities: true,
+    beforeLaunch: (app) {
+      other = FakeRelay(keys: sameKey ? app.relay.keys : null);
+      app.relay.otherHosts['second.test'] = other;
+      first = community('first', app.relay);
+      second = community('second', other);
+      FlutterSecureStorage.setMockInitialValues({
+        'buzz_communities': jsonEncode([first, second]),
+        'buzz_active_community_id': first.id,
+      });
+    },
+  );
+  return (app, other, first, second);
+}
+
+void expectIsolated(FakeRelay other, Set<String> oldIds) {
+  final requests = [...other.reqs, ...other.queries, ...other.published];
+  for (final id in oldIds) {
+    expect(requests.where((r) => jsonEncode(r).contains(id)), isEmpty);
+  }
+}
+
 void main() {
   for (final hidden in [true, false]) {
     testWidgets('a chat stays on its own relay when switching with the '
         '${hidden ? 'phone picker' : 'tablet shortcut'}', (tester) async {
-      final other = FakeRelay();
-      Community community(String name, FakeRelay relay) => Community.create(
-        name: name,
-        relayUrl: 'https://$name.test',
-        nsec: relay.keys.nsec,
-        pubkey: relay.pubkey,
-      );
-      final second = community('second', other);
-      final app = await AppJourney.start(
-        tester,
-        channels: {_channel: 'general', if (!hidden) _otherChannel: 'projects'},
-        useSavedCommunities: true,
-        beforeLaunch: (app) {
-          app.relay.otherHosts['second.test'] = other;
-          final first = community('first', app.relay);
-          FlutterSecureStorage.setMockInitialValues({
-            'buzz_communities': jsonEncode([first, second]),
-            'buzz_active_community_id': first.id,
-          });
-        },
-      );
+      final (app, other, _, second) = await _start(tester, projects: !hidden);
       if (!hidden) {
         tester.view.physicalSize = const Size(1024, 768);
         await app.settle();
@@ -52,15 +71,15 @@ void main() {
       await app.tapText('general');
       app.expectSees(['Only in the first community']);
 
-      Future<void> switchWithKeyboard(
-        LogicalKeyboardKey digit, {
+      Future<void> shortcut(
+        LogicalKeyboardKey key, {
         bool settle = true,
       }) async {
         final mod = commandIsShortcutModifier
             ? LogicalKeyboardKey.metaLeft
             : LogicalKeyboardKey.controlLeft;
         await tester.sendKeyDownEvent(mod);
-        await tester.sendKeyEvent(digit);
+        await tester.sendKeyEvent(key);
         await tester.sendKeyUpEvent(mod);
         if (settle) await app.settle();
       }
@@ -98,7 +117,7 @@ void main() {
         final remove = container
             .read(communityTransitionProvider)
             .register(() => gate.future);
-        await switchWithKeyboard(LogicalKeyboardKey.digit2);
+        await shortcut(LogicalKeyboardKey.digit2);
         await app.tapText('general');
         gate.complete();
         remove();
@@ -107,19 +126,12 @@ void main() {
       // every request. Check all tags and HTTP history as well as live REQs.
       await app.settle(const Duration(seconds: 9));
       expect(other.reqs, isNotEmpty);
-      void expectIsolated() {
-        final requests = [...other.reqs, ...other.queries, ...other.published];
-        for (final id in oldIds) {
-          expect(requests.where((r) => jsonEncode(r).contains(id)), isEmpty);
-        }
-      }
-
-      expectIsolated();
+      expectIsolated(other, oldIds);
 
       if (hidden) {
         await pick('first');
       } else {
-        await switchWithKeyboard(LogicalKeyboardKey.digit1);
+        await shortcut(LogicalKeyboardKey.digit1);
 
         // Activity has a chat, but Messages is empty. Release a tap in
         // Messages after storage changes, before Flutter draws a frame.
@@ -146,16 +158,51 @@ void main() {
         final tap = await tester.startGesture(
           tester.getCenter(find.text('projects').first),
         );
-        await switchWithKeyboard(LogicalKeyboardKey.digit2, settle: false);
+        await shortcut(LogicalKeyboardKey.digit2, settle: false);
         await tester.idle();
         expect(container.read(activeCommunityProvider).isLoading, isTrue);
         final before = other.reqs.length;
+        final pending = other.holdQuery();
         await tap.up();
+        await app.settle(const Duration(milliseconds: 700));
+        expect(app.sees('Review the plan'), isFalse);
+        pending.complete();
         await app.settle(const Duration(seconds: 9));
         expect(other.reqs.length, greaterThan(before));
-        oldIds.addAll([_otherChannel, mention.id]);
-        expectIsolated();
-        await switchWithKeyboard(LogicalKeyboardKey.digit1);
+        oldIds.addAll([_otherChannel, mention.id, mention.pubkey]);
+        expectIsolated(other, oldIds);
+        await shortcut(LogicalKeyboardKey.digit1);
+
+        // The same rows must also disappear while Activity is on screen.
+        await app.openTab('Activity');
+        app.expectSees(['Review the plan']);
+        final delayed = other.holdQuery();
+        await shortcut(LogicalKeyboardKey.digit2, settle: false);
+        await app.settle(const Duration(milliseconds: 700));
+        expect(container.read(activeCommunityProvider).value?.id, second.id);
+        expect(app.sees('Review the plan'), isFalse);
+        delayed.complete();
+        await app.settle();
+        expectIsolated(other, oldIds);
+        await shortcut(LogicalKeyboardKey.digit1);
+        await app.openTab('Messages');
+
+        // A linked conversation closes on the root navigator. Home can
+        // already handle keys while that route is still animating out.
+        for (final closing in [true, false]) {
+          container
+              .read(pendingDeepLinkProvider.notifier)
+              .open(Uri.parse('buzz://channel/$_channel'));
+          await app.settle();
+          app.expectSees(['Only in the first community']);
+          await shortcut(LogicalKeyboardKey.bracketLeft, settle: false);
+          await tester.pump();
+          await app.settle(Duration(milliseconds: closing ? 100 : 600));
+          await shortcut(LogicalKeyboardKey.digit2);
+          expect(container.read(activeCommunityProvider).value?.id, second.id);
+          expectIsolated(other, oldIds);
+          await shortcut(LogicalKeyboardKey.digit1);
+        }
       }
       await app.openTab('Messages');
       await app.tapText('general');
@@ -167,29 +214,25 @@ void main() {
   for (final midWait in [false, true]) {
     testWidgets('a switch finishes when the app is backgrounded '
         '${midWait ? 'during' : 'before'} the handoff frame', (tester) async {
-      final other = FakeRelay();
-      Community community(String name, FakeRelay relay) => Community.create(
-        name: name,
-        relayUrl: 'https://$name.test',
-        nsec: relay.keys.nsec,
-        pubkey: relay.pubkey,
-      );
-      final second = community('second', other);
-      final app = await AppJourney.start(
-        tester,
-        channels: {_channel: 'general'},
-        useSavedCommunities: true,
-        beforeLaunch: (app) {
-          app.relay.otherHosts['second.test'] = other;
-          final first = community('first', app.relay);
-          FlutterSecureStorage.setMockInitialValues({
-            'buzz_communities': jsonEncode([first, second]),
-            'buzz_active_community_id': first.id,
-          });
-        },
-      );
-      await app.openTab('Messages');
+      final (app, other, _, second) = await _start(tester);
+      tester.view.physicalSize = const Size(1024, 768);
       await app.settle();
+      final message = app.teammatePosts(_channel, 'Before locking');
+      await app.openTab('Messages');
+      await app.tapText('general');
+      app.expectSees(['Before locking']);
+      final oldIds = {_channel, message.id};
+      if (midWait) {
+        await app.openTab('Home');
+        final mention = app.teammatePosts(
+          _channel,
+          'Check this',
+          mentionsMe: true,
+        );
+        await app.settle();
+        app.expectSees(['Check this']);
+        oldIds.add(mention.id);
+      }
       final container = ProviderScope.containerOf(
         tester.element(find.byType(App)),
         listen: false,
@@ -213,13 +256,15 @@ void main() {
         expect(container.read(activeCommunityProvider).isLoading, isTrue);
       }
       background();
-      // No frame is drawn in the background.
+      // No display frames arrive in the background.
       await tester.binding.delayed(const Duration(seconds: 2));
       await switched;
       final active = container.read(activeCommunityProvider);
       expect(active.isLoading, isFalse);
       expect(active.value?.id, second.id);
 
+      expect(other.reqs, isNotEmpty);
+      expectIsolated(other, oldIds);
       for (final state in [
         AppLifecycleState.hidden,
         AppLifecycleState.inactive,
@@ -227,50 +272,32 @@ void main() {
       ]) {
         tester.binding.handleAppLifecycleStateChanged(state);
       }
+      await app.settle();
+      expect(other.reqs, isNotEmpty);
+      expectIsolated(other, oldIds);
       await app.quit();
     });
   }
 
   testWidgets('a switch between communities with the same key sends nothing '
       'more to the one left behind', (tester) async {
-    Community? first;
-    Community? second;
-    final app = await AppJourney.start(
-      tester,
-      channels: const {_channel: 'general'},
-      useSavedCommunities: true,
-      beforeLaunch: (app) {
-        Community community(String name) => Community.create(
-          name: name,
-          relayUrl: 'https://$name.test',
-          nsec: app.relay.keys.nsec,
-          pubkey: app.relay.pubkey,
-        );
-        first = community('first');
-        second = community('second');
-        app.relay.otherHosts['second.test'] = FakeRelay(keys: app.relay.keys);
-        FlutterSecureStorage.setMockInitialValues({
-          'buzz_communities': jsonEncode([first, second]),
-          'buzz_active_community_id': first!.id,
-        });
-      },
-    );
+    final (app, _, first, second) = await _start(tester, sameKey: true);
     final container = ProviderScope.containerOf(
       tester.element(find.byType(App)),
       listen: false,
     );
     await app.openTab('Messages');
-    expect(container.read(activeCommunityProvider).value?.id, first!.id);
+    expect(container.read(activeCommunityProvider).value?.id, first.id);
 
     final firstRelay = app.relay;
     final requests = firstRelay.reqs.length;
     final queries = firstRelay.queries.length;
     await container
         .read(communityListProvider.notifier)
-        .switchCommunity(second!.id);
+        .switchCommunity(second.id);
     await tester.idle();
     await app.settle();
-    expect(container.read(activeCommunityProvider).value?.id, second!.id);
+    expect(container.read(activeCommunityProvider).value?.id, second.id);
 
     expect(firstRelay.reqs.skip(requests), isEmpty);
     expect(firstRelay.queries.skip(queries), isEmpty);
