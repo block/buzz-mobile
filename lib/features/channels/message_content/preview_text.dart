@@ -561,7 +561,7 @@ class _PreviewBuilder {
             _style,
           ),
         );
-      } else if (short != null) {
+      } else if (short != null && !links) {
         text(short);
       } else {
         _tokens(_unwrapEmphasis(shieldMarkdownEscapes(shown)));

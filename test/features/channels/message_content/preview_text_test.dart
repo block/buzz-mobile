@@ -464,6 +464,11 @@ void main() {
           PreviewText(shown.substring(0, shown.indexOf(' ('))),
         ], reason: link);
       }
+
+      final repo = 'buzz://repo?owner=${'ab' * 32}&d=app';
+      expect(messagePreviewPieces('[$repo]($repo)', maxLines: 2, links: true), [
+        PreviewText(repo),
+      ]);
     });
 
     test('escaped label text stays literal', () {
