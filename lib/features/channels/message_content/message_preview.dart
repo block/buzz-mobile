@@ -116,10 +116,18 @@ class MessagePreview extends HookConsumerWidget {
                 text: text,
                 style: _emphasisStyle(emphasis),
               ),
-              PreviewLink(:final label, :final message, :final emphasis) =>
+              PreviewLink(
+                :final label,
+                :final url,
+                :final message,
+                :final emphasis,
+              ) =>
                 TextSpan(
+                  // An untappable link keeps its destination readable.
                   text: message == null
-                      ? label
+                      ? (recognizers.containsKey(piece) || label == url
+                            ? label
+                            : '$label ($url)')
                       : ref.watch(
                           linkedMessageLabelProvider((
                             link: message,

@@ -202,7 +202,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(_plainText(tester), 'report.pdf docs');
+    expect(
+      _plainText(tester),
+      'report.pdf (https://relay.example.org/media/report.pdf) docs',
+    );
     final tappable = <String?>[];
     tester.widget<RichText>(find.byType(RichText).first).text.visitChildren((
       span,
