@@ -20343,12 +20343,18 @@ void main() {
 
     testWidgets('opens links in the channel description', (tester) async {
       final opened = <Object?>[];
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('plugins.flutter.io/url_launcher'),
-        (call) async {
-          opened.add(call.arguments);
-          return true;
-        },
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcher, (
+        call,
+      ) async {
+        opened.add(call.arguments);
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          launcher,
+          null,
+        ),
       );
       await tester.pumpWidget(
         _buildTestable(
