@@ -447,6 +447,25 @@ void main() {
       expect(pieces.whereType<PreviewLink>(), isEmpty);
     });
 
+    test('a link with no tap keeps its destination', () {
+      const add =
+          'buzz://add-community?relay=wss%3A%2F%2Fcommunity.example.org&name=Community';
+      for (final (link, shown) in [
+        ('[email us](mailto:team@x.com)', 'email us (mailto:team@x.com)'),
+        ('[call](tel:+15551234567)', 'call (tel:+15551234567)'),
+        ('[site](example.com)', 'site (example.com)'),
+        ('[add]($add)', 'add ($add)'),
+        ('[bad](buzz://channel/%FF)', 'bad (buzz://channel/%FF)'),
+      ]) {
+        expect(messagePreviewPieces(link, maxLines: 2, links: true), [
+          PreviewText(shown),
+        ], reason: link);
+        expect(messagePreviewPieces(link, maxLines: 2), [
+          PreviewText(shown.substring(0, shown.indexOf(' ('))),
+        ], reason: link);
+      }
+    });
+
     test('escaped label text stays literal', () {
       expect(
         messagePreviewPieces(

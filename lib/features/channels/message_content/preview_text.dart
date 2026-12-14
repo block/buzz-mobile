@@ -565,6 +565,8 @@ class _PreviewBuilder {
         text(short);
       } else {
         _tokens(_unwrapEmphasis(shieldMarkdownEscapes(shown)));
+        // A link with no tap keeps its destination readable.
+        if (links && shown != url) text(' ($url)');
       }
     }
     _tokens(_unwrapEmphasis(source.substring(start)));
