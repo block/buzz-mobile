@@ -241,7 +241,7 @@ class _LocationCard extends HookWidget {
                   .any((part) => part.trim().toLowerCase() == 'remote') ==
               true &&
           (location.isEmpty || isProfileCountry(location));
-      if (coords == null && remoteOnly) {
+      if (coords == null && (remoteOnly || location.isEmpty)) {
         final zoneLabel = switch (details.timeZone) {
           'US/Eastern' ||
           'America/New_York' ||
@@ -252,7 +252,8 @@ class _LocationCard extends HookWidget {
           'US/Pacific' ||
           'America/Los_Angeles' ||
           'America/Vancouver' => 'Pacific Time',
-          _ => local?.timeZoneName,
+          _ =>
+            remoteOnly ? local?.timeZoneName : zone?.name.replaceAll('_', ' '),
         };
         return _FactRows(
           fields: [
@@ -261,10 +262,14 @@ class _LocationCard extends HookWidget {
               value: [
                 ?zoneLabel,
                 if (location.isNotEmpty) location,
-                'Remote',
+                if (remoteOnly) 'Remote',
               ].join(' · '),
             ),
-            if (local != null) (label: 'Local time', value: caption),
+            if (local != null)
+              (
+                label: remoteOnly ? 'Local time' : 'Current time',
+                value: caption,
+              ),
           ],
         );
       }

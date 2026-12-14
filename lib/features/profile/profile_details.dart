@@ -131,10 +131,10 @@ class ProfileDetailsCards extends StatelessWidget {
               copied: copied,
             ),
           );
-    final hasLocation =
+    final hasPlace =
         (details.city?.trim().isNotEmpty ?? false) ||
-        _locations.containsKey(details.timeZone) ||
         details.coordinates != null;
+    final hasLocation = hasPlace || _locations.containsKey(details.timeZone);
     final description = about.trim().isNotEmpty
         ? about.trim()
         : details.talkToMeAbout?.trim() ?? '';
@@ -252,8 +252,8 @@ class ProfileDetailsCards extends StatelessWidget {
                     const SizedBox(height: 32),
                   ],
                   if (hasLocation) ...[
-                    const ProfileSectionLabel(
-                      label: 'Office Location',
+                    ProfileSectionLabel(
+                      label: hasPlace ? 'Office Location' : 'Local time',
                       title: true,
                       opaqueTitle: true,
                     ),

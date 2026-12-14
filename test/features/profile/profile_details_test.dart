@@ -34,6 +34,7 @@ void main() {
       ('Denver Metro (Remote), US', 'Denver Metro', 39.7392),
       ('NYC Metro (Remote), US', 'NYC Metro', 40.7128),
       ('Southern CA (Remote), US', 'Southern CA', 34.0),
+      (null, 'Eastern Time', null),
       ('Remote, US', 'Eastern Time · US · Remote', null),
     ]) {
       await tester.pumpWidget(
@@ -62,6 +63,10 @@ void main() {
         expect(globe, findsNothing);
         expect(find.text('Time zone'), findsOneWidget);
         expect(find.text('Local time'), findsOneWidget);
+        if (city == null) {
+          expect(find.text('Office Location'), findsNothing);
+          expect(find.text('Current time'), findsOneWidget);
+        }
       } else {
         expect(
           (tester.widget<UiKitView>(globe).creationParams as Map)['latitude'],
