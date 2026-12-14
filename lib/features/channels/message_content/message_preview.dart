@@ -271,16 +271,15 @@ class _OnPaint extends CustomPainter {
   bool shouldRepaint(_OnPaint oldDelegate) => false;
 }
 
-/// [source] cut at its last whitespace within [_maxLinkedSourceLength]
-/// UTF-16 units, then ` …`. Links mode draws only a few lines, so a longer
-/// source would only cost parsing. Cutting between words keeps every link
-/// whole; a source with no whitespace there stays as is.
+/// [source] cut by [previewCutNear] to about [_maxLinkedSourceLength] UTF-16
+/// units, then ` …`. Links mode draws only a few lines, so a longer source
+/// would only cost parsing.
 String _linkedSource(String source) {
   if (source.length <= _maxLinkedSourceLength) return source;
-  final end = source
-      .substring(0, _maxLinkedSourceLength)
-      .lastIndexOf(RegExp(r'\s'));
-  return end < 0 ? source : '${source.substring(0, end)} …';
+  final end = previewCutNear(source, _maxLinkedSourceLength);
+  return end >= source.length
+      ? source
+      : '${source.substring(0, end).trimRight()} …';
 }
 
 const _maxLinkedSourceLength = 600;

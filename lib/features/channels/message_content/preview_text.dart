@@ -184,6 +184,52 @@ List<PreviewPiece> messagePreviewPieces(
   return builder.pieces;
 }
 
+/// Where to cut [source] for a links-mode preview of about [limit] UTF-16
+/// units, at most [_maxLinkedCutExtension].
+///
+/// The cut goes at the last whitespace within [_maxCutBacktrack] units
+/// before [limit]. Without one there, a Markdown or bare link that crosses
+/// [limit] and ends within [_maxLinkedCutExtension] units is kept whole, so
+/// a short label behind a long destination stays tappable. Otherwise the
+/// cut is at [limit], moved before any link it would split, since a link
+/// cut in two would show raw Markdown or open a truncated address. The cut
+/// never splits a surrogate pair, and each search stays within the text
+/// before [limit], plus one try of the link found there.
+int previewCutNear(String source, int limit) {
+  var hard = limit;
+  if (_isHighSurrogate(source.codeUnitAt(hard - 1))) hard--;
+  final head = source.substring(0, hard);
+  final space = head.lastIndexOf(_space);
+  if (space >= limit - _maxCutBacktrack) {
+    // A link label can hold whitespace too.
+    final open = _unfinishedLink.firstMatch(head.substring(0, space));
+    final link = open == null ? null : _link.matchAsPrefix(source, open.start);
+    if (link == null || link.end <= space) return space;
+    return link.end <= _maxLinkedCutExtension ? link.end : link.start;
+  }
+  if (_unfinishedLink.firstMatch(head) case final open?) {
+    final link = _link.matchAsPrefix(source, open.start);
+    return link != null && link.end <= _maxLinkedCutExtension
+        ? link.end
+        : open.start;
+  }
+  if (_bareLinkTail.firstMatch(head) case final bare?) {
+    final link = _bareLink.matchAsPrefix(source, bare.start)!;
+    return link.end <= _maxLinkedCutExtension ? link.end : bare.start;
+  }
+  return hard;
+}
+
+const _maxCutBacktrack = 100;
+const _maxLinkedCutExtension = 1200;
+
+// The start of a Markdown link that the end of the text cuts off: in its
+// label, at its `](`, or in its destination.
+final _unfinishedLink = RegExp(r'!?\[[^\[\]]*(?:\](?:\(<?[^)\s>]*)?)?$');
+final _bareLink = RegExp(r'(?:https?|buzz)://\S*');
+final _bareLinkTail = RegExp(r'(?:https?|buzz)://\S*$');
+final _space = RegExp(r'\s');
+
 /// The leading part of [content] that [messagePreviewPieces] reads for a
 /// [maxLines] preview, so whole-message preprocessing such as link
 /// normalization and mention binding can run on just that part.

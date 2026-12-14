@@ -498,6 +498,37 @@ void main() {
     });
   });
 
+  group('previewCutNear', () {
+    test('cuts at the last whitespace, or hard without one', () {
+      expect(previewCutNear('ab ' * 300, 600), 599);
+      expect(previewCutNear('a' * 700, 600), 600);
+    });
+
+    test('keeps a Markdown link the cut would split whole', () {
+      final link = '[docs](https://example.org/${'a' * 700})';
+      expect(previewCutNear('see $link after', 600), 4 + link.length);
+      final spaced = '[read the docs](https://example.org/d)';
+      final source = '${'x' * 580}$spaced${'z' * 100}';
+      expect(previewCutNear(source, 600), 580 + spaced.length);
+    });
+
+    test('moves before a split link that ends past 1200', () {
+      final source = 'see [docs](https://example.org/${'a' * 1200}) after';
+      expect(previewCutNear(source, 600), 4);
+    });
+
+    test('keeps a bare link the cut would split whole, up to 1200', () {
+      final url = 'https://example.org/${'a' * 700}';
+      expect(previewCutNear('see $url after', 600), 4 + url.length);
+      final long = '${'x' * 590}https://example.org/${'a' * 700}';
+      expect(previewCutNear(long, 600), 590);
+    });
+
+    test('never splits a surrogate pair', () {
+      expect(previewCutNear('${'a' * 599}😀${'b' * 10}', 600), 599);
+    });
+  });
+
   test('an identity link previews the name its key resolves to', () {
     final link = '[@Prev\\.ious](nostr:${fullNpub(_alice)})';
     expect(_pieces('hi $link', mentionLabels: const {_alice: 'Current'}), [

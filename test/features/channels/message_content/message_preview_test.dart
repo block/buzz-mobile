@@ -268,6 +268,58 @@ void main() {
     expect(_plainText(tester).length, greaterThan(601));
   });
 
+  testWidgets('a description with no whitespace is still capped', (
+    tester,
+  ) async {
+    for (final content in ['[a](x' * 2000, '_b' * 2000]) {
+      await tester.pumpWidget(
+        _testable(
+          MessagePreview(content: content, maxLines: 3, openLinks: true),
+        ),
+      );
+      expect(
+        _plainText(tester).length,
+        lessThanOrEqualTo(1201),
+        reason: content.substring(0, 5),
+      );
+    }
+  });
+
+  testWidgets('a bare link crossing the cut stays whole', (tester) async {
+    final url = 'https://example.org/${'p' * 700}';
+    await tester.pumpWidget(
+      _testable(
+        MessagePreview(content: 'See: $url', maxLines: 3, openLinks: true),
+      ),
+    );
+    expect(_plainText(tester), 'See: $url');
+  });
+
+  testWidgets('a short label behind a long destination stays tappable', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _testable(
+        MessagePreview(
+          content:
+              'See [docs](https://example.org/docs?token=${'a' * 650}) for setup',
+          maxLines: 3,
+          openLinks: true,
+        ),
+      ),
+    );
+
+    expect(_plainText(tester), 'See docs …');
+    final tappable = <String?>[];
+    tester.widget<RichText>(find.byType(RichText).first).text.visitChildren((
+      span,
+    ) {
+      if (span is TextSpan && span.recognizer != null) tappable.add(span.text);
+      return true;
+    });
+    expect(tappable, ['docs']);
+  });
+
   testWidgets('the 600-character cut keeps links whole', (tester) async {
     await tester.pumpWidget(
       _testable(
