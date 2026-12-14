@@ -50,14 +50,17 @@ const _dmId = '22222222-3333-4444-8555-666666666666';
 const _alice =
     'a11ce00000000000000000000000000000000000000000000000000000000000';
 
-Widget _testable(Widget child) => ProviderScope(
+Widget _testable(
+  Widget child, {
+  List<CustomEmoji> emoji = const [
+    CustomEmoji(shortcode: 'wave', url: 'https://example.com/w.png'),
+  ],
+}) => ProviderScope(
   overrides: [
     channelIdsByNameProvider.overrideWith(_ChannelNames.new),
     channelsProvider.overrideWith(_PreviewChannels.new),
     myPubkeyProvider.overrideWithValue(_alice),
-    customEmojiListProvider.overrideWithValue([
-      const CustomEmoji(shortcode: 'wave', url: 'https://example.com/w.png'),
-    ]),
+    customEmojiListProvider.overrideWithValue(emoji),
   ],
   child: MaterialApp(
     theme: AppTheme.light(),
@@ -214,6 +217,39 @@ void main() {
       return true;
     });
     expect(tappable, ['docs']);
+  });
+
+  testWidgets('a linked preview builds no emoji its line clip hides', (
+    tester,
+  ) async {
+    for (final (content, shown) in [
+      ('${'word ' * 40}:e0: :e1:', 0),
+      (':e0: hello', 1),
+    ]) {
+      await tester.pumpWidget(
+        _testable(
+          SizedBox(
+            width: 200,
+            child: MessagePreview(
+              content: content,
+              maxLines: 3,
+              openLinks: true,
+            ),
+          ),
+          emoji: const [
+            CustomEmoji(shortcode: 'e0', url: 'https://example.com/e0.png'),
+            CustomEmoji(shortcode: 'e1', url: 'https://example.com/e1.png'),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byType(CustomEmojiImage),
+        findsNWidgets(shown),
+        reason: content,
+      );
+    }
   });
 
   testWidgets('renders nothing for empty content', (tester) async {

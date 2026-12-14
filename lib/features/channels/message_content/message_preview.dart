@@ -184,11 +184,7 @@ class MessagePreview extends HookConsumerWidget {
                 ),
               PreviewEmoji(:final shortcode, :final url) => WidgetSpan(
                 alignment: PlaceholderAlignment.middle,
-                child: CustomEmojiImage(
-                  shortcode: shortcode,
-                  url: url,
-                  size: kCustomEmojiInlineSize,
-                ),
+                child: _customEmoji(shortcode, url, whenPainted: openLinks),
               ),
               PreviewChannel(:final name) => WidgetSpan(
                 alignment: PlaceholderAlignment.baseline,
@@ -216,6 +212,58 @@ class MessagePreview extends HookConsumerWidget {
       overflow: TextOverflow.ellipsis,
     );
   }
+}
+
+Widget _customEmoji(String shortcode, String url, {required bool whenPainted}) {
+  final image = CustomEmojiImage(
+    shortcode: shortcode,
+    url: url,
+    size: kCustomEmojiInlineSize,
+  );
+  return whenPainted
+      ? _BuildWhenPainted(size: kCustomEmojiInlineSize, child: image)
+      : image;
+}
+
+/// Builds [child] only once a [size] box in its place has painted.
+///
+/// [Text.rich] builds every [WidgetSpan], including those laid out past
+/// `maxLines` that it never paints, so an image there would download for
+/// nothing.
+class _BuildWhenPainted extends HookWidget {
+  final double size;
+  final Widget child;
+
+  const _BuildWhenPainted({required this.size, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final painted = useState(false);
+    final scheduled = useRef(false);
+    if (painted.value) return child;
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _OnPaint(() {
+        if (scheduled.value) return;
+        scheduled.value = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) painted.value = true;
+        });
+      }),
+    );
+  }
+}
+
+class _OnPaint extends CustomPainter {
+  final VoidCallback onPaint;
+
+  const _OnPaint(this.onPaint);
+
+  @override
+  void paint(Canvas canvas, Size size) => onPaint();
+
+  @override
+  bool shouldRepaint(_OnPaint oldDelegate) => false;
 }
 
 TextStyle? _emphasisStyle(PreviewEmphasis? emphasis) => switch (emphasis) {
