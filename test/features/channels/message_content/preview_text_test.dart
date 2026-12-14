@@ -381,15 +381,53 @@ void main() {
         ),
         [
           const PreviewText('See ', PreviewEmphasis.bold),
-          const PreviewLink('docs', 'https://x.y/docs'),
+          const PreviewLink(
+            'docs',
+            'https://x.y/docs',
+            null,
+            PreviewEmphasis.bold,
+          ),
           const PreviewText(' for help', PreviewEmphasis.bold),
+        ],
+      );
+    });
+
+    test('a struck-out link keeps its strike', () {
+      expect(
+        messagePreviewPieces(
+          '~~[Old runbook](https://x.y/old)~~',
+          maxLines: 2,
+          links: true,
+        ),
+        [
+          const PreviewLink(
+            'Old runbook',
+            'https://x.y/old',
+            null,
+            PreviewEmphasis.strikethrough,
+          ),
+        ],
+      );
+    });
+
+    test('delimiters inside a link do not start emphasis', () {
+      expect(
+        messagePreviewPieces(
+          '[Search](https://x.y/?q=*) *today*',
+          maxLines: 2,
+          links: true,
+        ),
+        [
+          const PreviewLink('Search', 'https://x.y/?q=*'),
+          const PreviewText(' '),
+          const PreviewText('today', PreviewEmphasis.italic),
         ],
       );
     });
 
     test('only links the thread view can open become links', () {
       final pieces = messagePreviewPieces(
-        '[add](buzz://community/add?relay=x) '
+        '[add](buzz://add-community?relay=wss%3A%2F%2Fcommunity.example.org&name=Community) '
         '[repo](buzz://repo?owner=${'ab' * 32}&d=app) '
         '[bad](buzz://channel/%FF)',
         maxLines: 2,

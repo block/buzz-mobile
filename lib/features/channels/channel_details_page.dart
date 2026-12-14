@@ -844,7 +844,8 @@ class ChannelDetailsPage extends HookConsumerWidget {
               context: context,
               ref: ref,
               channelId: channelId,
-              currentChannelId: resolvedChannel.id,
+              // Only Details opened from a chat sits over that chat.
+              currentChannelId: inSheet ? '' : resolvedChannel.id,
             ),
           ),
           avatar: counterpart == null

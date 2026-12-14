@@ -149,36 +149,32 @@ void main() {
     expect(_plainText(tester), 'Image');
   });
 
-  testWidgets('untappable links keep their labels and formatting', (
-    tester,
-  ) async {
+  testWidgets('a struck-out link is struck and still tappable', (tester) async {
     await tester.pumpWidget(
       _testable(
         const MessagePreview(
-          content: '**Runbook** [Diagram](https://example.org/diagram.png)',
+          content: '~~[Old runbook](https://example.org/old)~~',
           openLinks: true,
-          tapLinks: false,
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(_plainText(tester), 'Runbook Diagram');
-    final spans = <TextSpan>[];
+    TextSpan? link;
     tester.widget<RichText>(find.byType(RichText).first).text.visitChildren((
       span,
     ) {
-      if (span is TextSpan) spans.add(span);
+      if (span is TextSpan && span.recognizer != null) link = span;
       return true;
     });
+    expect(link?.text, 'Old runbook');
     expect(
-      spans
-          .where((span) => span.style?.fontWeight == FontWeight.w600)
-          .single
-          .text,
-      'Runbook',
+      link?.style?.decoration,
+      TextDecoration.combine([
+        TextDecoration.underline,
+        TextDecoration.lineThrough,
+      ]),
     );
-    expect(spans.where((span) => span.recognizer != null), isEmpty);
   });
 
   testWidgets('renders nothing for empty content', (tester) async {

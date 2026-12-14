@@ -20,10 +20,6 @@ class MessagePreview extends HookConsumerWidget {
   /// Draws links as links that open their target, as in the thread view.
   final bool openLinks;
 
-  /// With [openLinks], whether links respond to taps. When false they keep
-  /// their labels but read as plain text.
-  final bool tapLinks;
-
   /// Opens a channel link; without it, the deep-link dispatcher does.
   final void Function(String channelId)? onChannelTap;
 
@@ -38,7 +34,6 @@ class MessagePreview extends HookConsumerWidget {
     this.baseStyle,
     this.textAlign,
     this.openLinks = false,
-    this.tapLinks = true,
     this.onChannelTap,
   });
 
@@ -89,13 +84,12 @@ class MessagePreview extends HookConsumerWidget {
     final channelTap = useRef(onChannelTap)..value = onChannelTap;
     final recognizers = useMemoized(
       () => {
-        if (tapLinks)
-          for (final piece in pieces.whereType<PreviewLink>())
-            piece: TapGestureRecognizer()
-              ..onTap = () =>
-                  unawaited(_openLink(context, ref, piece, channelTap.value)),
+        for (final piece in pieces.whereType<PreviewLink>())
+          piece: TapGestureRecognizer()
+            ..onTap = () =>
+                unawaited(_openLink(context, ref, piece, channelTap.value)),
       },
-      [pieces, tapLinks],
+      [pieces],
     );
     useEffect(
       () => () {
@@ -117,43 +111,39 @@ class MessagePreview extends HookConsumerWidget {
             switch (piece) {
               PreviewText(:final text, :final emphasis) => TextSpan(
                 text: text,
-                style: switch (emphasis) {
-                  null => null,
-                  PreviewEmphasis.bold => const TextStyle(
-                    fontWeight: FontWeight.w600,
-                  ),
-                  PreviewEmphasis.italic => const TextStyle(
-                    fontStyle: FontStyle.italic,
-                  ),
-                  PreviewEmphasis.strikethrough => const TextStyle(
-                    decoration: TextDecoration.lineThrough,
-                  ),
-                  PreviewEmphasis.underline => const TextStyle(
-                    decoration: TextDecoration.underline,
-                  ),
-                },
+                style: _emphasisStyle(emphasis),
               ),
-              PreviewLink(:final label, :final message) => TextSpan(
-                text: message == null
-                    ? label
-                    : ref.watch(
-                        linkedMessageLabelProvider((
-                          link: message,
-                          knownName: _channelNameForId(
-                            channelNames,
-                            message.channelId,
+              PreviewLink(:final label, :final message, :final emphasis) =>
+                TextSpan(
+                  text: message == null
+                      ? label
+                      : ref.watch(
+                          linkedMessageLabelProvider((
+                            link: message,
+                            knownName: _channelNameForId(
+                              channelNames,
+                              message.channelId,
+                            ),
+                            cacheOnly: true,
+                          )),
+                        ),
+                  style:
+                      TextStyle(
+                            color: context.colors.tertiary,
+                            decoration: TextDecoration.underline,
+                          )
+                          .merge(_emphasisStyle(emphasis))
+                          .copyWith(
+                            decoration:
+                                emphasis == PreviewEmphasis.strikethrough
+                                ? TextDecoration.combine([
+                                    TextDecoration.underline,
+                                    TextDecoration.lineThrough,
+                                  ])
+                                : TextDecoration.underline,
                           ),
-                          cacheOnly: true,
-                        )),
-                      ),
-                style: tapLinks
-                    ? TextStyle(
-                        color: context.colors.tertiary,
-                        decoration: TextDecoration.underline,
-                      )
-                    : null,
-                recognizer: recognizers[piece],
-              ),
+                  recognizer: recognizers[piece],
+                ),
               PreviewMessageLink(:final link) => TextSpan(
                 text: ref.watch(
                   linkedMessageLabelProvider((
@@ -215,6 +205,18 @@ class MessagePreview extends HookConsumerWidget {
     );
   }
 }
+
+TextStyle? _emphasisStyle(PreviewEmphasis? emphasis) => switch (emphasis) {
+  null => null,
+  PreviewEmphasis.bold => const TextStyle(fontWeight: FontWeight.w600),
+  PreviewEmphasis.italic => const TextStyle(fontStyle: FontStyle.italic),
+  PreviewEmphasis.strikethrough => const TextStyle(
+    decoration: TextDecoration.lineThrough,
+  ),
+  PreviewEmphasis.underline => const TextStyle(
+    decoration: TextDecoration.underline,
+  ),
+};
 
 /// Opens [link] as the thread view does: channels through [onChannelTap],
 /// message and invite links through the dispatcher, files on the current

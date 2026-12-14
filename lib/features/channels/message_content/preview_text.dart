@@ -95,16 +95,20 @@ final class PreviewLink extends PreviewPiece {
 
   /// A message permalink whose label the preview widget resolves instead.
   final MessageDeepLink? message;
-  const PreviewLink(this.label, this.url, [this.message]);
+
+  /// Emphasis wrapping the whole link, such as a struck-out link.
+  final PreviewEmphasis? emphasis;
+  const PreviewLink(this.label, this.url, [this.message, this.emphasis]);
 
   @override
   bool operator ==(Object other) =>
       other is PreviewLink &&
       other.label == label &&
       other.url == url &&
-      other.message == message;
+      other.message == message &&
+      other.emphasis == emphasis;
   @override
-  int get hashCode => Object.hash(label, url, message);
+  int get hashCode => Object.hash(label, url, message, emphasis);
   @override
   String toString() => 'PreviewLink($label, $url)';
 }
@@ -330,6 +334,7 @@ final _emphasis = [
   RegExp(r'~~(?=\S)(.+?)(?<=\S)~~'),
   RegExp(r'<u>(.+?)</u>', caseSensitive: false),
 ];
+const _emphasisDelimiters = [(2, 2), (2, 2), (1, 1), (1, 1), (2, 2), (3, 4)];
 const _emphasisKinds = [
   PreviewEmphasis.bold,
   PreviewEmphasis.bold,
@@ -454,27 +459,38 @@ class _PreviewBuilder {
   /// links inside it; emphasis nested inside it is unwrapped.
   void _inline(String text) {
     final source = shieldMarkdownEscapes(text);
+    if (!links) return _linked(source);
+    // Match emphasis with each link masked out, so delimiters inside a URL
+    // or label can't open or close a run around it.
+    final masked = source.replaceAllMapped(
+      _link,
+      (m) => '\uE000' * (m.end - m.start),
+    );
+    // Each pattern's next match from `start`, rescanned only once passed.
+    final next = <Match?>[
+      for (final pattern in _emphasis) pattern.firstMatch(masked),
+    ];
     var start = 0;
-    final spans = [for (final m in _link.allMatches(source)) (m.start, m.end)];
-    bool cutsLink(int i) => spans.any((s) => s.$1 < i && i < s.$2);
-    while (links) {
-      ({Match match, PreviewEmphasis kind})? first;
+    while (true) {
+      int? first;
       for (final (index, pattern) in _emphasis.indexed) {
-        final match = pattern
-            .allMatches(source, start)
-            .where((m) => !cutsLink(m.start) && !cutsLink(m.end))
-            .firstOrNull;
+        if (next[index] case final match? when match.start < start) {
+          next[index] = pattern.allMatches(masked, start).firstOrNull;
+        }
+        final match = next[index];
         if (match != null &&
-            (first == null || match.start < first.match.start)) {
-          first = (match: match, kind: _emphasisKinds[index]);
+            (first == null || match.start < next[first]!.start)) {
+          first = index;
         }
       }
       if (first == null) break;
-      _linked(source.substring(start, first.match.start));
-      _style = first.kind;
-      _linked(first.match[1]!);
+      final match = next[first]!;
+      final (open, close) = _emphasisDelimiters[first];
+      _linked(source.substring(start, match.start));
+      _style = _emphasisKinds[first];
+      _linked(source.substring(match.start + open, match.end - close));
       _style = null;
-      start = first.match.end;
+      start = match.end;
     }
     _linked(source.substring(start));
   }
@@ -514,7 +530,7 @@ class _PreviewBuilder {
               _unwrapEmphasis(shieldMarkdownEscapes(shown)) == url)) {
         add(
           links
-              ? PreviewLink(url, url, deepLink)
+              ? PreviewLink(url, url, deepLink, _style)
               : PreviewMessageLink(deepLink),
         );
         continue;
@@ -539,6 +555,8 @@ class _PreviewBuilder {
                         _unwrapEmphasis(shieldMarkdownEscapes(shown)),
                       )),
             url,
+            null,
+            _style,
           ),
         );
       } else if (short != null) {
