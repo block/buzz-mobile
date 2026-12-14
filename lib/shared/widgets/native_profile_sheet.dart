@@ -3,6 +3,7 @@ import 'dart:ui' show FrameTiming;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/utility_surface_theme.dart';
+import 'profile_sheet_bottom_inset.dart';
 
 const _channel = MethodChannel('buzz/profile_sheet');
 int _nextId = 0;
@@ -26,24 +27,6 @@ Future<void>? dismissNativeProfilesForNavigation() {
     session.dismiss();
   }
   return Future.wait(sessions.map((s) => s.closed));
-}
-
-/// Space reserved below the navigator by the persistent call controls.
-class ProfileSheetBottomInset extends InheritedWidget {
-  const ProfileSheetBottomInset({
-    required this.height,
-    required super.child,
-    super.key,
-  });
-  final double height;
-  static double of(BuildContext context) =>
-      context
-          .dependOnInheritedWidgetOfExactType<ProfileSheetBottomInset>()
-          ?.height ??
-      0;
-  @override
-  bool updateShouldNotify(ProfileSheetBottomInset oldWidget) =>
-      height != oldWidget.height;
 }
 
 class NativeProfileSheet extends InheritedWidget {
