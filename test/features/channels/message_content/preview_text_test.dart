@@ -226,6 +226,17 @@ void main() {
       );
     });
 
+    test('the hidden overflow line builds no emoji', () {
+      expect(
+        _pieces(
+          'one\n:wave:',
+          maxLines: 1,
+          customEmoji: {'wave': 'https://e/wave.png'},
+        ).whereType<PreviewEmoji>(),
+        isEmpty,
+      );
+    });
+
     test('known custom emoji become images, unknown stay text', () {
       expect(
         _pieces(

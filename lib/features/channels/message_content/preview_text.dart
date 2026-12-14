@@ -166,15 +166,17 @@ List<PreviewPiece> messagePreviewPieces(
     channelNames: channelNames,
     imetaByUrl: imetaByUrl,
   );
-  var first = true;
+  var index = 0;
   for (final line in _keptLines(content, maxLines)) {
-    if (!first) builder.text('\n');
-    first = false;
-    if (line.code) {
+    if (index > 0) builder.text('\n');
+    // The line past maxLines only forces the ellipsis and is never drawn,
+    // so it stays plain text and loads no images.
+    if (line.code || index == maxLines) {
       builder.text(line.text);
     } else {
       builder.line(line.text);
     }
+    index++;
   }
   return builder.pieces;
 }
@@ -192,18 +194,15 @@ String messagePreviewSource(String content, {required int maxLines}) {
 
 /// The keys of the identity links a [maxLines] preview of [content] draws,
 /// read as the preview reads them (outside code, within its source limit),
-/// so a row resolves and loads only names it shows. The preview reads one
-/// line past [maxLines] to know it overflows; that line is never drawn.
+/// so a row resolves and loads only names it shows.
 Set<String> messagePreviewIdentityKeys(
   String content, {
   required int maxLines,
 }) => maxLines > 0 && content.contains('nostr:npub1')
     ? {
         for (final piece in messagePreviewPieces(
-          normalizeBareLinks(
-            messagePreviewSource(content, maxLines: maxLines - 1),
-          ),
-          maxLines: maxLines - 1,
+          normalizeBareLinks(messagePreviewSource(content, maxLines: maxLines)),
+          maxLines: maxLines,
         ))
           if (piece is PreviewMention) piece.pubkey,
       }
