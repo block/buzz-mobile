@@ -144,17 +144,19 @@ class ProfileDetailsCards extends StatelessWidget {
           if (field.value.trim().isNotEmpty) field.label: field,
       };
       final email = personal.remove('Email');
-      final handle = ldap?.trim() ?? '';
+      final handle = (ldap?.trim() ?? '').replaceFirst(RegExp(r'^@+'), '');
       final identity = [
         ?personal.remove('Pronouns'),
         ?personal.remove('Pronunciation'),
         ...personal.values,
       ];
-      final hasContact =
-          email != null || handle.isNotEmpty || address.isNotEmpty;
+      final hasContact = email != null || address.isNotEmpty;
       final timeOnly = hasLocation && !hasPlace;
       final hasAbout =
-          description.isNotEmpty || identity.isNotEmpty || timeOnly;
+          description.isNotEmpty ||
+          identity.isNotEmpty ||
+          handle.isNotEmpty ||
+          timeOnly;
       final hasRoster = details.lead != null || details.teammates.isNotEmpty;
       final teamName = details.team
           .where((f) => f.label == 'Team' && f.value.trim().isNotEmpty)
@@ -191,12 +193,31 @@ class ProfileDetailsCards extends StatelessWidget {
                     if (description.isNotEmpty && identity.isNotEmpty)
                       const SizedBox(height: 32),
                     if (identity.isNotEmpty) _FactRows(fields: identity),
+                    if (handle.isNotEmpty) ...[
+                      _aboutIconRow(
+                        context,
+                        BuzzIcons.atSign,
+                        'LDAP',
+                        handle,
+                        afterBio: description.isNotEmpty && identity.isEmpty,
+                        onTap: () async {
+                          await Clipboard.setData(ClipboardData(text: handle));
+                          if (context.mounted) {
+                            showBuzzToast(context, 'LDAP copied');
+                          }
+                        },
+                      ),
+                      if (timeOnly) _aboutDivider(context),
+                    ],
                     if (timeOnly) ...[
                       if (identity.isNotEmpty) const SizedBox(height: Grid.xs),
                       _LocationCard(
                         details: details,
                         avatarUrl: avatarUrl,
-                        followsBio: description.isNotEmpty && identity.isEmpty,
+                        followsBio:
+                            handle.isEmpty &&
+                            description.isNotEmpty &&
+                            identity.isEmpty,
                         flat: true,
                       ),
                     ],
@@ -204,6 +225,7 @@ class ProfileDetailsCards extends StatelessWidget {
                       height:
                           description.isNotEmpty &&
                               identity.isEmpty &&
+                              handle.isEmpty &&
                               !timeOnly &&
                               hasContact
                           ? 60
@@ -234,14 +256,6 @@ class ProfileDetailsCards extends StatelessWidget {
                       if (email != null) const SizedBox(height: 16),
                       _ArtworkFact(label: 'NIP-05', value: address),
                     ],
-                    if ((email != null || address.isNotEmpty) &&
-                        handle.isNotEmpty)
-                      const SizedBox(height: 16),
-                    if (handle.isNotEmpty)
-                      _ArtworkFact(
-                        label: 'LDAP',
-                        value: handle.startsWith('@') ? handle : '@$handle',
-                      ),
                     const SizedBox(height: 30),
                   ],
                   if (hasRoster || teamFacts.isNotEmpty) ...[

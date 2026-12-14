@@ -236,7 +236,7 @@ void main() {
       expect(find.text('Team'), findsOneWidget);
       expect(find.text('Design'), findsOneWidget);
       expect(find.text('Org'), findsNothing);
-      expect(find.text('@alex'), findsOneWidget);
+      expect(find.text('alex'), findsOneWidget);
       final address = find.text('alex@example.org');
       expect(tester.widget<Text>(address).maxLines, isNull);
       expect(
@@ -244,12 +244,12 @@ void main() {
             tester.getTopRight(address).dx,
         Grid.half,
       );
-      final ldap = tester.getTopLeft(find.text('LDAP'));
+      final ldap = tester.getTopLeft(find.text('alex'));
       final email = tester.getTopLeft(find.text('Email'));
       final pronouns = tester.getTopLeft(find.text('Pronouns'));
       expect(email.dy, greaterThan(tester.getTopLeft(find.text('Contact')).dy));
-      expect(email.dx, ldap.dx);
-      expect(ldap.dy, greaterThan(email.dy));
+      expect(find.byIcon(BuzzIcons.atSign), findsOneWidget);
+      expect(ldap.dy, lessThan(email.dy));
       expect(
         tester.getTopLeft(find.text('Contact')).dy,
         greaterThan(pronouns.dy),
@@ -263,7 +263,6 @@ void main() {
         greaterThan(pronouns.dy),
       );
       expect(tester.getSize(find.text('Email')).width, width);
-      expect(tester.getSize(find.text('LDAP')).width, width);
       expect(find.text('AL-eks'), findsOneWidget);
       final card = find.bySemanticsLabel('Alex, Lead');
       expect(

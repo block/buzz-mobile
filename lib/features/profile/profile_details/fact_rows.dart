@@ -108,3 +108,62 @@ class _ProfileRow extends StatelessWidget {
     );
   }
 }
+
+const _aboutIconSize = 20.0;
+Widget _aboutIconRow(
+  BuildContext context,
+  IconData icon,
+  String label,
+  String value, {
+  bool afterBio = false,
+  VoidCallback? onTap,
+}) => Semantics(
+  label: label,
+  button: onTap == null ? null : true,
+  onTap: onTap,
+  value: value,
+  excludeSemantics: true,
+  child: InkWell(
+    onTap: onTap,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Padding(
+        padding: EdgeInsets.only(
+          top: afterBio ? 32 : 0,
+          bottom: afterBio ? 16 : 0,
+        ),
+        child: Row(
+          children: [
+            Transform.translate(
+              offset: const Offset(0, 1),
+              child: Icon(icon, size: _aboutIconSize),
+            ),
+            const SizedBox(width: Grid.gutter),
+            Flexible(
+              child: ProfileSectionLabel(
+                label: value,
+                body: true,
+                messageTypography: true,
+                textStyle: _profileBodyTextStyle,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  ),
+);
+
+Widget _aboutDivider(BuildContext context) {
+  final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
+  return Padding(
+    padding: const EdgeInsetsDirectional.only(
+      start: _aboutIconSize + Grid.gutter,
+    ),
+    child: Divider(
+      height: hairline,
+      thickness: hairline,
+      color: context.colors.onSurface.withValues(alpha: .28),
+    ),
+  );
+}

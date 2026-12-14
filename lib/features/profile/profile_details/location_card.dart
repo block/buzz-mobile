@@ -257,63 +257,17 @@ class _LocationCard extends HookWidget {
             remoteOnly ? local?.timeZoneName : zone?.name.replaceAll('_', ' '),
         };
         if (location.isEmpty && zoneLabel != null && local != null) {
-          const iconSize = 20.0;
-          final hairline = 1 / MediaQuery.devicePixelRatioOf(context);
-          Widget row(
-            IconData icon,
-            String label,
-            String value, {
-            bool afterBio = false,
-          }) => Semantics(
-            label: label,
-            value: value,
-            excludeSemantics: true,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 48),
-              child: Padding(
-                padding: EdgeInsets.only(
-                  top: afterBio ? 32 : 0,
-                  bottom: afterBio ? 16 : 0,
-                ),
-                child: Row(
-                  children: [
-                    Transform.translate(
-                      offset: const Offset(0, 1),
-                      child: Icon(icon, size: iconSize),
-                    ),
-                    const SizedBox(width: Grid.gutter),
-                    Flexible(
-                      child: ProfileSectionLabel(
-                        label: value,
-                        body: true,
-                        messageTypography: true,
-                        textStyle: _profileBodyTextStyle,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
           return Column(
             children: [
-              row(
+              _aboutIconRow(
+                context,
                 BuzzIcons.world,
                 'Time zone',
                 zoneLabel,
                 afterBio: followsBio,
               ),
-              Padding(
-                padding: const EdgeInsetsDirectional.only(
-                  start: iconSize + Grid.gutter,
-                ),
-                child: Divider(
-                  height: hairline,
-                  thickness: hairline,
-                  color: context.colors.onSurface.withValues(alpha: .28),
-                ),
-              ),
-              row(BuzzIcons.clock, 'Local time', caption),
+              _aboutDivider(context),
+              _aboutIconRow(context, BuzzIcons.clock, 'Local time', caption),
             ],
           );
         }
