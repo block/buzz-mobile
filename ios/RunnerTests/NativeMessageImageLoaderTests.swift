@@ -222,7 +222,8 @@ final class NativeReactionDetailsTests: XCTestCase {
   }
 
   @MainActor func testSheetRequestsEachEmojiOnceAndRebuildsReuseIt() throws {
-    let party = "https://relay.example/media/party.png"
+    // Requested as spelled, not percent-encoded, so Flutter's caches match.
+    let party = "https://relay.example/media/fête.png"
     let broken = "https://relay.example/media/broken.png"
     let reactions: [[String: Any]] = [
       ["emoji": ":party:", "imageKey": party, "isShortcode": true, "count": 1, "users": ["person"]],
@@ -237,8 +238,8 @@ final class NativeReactionDetailsTests: XCTestCase {
     }
     var requested: [String] = []
     controller.loadEmoji = { url in
-      requested.append(url.absoluteString)
-      guard url.absoluteString == party else { throw CancellationError() }
+      requested.append(url)
+      guard url == party else { throw CancellationError() }
       return png
     }
     controller.loadViewIfNeeded()

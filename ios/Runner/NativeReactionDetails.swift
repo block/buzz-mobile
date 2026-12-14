@@ -11,7 +11,7 @@ final class NativeReactionDetailsViewController: UIViewController, UITableViewDa
   private let addReactionIconCodePoint: Int
   var onToggle: ((String) -> Void)?
   /// Encoded custom emoji bytes from Flutter, which shares its media cache.
-  var loadEmoji: ((URL) async throws -> Data)?
+  var loadEmoji: ((String) async throws -> Data)?
   private let sheetColor: UIColor
   private let foregroundColor: UIColor
   private let outlineColor: UIColor
@@ -319,12 +319,12 @@ final class NativeReactionDetailsViewController: UIViewController, UITableViewDa
 
   private func requestEmoji(_ key: String) {
     guard requestedEmoji.insert(key).inserted else { return }
-    guard let loadEmoji, let url = URL(string: key) else {
+    guard let loadEmoji else {
       showEmoji(url: key, bytes: nil)
       return
     }
     Task { [weak self] in
-      let bytes = try? await loadEmoji(url)
+      let bytes = try? await loadEmoji(key)
       self?.showEmoji(url: key, bytes: bytes)
     }
   }

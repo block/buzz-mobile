@@ -7,19 +7,21 @@ private struct NativeEmojiMediaBytesError: Error {}
 /// Encoded image bytes from Flutter for a native view that decodes them
 /// itself. Flutter serves them from the media disk cache that chat surfaces
 /// share, or downloads them once, handling relay variants and auth.
-/// Cancelling the task cancels the request.
+/// Cancelling the task cancels the request. Pass a URL exactly as Flutter
+/// spelled it: a `URL` round trip percent-encodes non-ASCII characters, and
+/// Flutter's caches match the exact string.
 enum NativeMediaBytes {
   @MainActor private static var nextRequestID = 0
 
   @MainActor
-  static func load(_ url: URL, over channel: FlutterMethodChannel) async throws -> Data {
+  static func load(_ url: String, over channel: FlutterMethodChannel) async throws -> Data {
     nextRequestID += 1
     let id = nextRequestID
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         channel.invokeMethod(
           "mediaBytes",
-          arguments: ["id": id, "url": url.absoluteString]
+          arguments: ["id": id, "url": url]
         ) { result in
           guard let bytes = result as? FlutterStandardTypedData else {
             continuation.resume(throwing: NativeEmojiMediaBytesError())
@@ -71,7 +73,7 @@ final class NativeEmojiPickerCoordinator: NSObject,
     guard let channel = activeCoordinator?.channel else {
       throw NativeEmojiMediaBytesError()
     }
-    return try await NativeMediaBytes.load(url, over: channel)
+    return try await NativeMediaBytes.load(url.absoluteString, over: channel)
   }
 
   @MainActor
