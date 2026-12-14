@@ -152,7 +152,9 @@ class ProfileDetailsCards extends StatelessWidget {
       ];
       final hasContact =
           email != null || handle.isNotEmpty || address.isNotEmpty;
-      final hasAbout = description.isNotEmpty || identity.isNotEmpty;
+      final timeOnly = hasLocation && !hasPlace;
+      final hasAbout =
+          description.isNotEmpty || identity.isNotEmpty || timeOnly;
       final hasRoster = details.lead != null || details.teammates.isNotEmpty;
       final teamName = details.team
           .where((f) => f.label == 'Team' && f.value.trim().isNotEmpty)
@@ -186,13 +188,23 @@ class ProfileDetailsCards extends StatelessWidget {
                         body: true,
                         textStyle: _profileBodyTextStyle,
                       ),
-                    if (description.isNotEmpty && identity.isNotEmpty)
+                    if (description.isNotEmpty &&
+                        (identity.isNotEmpty || timeOnly))
                       const SizedBox(height: 32),
                     if (identity.isNotEmpty) _FactRows(fields: identity),
+                    if (timeOnly) ...[
+                      if (identity.isNotEmpty) const SizedBox(height: Grid.xs),
+                      _LocationCard(
+                        details: details,
+                        avatarUrl: avatarUrl,
+                        flat: true,
+                      ),
+                    ],
                     SizedBox(
                       height:
                           description.isNotEmpty &&
                               identity.isEmpty &&
+                              !timeOnly &&
                               hasContact
                           ? 60
                           : 30,
@@ -251,15 +263,13 @@ class ProfileDetailsCards extends StatelessWidget {
                       ),
                     const SizedBox(height: 32),
                   ],
-                  if (hasLocation) ...[
-                    if (hasPlace) ...[
-                      const ProfileSectionLabel(
-                        label: 'Office Location',
-                        title: true,
-                        opaqueTitle: true,
-                      ),
-                      const SizedBox(height: 8),
-                    ],
+                  if (hasPlace) ...[
+                    const ProfileSectionLabel(
+                      label: 'Office Location',
+                      title: true,
+                      opaqueTitle: true,
+                    ),
+                    const SizedBox(height: 8),
                     _LocationCard(
                       details: details,
                       avatarUrl: avatarUrl,

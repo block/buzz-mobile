@@ -255,6 +255,22 @@ class _LocationCard extends HookWidget {
           _ =>
             remoteOnly ? local?.timeZoneName : zone?.name.replaceAll('_', ' '),
         };
+        if (location.isEmpty && zoneLabel != null && local != null) {
+          return Column(
+            children: [
+              _ProfileRow(
+                icon: Icons.public,
+                label: 'Time zone',
+                value: zoneLabel,
+              ),
+              _ProfileRow(
+                icon: BuzzIcons.clock,
+                label: 'Local time',
+                value: caption,
+              ),
+            ],
+          );
+        }
         return _FactRows(
           fields: [
             (
