@@ -86,6 +86,10 @@ final _npubs = <String, String>{};
 @visibleForTesting
 const npubCacheLimit = 8192;
 
+/// How many keys have been encoded and kept so far.
+@visibleForTesting
+int get npubCacheSize => _npubs.length;
+
 String _encodeNpub(String hexPubkey) {
   final cached = _npubs[hexPubkey];
   if (cached != null) return cached;
