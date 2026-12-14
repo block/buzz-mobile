@@ -14,8 +14,11 @@ final class BuzzNotificationEnrichmentOperation {
   typealias LoadAvatar = (
     String, BuzzNotificationCacheScope, @escaping (Result<Data, Error>) -> Void
   ) -> Void
+  typealias LoadVerifiedName = (@escaping (String?) -> Void) -> Void
   typealias ScheduleDeadline = (DispatchQueue, @escaping () -> Void) -> Void
+  static let deliveryBudget: TimeInterval = 1.5
   private let loadAvatar: LoadAvatar?
+  private let loadVerifiedName: LoadVerifiedName?
   private let scheduleDeadline: ScheduleDeadline
   private let now: () -> Date
   private let isCurrent: () -> Bool
@@ -26,8 +29,12 @@ final class BuzzNotificationEnrichmentOperation {
     label: "buzz.notification.enrichment.storage", qos: .utility)
   private var pendingProfile = false
   private var pendingChannel = false
+  private var pendingVerifiedName = false
+  private var hasFreshOrdinaryName = false
+  private var verifiedName: String?
   private var avatarLoading = false
   private var profile: BuzzNotificationMetadata?
+  private var ordinaryProfileMetadata: (displayName: String?, pictureHash: String?)?
   private var channel: BuzzNotificationMetadata?
   private var membership: BuzzNotificationMetadata?
   private var avatar: BuzzNotificationAvatar?
@@ -36,9 +43,9 @@ final class BuzzNotificationEnrichmentOperation {
     event: VerifiedNostrEvent, community: PushLeaseCommunity, scope: BuzzNotificationCacheScope,
     cache: BuzzNotificationCache, avatarLoader: BuzzNotificationAvatarLoader?,
     now: @escaping () -> Date, isCurrent: @escaping () -> Bool,
-    loadAvatar: LoadAvatar? = nil,
+    loadAvatar: LoadAvatar? = nil, loadVerifiedName: LoadVerifiedName? = nil,
     scheduleDeadline: @escaping ScheduleDeadline = { queue, action in
-      queue.asyncAfter(deadline: .now() + 1.5, execute: DispatchWorkItem(block: action))
+      queue.asyncAfter(deadline: .now() + deliveryBudget, execute: DispatchWorkItem(block: action))
     },
     refresh: @escaping Refresh, completion: @escaping (BuzzPushResolution?) -> Void
   ) {
@@ -53,6 +60,7 @@ final class BuzzNotificationEnrichmentOperation {
           loader.load(source: source, scope: scope, completion: completion)
         }
       }
+    self.loadVerifiedName = loadVerifiedName
     self.scheduleDeadline = scheduleDeadline
     self.now = now
     self.isCurrent = isCurrent
@@ -68,6 +76,16 @@ final class BuzzNotificationEnrichmentOperation {
         let refreshChannel =
           channelID != nil
           && (channel?.isFresh(at: now()) != true || membership?.isFresh(at: now()) != true)
+        if loadVerifiedName != nil {
+          hasFreshOrdinaryName = !refreshProfile && ordinaryProfileMetadata?.displayName != nil
+          // A fully cached notification can already name its sender. Don't issue
+          // a lookup whose result cannot improve that fast path in time.
+          if !hasFreshOrdinaryName || (refreshChannel && community.relayMetadataPubkey != nil)
+            || avatarSourceToRefresh != nil
+          {
+            fetchVerifiedName()
+          }
+        }
         if refreshProfile || refreshChannel {
           pendingProfile = refreshProfile
           pendingChannel = refreshChannel
@@ -113,8 +131,12 @@ final class BuzzNotificationEnrichmentOperation {
           channelID: channelID, authority: community.relayMetadataPubkey?.lowercased())
       } catch { report(error) }
       let snapshot = loaded
+      let presentation = snapshot.profile.map {
+        BuzzPushPresentationCacheStore.profileMetadata($0.event)
+      }
       queue.async { [self] in
         profile = snapshot.profile
+        ordinaryProfileMetadata = presentation
         avatar = snapshot.avatar
         channel = snapshot.channel
         membership = snapshot.membership
@@ -129,10 +151,31 @@ final class BuzzNotificationEnrichmentOperation {
     return age >= 0 && age < BuzzNotificationMetadata.freshness
   }
 
+  private var avatarSourceToRefresh: String? {
+    guard loadAvatar != nil, let profile,
+      let source = BuzzNotificationCache.picture(profile.event),
+      avatar?.source != source || !avatarIsFresh
+    else { return nil }
+    return source
+  }
+
+  private func fetchVerifiedName() {
+    guard let loadVerifiedName, completion != nil else { return }
+    pendingVerifiedName = true
+    DispatchQueue.global(qos: .utility).async { [self] in
+      loadVerifiedName { [self] name in
+        queue.async { [self] in
+          verifiedName = name
+          pendingVerifiedName = false
+          deliverIfReady()
+        }
+      }
+    }
+  }
+
   private func fetchAvatar() {
     guard !avatarLoading else { return }
-    guard isCurrent(), let profile, let source = BuzzNotificationCache.picture(profile.event),
-      avatar?.source != source || !avatarIsFresh, let loadAvatar
+    guard isCurrent(), let profile, let source = avatarSourceToRefresh, let loadAvatar
     else {
       deliverIfReady()
       return
@@ -182,7 +225,11 @@ final class BuzzNotificationEnrichmentOperation {
   }
 
   private func deliverIfReady() {
-    if !pendingProfile && !pendingChannel && !avatarLoading { deliver() }
+    if !pendingProfile && !pendingChannel && !avatarLoading
+      && (!pendingVerifiedName || hasFreshOrdinaryName)
+    {
+      deliver()
+    }
   }
 
   private func deliver() {
@@ -193,11 +240,10 @@ final class BuzzNotificationEnrichmentOperation {
       return
     }
     let cachedProfile = profile.map { record in
-      let metadata = BuzzPushPresentationCacheStore.profileMetadata(record.event)
-      return BuzzPushCachedProfile(
+      BuzzPushCachedProfile(
         communityID: community.id, relayOrigin: scope.relayOrigin,
-        pubkey: event.pubkey, displayName: metadata.displayName,
-        pictureHash: metadata.pictureHash, avatarPNG: avatar?.data,
+        pubkey: event.pubkey, displayName: ordinaryProfileMetadata?.displayName,
+        pictureHash: ordinaryProfileMetadata?.pictureHash, avatarPNG: avatar?.data,
         eventID: record.event.id, eventCreatedAt: record.event.createdAt,
         cachedAt: Int(record.checkedAt.timeIntervalSince1970))
     }
@@ -209,7 +255,8 @@ final class BuzzNotificationEnrichmentOperation {
     }
     completion(
       BuzzPushNotificationResolver.makeResolution(
-        event: event, community: community, profile: cachedProfile, channel: cachedChannel))
+        event: event, community: community, profile: cachedProfile, channel: cachedChannel,
+        verifiedName: verifiedName))
   }
 
   private func report(_ error: Error) {

@@ -137,7 +137,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       self.assertionLock.lock()
       self.resolvedAssertion = newest.2
       self.assertionLock.unlock()
-      self.resolvePresentation(event: newest.0, community: newest.1, completion: completion)
+      self.resolvePresentation(
+        event: newest.0, community: newest.1, assertion: newest.2, completion: completion)
     }
   }
 
@@ -357,6 +358,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private func resolvePresentation(
     event: VerifiedNostrEvent,
     community: PushLeaseCommunity,
+    assertion: BuzzRelayAssertion?,
     completion: @escaping (BuzzPushResolution?) -> Void
   ) {
     guard matchingPrivateKey(for: community) != nil else {
@@ -372,7 +374,16 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         event: event, community: community, scope: scope, cache: notificationCache,
         avatarLoader: avatarLoader, now: now,
         isCurrent: { [self] in
-          matchingPrivateKey(for: community) != nil && isStillAuthorized()
+          matchingPrivateKey(for: community) != nil && isCurrent(assertion)
+        },
+        // Buzz advertises verified profiles only with NIP-FI enforcement. Reuse
+        // the assertion that actually authorized this message, so ordinary
+        // relays never pay a discovery round trip and no new assertion is minted.
+        loadVerifiedName: assertion.map { assertion in
+          { [self] done in
+            queryVerifiedName(for: event.pubkey.lowercased(), community: community,
+              assertion: assertion, completion: done)
+          }
         },
         refresh: { [self] profile, channel, done in
           refreshPresentation(event: event, community: community,
@@ -383,6 +394,73 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
     // Without extension storage, keep the verified message but omit enrichment.
     completion(Self.makeResolution(event: event, community: community, profile: nil, channel: nil))
+  }
+
+  private func queryVerifiedName(
+    for sender: String, community: PushLeaseCommunity, assertion: BuzzRelayAssertion,
+    completion: @escaping (String?) -> Void
+  ) {
+    let started = DispatchTime.now().uptimeNanoseconds
+    let budget = BuzzNotificationEnrichmentOperation.deliveryBudget
+    guard isCurrent(assertion), matchingPrivateKey(for: community) != nil,
+      let relay = community.relayURL, relay.scheme == "https",
+      let url = URL(string: "/", relativeTo: relay)?.absoluteURL,
+      BuzzVerifiedNotificationSender.isExactPubkey(sender)
+    else {
+      completion(nil)
+      return
+    }
+
+    // Neither the capability nor the name outlives this notification. Each
+    // lookup checks the current authority and head; failure cannot revive an
+    // old name or alter the ordinary profile and avatar cache.
+    let configuration = session.configuration
+    configuration.httpAdditionalHeaders = nil
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
+    configuration.urlCredentialStorage = nil
+    configuration.urlCache = nil
+    configuration.timeoutIntervalForResource = budget
+    var discovery = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+    discovery.setValue("application/nostr+json", forHTTPHeaderField: "Accept")
+    BuzzNotificationDownload.start(
+      request: discovery, configuration: configuration, maximumBytes: 256 * 1024,
+      allowsRedirects: false
+    ) { [self] result in
+      guard case .success(let document) = result,
+        let authority = BuzzVerifiedNotificationSender.authority(in: document),
+        let privateKey = matchingPrivateKey(for: community), isCurrent(assertion),
+        let queryURL = URL(string: "/query", relativeTo: relay),
+        let body = try? JSONSerialization.data(withJSONObject: [[
+          "kinds": [BuzzVerifiedNotificationSender.kind], "authors": [authority],
+          "#d": [sender], "limit": 1,
+        ]]),
+        let request = Self.presentationRequest(
+          url: queryURL, body: body, privateKey: privateKey, assertion: assertion)
+      else {
+        completion(nil)
+        return
+      }
+      let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000_000
+      guard elapsed < budget else {
+        completion(nil)
+        return
+      }
+      configuration.timeoutIntervalForResource = budget - elapsed
+      BuzzNotificationDownload.start(
+        request: request, configuration: configuration, maximumBytes: 32 * 1024
+      ) { [self] result in
+        guard matchingPrivateKey(for: community) != nil, isCurrent(assertion),
+          case .success(let data) = result,
+          let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
+        else {
+          completion(nil)
+          return
+        }
+        completion(BuzzVerifiedNotificationSender.displayName(
+          in: events, authority: authority, sender: sender))
+      }
+    }
   }
 
   private func refreshPresentation(
@@ -447,19 +525,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
     withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
       (assertion, finish: @escaping (Result<Data, Error>?, Bool) -> Void) in
-      var request = URLRequest(url: url)
-      request.httpMethod = "POST"
-      request.httpBody = body
-      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      guard let auth = try? NostrHTTPAuth.authorizationHeader(
-        url: url, method: "POST", body: body, privateKeyHex: privateKey)
+      guard let request = Self.presentationRequest(
+        url: url, body: body, privateKey: privateKey, assertion: assertion)
       else {
         finish(nil, false)
         return
-      }
-      request.setValue(auth, forHTTPHeaderField: "Authorization")
-      if let assertion {
-        request.setValue(assertion.header, forHTTPHeaderField: "Nostr-Federated-Identity")
       }
       BuzzNotificationDownload.start(
         request: request, configuration: self.session.configuration,
@@ -481,6 +551,21 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       }
       completion(events.filter { $0.hasValidIDAndSignature() })
     }
+  }
+
+  private static func presentationRequest(
+    url: URL, body: Data, privateKey: String, assertion: BuzzRelayAssertion?
+  ) -> URLRequest? {
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.httpBody = body
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    guard let auth = try? NostrHTTPAuth.authorizationHeader(
+      url: url, method: "POST", body: body, privateKeyHex: privateKey)
+    else { return nil }
+    request.setValue(auth, forHTTPHeaderField: "Authorization")
+    request.setValue(assertion?.header, forHTTPHeaderField: "Nostr-Federated-Identity")
+    return request
   }
 
   static func decodeResolution(
@@ -523,7 +608,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     event: VerifiedNostrEvent,
     community: PushLeaseCommunity,
     profile: BuzzPushCachedProfile?,
-    channel: BuzzPushCachedChannel?
+    channel: BuzzPushCachedChannel?,
+    verifiedName: String? = nil
   ) -> BuzzPushResolution? {
     let body = previewBody(event.content)
     guard !body.isEmpty else { return nil }
@@ -535,7 +621,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       communicationConversation(event: event, community: community, channel: $0)
     }
     return BuzzPushResolution(
-      title: profile?.displayName ?? "",
+      title: verifiedName ?? profile?.displayName ?? "",
       body: body,
       subtitle: channel.flatMap {
         channelDisplayName(channel: $0, currentUser: community.pubkey?.lowercased())
