@@ -41,6 +41,7 @@ ParsedProfileEvent parseProfileEvent(NostrEvent event) {
   return (
     profile: UserProfile(
       pubkey: data.pubkey.toLowerCase(),
+      name: data.name,
       displayName: data.displayName,
       avatarUrl: data.avatarUrl,
       about: data.about,

@@ -59,35 +59,37 @@ ThemeData useProfileArtworkTheme(
   final sampled = useFuture(sample, preserveState: false).data;
   if (!enabled) return utilitySurfaceThemeData(ambient);
   if (sampled == null) return utilitySurfaceThemeData(ambient);
-  if (personProfile) {
-    final lightInk = profileForeground(sampled) == Colors.white;
-    final base = utilitySurfaceThemeData(
-      lightInk ? AppTheme.dark() : AppTheme.light(),
-    ).copyWith(platform: ambient.platform);
-    final ink = lightInk ? Colors.white : Colors.black;
-    final secondary = Color.alphaBlend(ink.withValues(alpha: .8), sampled);
-    return base.copyWith(
-      scaffoldBackgroundColor: sampled,
-      colorScheme: base.colorScheme.copyWith(
-        surface: sampled,
-        onSurface: ink,
-        onSurfaceVariant: lightInk
-            ? (profileContrast(secondary, sampled) >= 4.5 ? secondary : ink)
-            : profileDarkInk(sampled),
-      ),
-    );
-  }
-  final lightMode = ambient.brightness == Brightness.light;
-  final lightInk = !lightMode && sampled.computeLuminance() < .18;
-  final base = utilitySurfaceThemeData(
-    lightInk ? AppTheme.dark() : AppTheme.light(),
-  ).copyWith(platform: ambient.platform);
-  final surface = lightMode
-      ? Color.lerp(base.scaffoldBackgroundColor, sampled, .20)!
+  return profileThemeForSample(ambient, sampled, personProfile: personProfile);
+}
+
+ThemeData profileThemeForSample(
+  ThemeData ambient,
+  Color sampled, {
+  required bool personProfile,
+}) {
+  final surface = !personProfile && ambient.brightness == Brightness.light
+      ? Color.lerp(
+          utilitySurfaceThemeData(AppTheme.light()).scaffoldBackgroundColor,
+          sampled,
+          .20,
+        )!
       : sampled;
+  final ink = profileForeground(surface);
+  final base = utilitySurfaceThemeData(
+    ink == Colors.white ? AppTheme.dark() : AppTheme.light(),
+  ).copyWith(platform: ambient.platform);
+  final secondary = ink == Colors.white
+      ? Color.alphaBlend(ink.withValues(alpha: .8), surface)
+      : profileDarkInk(surface);
   return base.copyWith(
     scaffoldBackgroundColor: surface,
-    colorScheme: base.colorScheme.copyWith(surface: surface),
+    colorScheme: base.colorScheme.copyWith(
+      surface: surface,
+      onSurface: ink,
+      onSurfaceVariant: profileContrast(secondary, surface) >= 4.5
+          ? secondary
+          : ink,
+    ),
   );
 }
 

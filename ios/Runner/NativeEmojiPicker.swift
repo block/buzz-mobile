@@ -249,8 +249,7 @@ final class NativeEmojiPickerCoordinator: NSObject,
   }
 }
 
-// A profile gets a dedicated Flutter view controller backed by the running Dart
-// isolate. The presenting controller stays in its original UIKit hierarchy.
+// Both the app and its native profile sheet use the same running Flutter surface.
 @MainActor
 final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelegate {
   private let compact = UISheetPresentationController.Detent.Identifier("profile.header")
@@ -292,12 +291,12 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     let scroll = ProfileScrollView()
     let surface: FlutterViewController
     let onScroll: (CGFloat) -> Void
+    weak var root: BuzzRootController?
     var reportHeight: ((CGFloat) -> Void)?
     var documentHeight: CGFloat = 340
-    var viewportHeight: CGFloat
-    init(surface: FlutterViewController, viewportHeight: CGFloat, onScroll: @escaping (CGFloat) -> Void) {
+    override var shouldAutomaticallyForwardAppearanceMethods: Bool { false }
+    init(surface: FlutterViewController, onScroll: @escaping (CGFloat) -> Void) {
       self.surface = surface
-      self.viewportHeight = viewportHeight
       self.onScroll = onScroll
       super.init(nibName: nil, bundle: nil)
     }
@@ -317,17 +316,16 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       // The embedded navigation backdrop has its own scroll view. Register the
       // profile viewport explicitly for UIKit’s sheet expansion gesture.
       setContentScrollView(scroll)
-      addChild(surface)
-      // Keep the Flutter viewport stationary. The scroll view supplies UIKit's
-      // pan, momentum and detent coordination across the whole profile.
-      view.addSubview(surface.view)
       view.addGestureRecognizer(scroll.panGestureRecognizer)
       rosterPan.delegate = self
       rosterPan.cancelsTouchesInView = false
       rosterPan.delaysTouchesEnded = false
       view.addGestureRecognizer(rosterPan)
       scroll.panGestureRecognizer.require(toFail: rosterPan)
-      surface.didMove(toParent: self)
+    }
+    override func viewIsAppearing(_ animated: Bool) {
+      super.viewIsAppearing(animated)
+      root?.attachSurface(to: self)
     }
     override func viewDidLayoutSubviews() {
       super.viewDidLayoutSubviews()
@@ -342,7 +340,8 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       }
       let size = scroll.bounds.size
       if view.window != nil { reportHeight?(size.height) }
-      let height = max(viewportHeight, size.height)
+      guard surface.parent === self, let window = view.window else { return }
+      let height = max(window.bounds.height - window.safeAreaInsets.top, size.height)
       let content = CGSize(width: size.width, height: max(height, documentHeight))
       if scroll.contentSize != content { scroll.contentSize = content }
       surface.view.frame = CGRect(x: 0, y: 0, width: size.width, height: height)
@@ -353,7 +352,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
   }
   private final class Session {
     let id: Int
-    let source: UIViewController
+    let source: BuzzRootController
     let backdrop: UIView
     let surface: FlutterViewController
     let host: ProfileHost
@@ -361,7 +360,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     var maximumHeight: CGFloat = 0
     var lastVisibility: CGFloat?
     var height: CGFloat = 340
-    init(id: Int, source: UIViewController, backdrop: UIView, surface: FlutterViewController, host: ProfileHost) {
+    init(id: Int, source: BuzzRootController, backdrop: UIView, surface: FlutterViewController, host: ProfileHost) {
       self.host = host
       self.id = id
       self.source = source
@@ -379,24 +378,22 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       case "prepare":
         let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
           .flatMap(\.windows).first(where: \.isKeyWindow)
-        guard self.sessions.isEmpty, let window, let source = window.rootViewController as? FlutterViewController,
+        guard self.sessions.isEmpty, let window, let source = window.rootViewController as? BuzzRootController,
               source.presentedViewController == nil,
-              source.engine.viewController === source,
+              source.surface.engine.viewController === source.surface,
               let backdrop = self.chatBackdrop(for: source.view) else { result(false); return }
         backdrop.frame = source.view.bounds
         backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         backdrop.isUserInteractionEnabled = true
-        let viewportHeight = window.bounds.height - source.view.safeAreaInsets.top
-        let presenter = UIViewController()
-        presenter.view = backdrop
-        window.rootViewController = presenter
-        let surface = source
-        let host = ProfileHost(surface: surface, viewportHeight: viewportHeight
-        ) { [weak self] offset in
+        source.presentingProfile = true
+        source.view.addSubview(backdrop)
+        let surface = source.surface
+        let host = ProfileHost(surface: surface) { [weak self] offset in
           self?.channel.invokeMethod("scroll", arguments: ["id": id, "offset": offset])
         }
+        host.root = source
         host.modalPresentationStyle = .pageSheet
-        let session = Session(id: id, source: presenter, backdrop: backdrop, surface: surface, host: host)
+        let session = Session(id: id, source: source, backdrop: backdrop, surface: surface, host: host)
         host.reportHeight = { [weak self, weak session] height in
           guard let session, session.maximumHeight > session.height else { return }
           let visibility = min(1, max(0, (session.maximumHeight - height) /
@@ -478,6 +475,11 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
           self.restore(s)
           result(nil)
         } else {
+          if let snapshot = s.surface.view.snapshotView(afterScreenUpdates: false) {
+            s.host.view.addSubview(snapshot)
+          }
+          s.source.attachSurface(to: s.source)
+          s.source.view.bringSubviewToFront(s.backdrop)
           s.host.dismiss(animated: true) { self.restore(s); result(nil) }
         }
       default: result(FlutterMethodNotImplemented)
@@ -502,11 +504,9 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
   private func restore(_ session: Session) {
     guard sessions.last === session else { return }
     sessions.removeLast()
-    let window = session.source.view.window
-    session.surface.willMove(toParent: nil)
-    session.surface.view.removeFromSuperview()
-    session.surface.removeFromParent()
-    window?.rootViewController = session.surface
+    session.source.attachSurface(to: session.source)
+    session.backdrop.removeFromSuperview()
+    session.source.presentingProfile = false
   }
   func presentationControllerDidDismiss(_ controller: UIPresentationController) {
     guard let s = sessions.last, controller.presentedViewController === s.host else { return }

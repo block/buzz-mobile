@@ -187,6 +187,7 @@ class ProfileSnapshotStorage {
       'pubkey': profile.pubkey,
       'event_id': parsed.eventId,
       'created_at': parsed.createdAt,
+      'name': ?profile.name,
       'display_name': ?profile.displayName,
       'avatar_url': ?profile.avatarUrl,
       'about': ?profile.about,
@@ -205,6 +206,7 @@ class ProfileSnapshotStorage {
     return (
       profile: UserProfile(
         pubkey: pubkey,
+        name: json['name'] as String?,
         displayName: json['display_name'] as String?,
         avatarUrl: json['avatar_url'] as String?,
         about: json['about'] as String?,
@@ -232,6 +234,7 @@ class ProfileSnapshotStorage {
     return (
       profile: UserProfile(
         pubkey: event.pubkey.toLowerCase(),
+        name: data.name,
         displayName: data.displayName,
         avatarUrl: data.avatarUrl,
         about: data.about,

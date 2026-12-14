@@ -855,7 +855,7 @@ class _StatusTicker extends HookConsumerWidget {
     final agents = <String>{};
     if (keys.isEmpty) {
       for (final handle in statusHandles(text)) {
-        final match = ref.watch(statusMentionProvider(handle)).asData?.value;
+        final match = ref.watch(statusMentionProvider(handle));
         if (match == null) continue;
         names[match.pubkey] = handle;
         if (match.isAgent) agents.add(match.pubkey);

@@ -15,6 +15,10 @@ import '../../shared/widgets/native_profile_sheet.dart';
 import '../../shared/widgets/navigation_backdrop.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 
+part 'profile_sheet_layout/profile_navigation_header.dart';
+part 'profile_sheet_layout/compact_profile_scope.dart';
+part 'profile_sheet_layout/compact_profile_summary.dart';
+
 bool profileReduceMotion(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
     View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
@@ -582,74 +586,6 @@ class ProfileSheetLayout extends HookConsumerWidget {
       },
     );
   }
-}
-
-class _ProfileNavigationHeader extends StatelessWidget {
-  const _ProfileNavigationHeader({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final native = NativeProfileSheet.maybeOf(context);
-    final compact = context
-        .dependOnInheritedWidgetOfExactType<_CompactProfileScope>();
-    final expanded = native?.expanded ?? ((compact?.visibility ?? 0) <= 0);
-    return Stack(
-      children: [
-        if (expanded)
-          const Positioned.fill(
-            child: IgnorePointer(
-              child: NavigationBackdrop(
-                prefersSoftTopEdge: true,
-                child: SizedBox.expand(),
-              ),
-            ),
-          ),
-        child,
-      ],
-    );
-  }
-}
-
-class _CompactProfileScope extends InheritedWidget {
-  const _CompactProfileScope({required this.visibility, required super.child});
-
-  final double visibility;
-
-  @override
-  bool updateShouldNotify(_CompactProfileScope oldWidget) =>
-      visibility != oldWidget.visibility;
-}
-
-/// A summary repeated in the details below the expanded profile header.
-class CompactProfileSummary extends StatelessWidget {
-  const CompactProfileSummary({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final scope = context
-        .dependOnInheritedWidgetOfExactType<_CompactProfileScope>();
-    final native = NativeProfileSheet.maybeOf(context);
-    if (native?.compactVisibility case final visibility?) {
-      return ValueListenableBuilder<double>(
-        valueListenable: visibility,
-        child: child,
-        builder: (_, value, content) => _fade(value, content!),
-      );
-    }
-    if (scope == null && native == null) return child;
-    return _fade(scope?.visibility ?? (native!.expanded ? 0 : 1), child);
-  }
-
-  Widget _fade(double visibility, Widget content) => ClipRect(
-    child: Align(
-      heightFactor: visibility,
-      child: Opacity(opacity: visibility, child: content),
-    ),
-  );
 }
 
 // UIKit supplies every offset, including deceleration and rubber-banding.

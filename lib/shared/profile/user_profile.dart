@@ -7,6 +7,7 @@ import '../utils/string_utils.dart';
 @immutable
 class UserProfile {
   final String pubkey;
+  final String? name;
   final String? displayName;
   final String? avatarUrl;
   final String? about;
@@ -28,6 +29,7 @@ class UserProfile {
 
   const UserProfile({
     required this.pubkey,
+    this.name,
     this.displayName,
     this.avatarUrl,
     this.about,
@@ -39,6 +41,7 @@ class UserProfile {
 
   factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
     pubkey: json['pubkey'] as String,
+    name: json['name'] is String ? json['name'] as String : null,
     displayName: json['display_name'] as String?,
     avatarUrl: json['avatar_url'] as String?,
     about: json['about'] as String?,

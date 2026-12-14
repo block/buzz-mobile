@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/utility_surface_theme.dart';
@@ -9,11 +10,22 @@ final _sessions =
       int,
       ({
         VoidCallback dismiss,
+        Future<void> closed,
         ValueNotifier<bool> expanded,
         ValueNotifier<double> compactVisibility,
         ValueNotifier<double> offset,
       })
     >{};
+
+/// External navigation must land on the full-screen app after UIKit restores it.
+Future<void>? dismissNativeProfilesForNavigation() {
+  if (_sessions.isEmpty) return null;
+  final sessions = _sessions.values.toList();
+  for (final session in sessions.reversed) {
+    session.dismiss();
+  }
+  return Future.wait(sessions.map((s) => s.closed));
+}
 
 class NativeProfileSheet extends InheritedWidget {
   const NativeProfileSheet({
@@ -116,8 +128,12 @@ Future<T?> showNativeProfileSheet<T>({
       session?.expanded.value = args['expanded'] == true;
     }
   });
+  var cancelled = false;
+  final restored = Completer<void>();
   _sessions[id] = (
+    closed: restored.future,
     dismiss: () {
+      cancelled = true;
       if (route.isActive) navigator.removeRoute(route);
     },
     expanded: expanded,
@@ -136,7 +152,7 @@ Future<T?> showNativeProfileSheet<T>({
     } on MissingPluginException {
       presented = false;
     }
-    if (!context.mounted || !navigator.mounted) return null;
+    if (cancelled || !context.mounted || !navigator.mounted) return null;
     if (presented) {
       final closed = navigator.push(route);
       if (!route.isActive) return await closed;
@@ -151,11 +167,15 @@ Future<T?> showNativeProfileSheet<T>({
     }
   } finally {
     if (route.isActive) navigator.removeRoute(route);
-    _sessions.remove(id);
-    if (presented) await _channel.invokeMethod<void>('dismiss', {'id': id});
+    try {
+      if (presented) await _channel.invokeMethod<void>('dismiss', {'id': id});
+    } finally {
+      _sessions.remove(id);
+      restored.complete();
+    }
     compactVisibility.dispose();
     expanded.dispose();
     offset.dispose();
   }
-  return context.mounted ? await fallback() : null;
+  return !cancelled && context.mounted ? await fallback() : null;
 }

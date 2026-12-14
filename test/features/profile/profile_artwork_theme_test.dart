@@ -1,10 +1,41 @@
 import 'package:buzz/features/profile/profile_artwork_theme.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/theme/profile_contrast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 void main() {
+  test('agent labels retain small-text contrast in both appearances', () {
+    for (final ambient in [AppTheme.light(), AppTheme.dark()]) {
+      for (final color in [
+        Colors.white,
+        Colors.black,
+        const Color(0xff999999),
+        const Color(0xffc85569),
+      ]) {
+        final theme = profileThemeForSample(
+          ambient,
+          color,
+          personProfile: false,
+        );
+        expect(
+          profileContrast(
+            theme.colorScheme.onSurfaceVariant,
+            theme.colorScheme.surface,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(
+          profileContrast(
+            theme.colorScheme.onSurface,
+            theme.colorScheme.surface,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+      }
+    }
+  });
   for (final rgb in [0xffeee3b8, 0xff20132b, 0xff9665bc]) {
     testWidgets('iOS adapts text to bottom-edge colour $rgb', (tester) async {
       final url = Uri.dataFromString(

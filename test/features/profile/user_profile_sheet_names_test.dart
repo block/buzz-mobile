@@ -1,7 +1,7 @@
+import 'dart:async';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/profile/profile_details.dart';
-import 'package:buzz/features/profile/status_mention.dart';
-import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/features/profile/user_status_cache_provider.dart';
 import 'package:buzz/features/profile/user_status.dart';
@@ -272,15 +272,16 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            statusMentionProvider(
-              'river',
-            ).overrideWith((_) async => DirectoryUser(pubkey: person)),
-            statusMentionProvider('team.chief').overrideWith(
-              (_) async => DirectoryUser(pubkey: agent, isAgent: true),
-            ),
+            agentDirectoryDisplayNamesProvider.overrideWithValue({
+              agent: 'team.chief',
+            }),
             userCacheProvider.overrideWith(
               () => _UserCache({
-                person: UserProfile(pubkey: person),
+                person: UserProfile(
+                  pubkey: person,
+                  name: 'river',
+                  displayName: 'River Grey',
+                ),
                 agent: UserProfile(
                   pubkey: agent,
                   avatarUrl: 'data:image/svg+xml,%3Csvg/%3E',
@@ -599,6 +600,49 @@ void main() {
       expect(find.text('Open').hitTestable(), findsOneWidget);
     },
   );
+
+  testWidgets('external navigation waits for a preparing profile to restore', (
+    tester,
+  ) async {
+    const channel = MethodChannel('buzz/profile_sheet');
+    final prepared = Completer<bool>();
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call.method);
+      return call.method == 'prepare' ? prepared.future : null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            child: const Text('Open'),
+            onPressed: () => showNativeProfileSheet<void>(
+              context: context,
+              builder: (_) => const Text('Profile'),
+              fallback: () async => calls.add('fallback'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    final restored = dismissNativeProfilesForNavigation();
+    expect(restored, isNotNull);
+    prepared.complete(true);
+    await tester.pumpAndSettle();
+    await restored;
+    expect(calls, ['prepare', 'dismiss']);
+    expect(find.text('Profile'), findsNothing);
+    expect(dismissNativeProfilesForNavigation(), isNull);
+  });
 
   testWidgets('native profile follows appearance changes while open', (
     tester,

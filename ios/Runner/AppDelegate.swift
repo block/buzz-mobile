@@ -691,7 +691,7 @@ import os.log
       let controller = UIApplication.shared.connectedScenes
         .compactMap { $0 as? UIWindowScene }
         .flatMap(\.windows)
-        .compactMap { $0.rootViewController as? BuzzFlutterViewController }
+        .compactMap { ($0.rootViewController as? BuzzRootController)?.surface }
         .first
       controller?.setScannerStatusBarHidden(hidden)
       result(nil)
