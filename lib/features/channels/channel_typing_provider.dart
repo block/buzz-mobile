@@ -94,6 +94,7 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
   Timer? _healthyTimer;
   Timer? _detachTimer;
   bool _detached = false;
+  bool _refused = false;
   int _generation = 0;
   final _activity = <(String, String?), _TypingActivity>{};
 
@@ -104,6 +105,7 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
     final sessionState = ref.watch(relaySessionProvider);
     final generation = ++_generation;
     _activity.clear();
+    _refused = false;
     // Riverpod defers rebuilding a provider nobody is listening to until it
     // is listened to or read again, and then skips onResume. So a build
     // always means the channel is wanted.
@@ -154,11 +156,15 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
     _healthyTimer = null;
   }
 
+  /// Whether the relay refused this channel because the reader is not a
+  /// member. Being added back rebuilds it (see `_recheckRefusedChannel`).
+  bool get isAccessDenied => _refused;
+
   Future<void> _subscribeLive(int generation, [int attempt = 0]) async {
     final session = ref.read(relaySessionProvider.notifier);
     var closed = false;
     var failures = attempt;
-    void failed() {
+    void failed([String? reason]) {
       if (closed) return;
       closed = true;
       // subscribe may invoke onClosed synchronously during provider build.
@@ -173,7 +179,9 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
         _pruneTimer?.cancel();
         _pruneTimer = null;
         // Bound retries for policy rejections; a transport reconnect resets it.
-        if (failures < 3) {
+        // A membership refusal stands until the reader is added back.
+        _refused = reason != null && isRelayNotChannelMember(reason);
+        if (failures < 3 && !_refused) {
           _retryTimer = Timer(Duration(seconds: 1 << failures), () {
             _retryTimer = null;
             if (generation == _generation) {
@@ -203,7 +211,7 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
         (event) {
           if (!closed && generation == _generation) _handleTypingEvent(event);
         },
-        onClosed: (_) => failed(),
+        onClosed: failed,
       );
       if (closed || generation != _generation) {
         unsubscribe();

@@ -6,8 +6,13 @@ import '../../shared/relay/relay.dart';
 
 /// One live subscription per visible parent, with independent discovery and
 /// participation history budgets. Live-only events survive history recovery.
+/// A membership refusal is not retried: being added back rebuilds it (see
+/// `_recheckRefusedChannel`).
 final huddleLifecycleProvider = StreamProvider.autoDispose
-    .family<List<NostrEvent>, String>((ref, channelId) {
+    .family<List<NostrEvent>, String>(retry: _huddleLifecycleRetry, (
+      ref,
+      channelId,
+    ) {
       ref.watch(relayConfigProvider);
       ref.watch(myPubkeyProvider);
       final status = ref.watch(relaySessionProvider.select((s) => s.status));
@@ -120,7 +125,11 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
               }
             },
             onClosed: (message) {
-              if (!disposed) stream.addError(Exception(message));
+              if (!disposed) {
+                stream.addError(
+                  RelayClosedException(RelayCall.subscribe, message),
+                );
+              }
             },
           );
           if (disposed) {
@@ -135,3 +144,12 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
       }());
       return stream.stream;
     });
+
+Duration? _huddleLifecycleRetry(int retryCount, Object error) =>
+    isHuddleLifecycleRefused(error)
+    ? null
+    : relayProviderRetry(retryCount, error);
+
+/// Whether [error] is the relay refusing a reader who is not a member.
+bool isHuddleLifecycleRefused(Object? error) =>
+    error is RelayClosedException && isRelayNotChannelMember(error.message);

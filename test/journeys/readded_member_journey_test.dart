@@ -42,27 +42,63 @@ void main() {
       );
     }
 
-    bool channelRead(Map<String, dynamic> filter) =>
-        (filter['kinds'] as List?)?.contains(EventKind.streamMessage) == true &&
-        ((filter['#h'] as List?)?.contains(_secret) ?? false);
+    bool inSecret(Map<String, dynamic> filter) =>
+        (filter['#h'] as List?)?.contains(_secret) ?? false;
+    bool hasKind(Map<String, dynamic> filter, int kind) =>
+        inSecret(filter) && (filter['kinds'] as List).contains(kind);
+    // Typing and huddle state each keep a live REQ on the open chat.
+    bool typingReq(Map<String, dynamic> f) =>
+        hasKind(f, EventKind.typingIndicator);
+    bool huddleReq(Map<String, dynamic> f) =>
+        hasKind(f, EventKind.huddleParticipantJoined) &&
+        !hasKind(f, EventKind.streamMessage);
+    int reqsFor(bool Function(Map<String, dynamic>) match) => relay.reqs
+        .where((req) => req.skip(2).cast<Map<String, dynamic>>().any(match))
+        .length;
+    bool follows(bool Function(Map<String, dynamic>) match) =>
+        relay.liveFilters.any((filters) => filters.any(match));
 
     app.teammatePosts(_secret, 'plans for the offsite');
     await app.openTab('Messages');
     await app.tapText('secret');
     expect(app.sees('plans for the offsite'), isTrue);
 
-    // Removed while the chat is open: the relay ends live delivery and
-    // refuses the fresh read.
-    relay.refuseReq(channelRead, 'restricted: not a channel member');
-    relay.closeLive(channelRead, 'restricted: channel access revoked');
+    expect(follows(typingReq) && follows(huddleReq), isTrue);
+
+    // A close that clears on its own, such as an archive that is undone,
+    // resubscribes both.
+    relay.closeLive(
+      (f) => typingReq(f) || huddleReq(f),
+      'restricted: channel access revoked',
+    );
+    await app.settle();
+    expect(follows(typingReq) && follows(huddleReq), isTrue);
+
+    // Removed while the chat is open: the relay ends live delivery on the
+    // channel and refuses every request for it.
+    final typingBefore = reqsFor(typingReq);
+    final huddleBefore = reqsFor(huddleReq);
+    final readmit = relay.refuseReqs(
+      inSecret,
+      'restricted: not a channel member',
+    );
+    relay.closeLive(inSecret, 'restricted: channel access revoked');
     membership(withMe: false);
     await app.settle();
     app.expectSees(['Failed to load messages']);
     expect(app.sees('plans for the offsite'), isFalse);
+    // Live delivery may close for a reason that clears, such as an archive,
+    // so each asks once more; the refusal then stands until it is added
+    // back. A minute later neither has asked again.
+    await app.settle(const Duration(minutes: 1));
+    expect(reqsFor(typingReq) - typingBefore, 1, reason: 'typing REQs');
+    expect(reqsFor(huddleReq) - huddleBefore, 1, reason: 'huddle REQs');
+    expect(follows(typingReq) || follows(huddleReq), isFalse);
 
     // Added back while still looking at the chat. The relay admits reads
     // again, and the history includes what was said meanwhile.
     app.teammatePosts(_secret, 'posted while you were out', offline: true);
+    readmit();
     membership(withMe: true);
     await app.settle();
     expect(
@@ -72,10 +108,22 @@ void main() {
     );
     app.expectSees(['plans for the offsite', 'posted while you were out']);
 
-    // Live delivery resumed too.
+    // Live delivery resumed too, typing and huddle state included.
     app.teammatePosts(_secret, 'welcome back');
     await app.settle();
     app.expectSees(['welcome back']);
+    expect(follows(typingReq) && follows(huddleReq), isTrue);
+    relay.deliver(
+      relay.sign(
+        kind: EventKind.typingIndicator,
+        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        tags: [
+          ['h', _secret],
+        ],
+      ),
+    );
+    await app.settle(const Duration(seconds: 1));
+    app.expectSees(['is typing']);
     await app.quit();
   });
 }
