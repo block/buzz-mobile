@@ -62,7 +62,11 @@ class NativeMessagePresentation {
     } on PlatformException {
       return null;
     } finally {
-      if (_reactionRequest == requestId) _reactionRequest = null;
+      // Updates to the open sheet reuse its request ID, so only the call
+      // that opened it lets go of it.
+      if (onReaction != null && _reactionRequest == requestId) {
+        _reactionRequest = null;
+      }
       if (handlesCalls) channel.setMethodCallHandler(null);
     }
   }
