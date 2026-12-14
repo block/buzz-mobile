@@ -85,54 +85,39 @@ void stackJourneyTests() {
     expectStatus('Image unavailable');
   });
 
-  testWidgets('single photos use three distinct tilts and a neutral dark rim', (
+  testWidgets('single photo keeps its spacing and neutral dark rim', (
     tester,
   ) async {
-    final tilts = <double>{};
-    for (var i = 0; i < 100 && tilts.length < 3; i++) {
-      await tester.pumpWidget(
-        _testable(
-          MessageContent(
-            bubble: true,
-            content: '![Image](https://example.com/photo-$i.jpg)',
-          ),
-          dark: true,
+    await tester.pumpWidget(
+      _testable(
+        const MessageContent(
+          bubble: true,
+          content: '![Image](https://example.com/photo.jpg)',
         ),
-      );
-      final card = find.byKey(const ValueKey('stack-card:0'));
-      final rotation = tester
-          .widgetList<Transform>(
-            find.descendant(of: card, matching: find.byType(Transform)),
-          )
-          .elementAt(1)
-          .transform;
-      tilts.add(rotation.entry(1, 0).abs());
-      final decoration = find
-          .descendant(of: card, matching: find.byType(DecoratedBox))
-          .first;
-      final box = tester.renderObject<RenderBox>(decoration);
-      final bounds = MatrixUtils.transformRect(
-        box.getTransformTo(null),
-        Offset.zero & box.size,
-      );
-      final preview = tester.getRect(
-        find.ancestor(of: card, matching: find.byType(InkWell)).first,
-      );
-      expect(bounds.top - preview.top, closeTo(6, .001));
-      expect(preview.bottom - bounds.bottom, closeTo(2, .001));
-      final frame =
-          tester.widget<DecoratedBox>(decoration).decoration as ShapeDecoration;
-      expect(frame.color, AppTheme.dark().colorScheme.surfaceContainer);
-      expect(frame.shadows, isNull);
-    }
-    expect(tilts.length, 3);
-    final sorted = tilts.toList()..sort();
-    expect(sorted.first, closeTo(.01745, .0001));
-    expect(sorted[1], closeTo(.05234, .0001));
-    expect(sorted.last, closeTo(.09730, .0001));
+        dark: true,
+      ),
+    );
+    final card = find.byKey(const ValueKey('stack-card:0'));
+    final decoration = find
+        .descendant(of: card, matching: find.byType(DecoratedBox))
+        .first;
+    final box = tester.renderObject<RenderBox>(decoration);
+    final bounds = MatrixUtils.transformRect(
+      box.getTransformTo(null),
+      Offset.zero & box.size,
+    );
+    final preview = tester.getRect(
+      find.ancestor(of: card, matching: find.byType(InkWell)).first,
+    );
+    expect(bounds.top - preview.top, closeTo(6, .001));
+    expect(preview.bottom - bounds.bottom, closeTo(2, .001));
+    final frame =
+        tester.widget<DecoratedBox>(decoration).decoration as ShapeDecoration;
+    expect(frame.color, AppTheme.dark().colorScheme.surfaceContainer);
+    expect(frame.shadows, isNull);
   });
 
-  testWidgets('single photo mirrors the tilt and opens from either side', (
+  testWidgets('single photo is upright and opens from either side', (
     tester,
   ) async {
     for (final own in [false, true]) {
@@ -160,10 +145,7 @@ void stackJourneyTests() {
           )
           .elementAt(1)
           .transform;
-      expect(
-        rotation.entry(1, 0) * (own ? 1 : -1),
-        inInclusiveRange(.0174, .0974),
-      );
+      expect(rotation.isIdentity(), isTrue);
       await tester.tap(card);
       await tester.pumpAndSettle();
       final viewer = find.byType(MediaImageViewerPage);
