@@ -122,8 +122,6 @@ void shortcodeReactionTests() {
     messenger.setMockMethodCallHandler(connectivity, (_) async => null);
     addTearDown(() => messenger.setMockMethodCallHandler(connectivity, null));
     Map<Object?, Object?>? payload;
-    final images = <Object?, Object?>{};
-    var imageSends = 0;
     final completion = Completer<Map<String, Object?>>();
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       NativeMessagePresentation.channel,
@@ -131,11 +129,6 @@ void shortcodeReactionTests() {
         if (call.method == 'reactions') {
           payload = call.arguments as Map<Object?, Object?>;
           return completion.future;
-        }
-        if (call.method == 'emojiImage') {
-          final args = call.arguments as Map<Object?, Object?>;
-          images[args['url']] = args['bytes'];
-          imageSends++;
         }
         return <String, Object?>{};
       },
@@ -171,8 +164,8 @@ void shortcodeReactionTests() {
       for (final reaction in payload['reactions'] as List)
         (reaction as Map)['emoji']: reaction,
     };
-    // Swift fetches nothing: a custom emoji's row names the image it waits
-    // for, and a tagless shortcode has none.
+    // A custom emoji's row names the image the sheet asks Flutter for, and a
+    // tagless shortcode has none.
     final sent = rows(payload!);
     for (final shortcode in [':approve:', ':broken:', ':ghost:']) {
       expect(sent[shortcode]!.containsKey('url'), isFalse);
@@ -184,15 +177,21 @@ void shortcodeReactionTests() {
     expect(sent[_fire]!.containsKey('imageKey'), isFalse);
     expect(sent[_fire]!.containsKey('isShortcode'), isFalse);
 
-    for (var i = 0; i < 50 && imageSends < 2; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    // Swift asks for each image's bytes; one that can't load fails, and the
+    // sheet shows its placeholder.
+    await tester.runAsync(() async {
+      expect(
+        await _sendSheetCall(tester, 'mediaBytes', {
+          'id': 1,
+          'url': approveUrl,
+        }),
+        png,
       );
-      await tester.pump(const Duration(milliseconds: 50));
-    }
-    // Each image is sent once; a failed one is sent as null.
-    expect(images, {approveUrl: png, brokenUrl: null});
-    expect(imageSends, 2);
+      await expectLater(
+        _sendSheetCall(tester, 'mediaBytes', {'id': 2, 'url': brokenUrl}),
+        throwsA(isA<PlatformException>()),
+      );
+    });
     completion.complete(<String, Object?>{});
     await tester.pumpAndSettle();
     debugDefaultTargetPlatformOverride = null;

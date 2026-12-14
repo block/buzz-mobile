@@ -31,15 +31,6 @@ final class NativeMessagePresentationCoordinator: NSObject, UIAdaptivePresentati
       result([:])
       return
     }
-    if call.method == "emojiImage" {
-      if data["requestId"] as? String == requestID,
-        let sheet = presented as? NativeReactionDetailsViewController,
-        let url = data["url"] as? String {
-        sheet.updateEmojiImage(url: url, bytes: (data["bytes"] as? FlutterStandardTypedData)?.data)
-      }
-      result([:])
-      return
-    }
     if call.method == "updateProfiles" {
       if data["requestId"] as? String == requestID,
         let sheet = presented as? NativeReactionDetailsViewController,
@@ -74,6 +65,10 @@ final class NativeMessagePresentationCoordinator: NSObject, UIAdaptivePresentati
     controller.onClose = { [weak self] in self?.dismiss([:]) }
     controller.onAddReaction = { [weak self] in
       self?.dismiss(["action": "addReaction"])
+    }
+    controller.loadEmoji = { [weak self] url in
+      guard let channel = self?.channel else { throw CancellationError() }
+      return try await NativeMediaBytes.load(url, over: channel)
     }
     controller.onToggle = { [weak self] emoji in
       self?.channel.invokeMethod("toggleReaction", arguments: [

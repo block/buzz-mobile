@@ -221,7 +221,7 @@ final class NativeReactionDetailsTests: XCTestCase {
     XCTAssertNotNil(glyph.subviews.compactMap { $0 as? UIImageView }.first?.image)
   }
 
-  @MainActor func testEmojiImageUpdatesWaitingGlyphsAndLaterRebuilds() throws {
+  @MainActor func testSheetRequestsEachEmojiOnceAndRebuildsReuseIt() throws {
     let party = "https://relay.example/media/party.png"
     let broken = "https://relay.example/media/broken.png"
     let reactions: [[String: Any]] = [
@@ -231,6 +231,16 @@ final class NativeReactionDetailsTests: XCTestCase {
     let controller = NativeReactionDetailsViewController(data: [
       "reactions": reactions, "profiles": ["person": ["name": "Kenny"]],
     ])
+    let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { context in
+      UIColor.red.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+    }
+    var requested: [String] = []
+    controller.loadEmoji = { url in
+      requested.append(url.absoluteString)
+      guard url.absoluteString == party else { throw CancellationError() }
+      return png
+    }
     controller.loadViewIfNeeded()
     let table = UITableView()
     func emojiView(_ row: Int) -> UIImageView? {
@@ -238,26 +248,22 @@ final class NativeReactionDetailsTests: XCTestCase {
       let stack = cell.contentView.subviews.compactMap { $0 as? UIStackView }.first
       return stack?.arrangedSubviews[2].subviews.compactMap { $0 as? UIImageView }.first
     }
-    // Waiting glyphs are blank and fetch nothing.
+    // A waiting glyph is blank until its bytes arrive and decode.
     let waiting = try XCTUnwrap(emojiView(0))
     XCTAssertNil(waiting.image)
-    let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { context in
-      UIColor.red.setFill()
-      context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-    }
-    controller.updateEmojiImage(url: party, bytes: png)
-    controller.updateEmojiImage(url: broken, bytes: nil)
+    func bothLoaded() -> Bool { waiting.image != nil && emojiView(1)?.image != nil }
     let deadline = Date().addingTimeInterval(5)
-    while waiting.image == nil && Date() < deadline {
+    while !bothLoaded() && Date() < deadline {
       RunLoop.main.run(until: Date().addingTimeInterval(0.01))
     }
     XCTAssertNotNil(waiting.image)
-    // Rebuilt rows reuse the decoded image at once, and a failed one shows
-    // the fallback.
+    // Rebuilt rows reuse the decoded image at once, a failed one shows the
+    // fallback, and neither is requested again.
     controller.updateReactions(reactions)
     XCTAssertNotNil(emojiView(0)?.image)
     XCTAssertEqual(emojiView(1)?.contentMode, .center)
     XCTAssertNotNil(emojiView(1)?.image)
+    XCTAssertEqual(requested.sorted(), [broken, party])
   }
 
   @MainActor func testTogglesListEveryReactorAndRelabelUpdatedProfiles() {

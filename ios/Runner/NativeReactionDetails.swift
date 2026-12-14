@@ -10,6 +10,8 @@ final class NativeReactionDetailsViewController: UIViewController, UITableViewDa
   private let canAddReaction: Bool
   private let addReactionIconCodePoint: Int
   var onToggle: ((String) -> Void)?
+  /// Encoded custom emoji bytes from Flutter, which shares its media cache.
+  var loadEmoji: ((URL) async throws -> Data)?
   private let sheetColor: UIColor
   private let foregroundColor: UIColor
   private let outlineColor: UIColor
@@ -20,10 +22,12 @@ final class NativeReactionDetailsViewController: UIViewController, UITableViewDa
   private var filterHeight: NSLayoutConstraint?
   private var rows: [(String, [String: Any])] = []
   private var burstGlyphs: [UILabel] = []
-  // Custom emoji images by URL. Flutter sends each one once; it is decoded
-  // once and reused by every glyph and rebuild for the life of the sheet.
+  // Custom emoji images by URL, each requested and decoded once and reused
+  // by every glyph and rebuild for the life of the sheet. Flutter cancels
+  // any request still running when the sheet closes.
   private var emojiImages: [String: UIImage] = [:]
   private var failedEmoji: Set<String> = []
+  private var requestedEmoji: Set<String> = []
   private let waitingGlyphs = NSHashTable<NativeMessageGlyph>.weakObjects()
 
   private func rebuildRows() {
@@ -307,15 +311,27 @@ final class NativeReactionDetailsViewController: UIViewController, UITableViewDa
         glyph.showFallback()
       } else {
         waitingGlyphs.add(glyph)
+        requestEmoji(key)
       }
     }
     return glyph
   }
 
-  /// Shows a custom emoji's image, which Flutter sends once, on just the
-  /// glyphs waiting for it. Nil bytes, or bytes that don't decode, show the
-  /// fallback.
-  func updateEmojiImage(url: String, bytes: Data?) {
+  private func requestEmoji(_ key: String) {
+    guard requestedEmoji.insert(key).inserted else { return }
+    guard let loadEmoji, let url = URL(string: key) else {
+      showEmoji(url: key, bytes: nil)
+      return
+    }
+    Task { [weak self] in
+      let bytes = try? await loadEmoji(url)
+      self?.showEmoji(url: key, bytes: bytes)
+    }
+  }
+
+  /// Shows a custom emoji's image on just the glyphs waiting for it. Nil
+  /// bytes, or bytes that don't decode, show the fallback.
+  private func showEmoji(url: String, bytes: Data?) {
     let finish = { [weak self] (decoded: UIImage?) in
       guard let self else { return }
       if let decoded { emojiImages[url] = decoded } else { failedEmoji.insert(url) }
@@ -409,16 +425,16 @@ private final class NativeReactionCloseButton: UIButton {
 /// Short-lived image loader. Auth is supplied for the specific URL by Buzz's
 /// existing media auth service; redirects are refused to avoid forwarding it.
 /// Encoded `bytes` Flutter already downloaded are shown without a fetch, and
-/// a reaction with an `imageKey` waits for the reactions sheet to show the
-/// image Flutter sends for it. A custom emoji ([isReaction] with a `url` or
+/// a reaction with an `imageKey` waits for the reactions sheet, which loads
+/// that image through Flutter. A custom emoji ([isReaction] with a `url` or
 /// `imageKey`, or flagged `isShortcode`) never
 /// shows its `:shortcode:` text, which is illegible at this size: it stays blank
 /// while loading and shows sparkles, like the native emoji picker, if there is
 /// no image or it cannot be loaded. An avatar keeps its initial behind the
 /// image.
 final class NativeMessageGlyph: UIView {
-  /// The custom emoji image the reactions sheet shows here once Flutter
-  /// sends it. Such a glyph never fetches.
+  /// The custom emoji image the reactions sheet loads and shows here. Such
+  /// a glyph never fetches.
   let imageKey: String?
   private let customEmoji: Bool
   private let fallbackSize: CGFloat

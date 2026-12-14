@@ -14,9 +14,6 @@ import '../../shared/widgets/native_message_presentation.dart';
 import '../../shared/hosted/builderlab_account.dart';
 import '../../shared/hosted/hosted_relay_auth.dart';
 import '../../shared/hosted/native_media_headers.dart';
-import '../../shared/relay/media_auth.dart';
-import '../../shared/relay/media_disk_cache.dart';
-import '../../shared/relay/media_image.dart';
 import '../../shared/relay/relay_provider.dart';
 import '../../shared/relay/relay_session_types.dart';
 import '../../shared/relay/relay_socket.dart';
@@ -36,7 +33,7 @@ import 'channel_management_provider.dart';
 import '../../shared/emoji/emoji_picker.dart';
 import '../../shared/emoji/recent_emoji_provider.dart';
 import 'message_long_press_region.dart';
-import 'native_sheet_emoji.dart';
+import '../../shared/relay/native_media_bytes.dart';
 import 'timeline_message.dart';
 
 part 'reaction_row/native_reaction_details.dart';

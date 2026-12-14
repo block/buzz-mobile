@@ -176,6 +176,23 @@ class _FailingReactionActions implements ChannelActions {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// Sends [method] from the native reactions sheet to Flutter, as Swift does.
+Future<Object?> _sendSheetCall(
+  WidgetTester tester,
+  String method, [
+  Object? arguments,
+]) async {
+  const channel = NativeMessagePresentation.channel;
+  final response = Completer<ByteData?>();
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    channel.name,
+    channel.codec.encodeMethodCall(MethodCall(method, arguments)),
+    response.complete,
+  );
+  final envelope = await response.future;
+  return envelope == null ? null : channel.codec.decodeEnvelope(envelope);
+}
+
 void main() {
   combinedReactionTests();
   shortcodeReactionTests();
@@ -1017,7 +1034,6 @@ void main() {
       );
       var fetches = 0;
       Map<Object?, Object?>? payload;
-      final images = <Map<Object?, Object?>>[];
       final completion = Completer<Map<String, Object?>>();
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         NativeMessagePresentation.channel,
@@ -1025,9 +1041,6 @@ void main() {
           if (call.method == 'reactions') {
             payload = call.arguments as Map<Object?, Object?>;
             return completion.future;
-          }
-          if (call.method == 'emojiImage') {
-            images.add(call.arguments as Map<Object?, Object?>);
           }
           return <String, Object?>{};
         },
@@ -1089,9 +1102,12 @@ void main() {
       final reaction = (payload!['reactions'] as List).single as Map;
       expect(reaction['imageKey'], 'https://relay.example/media/party.png');
       expect(reaction.containsKey('bytes'), isFalse);
-      expect(images, hasLength(1));
-      expect(images.single['url'], 'https://relay.example/media/party.png');
-      expect(images.single['bytes'], png);
+      // Swift asks Flutter for the bytes, which come from memory.
+      final bytes = await _sendSheetCall(tester, 'mediaBytes', {
+        'id': 1,
+        'url': 'https://relay.example/media/party.png',
+      });
+      expect(bytes, png);
       expect(fetches, 1);
       completion.complete(<String, Object?>{});
       await tester.pumpAndSettle();
@@ -1121,7 +1137,6 @@ void main() {
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
       );
       final requests = <String>[];
-      final images = <Map<Object?, Object?>>[];
       Map<Object?, Object?>? payload;
       final completion = Completer<Map<String, Object?>>();
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -1130,9 +1145,6 @@ void main() {
           if (call.method == 'reactions') {
             payload = call.arguments as Map<Object?, Object?>;
             return completion.future;
-          }
-          if (call.method == 'emojiImage') {
-            images.add(call.arguments as Map<Object?, Object?>);
           }
           return <String, Object?>{};
         },
@@ -1182,21 +1194,18 @@ void main() {
       );
       await tester.pump();
 
-      // Swift fetches nothing, so it never gives up on the 503 itself.
+      // The row has no URL for Swift to fetch; the sheet asks Flutter, which
+      // waits out the 503.
       final reaction = (payload!['reactions'] as List).single as Map;
       expect(reaction.containsKey('url'), isFalse);
       expect(reaction['imageKey'], url);
       expect(reaction['isShortcode'], isTrue);
-      for (var i = 0; i < 50 && images.isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      final bytes = await tester.runAsync(
+        () => _sendSheetCall(tester, 'mediaBytes', {'id': 1, 'url': url}),
+      );
+      expect(bytes, png);
       // The pill loads the same copy; nothing asks for the original.
       expect(requests, everyElement(variantUrl));
-      expect(images.single['url'], url);
-      expect(images.single['bytes'], png);
       completion.complete(<String, Object?>{});
       await tester.pumpAndSettle();
       debugDefaultTargetPlatformOverride = null;

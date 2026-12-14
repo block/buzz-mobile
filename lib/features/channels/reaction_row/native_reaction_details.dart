@@ -94,13 +94,11 @@ Future<bool> _showNativeReactionDetails(
       (_, _) => scheduleProfiles(),
     );
     final dataset = container.read(emojiDatasetOrEmptyProvider);
-    late final NativeSheetEmoji sheetEmoji;
     Map<String, Object?> reactionRow(
       TimelineReaction reaction,
       List<CustomEmoji> palette,
     ) {
       final url = _reactionImageUrl(reaction, palette);
-      if (url != null) sheetEmoji.request(url);
       return {
         'emoji': reaction.emoji,
         'label': dataset.displayName(reaction.emoji),
@@ -109,7 +107,7 @@ Future<bool> _showNativeReactionDetails(
         'burst': isPositiveEmojiParticle(reaction.emoji),
         'users': reaction.userPubkeys.toSet().toList(),
         // `isShortcode` tells the native glyph never to print the text. The
-        // glyph waits for `imageKey`'s image, which is sent once by itself.
+        // sheet asks for `imageKey`'s bytes through `mediaBytes`.
         if (url != null || _isShortcodeReaction(reaction.emoji))
           'isShortcode': true,
         'imageKey': ?url,
@@ -140,29 +138,7 @@ Future<bool> _showNativeReactionDetails(
       }
     }
 
-    final emojiBytes = container.read(customEmojiBytesCacheProvider);
-    final mediaAuth = container.read(mediaGetAuthServiceProvider);
-    sheetEmoji = NativeSheetEmoji(
-      lookup: emojiBytes.lookup,
-      load: (url, cancel) async {
-        final bytes = await MediaImageProvider(
-          url: url,
-          auth: mediaAuth,
-          client: container.read(mediaHttpClientProvider),
-          diskCache: container.read(mediaDiskCacheProvider),
-          variant: MediaVariant.emoji,
-        ).loadEncodedBytes(cancel: cancel);
-        emojiBytes.remember(url, bytes);
-        return bytes;
-      },
-      send: (url, bytes) => unawaited(
-        NativeMessagePresentation.present('emojiImage', {
-          'requestId': requestId,
-          'url': url,
-          'bytes': bytes,
-        }),
-      ),
-    );
+    final mediaBytes = NativeMediaBytes.emoji(container);
 
     reactions.addListener(updateReactions);
     // A tagless shortcode shows the placeholder until the palette arrives.
@@ -193,26 +169,31 @@ Future<bool> _showNativeReactionDetails(
     }());
     try {
       final sheetColors = utilitySheetThemeData(theme).colorScheme;
-      final pending = NativeMessagePresentation.present('reactions', {
-        'requestId': requestId,
-        'sheetColor': sheetColors.surface.toARGB32(),
-        'foregroundColor': sheetColors.primary.toARGB32(),
-        'outlineColor': theme.colorScheme.onSurface
-            .withValues(alpha: 0.25)
-            .toARGB32(),
-        'dark': theme.brightness == Brightness.dark,
-        'canAddReaction': onAddReaction != null,
-        'addReactionIconCodePoint': BuzzIcons.smilePlus.codePoint,
-        'profiles': profiles(),
-        'reactions': reactionData(),
-      }, onReaction: onToggle);
+      final pending = NativeMessagePresentation.present(
+        'reactions',
+        {
+          'requestId': requestId,
+          'sheetColor': sheetColors.surface.toARGB32(),
+          'foregroundColor': sheetColors.primary.toARGB32(),
+          'outlineColor': theme.colorScheme.onSurface
+              .withValues(alpha: 0.25)
+              .toARGB32(),
+          'dark': theme.brightness == Brightness.dark,
+          'canAddReaction': onAddReaction != null,
+          'addReactionIconCodePoint': BuzzIcons.smilePlus.codePoint,
+          'profiles': profiles(),
+          'reactions': reactionData(),
+        },
+        onReaction: onToggle,
+        onCall: mediaBytes.handle,
+      );
       container.read(userCacheProvider.notifier).preload(pubkeys());
       final result = await pending;
       addRequested = result?['action'] == 'addReaction';
       return result != null;
     } finally {
       disposed = true;
-      sheetEmoji.close();
+      mediaBytes.close();
       reactions.removeListener(updateReactions);
       timer?.cancel();
       subscription.close();
