@@ -14,6 +14,8 @@ import '../../shared/widgets/native_message_presentation.dart';
 import '../../shared/hosted/builderlab_account.dart';
 import '../../shared/hosted/hosted_relay_auth.dart';
 import '../../shared/hosted/native_media_headers.dart';
+import '../../shared/relay/media_auth.dart';
+import '../../shared/relay/media_image.dart';
 import '../../shared/relay/relay_provider.dart';
 import '../../shared/relay/relay_session_types.dart';
 import '../../shared/relay/relay_socket.dart';
@@ -1087,6 +1089,11 @@ Future<bool> _showNativeReactionDetails(
     );
     final dataset = container.read(emojiDatasetOrEmptyProvider);
     final emojiBytes = container.read(customEmojiBytesCacheProvider);
+    final mediaAuth = container.read(mediaGetAuthServiceProvider);
+    // The sheet has no fallback to the original, so on a relay without
+    // variants an emoji it downloads itself shows its placeholder.
+    String nativeEmojiUrl(String url) =>
+        relayVariantUrl(url, mediaAuth, MediaVariant.emoji) ?? url;
     List<Map<String, Object?>> reactionData() => [
       for (final reaction in reactions.value)
         {
@@ -1103,8 +1110,8 @@ Future<bool> _showNativeReactionDetails(
                 container.read(customEmojiListProvider),
               )
               case final String url) ...{
-            'url': url,
-            'headers': nativeMediaHeaders(url),
+            'url': nativeEmojiUrl(url),
+            'headers': nativeMediaHeaders(nativeEmojiUrl(url)),
             // The timeline usually downloaded this emoji already; reuse it so
             // the sheet never depends on a second fetch succeeding.
             if (emojiBytes.lookup(url) case final Uint8List bytes)

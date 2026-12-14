@@ -586,6 +586,12 @@ class MediaImageViewerPage extends HookConsumerWidget {
                               Size(constraints.maxWidth, constraints.maxHeight),
                               image.aspectRatio,
                             );
+                            // Until a pinch asks for full resolution, show
+                            // the timeline's copy so the hero reuses it.
+                            final previewWidth =
+                                fullResolutionIndices.value.contains(index)
+                                ? null
+                                : image.previewDecodeWidth;
                             return GestureDetector(
                               key: ValueKey(
                                 'message-media-image-viewer-gesture:$index',
@@ -629,11 +635,15 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                             'message-media-image-viewer-image:$index',
                                           ),
                                           url: image.url,
-                                          decodeWidth:
-                                              fullResolutionIndices.value
-                                                  .contains(index)
+                                          decodeWidth: previewWidth,
+                                          variant: previewWidth == null
                                               ? null
-                                              : image.previewDecodeWidth,
+                                              : MediaVariant.covering(
+                                                  previewWidth *
+                                                      MediaQuery.devicePixelRatioOf(
+                                                        context,
+                                                      ),
+                                                ),
                                           boundDecodeToLayout: false,
                                           fit: BoxFit.contain,
                                           semanticLabel: image.semanticLabel,

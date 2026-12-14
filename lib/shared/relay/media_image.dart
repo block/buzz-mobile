@@ -105,6 +105,11 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// handling.
   final bool isThumbnailFallback;
 
+  /// The relay copy of [url] to load instead of the original, falling back
+  /// to [url] when the relay has none. Ignored for URLs that aren't relay
+  /// uploads. Part of equality, so each variant is its own image.
+  final MediaVariant? variant;
+
   /// Excluded from equality: transport, not identity.
   final http.Client client;
 
@@ -128,6 +133,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     this.diskCache,
     this.onBytesLoaded,
     this.isThumbnailFallback = false,
+    this.variant,
     this.scale = 1.0,
     this.stallTimeout = defaultStallTimeout,
     this.maxFetchDuration = defaultMaxFetchDuration,
@@ -139,12 +145,31 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   static const _defaultCooldown = Duration(seconds: 30);
   static const _maxRetryAfter = Duration(minutes: 5);
 
-  /// Keyed by (url, isThumbnailFallback), like [_inFlight] minus auth: a
-  /// direct load's failure must not stop a fallback to the same URL from
-  /// recording a missing thumbnail.
-  static final Map<(String, bool), DateTime> _cooldownUntil = {};
-  static final Map<(String, MediaGetAuthService, bool), _SharedFetch>
+  /// Keyed like [_inFlight] minus auth: a direct load's failure must not stop
+  /// a fallback to the same URL from recording a missing thumbnail.
+  static final Map<(String, bool, MediaVariant?), DateTime> _cooldownUntil = {};
+  static final Map<
+    (String, MediaGetAuthService, bool, MediaVariant?),
+    _SharedFetch
+  >
   _inFlight = {};
+
+  /// Variant URLs the relay returned 404 for, so later loads of the same
+  /// image go straight to the original. Bounded like
+  /// [MediaImage._missingThumbnails].
+  static final Set<String> _missingVariants = <String>{};
+
+  /// Retries of a variant answering 503 while the relay builds it. The waits
+  /// double from [debugVariantRetryDelay] (and honor a longer `Retry-After`),
+  /// so five retries span about 30 s.
+  static const _maxVariantRetries = 5;
+  static const _maxVariantRetryDelay = Duration(seconds: 16);
+
+  @visibleForTesting
+  static Duration debugVariantRetryDelay = const Duration(seconds: 1);
+
+  @visibleForTesting
+  static void debugResetMissingVariants() => _missingVariants.clear();
 
   /// Background refreshes of stale disk bytes running or queued, per cache
   /// and URL.
@@ -170,7 +195,17 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   static Iterable<String> get debugCooldownUrls =>
       _cooldownUntil.keys.map((key) => key.$1);
 
-  (String, bool) get _cooldownKey => (url, isThumbnailFallback);
+  (String, bool, MediaVariant?) get _cooldownKey =>
+      (url, isThumbnailFallback, variant);
+
+  (String, MediaGetAuthService, bool, MediaVariant?) get _fetchKey =>
+      (url, auth, isThumbnailFallback, variant);
+
+  /// The relay URL of [variant], or null when this loads [url] itself.
+  String? get _variantUrl {
+    final variant = this.variant;
+    return variant == null ? null : relayVariantUrl(url, auth, variant);
+  }
 
   @override
   Future<MediaImageProvider> obtainKey(ImageConfiguration configuration) {
@@ -229,7 +264,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       // Each decode size is its own cache entry (see [ResizeImage]), so one
       // URL shown at two sizes resolves twice. Share the download instead of
       // fetching the same bytes once per size.
-      final fetchKey = (url, auth, isThumbnailFallback);
+      final fetchKey = _fetchKey;
       final fetch = _inFlight[fetchKey] ??= _SharedFetch(
         _loadBytes,
         onFinished: (fetch) {
@@ -276,36 +311,65 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
   }
 
-  /// [url]'s bytes from [diskCache] when saved there, else downloaded (and
-  /// saved once they decode). Stale saved bytes are shown, and once they
-  /// decode a background download replaces them; saved bytes that fail to
-  /// decode are removed instead.
+  /// The bytes of [variant] when the relay has it, else of [url]. A variant
+  /// that fails to download for any other reason shows an original saved
+  /// on disk, such as one an older build loaded, so it still shows offline.
   Future<Uint8List> _loadBytes(_SharedFetch fetch) async {
-    final cache = diskCache;
-    if (cache == null) return _fetchBytes(fetch.aborted);
-    final hit = await cache.read(url);
-    if (hit != null) {
-      // Refresh only after the decode, so a refresh can never land before
-      // the removal of bytes that failed it.
-      if (hit.isStale) fetch.onDecoded = () => _scheduleRefresh(cache);
-      fetch.onFailed = () => unawaited(cache.remove(url));
-      return hit.bytes;
+    final variantUrl = _variantUrl;
+    if (variantUrl == null || _missingVariants.contains(variantUrl)) {
+      return _loadSource(url, fetch);
     }
-    final bytes = await _fetchBytes(fetch.aborted);
-    final immutable = _isContentAddressed;
-    fetch.onDecoded = () =>
-        unawaited(cache.write(url, bytes, immutable: immutable));
+    try {
+      return await _loadSource(variantUrl, fetch);
+    } on _MissingVariantException {
+      return _loadSource(url, fetch);
+    } on FetchCancelledException {
+      rethrow;
+    } on Object {
+      final saved = await _readSaved(url, fetch);
+      if (saved == null) rethrow;
+      return saved;
+    }
+  }
+
+  /// [source]'s bytes from [diskCache] when saved there, else downloaded
+  /// (and saved once they decode).
+  Future<Uint8List> _loadSource(String source, _SharedFetch fetch) async {
+    final saved = await _readSaved(source, fetch);
+    if (saved != null) return saved;
+    final bytes = await _fetchBytes(source, fetch.aborted);
+    final cache = diskCache;
+    if (cache != null) {
+      final immutable = _isContentAddressed(source);
+      fetch.onDecoded = () =>
+          unawaited(cache.write(source, bytes, immutable: immutable));
+    }
     return bytes;
   }
 
-  void _scheduleRefresh(MediaDiskCache cache) {
-    final key = (cache, url);
+  /// [source]'s bytes saved in [diskCache], or null. Stale saved bytes are
+  /// shown, and once they decode a background download replaces them; saved
+  /// bytes that fail to decode are removed instead.
+  Future<Uint8List?> _readSaved(String source, _SharedFetch fetch) async {
+    final cache = diskCache;
+    if (cache == null) return null;
+    final hit = await cache.read(source);
+    if (hit == null) return null;
+    // Refresh only after the decode, so a refresh can never land before the
+    // removal of bytes that failed it.
+    if (hit.isStale) fetch.onDecoded = () => _scheduleRefresh(cache, source);
+    fetch.onFailed = () => unawaited(cache.remove(source));
+    return hit.bytes;
+  }
+
+  void _scheduleRefresh(MediaDiskCache cache, String source) {
+    final key = (cache, source);
     if (_refreshQueue.length >= _maxQueuedRefreshes || !_refreshing.add(key)) {
       return;
     }
     _refreshQueue.add(() async {
       try {
-        await _refresh(cache);
+        await _refresh(cache, source);
       } finally {
         _refreshing.remove(key);
       }
@@ -326,18 +390,18 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
   }
 
-  Future<void> _refresh(MediaDiskCache cache) async {
+  Future<void> _refresh(MediaDiskCache cache, String source) async {
     try {
       // Nobody is waiting on it, so it stops only when its cache retires.
       if (cache.isClosed) return;
-      final bytes = await _fetchBytes(cache.closed);
+      final bytes = await _fetchBytes(source, cache.closed);
       // Nothing displays these bytes yet, so check they decode before they
       // replace the saved copy.
       await _checkDecodes(bytes);
-      await cache.write(url, bytes, immutable: _isContentAddressed);
+      await cache.write(source, bytes, immutable: _isContentAddressed(source));
     } on Object catch (error) {
       // The stale bytes stay; the next load after the cooldown retries.
-      debugPrint('[MediaImageProvider] refresh of $url failed: $error');
+      debugPrint('[MediaImageProvider] refresh of $source failed: $error');
     }
   }
 
@@ -348,7 +412,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// next request downloads them again. Completing [cancel] leaves the
   /// download, which stops once no load is waiting for it.
   Future<Uint8List> loadEncodedBytes({required Future<void> cancel}) async {
-    final fetchKey = (url, auth, isThumbnailFallback);
+    final fetchKey = _fetchKey;
     final fetch = _inFlight[fetchKey] ??= _SharedFetch(
       _loadBytes,
       onFinished: (fetch) {
@@ -409,17 +473,18 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
   }
 
-  /// A relay blob or its thumbnail: named by content hash, so its bytes
-  /// never change.
-  bool get _isContentAddressed {
-    if (!auth.isRelayMediaUrl(url)) return false;
-    final uri = Uri.parse(url);
+  /// A relay blob or one of its variants: named by content hash, so its
+  /// bytes never change.
+  bool _isContentAddressed(String source) {
+    if (!auth.isRelayMediaUrl(source)) return false;
+    final uri = Uri.parse(source);
     return !uri.hasQuery && _relayContentPath.hasMatch(uri.path);
   }
 
-  /// Downloads [url]. Completing [abort] means every load waiting for this
-  /// download was abandoned, so the URL is not put on cooldown.
-  Future<Uint8List> _fetchBytes(Future<void> abort) async {
+  /// Downloads [source]: [url], or its [variant]. Completing [abort] means
+  /// every load waiting for this download was abandoned, so the URL is not
+  /// put on cooldown.
+  Future<Uint8List> _fetchBytes(String source, Future<void> abort) async {
     final until = _cooldownUntil[_cooldownKey];
     if (until != null) {
       if (debugNow().isBefore(until)) {
@@ -428,25 +493,22 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       _cooldownUntil.remove(_cooldownKey);
     }
 
-    final uri = Uri.parse(url);
-    final BoundedResponse response;
-    try {
-      response = await boundedGet(
-        client,
-        uri,
-        maxBytes: maxResponseBytes,
-        headers: auth.headersFor(url),
-        stallTimeout: stallTimeout,
-        maxFetchDuration: maxFetchDuration,
-        cancel: abort,
-      );
-    } catch (error) {
-      final wasAbandoned = error is FetchCancelledException;
-      // Nobody wanted the image any more; the URL itself did not fail.
-      if (!wasAbandoned) {
-        _cooldownUntil[_cooldownKey] = debugNow().add(_defaultCooldown);
-      }
-      rethrow;
+    final uri = Uri.parse(source);
+    final isVariant = source != url;
+    var response = await _get(uri, abort);
+    // 503 means the relay is building the variant. Falling back would fetch
+    // the large original the variant exists to avoid, so wait for it.
+    for (
+      var retry = 0;
+      isVariant && response.statusCode == 503 && retry < _maxVariantRetries;
+      retry++
+    ) {
+      await _waitForVariant(uri, response, retry, abort);
+      response = await _get(uri, abort);
+    }
+    if (response.statusCode == 404 && isVariant) {
+      MediaImage._rememberBounded(_missingVariants, source);
+      throw const _MissingVariantException();
     }
     if (response.statusCode == 404 && isThumbnailFallback) {
       // Older or externally populated media may have no generated thumbnail.
@@ -471,6 +533,50 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     return bytes;
   }
 
+  Future<BoundedResponse> _get(Uri uri, Future<void> abort) async {
+    try {
+      return await boundedGet(
+        client,
+        uri,
+        maxBytes: maxResponseBytes,
+        headers: auth.headersFor(uri.toString()),
+        stallTimeout: stallTimeout,
+        maxFetchDuration: maxFetchDuration,
+        cancel: abort,
+      );
+    } catch (error) {
+      final wasAbandoned = error is FetchCancelledException;
+      // Nobody wanted the image any more; the URL itself did not fail.
+      if (!wasAbandoned) {
+        _cooldownUntil[_cooldownKey] = debugNow().add(_defaultCooldown);
+      }
+      rethrow;
+    }
+  }
+
+  /// Waits out the relay's `Retry-After`, or the [retry]th doubling of
+  /// [debugVariantRetryDelay] when that is longer. Throws when [abort]
+  /// completes first.
+  Future<void> _waitForVariant(
+    Uri uri,
+    BoundedResponse response,
+    int retry,
+    Future<void> abort,
+  ) async {
+    final backoff = debugVariantRetryDelay * (1 << retry);
+    final requested = Duration(
+      seconds: int.tryParse(response.headers['retry-after'] ?? '') ?? 0,
+    );
+    var delay = requested > backoff ? requested : backoff;
+    if (delay > _maxVariantRetryDelay) delay = _maxVariantRetryDelay;
+    var aborted = false;
+    await Future.any([
+      Future<void>.delayed(delay),
+      abort.then((_) => aborted = true),
+    ]);
+    if (aborted) throw FetchCancelledException(uri);
+  }
+
   Duration _cooldownFor(BoundedResponse response) {
     final retryAfter = int.tryParse(response.headers['retry-after'] ?? '');
     if (retryAfter != null && retryAfter > 0) {
@@ -487,15 +593,23 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
         other.url == url &&
         other.scale == scale &&
         other.auth == auth &&
-        other.isThumbnailFallback == isThumbnailFallback;
+        other.isThumbnailFallback == isThumbnailFallback &&
+        other.variant == variant;
   }
 
   @override
-  int get hashCode => Object.hash(url, scale, auth, isThumbnailFallback);
+  int get hashCode =>
+      Object.hash(url, scale, auth, isThumbnailFallback, variant);
 
   @override
   String toString() =>
-      'MediaImageProvider("$url", scale: ${scale.toStringAsFixed(1)})';
+      'MediaImageProvider("$url", variant: ${variant?.name}, '
+      'scale: ${scale.toStringAsFixed(1)})';
+}
+
+/// The relay has no copy of the requested variant; load the original.
+class _MissingVariantException implements Exception {
+  const _MissingVariantException();
 }
 
 /// Stops waiting for [provider]'s image before its first frame arrives.
@@ -696,10 +810,50 @@ class MediaImageCooldownException implements Exception {
 }
 
 final _relayContentPath = RegExp(
-  r'^/media/[0-9a-f]{64}(?:\.thumb\.(?:jpg|webp)|\.[a-z0-9]{1,8})?$',
+  r'^/media/[0-9a-f]{64}'
+  r'(?:\.thumb\.(?:jpg|webp)|\.(?:emoji|medium|large)\.webp|\.[a-z0-9]{1,8})?$',
 );
 
 final _relayBlobPath = RegExp(r'^/media/([0-9a-f]{64})(?:\.[a-z0-9]{1,8})?$');
+
+/// Copies the relay makes of an uploaded image on first request, besides
+/// its thumbnails, smallest first. block/buzz `docs/media-handling.md` sets
+/// their sizes and rules. The relay never upscales: an original that
+/// already fits is served as is, so a variant URL can return a GIF or PNG.
+enum MediaVariant {
+  /// Custom emoji. Keeps animation.
+  emoji(128),
+
+  /// Timeline images. An animated upload is served as its original.
+  medium(1280),
+
+  /// Fitted gallery images on high-density screens.
+  large(2560);
+
+  const MediaVariant(this.longEdge);
+
+  /// The variant's longer side, in pixels.
+  final int longEdge;
+
+  /// The smallest photo variant that covers an image drawn [physicalWidth]
+  /// device pixels wide, or null when only the original does.
+  static MediaVariant? covering(num physicalWidth) {
+    if (physicalWidth <= medium.longEdge) return medium;
+    if (physicalWidth <= large.longEdge) return large;
+    return null;
+  }
+}
+
+/// [url]'s parsed form and content hash when it is an original relay
+/// upload, which is all the relay derives thumbnails and variants from.
+({Uri uri, String hash})? _relayOriginal(String url, MediaGetAuthService auth) {
+  if (!auth.isRelayMediaUrl(url)) return null;
+  final uri = Uri.parse(url);
+  if (uri.hasQuery || uri.hasFragment) return null;
+  final match = _relayBlobPath.firstMatch(uri.path);
+  if (match == null) return null;
+  return (uri: uri, hash: match[1]!);
+}
 
 /// The relay's generated thumbnails for a relay-hosted image, best first, or
 /// empty when [url] is not one. Relays write `/media/<sha256>.thumb.webp`,
@@ -709,15 +863,28 @@ final _relayBlobPath = RegExp(r'^/media/([0-9a-f]{64})(?:\.[a-z0-9]{1,8})?$');
 /// animation is lost. This matches desktop's small avatars (buzz-app
 /// `mediaUrl`).
 List<String> relayThumbnailUrls(String url, MediaGetAuthService auth) {
-  if (!auth.isRelayMediaUrl(url)) return const [];
-  final uri = Uri.parse(url);
-  if (uri.hasQuery || uri.hasFragment) return const [];
-  final match = _relayBlobPath.firstMatch(uri.path);
-  if (match == null) return const [];
+  final original = _relayOriginal(url, auth);
+  if (original == null) return const [];
   return [
     for (final ext in ['webp', 'jpg'])
-      uri.replace(path: '/media/${match[1]}.thumb.$ext').toString(),
+      original.uri
+          .replace(path: '/media/${original.hash}.thumb.$ext')
+          .toString(),
   ];
+}
+
+/// The URL of [url]'s [variant], or null when [url] is not an original
+/// relay upload. Events keep the original URL; clients derive variants only
+/// when loading.
+String? relayVariantUrl(
+  String url,
+  MediaGetAuthService auth,
+  MediaVariant variant,
+) {
+  final original = _relayOriginal(url, auth);
+  return original?.uri
+      .replace(path: '/media/${original.hash}.${variant.name}.webp')
+      .toString();
 }
 
 /// Drop-in replacement for the media `Image.network` call sites.
@@ -760,6 +927,10 @@ class MediaImage extends ConsumerWidget {
   /// original can be megabytes while it renders a few dozen points wide.
   final bool preferThumbnail;
 
+  /// The relay copy to load in place of the original, which loads instead
+  /// when the relay has none. See [MediaImageProvider.variant].
+  final MediaVariant? variant;
+
   /// Relay thumbnails are at most 320px on their longer side, so a 4:3 one is
   /// 240px on its shorter side. At or below this size, a cover-cropped
   /// thumbnail of a 4:3 or squarer image is not upscaled.
@@ -780,7 +951,12 @@ class MediaImage extends ConsumerWidget {
     this.onBytesLoaded,
     this.onShownBytesLoaded,
     this.preferThumbnail = false,
+    this.variant,
   }) : assert(
+         !preferThumbnail || variant == null,
+         'a thumbnail is its own variant',
+       ),
+       assert(
          !preferThumbnail || (decodeWidth == null && boundDecodeToLayout),
          'preferThumbnail needs the layout size to choose a source',
        ),
@@ -816,6 +992,7 @@ class MediaImage extends ConsumerWidget {
       diskCache: diskCache,
       onBytesLoaded: onLoaded,
       isThumbnailFallback: isThumbnailFallback,
+      variant: isThumbnailFallback ? null : variant,
     );
 
     if (decodeWidth != null) {
@@ -879,13 +1056,16 @@ class MediaImage extends ConsumerWidget {
   /// Called by the fetch that got the 404, which puts no failure cooldown on
   /// the thumbnail: this set stands in for it, and an entry evicted here then
   /// costs one more 404 rather than showing the fallback.
-  static void _rememberMissingThumbnail(String url) {
-    _missingThumbnails
+  static void _rememberMissingThumbnail(String url) =>
+      _rememberBounded(_missingThumbnails, url);
+
+  /// Adds [url] to [missing] as its newest entry, dropping the oldest past
+  /// [_maxMissingThumbnails].
+  static void _rememberBounded(Set<String> missing, String url) {
+    missing
       ..remove(url)
       ..add(url);
-    if (_missingThumbnails.length > _maxMissingThumbnails) {
-      _missingThumbnails.remove(_missingThumbnails.first);
-    }
+    if (missing.length > _maxMissingThumbnails) missing.remove(missing.first);
   }
 
   @visibleForTesting

@@ -211,7 +211,9 @@ Future<void> _presentIosEmojiPicker({
         // Only downloads wait for a slot; saved emoji load at once.
         var admittedLoad = false;
         try {
-          if (await mediaDiskCache?.contains(url) ?? false) {
+          final saved =
+              relayVariantUrl(url, mediaAuth, MediaVariant.emoji) ?? url;
+          if (await mediaDiskCache?.contains(saved) ?? false) {
             // Read from disk below without a slot.
           } else if (activeMediaLoads < _maxNativeMediaLoads) {
             activeMediaLoads++;
@@ -236,6 +238,7 @@ Future<void> _presentIosEmojiPicker({
             auth: mediaAuth,
             client: mediaClient,
             diskCache: mediaDiskCache,
+            variant: MediaVariant.emoji,
           ).loadEncodedBytes(cancel: cancel.future);
           if (customUrls.contains(url)) emojiBytes.remember(url, bytes);
           return bytes;

@@ -182,6 +182,10 @@ class _MessageImageCarousel extends HookConsumerWidget {
                 ),
             ];
             final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
+            final previewVariants = [
+              for (final width in previewDecodeWidths)
+                MediaVariant.covering(width * devicePixelRatio),
+            ];
             final previewProviders = [
               for (var index = 0; index < items.length; index++)
                 ResizeImage.resizeIfNeeded(
@@ -192,6 +196,7 @@ class _MessageImageCarousel extends HookConsumerWidget {
                     auth: mediaAuth,
                     client: mediaClient,
                     diskCache: mediaDiskCache,
+                    variant: previewVariants[index],
                   ),
                 ),
             ];
@@ -313,6 +318,7 @@ class _MessageImageCarousel extends HookConsumerWidget {
                                     child: MediaImage(
                                       url: item.url,
                                       decodeWidth: previewDecodeWidths[index],
+                                      variant: previewVariants[index],
                                       fit: BoxFit.cover,
                                       semanticLabel: item.semanticLabel,
                                       frameBuilder:

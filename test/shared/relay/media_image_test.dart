@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:buzz/shared/relay/media_auth.dart';
+import 'package:buzz/shared/relay/media_disk_cache.dart';
 import 'package:buzz/shared/relay/media_image.dart';
 import 'package:buzz/shared/utils/bounded_fetch.dart';
 import 'package:flutter/material.dart';
@@ -185,7 +187,38 @@ void main() {
         '$_relayBase/media/$hash.JPG',
       ]) {
         expect(relayThumbnailUrls(url, auth), isEmpty, reason: url);
+        expect(relayVariantUrl(url, auth, MediaVariant.medium), isNull);
       }
+    });
+
+    test('names each variant after the original upload', () {
+      expect(
+        [
+          for (final variant in MediaVariant.values)
+            relayVariantUrl('$_relayBase/media/$hash.gif', auth, variant),
+        ],
+        [
+          '$_relayBase/media/$hash.emoji.webp',
+          '$_relayBase/media/$hash.medium.webp',
+          '$_relayBase/media/$hash.large.webp',
+        ],
+      );
+    });
+
+    test('covers a drawn width with the smallest photo variant', () {
+      expect(
+        [
+          for (final width in [1, 1280, 1281, 2560, 2561])
+            MediaVariant.covering(width),
+        ],
+        [
+          MediaVariant.medium,
+          MediaVariant.medium,
+          MediaVariant.large,
+          MediaVariant.large,
+          null,
+        ],
+      );
     });
   });
 
@@ -230,6 +263,87 @@ void main() {
   });
 
   group('MediaImageProvider fetching', () {
+    test('a variant waits while the relay builds it, and loads the original '
+        'only when the relay has none', () async {
+      MediaImageProvider.debugResetMissingVariants();
+      MediaImageProvider.debugVariantRetryDelay = Duration.zero;
+      addTearDown(
+        () => MediaImageProvider.debugVariantRetryDelay = const Duration(
+          seconds: 1,
+        ),
+      );
+      final hash = 'cd' * 32;
+      final requested = <String>[];
+      var emojiBuilds = 1;
+      final client = http_testing.MockClient((request) async {
+        final suffix = request.url.pathSegments.last.substring(hash.length);
+        requested.add(suffix);
+        return switch (suffix) {
+          '.emoji.webp' when emojiBuilds-- > 0 => http.Response(
+            '',
+            503,
+            headers: {'retry-after': '0'},
+          ),
+          '.large.webp' => http.Response('', 503),
+          '.medium.webp' => http.Response('', 404),
+          _ => http.Response.bytes(_pngBytes, 200),
+        };
+      });
+      Future<Uint8List> load(MediaVariant variant) => MediaImageProvider(
+        url: '$_relayBase/media/$hash.png',
+        auth: _auth(),
+        client: client,
+        variant: variant,
+      ).loadEncodedBytes(cancel: Completer<void>().future);
+
+      expect(await load(MediaVariant.emoji), _pngBytes);
+      expect(requested, ['.emoji.webp', '.emoji.webp']);
+
+      // A relay that keeps building never pushes the original instead.
+      requested.clear();
+      await expectLater(
+        load(MediaVariant.large),
+        throwsA(isA<NetworkImageLoadException>()),
+      );
+      expect(requested, List.filled(6, '.large.webp'));
+
+      requested.clear();
+      expect(await load(MediaVariant.medium), _pngBytes);
+      expect(requested, ['.medium.webp', '.png']);
+
+      // The 404 is remembered, so the next load goes straight to the original.
+      requested.clear();
+      await load(MediaVariant.medium);
+      expect(requested, ['.png']);
+    });
+
+    test('shows a saved original when its variant cannot download', () async {
+      final directory = await Directory.systemTemp.createTemp('media_variant');
+      final cache = MediaDiskCache.open(directory);
+      addTearDown(() async {
+        await cache.dispose();
+        await directory.delete(recursive: true);
+      });
+      final original = '$_relayBase/media/${'ef' * 32}.png';
+      await cache.write(original, _pngBytes, immutable: true);
+      final requested = <String>[];
+      final client = http_testing.MockClient((request) async {
+        requested.add(request.url.toString());
+        throw const SocketException('offline');
+      });
+
+      final bytes = await MediaImageProvider(
+        url: original,
+        auth: _auth(),
+        client: client,
+        diskCache: cache,
+        variant: MediaVariant.medium,
+      ).loadEncodedBytes(cancel: Completer<void>().future);
+
+      expect(bytes, _pngBytes);
+      expect(requested, [original.replaceFirst('.png', '.medium.webp')]);
+    });
+
     test(
       'oversized image streams abort before decode and preserve the client',
       () async {

@@ -121,6 +121,44 @@ void main() {
     }
   }
 
+  testWidgets('a relay photo downloads only its medium copy, which the viewer '
+      'reuses', (tester) async {
+    final url = '$_base/media/${'ab' * 32}.png';
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      requests.add(request.url.toString());
+      return http.Response.bytes(base64Decode(mediaCodecFixtures['png']!), 200);
+    });
+    await tester.pumpWidget(
+      _app(
+        '![photo]($url)',
+        tags: [
+          ['imeta', 'url $url', 'm image/png', 'dim 4000x3000', 'alt Photo'],
+        ],
+        overrides: [
+          mediaHttpClientProvider.overrideWithValue(client),
+          mediaGetAuthServiceProvider.overrideWithValue(
+            MediaGetAuthService(baseUrl: _base, nsec: null),
+          ),
+        ],
+      ),
+    );
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+    expect(requests, [url.replaceFirst('.png', '.medium.webp')]);
+
+    await tester.tap(find.byKey(ValueKey('message-media-image-preview:$url')));
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<MediaImageViewerPage>(find.byType(MediaImageViewerPage))
+          .imageUrl,
+      url,
+    );
+    expect(requests, hasLength(1));
+  });
+
   for (final title in ['(Video title)', r'"A \"preview\""']) {
     for (final item in [
       ('mp4', 'video/mp4'),
