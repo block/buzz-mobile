@@ -49,6 +49,30 @@ void main() {
     },
   );
 
+  test('downloads four at a time and keeps no oversized emoji', () async {
+    final pending = <String, Completer<Uint8List>>{};
+    final emoji = NativeSheetEmoji(
+      lookup: (_) => null,
+      load: (url, _) => (pending[url] = Completer<Uint8List>()).future,
+      onLoaded: () {},
+      batch: const Duration(milliseconds: 10),
+    );
+    addTearDown(emoji.close);
+    final urls = [
+      for (var i = 0; i < 6; i++) 'https://relay.example/media/$i.png',
+    ];
+    for (final url in urls) {
+      expect(emoji.bytesFor(url), isNull);
+    }
+    expect(pending.keys, urls.take(4));
+
+    pending[urls[0]]!.complete(Uint8List(NativeSheetEmoji.maxBytes + 1));
+    await _wait(0);
+    expect(pending.keys, urls.take(5));
+    expect(emoji.bytesFor(urls[0]), isNull);
+    expect(pending.keys, urls.take(5));
+  });
+
   test('reuses bytes another surface loaded, and stops once closed', () async {
     const cached = 'https://relay.example/media/cached.png';
     const slow = 'https://relay.example/media/slow.png';
