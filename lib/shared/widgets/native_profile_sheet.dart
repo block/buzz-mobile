@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' show FrameTiming;
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/utility_surface_theme.dart';
@@ -74,7 +74,7 @@ class NativeProfileSheet extends InheritedWidget {
     'id': id,
     'height': height + bottomInset,
     'fitsVisibleSheet': bottomInset > 0,
-    'document': document,
+    'document': document + bottomInset,
     'active': active,
     'roster': roster == null
         ? null
@@ -146,7 +146,10 @@ Future<T?> showNativeProfileSheet<T>({
     dismiss: ({bool interactive = false}) {
       interactiveDismissal |= interactive;
       cancelled = true;
-      if (route.isActive) navigator.removeRoute(route);
+      if (route.isActive) {
+        navigator.popUntil((candidate) => identical(candidate, route));
+        navigator.removeRoute(route);
+      }
     },
     expanded: expanded,
     compactVisibility: compactVisibility,
@@ -185,12 +188,26 @@ Future<T?> showNativeProfileSheet<T>({
           'id': id,
         });
         if (needsFrame == true) {
-          if (interactiveDismissal) {
-            await _nextRasterizedFrame();
-          } else {
-            await WidgetsBinding.instance.endOfFrame;
+          try {
+            final binding = WidgetsBinding.instance;
+            await binding.endOfFrame;
+            if (interactiveDismissal) {
+              // A one-pixel offscreen draw queues behind the submitted chat on
+              // Flutter's raster runner, without waiting for batched telemetry.
+              final recorder = ui.PictureRecorder();
+              final canvas = Canvas(recorder);
+              canvas.drawColor(Colors.black, BlendMode.src);
+              final picture = recorder.endRecording();
+              try {
+                (await picture.toImage(1, 1)).dispose();
+              } finally {
+                picture.dispose();
+              }
+              await binding.endOfFrame;
+            }
+          } finally {
+            await _channel.invokeMethod<void>('reveal', {'id': id});
           }
-          await _channel.invokeMethod<void>('reveal', {'id': id});
         }
       }
     } finally {
@@ -202,29 +219,4 @@ Future<T?> showNativeProfileSheet<T>({
     offset.dispose();
   }
   return !cancelled && context.mounted ? await fallback() : null;
-}
-
-// endOfFrame only guarantees submission. On interactive dismissal the raster
-// thread can still be displaying the sheet's last frame at full-window size.
-Future<void> _nextRasterizedFrame() async {
-  final binding = WidgetsBinding.instance;
-  final rasterized = Completer<void>();
-  int? target;
-  void onTimings(List<FrameTiming> frames) {
-    if (target != null &&
-        !rasterized.isCompleted &&
-        frames.any((frame) => frame.frameNumber >= target!)) {
-      rasterized.complete();
-    }
-  }
-
-  binding.addTimingsCallback(onTimings);
-  try {
-    binding.scheduleFrameCallback((_) {
-      target = binding.platformDispatcher.frameData.frameNumber;
-    });
-    await rasterized.future;
-  } finally {
-    binding.removeTimingsCallback(onTimings);
-  }
 }

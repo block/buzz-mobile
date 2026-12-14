@@ -23,7 +23,7 @@ import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/profile_contrast.dart';
-import 'dart:ui' show FrameTiming, SemanticsAction;
+import 'dart:ui' show SemanticsAction;
 import 'package:buzz/shared/custom_emoji/custom_emoji_render.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:flutter/material.dart';
@@ -625,6 +625,31 @@ void main() {
     },
   );
 
+  testWidgets('native scroll range includes the minimized huddle inset', (
+    tester,
+  ) async {
+    const bridge = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+    final offset = ValueNotifier(0.0);
+    addTearDown(offset.dispose);
+    final native = NativeProfileSheet(
+      id: 1,
+      expanded: true,
+      offset: offset,
+      bottomInset: 114,
+      child: const SizedBox(),
+    );
+    await native.setDimensions(320, 1500, true, showGrabber: true);
+    expect(calls.single.arguments['height'], 434);
+    expect(calls.single.arguments['document'], 1614);
+  });
+
   testWidgets(
     'interactive dismissal reveals the chat after the profile route leaves',
     (tester) async {
@@ -651,7 +676,13 @@ void main() {
             builder: (ctx) => TextButton(
               onPressed: () => showNativeProfileSheet<void>(
                 context: ctx,
-                builder: (_) => const Text('Profile'),
+                builder: (profileContext) => TextButton(
+                  onPressed: () => showModalBottomSheet<void>(
+                    context: profileContext,
+                    builder: (_) => const Text('Copy link'),
+                  ),
+                  child: const Text('Profile'),
+                ),
                 fallback: () async {},
               ),
               child: const Text('Chat'),
@@ -661,6 +692,9 @@ void main() {
       );
       await tester.tap(find.text('Chat'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Profile'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy link'), findsOneWidget);
       await messenger.handlePlatformMessage(
         bridge.name,
         const StandardMethodCodec().encodeMethodCall(
@@ -672,20 +706,8 @@ void main() {
       expect(calls, ['prepare', 'present', 'dismiss']);
       restored.complete(true);
       await tester.pumpAndSettle();
-      expect(calls.last, 'dismiss');
-      tester.platformDispatcher.onReportTimings!([
-        FrameTiming(
-          vsyncStart: 1,
-          buildStart: 2,
-          buildFinish: 3,
-          rasterStart: 4,
-          rasterFinish: 5,
-          rasterFinishWallTime: 5,
-          frameNumber: tester.platformDispatcher.frameData.frameNumber,
-        ),
-      ]);
-      await tester.pumpAndSettle();
       expect(calls.last, 'reveal');
+      expect(find.text('Copy link'), findsNothing);
     },
   );
 

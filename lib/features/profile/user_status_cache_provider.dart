@@ -154,10 +154,7 @@ class UserStatusCacheNotifier extends Notifier<Map<String, UserStatus?>> {
         },
         limit: pubkeys.length,
       );
-      final events =
-          ref.read(relaySessionProvider).status == SessionStatus.connected
-          ? await session.fetchHistory(filter)
-          : await session.queryRelay([filter]);
+      final events = await session.fetchHistory(filter);
 
       final updated = Map<String, UserStatus?>.from(state);
 

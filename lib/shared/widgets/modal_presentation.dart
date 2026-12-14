@@ -276,8 +276,11 @@ Future<T?> showBuzzModalBottomSheet<T>({
   }
   final parentProfile = NativeProfileSheet.maybeOf(context);
   if (isIos && parentProfile != null && !parentProfile.expanded) {
+    final origin = ModalRoute.of(context);
     return parentProfile.expand().then((_) {
-      if (!context.mounted) return Future<T?>.value();
+      if (!context.mounted || origin?.isCurrent != true) {
+        return Future<T?>.value();
+      }
       return flutterSheet();
     });
   }

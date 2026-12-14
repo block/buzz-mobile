@@ -215,6 +215,11 @@ final class NativeEmojiPickerCoordinator: NSObject,
   }
 
   @MainActor
+  func interrupt(_ controller: UIViewController) {
+    if controller === presentedController { notifyDismissalIfNeeded() }
+  }
+
+  @MainActor
   private func notifyDismissalIfNeeded() {
     guard !didNotifyDismissal else { return }
     didNotifyDismissal = true
@@ -524,6 +529,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     // Keep the chat snapshot covering Flutter until Dart removes the profile
     // route and submits a full-window frame.
     restoreSurface(s)
+    s.backdrop.isUserInteractionEnabled = false
     channel.invokeMethod("dismissed", arguments: ["id": s.id])
   }
   func sheetPresentationControllerDidChangeSelectedDetentIdentifier(_ sheet: UISheetPresentationController) {

@@ -437,6 +437,7 @@ import os.log
     profileSheets?.interruptOverlays = { [weak self] host in
       var child = host.presentedViewController
       while let controller = child {
+        self?.nativeEmojiPickerCoordinator?.interrupt(controller)
         self?.nativeConfirmationDialogCoordinator?.interrupt(controller)
         self?.nativeProfileTextEditorCoordinator?.interrupt(controller)
         child = controller.presentedViewController

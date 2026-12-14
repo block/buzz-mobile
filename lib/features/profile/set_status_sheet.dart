@@ -51,12 +51,9 @@ enum _StatusDuration {
 bool _nativeStatusEditorOpen = false;
 
 // Retain an interrupted edit only within its original account and community.
-final _interruptedStatusDraft = Provider((ref) {
-  ref.watch(
-    relayConfigProvider.select((config) => (config.baseUrl, config.nsec)),
-  );
-  return <String, dynamic>{};
-});
+final _interruptedStatusDrafts = Provider(
+  (ref) => <(String, String?), Map<String, dynamic>>{},
+);
 
 Future<void> showSetStatusSheet(
   BuildContext context, {
@@ -109,7 +106,11 @@ Future<void> _showNativeStatusEditor(
     };
   }
 
-  final interrupted = container.read(_interruptedStatusDraft);
+  final drafts = container.read(_interruptedStatusDrafts);
+  final owner = (
+    container.read(relayConfigProvider).baseUrl,
+    container.read(myPubkeyProvider),
+  );
   var draft = <String, dynamic>{
     'text': currentStatus?.text ?? '',
     'emoji': currentStatus?.emoji ?? '',
@@ -117,14 +118,13 @@ Future<void> _showNativeStatusEditor(
     'expiresAt': currentExpiration == null
         ? null
         : currentExpiration.millisecondsSinceEpoch / 1000,
-    ...interrupted,
+    ...?drafts.remove(owner),
     'hasExistingStatus': currentStatus != null && !currentStatus.isEmpty,
     'brightness': sheetTheme.brightness.name,
     'pageBackgroundArgb': sheetTheme.colorScheme.surface.toARGB32(),
     'containerBackgroundArgb': sheetTheme.colorScheme.surfaceContainerHighest
         .toARGB32(),
   };
-  interrupted.clear();
   channel.setMethodCallHandler((call) async {
     if (call.method != 'chooseStatusEmoji' || !context.mounted) return null;
     // Resolve the palette before opening the picker: its Flutter loading
@@ -157,10 +157,10 @@ Future<void> _showNativeStatusEditor(
       );
       if (value == null) return;
       if (value['interrupted'] == true) {
-        interrupted.addAll({
+        drafts[owner] = {
           for (final key in ['text', 'emoji', 'duration', 'expiresAt'])
             key: value[key],
-        });
+        };
         return;
       }
       final expiration = _nativeStatusExpiration(value['expiresAt']);
