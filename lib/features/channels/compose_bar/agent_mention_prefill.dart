@@ -94,23 +94,18 @@ void _useAgentMentionPrefill({
   final ownAgents = threadHeadId == null
       ? null
       : ref.watch(ownedAgentDirectoryProvider).value;
-  final ownAgentsKey = ownAgents
-      ?.map((agent) => agent.pubkey.toLowerCase())
-      .join(',');
   // The composer rebuilds on every keystroke; rescan only when the loaded
   // messages, the viewer or their agents change.
   final source = useMemoized(() {
     if (scopeMessages == null) return null;
     final own = latestOwnMessageMentions(scopeMessages, viewer: viewer);
-    if (own != null || threadHeadId == null || ownAgentsKey == null) {
-      return own;
-    }
+    if (own != null || threadHeadId == null || ownAgents == null) return own;
     return agentOnlyThreadMentions(
       scopeMessages,
       headId: threadHeadId,
-      ownAgents: ownAgentsKey.split(',').toSet(),
+      ownAgents: {for (final agent in ownAgents) agent.pubkey.toLowerCase()},
     );
-  }, [scopeMessages, viewer, threadHeadId, ownAgentsKey]);
+  }, [scopeMessages, viewer, threadHeadId, ownAgents]);
   // Current members only: an agent that has left is not carried forward.
   final members = source == null || source.pubkeys.isEmpty
       ? null
