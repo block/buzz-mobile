@@ -136,7 +136,7 @@ void agentPrefillTests() {
     expect(text(), isEmpty);
   });
 
-  testWidgets('prefills the viewer\'s agent in a whole thread only it wrote', (
+  testWidgets('prefills the viewer\'s agent in a thread level only it wrote', (
     tester,
   ) async {
     final viewer = 'f' * 64;
@@ -180,7 +180,7 @@ void agentPrefillTests() {
         ),
       ],
       prefillScopeMessages: scope,
-      prefillWholeThread: whole,
+      prefillWholeLevel: whole,
       onSend: (_, _, {mediaTags = const []}) async {},
     );
     Future<String> shown() async {
