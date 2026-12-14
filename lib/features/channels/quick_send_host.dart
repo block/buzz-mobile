@@ -160,18 +160,21 @@ Future<void> _quickSend(
         'your Bestie DM.',
       );
     }
-    await _confirmedScope(ref, scope);
-    try {
-      dm ??= await actions.openDm(pubkeys: [bestie], waitForChannelList: false);
-    } catch (failure) {
-      debugPrint('Quick send lookup failed: $failure');
-      throw const _QuickSendRefused(
-        "Buzz couldn't open your Bestie DM, so your message wasn't saved.",
-      );
-    }
-    for (var attempt = 1; ; attempt++) {
+    if (dm == null) {
       await _confirmedScope(ref, scope);
       try {
+        dm = await actions.openDm(pubkeys: [bestie], waitForChannelList: false);
+      } catch (failure) {
+        debugPrint('Quick send lookup failed: $failure');
+        throw const _QuickSendRefused(
+          "Buzz couldn't open your Bestie DM, so your message wasn't saved.",
+        );
+      }
+    }
+    for (var attempt = 1; ; attempt++) {
+      try {
+        // Once the DM is known, a blocked attempt also needs draft recovery.
+        await _confirmedScope(ref, scope);
         await send(channelId: dm.id, content: content, channel: dm);
         return;
       } catch (failure) {
@@ -185,7 +188,7 @@ Future<void> _quickSend(
         if (_scope(ref) != scope) throw _switched;
         _keepDraft(drafts, dm, content);
         throw _QuickSendRefused(
-          limited
+          limited || failure is _QuickSendRefused
               ? "Buzz couldn't send that yet. Your message is a draft in your "
                     'Bestie DM.'
               : "Buzz isn't sure that sent. Check your Bestie DM before "

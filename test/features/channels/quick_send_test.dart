@@ -77,7 +77,8 @@ class _Relay extends RelaySessionNotifier {
   final published = <NostrEvent>[];
 
   /// Rejects the next message the way an over-quota relay does.
-  var rateLimitNextMessage = false;
+  VoidCallback? rateLimitNextMessage;
+  VoidCallback? onResume;
 
   /// Loses the next message's answer, so it may or may not have landed.
   VoidCallback? timeOutNextMessage;
@@ -101,7 +102,10 @@ class _Relay extends RelaySessionNotifier {
   void onAppPaused() => pauses++;
 
   @override
-  void onAppResumed() => connect();
+  void onAppResumed() {
+    connect();
+    onResume?.call();
+  }
 
   NostrEvent _sign(int kind, List<List<String>> tags) => NostrEvent.fromJson(
     nostr.Event.from(
@@ -149,8 +153,9 @@ class _Relay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
     Future<bool> Function()? mayPublish,
   }) async {
-    if (event.kind == 9 && rateLimitNextMessage) {
-      rateLimitNextMessage = false;
+    if (event.kind == 9 && rateLimitNextMessage != null) {
+      rateLimitNextMessage!();
+      rateLimitNextMessage = null;
       throw Exception('rate-limited: quota exceeded; retry in 0s');
     }
     if (event.kind == 9 && dropBeforeNextMessage) {
@@ -318,7 +323,7 @@ void main() {
     relay.state = const SessionState(status: SessionStatus.disconnected);
     final pausesBefore = relay.pauses;
     // Its catch-up used the write quota, so the first try is turned away.
-    relay.rateLimitNextMessage = true;
+    relay.rateLimitNextMessage = () {};
     await tester.pumpAndSettle();
     final (_, failure) = await siri('send', {
       'text': '  Remind me to call Sam  ',
@@ -373,11 +378,13 @@ void main() {
 
     // When Buzz can't tell whether a send landed, the text stays in the DM's
     // draft, after the person's own, and Siri says to check before resending.
-    relay.timeOutNextMessage = () {
+    void stallReload() {
       storage.reading = Completer<void>();
       container.invalidate(activeCommunityProvider);
       expectSync(container.read(activeCommunityProvider).isLoading, isTrue);
-    };
+    }
+
+    relay.timeOutNextMessage = stallReload;
     final (_, unsure) = await siri('send', {
       'text': 'Call back',
       'bestie': bestie.public,
@@ -406,12 +413,37 @@ void main() {
     expect(dropped?.message, contains('Check your Bestie DM'));
     expect(drafts.textFor(_Relay.dmId), 'Half a @Sam\n\nCall back\n\nThen Sam');
 
-    // B was saved but reading it back stalls, then fails.
-    // The old Bestie, DM and relay scope are still available to Siri.
+    // An admitted send can lose confirmation during reconnect or after
+    // a quota rejection. Neither can publish while the reload stalls.
     (container.read(channelsProvider.notifier) as _Channels).cacheDm(
       owner.public,
       bestie.public,
     );
+    for (final retry in [false, true]) {
+      if (retry) {
+        relay.rateLimitNextMessage = stallReload;
+      } else {
+        relay.onResume = stallReload;
+      }
+      final text = retry ? 'After quota' : 'After reconnect';
+      final previous = drafts.textFor(_Relay.dmId);
+      final sent = relay.published.length;
+      final (_, held) = await siri('send', {
+        'text': text,
+        'bestie': bestie.public,
+        'scope': scope,
+      });
+      expect(relay.published, hasLength(sent));
+      expect(drafts.textFor(_Relay.dmId), '$previous\n\n$text');
+      expect(held?.message, contains('draft'));
+      relay.onResume = null;
+      storage.reading!.complete();
+      storage.reading = null;
+      await tester.pumpAndSettle();
+    }
+
+    // B was saved but reading it back stalls, then fails.
+    // The old Bestie, DM and relay scope are still available to Siri.
     final next = storage.communities.last.id;
     await container.read(communityListProvider.notifier).switchCommunity(next);
     await tester.pump();

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/app.dart';
+import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -17,11 +18,12 @@ import '../helpers/fake_relay.dart';
 import 'app_journey.dart';
 
 const _channel = '11111111-1111-4111-8111-111111111111';
+const _dm = '33333333-3333-4333-8333-333333333333';
 const _otherChannel = '22222222-2222-4222-8222-222222222222';
 
 Future<(AppJourney, FakeRelay, Community, Community)> _start(
   WidgetTester tester, {
-  bool projects = false,
+  bool extraChats = false,
   bool sameKey = false,
 }) async {
   late Community first, second;
@@ -34,11 +36,37 @@ Future<(AppJourney, FakeRelay, Community, Community)> _start(
   );
   final app = await AppJourney.start(
     tester,
-    channels: {_channel: 'general', if (projects) _otherChannel: 'projects'},
+    channels: {_channel: 'general', if (extraChats) _otherChannel: 'projects'},
     useSavedCommunities: true,
     beforeLaunch: (app) {
       other = FakeRelay(keys: sameKey ? app.relay.keys : null);
       app.relay.otherHosts['second.test'] = other;
+      if (extraChats) {
+        final relay = app.relay;
+        final members = [
+          ['p', relay.pubkey],
+          ['p', 'a' * 64],
+        ];
+        relay.seed([
+          relay.sign(
+            kind: 39000,
+            tags: [
+              ['d', _dm],
+              ['t', 'dm'],
+              ['name', 'Private chat'],
+              ['private'],
+              ...members,
+            ],
+          ),
+          relay.sign(
+            kind: 39002,
+            tags: [
+              ['d', _dm],
+              ...members,
+            ],
+          ),
+        ]);
+      }
       first = community('first', app.relay);
       second = community('second', other);
       FlutterSecureStorage.setMockInitialValues({
@@ -61,7 +89,7 @@ void main() {
   for (final hidden in [true, false]) {
     testWidgets('a chat stays on its own relay when switching with the '
         '${hidden ? 'phone picker' : 'tablet shortcut'}', (tester) async {
-      final (app, other, _, second) = await _start(tester, projects: !hidden);
+      final (app, other, _, second) = await _start(tester, extraChats: !hidden);
       if (!hidden) {
         tester.view.physicalSize = const Size(1024, 768);
         await app.settle();
@@ -176,6 +204,20 @@ void main() {
         // The same rows must also disappear while Activity is on screen.
         await app.openTab('Activity');
         app.expectSees(['Review the plan']);
+        // An outgoing HTTP response arrives after B connects. Its filters
+        // must never be retried as WebSocket requests on B.
+        final outgoing = app.relay.holdQuery();
+        final count = app.relay.queries.length;
+        final refresh = container.read(activityProvider.notifier).refresh();
+        await tester.idle();
+        final heldFilters = app.relay.queries
+            .skip(count)
+            .expand((batch) => batch);
+        expect(
+          heldFilters.any((f) => f['#p']?.contains(app.relay.pubkey) == true),
+          isTrue,
+        );
+        expect(heldFilters.any((f) => f['#h']?.contains(_dm) == true), isTrue);
         final delayed = other.holdQuery();
         await shortcut(LogicalKeyboardKey.digit2, settle: false);
         await app.settle(const Duration(milliseconds: 700));
@@ -183,6 +225,10 @@ void main() {
         expect(app.sees('Review the plan'), isFalse);
         delayed.complete();
         await app.settle();
+        outgoing.complete();
+        await app.settle();
+        await refresh;
+        oldIds.addAll([_dm, app.relay.pubkey]);
         expectIsolated(other, oldIds);
         await shortcut(LogicalKeyboardKey.digit1);
         await app.openTab('Messages');
