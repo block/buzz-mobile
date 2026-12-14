@@ -165,6 +165,7 @@ _ComposerVoiceNote _useComposerVoiceNote({
       uploadError.value = 'A voice note must be the only attachment.';
       return;
     }
+    if (!transcribe && !attachments.accepts(1)) return;
     attachmentSurface.value = _AttachmentSurface.closed;
     isComposerExpanded.value = false;
     _dismissComposerKeyboard(focusNode);

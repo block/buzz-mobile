@@ -69,6 +69,28 @@ void main() {
       );
       expect(await store.retireSoloDraft(original), isTrue);
       expect(store.draftFor(key), isNotNull);
+      const note = DraftAttachment(
+        kind: DraftAttachmentKind.voiceNote,
+        name: 'note',
+        mime: 'audio/mp4',
+        duration: Duration(seconds: 1),
+        waveform: [0.4],
+      );
+      store.save(
+        key: 'other',
+        channelId: 'other',
+        text: '',
+        attachments: [note],
+      );
+      final digest = store.draftFor('other')!.fingerprint;
+      await store.pendingWrite;
+      final loaded = (await containerWithPrefs()).read(
+        composeDraftsProvider.notifier,
+      );
+      expect(loaded.draftFor('other')!.fingerprint, digest);
+      expect(await loaded.retireSoloDraft(digest), isTrue);
+      expect(loaded.draftFor('other'), isNull);
+      store.remove('other');
       expect(
         await store.retireSoloDraft(store.draftFor(key)!.fingerprint),
         isTrue,

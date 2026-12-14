@@ -7007,8 +7007,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('upload failed'), findsOneWidget);
-      expect(find.text('Keep this draft'), findsOneWidget);
-      expect(find.byTooltip('Remove attachment'), findsOneWidget);
+      expect(find.textContaining('Keep this draft'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
     });
 
     testWidgets('toasts an upload error the keyboard leaves no room for', (
@@ -7104,7 +7104,8 @@ void main() {
         find.textContaining('ClientException: Connection reset'),
         findsOneWidget,
       );
-      expect(find.text('Keep this draft'), findsOneWidget);
+      expect(find.textContaining('Keep this draft'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
     });
 
     for (final statusCode in [

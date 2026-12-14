@@ -74,7 +74,7 @@ Future<void> _deliverShare(
     // The composer owns its copies; the app group's are deleted right away.
     // The pending share is only a hand-off: the items stay in the app they
     // were shared from, so a failed copy is re-shared rather than retried.
-    files = await retainTemporaryImages([
+    files = await attachments.retainImages([
       for (final path in share.files) XFile(path),
     ]);
   } catch (error) {
@@ -91,8 +91,7 @@ Future<void> _deliverShare(
     }
     return;
   }
-  final hasDraft =
-      controller.text.trim().isNotEmpty || attachments.value.isNotEmpty;
+  final hasDraft = controller.text.trim().isNotEmpty || attachments.hasMedia;
   final replace =
       context.mounted &&
       attachments.current &&
@@ -104,11 +103,25 @@ Future<void> _deliverShare(
     }
     return;
   }
+  if (files.isNotEmpty &&
+      !attachments.accepts(files.length, replace: replace)) {
+    for (final file in files) {
+      await _deleteXFile(file);
+    }
+    return;
+  }
+  if (!replace) {
+    await attachments.ready;
+    if (!context.mounted || !attachments.current) {
+      for (final file in files) {
+        await _deleteXFile(file);
+      }
+      return;
+    }
+  }
   if (replace) {
     draftRevision.value += 1;
-    final removed = attachments.value;
-    attachments.value = const [];
-    unawaited(_deleteOwnedAttachments(removed));
+    attachments.replaceAll();
     controller.clear();
   }
   if (text.isNotEmpty) {

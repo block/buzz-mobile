@@ -196,14 +196,6 @@ _ComposerOutbox _useComposeDraftLifecycle({
       controller.addListener(changed);
       return () => controller.removeListener(changed);
     }
-    final release = attachments.drafts.guardEditor(
-      draftKey,
-      () =>
-          attachments.current &&
-          (attachments.unsaved ||
-              voiceNote.value.isPreparing ||
-              voiceNote.value.isRecording),
-    );
     final identity = '$draftIdentity\u0000$draftKey';
     final shouldHydrate = lastDraftIdentity.value != identity;
     final identityChanged =
@@ -317,7 +309,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
         }
         if (attachments.updating) return;
         final media = saved?.attachments ?? const <DraftAttachment>[];
-        if (!listEquals(attachments.saved, media)) draftRevision.value++;
+        if (!attachments.sameMedia(media)) draftRevision.value++;
         attachments.restore(media);
         // A queued send owns this exact draft after a restart. The runner can
         // remove it while the editor is already showing the recovered text.
@@ -353,7 +345,6 @@ _ComposerOutbox _useComposeDraftLifecycle({
       },
     );
     return () {
-      release();
       attachments.removeListener(mediaChanged);
       controller.removeListener(persistDraft);
       external.close();

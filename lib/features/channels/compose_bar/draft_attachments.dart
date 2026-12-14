@@ -7,8 +7,6 @@ _DraftAttachments _useDraftAttachments(
   ValueNotifier<int> preparing,
   ValueNotifier<String?> error, {
   required bool queuedEdit,
-  required String channelId,
-  required String? threadHeadId,
 }) {
   final items = useMemoized(
     () => _DraftAttachments(
@@ -19,8 +17,6 @@ _DraftAttachments _useDraftAttachments(
       queuedEdit,
       ref.context,
       key,
-      channelId,
-      threadHeadId,
     ),
     [key, identity],
   );
@@ -29,7 +25,7 @@ _DraftAttachments _useDraftAttachments(
 }
 
 /// One editor lifetime. Only the draft store can delete durable files. The
-/// editor still owns temporary captures until it has made its private copy.
+/// store owns pending sources too, so a copy can outlive the editor.
 class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   _DraftAttachments(
     this.files,
@@ -39,8 +35,6 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
     this.queuedEdit,
     this.context,
     this.key,
-    this.channelId,
-    this.threadHeadId,
   ) : scope = drafts.scope,
       super(const []);
 
@@ -52,37 +46,46 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   final bool queuedEdit;
   final BuildContext context;
   final String key;
-  final String channelId;
-  final String? threadHeadId;
   bool active = true;
   bool updating = false;
   bool get current => active && scope == drafts.scope;
   // A photo-only draft is occupied even while its file is opening. Don't
   // insert a suggested recipient or start a recording in that interval.
-  bool get hasMedia => saved.isNotEmpty || value.isNotEmpty || _adding > 0;
-  bool _addingVoice = false;
+  bool get hasMedia => saved.isNotEmpty || value.isNotEmpty;
   bool get hasVoiceNote =>
-      _addingVoice ||
       saved.any((item) => item.kind == DraftAttachmentKind.voiceNote) ||
       value.any((item) => item.kind == DraftAttachmentKind.voiceNote);
-  bool get unsaved =>
-      preparing.value > _restoring ||
-      saved.any((item) => item.temporary != null) ||
-      value.any((item) => item.saved == null);
+
+  bool accepts(int count, {bool replace = false}) {
+    final used = replace ? 0 : math.max(value.length, saved.length);
+    if (used + count > 32 ||
+        (!queuedEdit && !hasMedia && !drafts.hasAttachmentSlot)) {
+      error.value = 'Attachment limit reached. Send or discard a draft first.';
+      return false;
+    }
+    return true;
+  }
+
+  Future<List<XFile>> retainImages(List<XFile> images) async {
+    final retained = await retainTemporaryImages(images);
+    if (queuedEdit) return retained;
+    return Future.wait([for (final file in retained) files.adopt(scope, file)]);
+  }
+
   static const missingFile =
       'Attachment unavailable. Remove it or reopen to retry.';
   bool get unavailable =>
       value.any((item) => item.localFile == null && item.gif == null);
   Future<void> _tail = Future.value();
   int _generation = 0;
-  int _adding = 0;
-  int _restoring = 0;
+  bool _restoring = false;
   bool _stagedHere = false;
 
   // An initial thread route briefly builds the parent composer. Loading its
   // existing draft is safe to interrupt. Picking or staging new media isn't.
   bool get holdsWork =>
-      preparing.value > _restoring || (_stagedHere && value.isNotEmpty);
+      preparing.value > (_restoring ? 1 : 0) ||
+      (_stagedHere && value.isNotEmpty);
 
   List<DraftAttachment> saved = const [];
   VoidCallback? cancel;
@@ -90,17 +93,18 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   @override
   void dispose() {
     active = false;
+    if (_restoring && context.mounted && preparing.value > 0) _cancelRestore();
     unawaited(_deleteOwnedAttachments(value));
     super.dispose();
   }
 
-  void _enqueue(Future<void> Function() operation, {bool restoring = false}) {
-    if (restoring) _restoring++;
-    preparing.value++;
-    _tail = _tail.then((_) => operation()).whenComplete(() {
-      if (restoring) _restoring--;
-      if (context.mounted) preparing.value--;
-    });
+  void _cancelRestore() {
+    _generation++;
+    if (_restoring) {
+      _restoring = false;
+      preparing.value--;
+    }
+    _tail = Future.value();
   }
 
   Future<void> get ready => _tail;
@@ -110,153 +114,167 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
       unawaited(_deleteOwnedAttachments(batch));
       return;
     }
+    if (!accepts(batch.length)) {
+      unawaited(_deleteOwnedAttachments(batch));
+      return;
+    }
     _stagedHere = true;
     if (queuedEdit) {
       value = [...value, ...batch];
       return;
     }
-    final keep = drafts.pendingCopy(key, channelId, threadHeadId);
-    final ticket = _generation;
-    final voice = batch.any(
-      (item) => item.kind == DraftAttachmentKind.voiceNote,
-    );
-    if (voice) _addingVoice = true;
-    _adding++;
-    _enqueue(() async {
-      final retained = <_PendingAttachment>[];
-      try {
-        final full =
-            value.length + batch.length > 32 ||
-            (!saved.any((item) => item.leaf != null) &&
-                !drafts.hasAttachmentSlot);
-        for (final item in batch) {
-          if (item.gif case final gif?) {
-            retained.add(
-              _PendingAttachment.gif(
-                gif,
-                saved: DraftAttachment(
-                  kind: DraftAttachmentKind.gif,
-                  name: gif.title,
-                  url: gif.url,
-                  preview: gif.preview,
-                ),
-              ),
-            );
-            continue;
-          }
-          XFile? copy;
-          try {
-            if (!full) {
-              copy = await files.copy(scope, item.file);
-              if (copy == null) {
-                // Hosts without a mobile storage directory keep temporary files.
-                retained.add(item);
-                continue;
-              }
-            }
-          } catch (_) {
-            // Keep this source for retry alongside successfully copied items.
-          }
-          if (copy == null && current) {
+    final staged = <_PendingAttachment>[];
+    for (final item in batch) {
+      if (item.gif case final gif?) {
+        staged.add(
+          _PendingAttachment.gif(
+            gif,
+            saved: DraftAttachment(
+              kind: DraftAttachmentKind.gif,
+              name: gif.title,
+              url: gif.url,
+              preview: gif.preview,
+            ),
+          ),
+        );
+        continue;
+      }
+      final leaf = files.adoptedLeaf(item.file);
+      final record = DraftAttachment(
+        id: const Uuid().v4(),
+        kind: item.kind,
+        name: item.file.name,
+        leaf: leaf,
+        temporary: leaf == null ? item.file : null,
+        ownsTemporary: leaf == null && item.deleteAfterUse,
+        mime: item.file.mimeType,
+        duration: item.duration,
+        waveform: item.waveform,
+      );
+      staged.add(_fromFile(record, item.file));
+    }
+    // Publish the complete batch before any await. Neither preview nor Send
+    // depends on the private copy or its preferences write.
+    if (_restoring) {
+      // The visible strip is empty until open finishes. Extend the stored
+      // list so a pick made in that interval cannot replace the earlier files.
+      final draft = drafts.draftFor(key)!;
+      drafts.save(
+        key: key,
+        channelId: draft.channelId,
+        threadHeadId: draft.threadHeadId,
+        text: draft.text,
+        mentions: draft.mentions,
+        mentionsInvalid: draft.mentionsInvalid,
+        attachments: [...saved, for (final item in staged) item.saved!],
+      );
+    } else {
+      value = [...value, ...staged];
+    }
+    for (final pending in staged) {
+      final item = pending.saved!;
+      if (item.temporary == null) continue;
+      unawaited(
+        drafts.retain(item).then((ok) {
+          if (!ok && current && saved.any((a) => a.id == item.id)) {
             error.value = 'Couldn’t save attachments. Send before leaving.';
           }
-          final record = DraftAttachment(
-            kind: item.kind,
-            name: item.file.name,
-            leaf: copy == null ? null : p.basename(copy.path),
-            temporary: copy == null ? item.file : null,
-            ownsTemporary: copy == null && item.deleteAfterUse,
-            mime: item.file.mimeType,
-            duration: item.duration,
-            waveform: item.waveform,
-          );
-          retained.add(
-            _PendingAttachment(
-              file: copy ?? item.file,
-              kind: item.kind,
-              saved: record,
-              duration: item.duration,
-              waveform: item.waveform,
-            ),
-          );
-        }
-      } finally {
-        _adding--;
-        if (voice) _addingVoice = false;
-      }
-      final records = [for (final item in retained) ?item.saved];
-      if (!current || ticket != _generation) {
-        if (records.isEmpty || !await keep(records)) return;
-      } else {
-        value = [...value, ...retained];
-        if (!await drafts.pendingWrite) return;
-      }
-      for (var i = 0; i < retained.length; i++) {
-        if (batch[i].deleteAfterUse && retained[i].saved?.leaf != null) {
-          await _deleteXFile(batch[i].file);
-        }
-      }
-    });
+        }),
+      );
+    }
   }
 
-  // Keep metadata intact while resolving files. A keystroke during the
-  // read must not save a text-only snapshot over the draft.
-  void restore(List<DraftAttachment> records) {
-    if (listEquals(records, saved)) return;
-    final ticket = ++_generation;
-    _stagedHere = false;
-    saved = records;
-    void replace(List<_PendingAttachment> items) {
-      if (!current || ticket != _generation) return;
-      updating = true;
-      unawaited(_deleteOwnedAttachments(value));
-      value = items;
-      updating = false;
-      if (unavailable) {
-        error.value = missingFile;
-      }
-    }
+  static _PendingAttachment _fromFile(DraftAttachment item, XFile? file) =>
+      _PendingAttachment(
+        file: file,
+        saved: item,
+        kind: item.kind,
+        duration: item.duration,
+        waveform: item.waveform,
+      );
 
-    if (records.isEmpty) {
-      replace(const []);
-      return;
-    }
-    _enqueue(() async {
-      final items = <_PendingAttachment>[];
-      for (final item in records) {
-        if (!current || ticket != _generation) return;
-        if (item.kind == DraftAttachmentKind.gif) {
-          items.add(
-            _PendingAttachment.gif(
-              ComposerGif(
-                item.url!,
-                item.preview!,
-                () async {},
-                title: item.name,
-              ),
-              saved: item,
+  Future<List<_PendingAttachment>> load(List<DraftAttachment> records) async {
+    final items = <_PendingAttachment>[];
+    for (final item in records) {
+      if (item.kind == DraftAttachmentKind.gif) {
+        items.add(
+          _PendingAttachment.gif(
+            ComposerGif(
+              item.url!,
+              item.preview!,
+              () async {},
+              title: item.name,
             ),
-          );
-          continue;
-        }
+            saved: item,
+          ),
+        );
+      } else {
         XFile? file;
         try {
           file = await files.open(scope, item);
         } catch (_) {
-          // Leave a removable row and refuse to send an incomplete message.
+          // Keep a removable row and refuse to send an incomplete message.
         }
-        items.add(
-          _PendingAttachment(
-            file: file,
-            saved: item,
-            kind: item.kind,
-            duration: item.duration,
-            waveform: item.waveform,
-          ),
-        );
+        items.add(_fromFile(item, file));
       }
-      replace(items);
-    }, restoring: true);
+    }
+    return items;
+  }
+
+  bool sameMedia(List<DraftAttachment> records) =>
+      records.length == saved.length &&
+      records.indexed.every((pair) {
+        final (i, item) = pair;
+        return item == saved[i] || (item.id != null && item.id == saved[i].id);
+      });
+
+  void replaceAll() {
+    _cancelRestore();
+    final removed = value;
+    value = [];
+    unawaited(_deleteOwnedAttachments(removed));
+  }
+
+  void restore(List<DraftAttachment> records) {
+    if (listEquals(records, saved)) return;
+    _cancelRestore();
+    final ticket = _generation;
+    final same = sameMedia(records);
+    if (!same) _stagedHere = false;
+    saved = records;
+    void replace(List<_PendingAttachment> items) {
+      if (!current || ticket != _generation) return;
+      updating = true;
+      value = items;
+      updating = false;
+      if (unavailable) error.value = missingFile;
+    }
+
+    // A background copy finished. Switch paths without reopening unrelated
+    // files, interrupting a send, or replacing a GIF's share callback.
+    if (same &&
+        value.length == records.length &&
+        records.indexed.every(
+          (e) => e.$2 == value[e.$1].saved || e.$2.copyFile != null,
+        )) {
+      replace([
+        for (final (i, item) in records.indexed)
+          if (item == value[i].saved)
+            value[i]
+          else
+            _fromFile(item, item.copyFile),
+      ]);
+      return;
+    }
+    replace(const []);
+    if (records.isEmpty) return;
+    _restoring = true;
+    preparing.value++;
+    _tail = load(records).then(replace).whenComplete(() {
+      if (ticket != _generation || !current || !context.mounted) return;
+      _restoring = false;
+      preparing.value--;
+    });
   }
 
   Future<bool> Function(bool)? beginUpload(VoidCallback clear) {

@@ -19,7 +19,9 @@ class DraftAttachment {
     required this.kind,
     required this.name,
     this.leaf,
+    this.id,
     this.temporary,
+    this.copyFile,
     this.ownsTemporary = false,
     this.mime,
     this.duration,
@@ -35,6 +37,22 @@ class DraftAttachment {
   final DraftAttachmentKind kind;
   final String name;
   final String? leaf;
+  // A pick has an identity before it has a private file. Moving the draft,
+  // editing its caption and completing the copy all preserve that identity.
+  final String? id;
+
+  final XFile? copyFile;
+
+  DraftAttachment copied(String file, XFile copy) => DraftAttachment(
+    id: id,
+    leaf: file,
+    copyFile: copy,
+    kind: kind,
+    name: name,
+    mime: mime,
+    duration: duration,
+    waveform: waveform,
+  );
   // A failed copy can still be sent from this process. Never serialize a
   // picker path. A restart must show the missing item and block partial send.
   final XFile? temporary;
@@ -49,6 +67,7 @@ class DraftAttachment {
 
   Map<String, dynamic> toJson() => {
     'kind': kind.name,
+    if (id != null) 'id': id,
     'name': name,
     if (leaf == null && kind != DraftAttachmentKind.gif) 'unavailable': true,
     if (leaf != null) 'file': leaf,
@@ -84,14 +103,16 @@ class DraftAttachment {
       );
     }
     final leaf = raw['file'];
-    if (leaf == null && raw['unavailable'] == true) {
-      return DraftAttachment(kind: kind, name: name);
+    if (leaf == null
+        ? raw['unavailable'] != true
+        : leaf is! String || !_leaf.hasMatch(leaf)) {
+      return null;
     }
-    if (leaf is! String || !_leaf.hasMatch(leaf)) return null;
     return DraftAttachment(
       kind: kind,
       name: name,
-      leaf: leaf,
+      id: raw['id'] is String ? raw['id'] as String : null,
+      leaf: leaf as String?,
       mime: raw['mime'] is String ? raw['mime'] as String : null,
       duration: raw['ms'] is int
           ? Duration(milliseconds: raw['ms'] as int)
@@ -161,7 +182,30 @@ class DraftFiles {
     });
   }
 
-  Future<XFile?> copy(String scope, XFile source) async {
+  // Only a file returned by retainTemporaryImages belongs to the composer.
+  // Rename that copy before exposing its path to any preview or upload.
+  Future<XFile> adopt(String scope, XFile retained) async {
+    try {
+      return await _store(scope, retained, move: true) ?? retained;
+    } on FileSystemException {
+      // Cross-volume move. The retained file can still be copied in background.
+      return retained;
+    } on StateError {
+      return retained;
+    }
+  }
+
+  String? adoptedLeaf(XFile source) =>
+      source is _DraftFile ? p.basename(source.path) : null;
+
+  Future<XFile?> copy(String scope, XFile source) =>
+      _store(scope, source, move: false);
+
+  Future<XFile?> _store(
+    String scope,
+    XFile source, {
+    required bool move,
+  }) async {
     await _sweeps[scope];
     final dir = await _directory(scope);
     if (dir == null) return null;
@@ -174,7 +218,11 @@ class DraftFiles {
     final leaf = DraftAttachment._leaf.hasMatch('$id$ext') ? '$id$ext' : id;
     final path = p.join(dir.path, leaf);
     try {
-      await source.saveTo(path);
+      if (move) {
+        await File(source.path).rename(path);
+      } else {
+        await source.saveTo(path);
+      }
       return _DraftFile(path, source.name, mimeType: source.mimeType);
     } catch (_) {
       await remove(scope, [leaf]);

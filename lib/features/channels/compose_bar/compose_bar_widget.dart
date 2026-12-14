@@ -129,8 +129,6 @@ class ComposeBar extends HookConsumerWidget {
       preparingAttachments,
       uploadError,
       queuedEdit: queuedEditText != null,
-      channelId: channelId,
-      threadHeadId: threadHeadId,
     );
     final lockedNow = useRef(interactionLocked);
     lockedNow.value = interactionLocked;
@@ -516,20 +514,25 @@ class ComposeBar extends HookConsumerWidget {
         !isSending.value &&
         uploadingCount.value == 0;
 
-    Future<void> send() async {
-      if (!canSend()) return;
+    Future<void> send([ComposeDraft? retry]) async {
+      if (retry == null
+          ? !canSend()
+          : interactionLocked || isSending.value || uploadingCount.value > 0) {
+        return;
+      }
+      final input = retry == null ? controller : _retryInput(retry);
       // A draft saved by an earlier Buzz yields to member names first.
-      controller.settleLegacyMentions(memberMentions, complete: false);
-      final draft = controller.text;
-      final mentions = controller.mentions;
-      final code = controller._styledCodeRanges(draft);
+      input.settleLegacyMentions(memberMentions, complete: false);
+      final draft = input.text;
+      final mentions = input.mentions;
+      final code = input._styledCodeRanges(draft);
       final submittedOrigin = ComposerSendOrigin.capture(sendSurfaceKey);
-      final bindings = [
-        for (final m in controller.bindings) m.toDraft().toJson(),
-      ];
-      final fingerprint = draftMembers != null && attachments.saved.isNotEmpty
-          ? attachments.drafts.draftFor(draftKey)?.fingerprint
-          : null;
+      final bindings = [for (final m in input.bindings) m.toDraft().toJson()];
+      final fingerprint =
+          retry?.fingerprint ??
+          (draftMembers != null && attachments.saved.isNotEmpty
+              ? attachments.drafts.draftFor(draftKey)?.fingerprint
+              : null);
       late final String wireText;
       Future<void> sendWithOrigin(
         String content,
@@ -546,7 +549,10 @@ class ComposeBar extends HookConsumerWidget {
         ),
       );
       final submittedDraftRevision = draftRevision.value;
-      final submittedMedia = attachments.value;
+      final invalid = input.mentionsInvalid;
+      final originalText = input.value;
+      final originalBindings = input.bindings;
+      if (retry != null) input.dispose();
       final cleanupStoredDraft = attachments.drafts.cleanupAfterSend(draftKey);
       // Resolved before any await: see
       // `_reportSendCancelledByCommunitySwitch`.
@@ -559,7 +565,7 @@ class ComposeBar extends HookConsumerWidget {
         (recipients: selectedMentions, :nameEnds) = _resolveComposerMentions(
           draft,
           mentions,
-          mentionsInvalid: controller.mentionsInvalid,
+          mentionsInvalid: invalid,
           members: memberMentions(),
           code: code,
           restoredCandidates: buildMentionCandidates(
@@ -608,7 +614,8 @@ class ComposeBar extends HookConsumerWidget {
           selectedMentions: selectedMentions,
           currentPubkey: currentPubkey,
           draftMembers: draftMembers,
-          queuesOffline: onQueueText != null && attachments.value.isEmpty,
+          queuesOffline:
+              retry == null && onQueueText != null && attachments.value.isEmpty,
         );
       } catch (_) {
         // Nothing was sent and the draft is untouched, so Retry sends it again.
@@ -617,7 +624,7 @@ class ComposeBar extends HookConsumerWidget {
             context,
             'Not sent. Couldn’t check members.',
             kind: ToastKind.error,
-            onRetry: () => unawaited(send()),
+            onRetry: () => unawaited(send(retry)),
           );
         }
         return;
@@ -642,23 +649,31 @@ class ComposeBar extends HookConsumerWidget {
         outgoing.resolveOutsideChoice(choice, scan.outside);
       }
 
-      if (!context.mounted ||
-          !attachments.current ||
-          preparingAttachments.value != 0 ||
-          !identical(submittedMedia, attachments.value) ||
-          (submittedMedia.isNotEmpty &&
-              draftRevision.value != submittedDraftRevision)) {
-        return;
-      }
+      if (!context.mounted || !attachments.current) return;
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
         await onMissingRecipient!();
         return;
       }
+      final queuedAttachments = retry == null
+          ? List<_PendingAttachment>.of(attachments.value)
+          : await attachments.load(retry.attachments);
+      if (!context.mounted ||
+          !attachments.current ||
+          uploadingCount.value != 0) {
+        return;
+      }
+      if (retry == null) {
+        if (!canSend() || draftRevision.value != submittedDraftRevision) return;
+      } else {
+        if (attachments.drafts.draftFor(retry.key) != retry) return;
+        if (queuedAttachments.any(
+          (a) => a.localFile == null && a.gif == null,
+        )) {
+          uploadError.value = _DraftAttachments.missingFile;
+          return;
+        }
+      }
 
-      final queuedAttachments = List<_PendingAttachment>.of(submittedMedia);
-
-      // An add that was refused doesn't block the message: it is reported and
-      // the un-added mentions are demoted to reference tags so the send lands.
       Future<void> addMentionedNonMembers() => outgoing.addNonMembers(
         channelActions,
         scan: scan,
@@ -694,11 +709,12 @@ class ComposeBar extends HookConsumerWidget {
           return;
         }
 
-        final draftText = controller.value;
-        final draftMentions = controller.bindings;
-        final draftMentionsInvalid = controller.mentionsInvalid;
-        final finish = attachments.beginUpload(clearComposer);
+        final finish = retry == null
+            ? attachments.beginUpload(clearComposer)
+            : attachments.drafts.beginUpload(retry.key);
+        if (retry != null && finish == null) return;
         final clearedDraftRevision = draftRevision.value;
+        uploadError.value = null;
         uploadingCount.value += 1;
         uploadProgress.value = 0;
         isSending.value = false;
@@ -707,30 +723,29 @@ class ComposeBar extends HookConsumerWidget {
         final uploadService = ref.read(mediaUploadServiceProvider);
         activeUploadCancellation.value = cancellation;
         unawaited(() async {
-          var retainedForRetry = false;
           var sent = false;
-          void restore() {
-            if (!context.mounted ||
+          // The separate queue editor has no draft store. Its original
+          // behavior is to restore on failure when no newer edit exists.
+          var restored = false;
+          void restoreEdit() {
+            if (finish != null ||
+                !context.mounted ||
                 !attachments.current ||
                 queueGeneration != uploadGeneration.value ||
                 draftRevision.value != clearedDraftRevision) {
               return;
             }
-            if (finish != null) {
-              unawaited(finish(false));
-              return;
-            }
             attachments.restoreAfterFailure(queuedAttachments);
-            retainedForRetry = true;
+            restored = true;
             controller.replaceDraft(
-              draftText,
-              mentions: draftMentions,
-              mentionsInvalid: draftMentionsInvalid,
+              originalText,
+              mentions: originalBindings,
+              mentionsInvalid: invalid,
             );
             focusNode.requestFocus();
           }
 
-          attachments.cancel = restore;
+          attachments.cancel = restoreEdit;
           try {
             final uploaded = await _uploadBatch(
               queuedAttachments,
@@ -766,17 +781,15 @@ class ComposeBar extends HookConsumerWidget {
           } catch (error) {
             if (cancellation.isCancelled) return;
             if (context.mounted && attachments.current) {
-              uploadError.value =
-                  finish != null && draftRevision.value != clearedDraftRevision
-                  ? 'Not sent. Find the message in Drafts.'
-                  : _formatUploadError(error);
-              restore();
+              uploadError.value = _formatUploadError(error);
+              restoreEdit();
             }
           } finally {
-            await _finishAttachmentUpload(finish, sent, messenger);
-            if (attachments.cancel == restore) attachments.cancel = null;
-            if (!retainedForRetry) {
-              await _deleteOwnedAttachments(queuedAttachments);
+            final cleanup = _finishAttachmentUpload(finish, sent, messenger);
+            if (!sent) await cleanup;
+            if (attachments.cancel == restoreEdit) attachments.cancel = null;
+            if (!restored) {
+              unawaited(_deleteOwnedAttachments(queuedAttachments));
             }
             if (activeUploadCancellation.value == cancellation) {
               activeUploadCancellation.value = null;
@@ -801,22 +814,6 @@ class ComposeBar extends HookConsumerWidget {
       ),
       [voiceNoteRef, draftRevision, uploadError, attachments],
     );
-    Future<void> pickThenQueue({
-      required Future<XFile?> Function() pick,
-      required DraftAttachmentKind kind,
-    }) async {
-      uploadError.value = null;
-      try {
-        final picked = await pick();
-        if (picked == null || !context.mounted) return;
-        queueAttachment(picked, kind);
-      } catch (error) {
-        if (context.mounted) {
-          uploadError.value = _formatUploadError(error);
-        }
-      }
-    }
-
     bool queueImages(List<XFile> images, {bool deleteAfterUse = false}) =>
         !rejectsAttachment() &&
         _queueComposerImages(
@@ -828,28 +825,17 @@ class ComposeBar extends HookConsumerWidget {
           deleteAfterUse,
         );
 
-    Future<void> retainAndQueueImages(List<XFile> images) =>
-        prepare(() => _retainAndQueueImages(context, images, queueImages));
+    Future<void> retainAndQueueImages(List<XFile> images) => prepare(
+      () => _retainAndQueueImages(context, attachments, images, queueImages),
+    );
 
-    final pasteClipboardImage = useCallback(() {
-      ContextMenuController.removeAny();
-      unawaited(
-        prepare(() async {
-          try {
-            final image = await ref
-                .read(mediaUploadServiceProvider)
-                .readClipboardImage();
-            if (image != null && context.mounted) {
-              queueAttachment(image, DraftAttachmentKind.image);
-            } else if (context.mounted) {
-              uploadError.value = 'Unable to read pasted image';
-            }
-          } catch (error) {
-            if (context.mounted) uploadError.value = _formatUploadError(error);
-          }
-        }),
-      );
-    }, [context, ref, queueAttachment, uploadError]);
+    final pasteClipboardImage = _useClipboardImage(
+      context,
+      ref,
+      uploadError,
+      queueAttachment,
+      prepare,
+    );
     final format = _composerFormatter(controller, focusNode, isModifyingText);
     final buildContextMenu = useCallback<EditableTextContextMenuBuilder>((
       context,
@@ -1002,7 +988,10 @@ class ComposeBar extends HookConsumerWidget {
         onPhotos: () => openMedia(_AttachmentSurface.photos),
         onVideo: () => chooseAttachment(() {
           final service = ref.read(mediaUploadServiceProvider);
-          return pickThenQueue(
+          return _pickThenQueue(
+            context,
+            uploadError,
+            queueAttachment,
             pick: service.pickGalleryVideo,
             kind: DraftAttachmentKind.video,
           );
@@ -1014,7 +1003,10 @@ class ComposeBar extends HookConsumerWidget {
         },
         onFiles: () => chooseAttachment(() {
           final service = ref.read(mediaUploadServiceProvider);
-          return pickThenQueue(
+          return _pickThenQueue(
+            context,
+            uploadError,
+            queueAttachment,
             pick: service.pickAttachmentFile,
             kind: DraftAttachmentKind.file,
           );
@@ -1124,6 +1116,13 @@ class ComposeBar extends HookConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (aboveComposer != null) Flexible(child: aboveComposer!),
+            if (queuedEditText == null)
+              Flexible(
+                child: _FailedSends(
+                  editor: draftKey,
+                  retry: sending || interactionLocked ? null : send,
+                ),
+              ),
             _UploadProgressMotion(
               visible: uploadingCount.value > 0,
               progress: uploadProgress.value,

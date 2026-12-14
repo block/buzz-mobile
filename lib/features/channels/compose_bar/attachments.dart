@@ -466,6 +466,9 @@ void _removePendingAttachment(
   ObjectRef<int> draftRevision,
   int id,
 ) {
+  if (!attachments.current || !attachments.value.any((item) => item.id == id)) {
+    return;
+  }
   draftRevision.value += 1;
   final removed = attachments.value.where((attachment) => attachment.id == id);
   attachments.value = _withoutAttachment(attachments.value, id);
@@ -474,10 +477,12 @@ void _removePendingAttachment(
 
 Future<void> _retainAndQueueImages(
   BuildContext context,
+  _DraftAttachments attachments,
   List<XFile> images,
   bool Function(List<XFile>, {bool deleteAfterUse}) queueImages,
 ) async {
-  final retained = await retainTemporaryImages(images);
+  if (!attachments.accepts(images.length)) return;
+  final retained = await attachments.retainImages(images);
   if (!context.mounted || !queueImages(retained, deleteAfterUse: true)) {
     for (final image in retained) {
       await _deleteXFile(image);
@@ -976,3 +981,48 @@ void _queuePastedImage(
     DraftAttachmentKind.image,
   );
 }
+
+Future<void> _pickThenQueue(
+  BuildContext context,
+  ValueNotifier<String?> uploadError,
+  void Function(XFile, DraftAttachmentKind) queueAttachment, {
+  required Future<XFile?> Function() pick,
+  required DraftAttachmentKind kind,
+}) async {
+  uploadError.value = null;
+  try {
+    final picked = await pick();
+    if (picked == null || !context.mounted) return;
+    queueAttachment(picked, kind);
+  } catch (error) {
+    if (context.mounted) {
+      uploadError.value = _formatUploadError(error);
+    }
+  }
+}
+
+VoidCallback _useClipboardImage(
+  BuildContext context,
+  WidgetRef ref,
+  ValueNotifier<String?> uploadError,
+  void Function(XFile, DraftAttachmentKind) queueAttachment,
+  Future<void> Function(Future<void> Function()) prepare,
+) => useCallback(() {
+  ContextMenuController.removeAny();
+  unawaited(
+    prepare(() async {
+      try {
+        final image = await ref
+            .read(mediaUploadServiceProvider)
+            .readClipboardImage();
+        if (image != null && context.mounted) {
+          queueAttachment(image, DraftAttachmentKind.image);
+        } else if (context.mounted) {
+          uploadError.value = 'Unable to read pasted image';
+        }
+      } catch (error) {
+        if (context.mounted) uploadError.value = _formatUploadError(error);
+      }
+    }),
+  );
+}, [context, ref, queueAttachment, uploadError]);

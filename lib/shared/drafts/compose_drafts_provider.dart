@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -103,22 +104,35 @@ class ComposeDraft {
   // Stable across the move between the editor and a failed upload. Solo
   // journals this digest with its signed message to identify a later Retry.
   String get fingerprint => sha256
-      .convert(utf8.encode(jsonEncode({...toJson(), 'key': editorKey})))
+      .convert(
+        utf8.encode(
+          jsonEncode({
+            ...toJson(),
+            'key': editorKey,
+            if (attachments.isNotEmpty)
+              'attachments': [
+                for (final item in attachments)
+                  if (item.id != null) {'id': item.id} else item.toJson(),
+              ],
+          }),
+        ),
+      )
       .toString();
   bool get recovered => key.startsWith('upload:') && key != editorKey;
 
-  ComposeDraft _at(String destination) => ComposeDraft(
-    key: destination,
-    channelId: channelId,
-    threadHeadId: threadHeadId,
-    text: text,
-    attachments: attachments,
-    mentions: mentions,
-    mentionsInvalid: mentionsInvalid,
-    transcriptionId: transcriptionId,
-    updatedAt: updatedAt,
-    outboxId: outboxId,
-  );
+  ComposeDraft _at(String destination, [List<DraftAttachment>? media]) =>
+      ComposeDraft(
+        key: destination,
+        channelId: channelId,
+        threadHeadId: threadHeadId,
+        text: text,
+        attachments: media ?? attachments,
+        mentions: mentions,
+        mentionsInvalid: mentionsInvalid,
+        transcriptionId: transcriptionId,
+        updatedAt: updatedAt,
+        outboxId: outboxId,
+      );
   final String channelId;
   final String? threadHeadId;
   final String text;
@@ -281,23 +295,9 @@ String composeDraftKey(String channelId, {String? threadHeadId}) =>
 /// identity's draft text.
 class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   late String _prefsKey;
-  final _editors = <(String, String), Set<bool Function()>>{};
-
-  // Unsaved captures and active recordings have no draft row yet. More
-  // than one route can have a mounted editor for the same conversation.
-  VoidCallback guardEditor(String key, bool Function() busy) {
-    final id = (scope, key);
-    final guards = _editors.putIfAbsent(id, () => {});
-    guards.add(busy);
-    return () {
-      guards.remove(busy);
-      if (guards.isEmpty) _editors.remove(id);
-    };
-  }
-
-  bool _busy(String scope, String key) =>
-      _editors[(scope, key)]?.any((guard) => guard()) ?? false;
-
+  // Never put a picker path in preferences. Keep the source reachable
+  // across scope changes until persistence succeeds or the item is removed.
+  final _sources = <(String, String), DraftAttachment>{};
   final _lastWrite = <String, Object>{};
   final _uploading = <String>{};
   bool isUploading(ComposeDraft draft) => _uploading.contains(draft.key);
@@ -346,18 +346,19 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
         ref.read(draftFilesProvider).reconcile(_prefsKey, _leaves(drafts));
       }
       drafts.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      // A process restart ends every live upload. Return its draft to an
-      // empty editor. If a later draft exists, both remain in Drafts.
-      final occupied = drafts.map((d) => d.key).toSet();
+      final scope = _storeKey(config.baseUrl, pubkey);
       return [
-        for (final d in drafts)
-          if (d.recovered &&
-              !isUploading(d) &&
-              !_busy(_storeKey(config.baseUrl, pubkey), d.editorKey) &&
-              occupied.add(d.editorKey))
-            d._at(d.editorKey)
+        for (final draft in drafts)
+          if (draft.attachments.any((a) => a.id != null && a.leaf == null))
+            draft._at(draft.key, [
+              for (final item in draft.attachments)
+                if (item.leaf == null && item.id != null)
+                  _sources[(scope, item.id!)] ?? item
+                else
+                  item,
+            ])
           else
-            d,
+            draft,
       ];
     } catch (_) {
       return const [];
@@ -465,48 +466,54 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     _persist([...state.where((d) => d.key != key)]);
   }
 
-  /// Finish a copy that outlived its route, in the original account. Never
-  /// append it to a different draft that has since taken the editor.
-  Future<bool> Function(List<DraftAttachment>) pendingCopy(
-    String key,
-    String channelId,
-    String? threadHeadId,
-  ) {
+  /// The pending item is already in the draft. Complete just that item,
+  /// wherever it is now, without restoring a discarded or replaced draft.
+  Future<bool> retain(DraftAttachment item) async {
     final scope = _prefsKey;
     final config = ref.read(relayConfigProvider);
     final pubkey = ref.read(myPubkeyProvider) ?? 'anon';
-    final original = draftFor(key);
-    return (items) {
-      if (!ref.mounted) return Future.value(false);
+    final files = ref.read(draftFilesProvider);
+    _sources[(scope, item.id!)] = item;
+    try {
+      final copy = await files.copy(scope, item.temporary!);
+      if (copy == null || !ref.mounted) return true;
+      final leaf = p.basename(copy.path);
       final selected = scope == _prefsKey;
       final drafts = selected ? state : _readStore(config, pubkey);
-      final existing = drafts.where((d) => d.key == key).firstOrNull;
-      final separate =
-          existing?.fingerprint != original?.fingerprint || _busy(scope, key);
-      final base = separate ? null : existing;
-      final draft = ComposeDraft(
-        key: separate ? 'upload:${const Uuid().v4()}' : key,
-        channelId: channelId,
-        threadHeadId: threadHeadId,
-        text: base?.text ?? '',
-        attachments: [...?base?.attachments, ...items],
-        mentions: base?.mentions ?? const [],
-        mentionsInvalid: base?.mentionsInvalid ?? false,
-        transcriptionId: base?.transcriptionId,
-        updatedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      );
-      final next = [draft, ...drafts.where((d) => d.key != draft.key)];
-      if (!selected) return _write(scope, next, drafts);
+      final owner = drafts
+          .where((d) => d.attachments.contains(item))
+          .firstOrNull;
+      if (owner == null) {
+        await files.remove(scope, [leaf]);
+        return true;
+      }
+      final next = [
+        for (final draft in drafts)
+          if (draft == owner)
+            draft._at(draft.key, [
+              for (final entry in draft.attachments)
+                if (entry == item) item.copied(leaf, copy) else entry,
+            ])
+          else
+            draft,
+      ];
+      if (!selected) return await _write(scope, next, drafts);
       _persist(next);
-      return _pendingWrite;
-    };
+      return await _pendingWrite;
+    } catch (_) {
+      return false;
+    }
   }
 
-  /// Reserve this exact draft for an inline upload. It stays on disk but
-  /// reopening the conversation cannot send it twice. No automatic replay.
+  /// A failed send stays under its own key until explicit retry or discard.
+  /// It never takes the editor, even after process death.
   Future<bool> Function(bool sent)? beginUpload(String key) {
     final submitted = draftFor(key);
-    if (submitted == null || submitted.attachments.isEmpty) return null;
+    if (submitted == null ||
+        submitted.attachments.isEmpty ||
+        isUploading(submitted)) {
+      return null;
+    }
     final scope = _prefsKey;
     final config = ref.read(relayConfigProvider);
     final pubkey = ref.read(myPubkeyProvider) ?? 'anon';
@@ -516,46 +523,19 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       for (final d in state) d == submitted ? d._at(id) : d,
     ], mediaChanged: false);
     return (sent) async {
-      if (!ref.mounted || !_uploading.contains(id)) return true;
+      if (!ref.mounted || !_uploading.remove(id)) return true;
       final selected = scope == _prefsKey;
       final drafts = selected ? state : _readStore(config, pubkey);
-      _uploading.remove(id);
-      final next = drafts.where((d) => d.key != id).toList();
-      if (next.length == drafts.length) return true;
-      if (!sent) {
-        next.insert(
-          0,
-          _busy(scope, key) || next.any((d) => d.key == key)
-              ? submitted._at(id)
-              : submitted,
-        );
-      }
+      final next = [
+        for (final d in drafts)
+          if (!sent || d.key != id) d,
+      ];
       if (selected) {
         _persist(next);
         return _pendingWrite;
       }
       return _write(scope, next, drafts);
     };
-  }
-
-  /// A failed upload and the next draft are distinct messages. Selecting
-  /// one in Drafts exchanges their places without merging text or recipients.
-  bool openRecovered(ComposeDraft draft) {
-    if (!draft.recovered) return true;
-    final key = draft.editorKey;
-    if (isUploading(draft) || !state.contains(draft) || _busy(scope, key)) {
-      return false;
-    }
-    _persist([
-      for (final d in state)
-        if (d == draft)
-          d._at(key)
-        else if (d.key == key)
-          d._at(draft.key)
-        else
-          d,
-    ], mediaChanged: false);
-    return true;
   }
 
   Future<bool> retireSoloDraft(String fingerprint) {
@@ -712,10 +692,20 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     if (saved && previous != null) {
       final removed = _leaves(previous)..removeAll(_leaves(drafts));
       if (removed.isNotEmpty) unawaited(files.remove(key, removed));
-      final live = drafts.expand((d) => d.attachments).toSet();
-      for (final item in previous.expand((d) => d.attachments)) {
-        if (item.ownsTemporary && !live.contains(item)) {
-          unawaited(files.release(item));
+      // A live upload may still be reading the temporary source when
+      // its private copy lands. Release it only after that reader finishes.
+      if (_sources.isNotEmpty) {
+        final held = {
+          for (final d in drafts)
+            for (final item in d.attachments)
+              if (item.leaf == null || isUploading(d)) item.id,
+        };
+        for (final d in previous) {
+          for (final item in d.attachments) {
+            if (item.id == null || held.contains(item.id)) continue;
+            final source = _sources.remove((key, item.id!));
+            if (source != null) unawaited(files.release(source));
+          }
         }
       }
     }

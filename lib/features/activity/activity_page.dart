@@ -456,15 +456,6 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      if (!ref.read(composeDraftsProvider.notifier).openRecovered(draft)) {
-        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
-          const SnackBar(
-            content: Text('Finish or discard your current attachment first.'),
-          ),
-          kind: ToastKind.error,
-        );
-        return;
-      }
       openConversation(
         context,
         ConversationTarget(channel: channel, threadRootId: draft.threadHeadId),
@@ -508,9 +499,8 @@ class ActivityPage extends HookConsumerWidget {
     if (filter.value == InboxFilter.reminders) {
       bodySliver = _RemindersList(onOpen: openReminder);
     } else if (filter.value == InboxFilter.drafts) {
-      final store = ref.read(composeDraftsProvider.notifier);
       bodySliver = _DraftsList(
-        drafts: drafts.where((d) => !store.isUploading(d)).toList(),
+        drafts: drafts.where((d) => !d.recovered).toList(),
         channelById: channelById,
         myPubkey: myPk,
         onOpen: openDraft,

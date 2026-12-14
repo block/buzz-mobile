@@ -181,12 +181,72 @@ void draftAttachmentTests() {
       );
       await _pumpUntilUpload(tester, () => preview.evaluate().isNotEmpty);
       expect(draft()!.attachments.single.leaf, second.leaf);
+      final store = container().read(composeDraftsProvider.notifier);
+      store.remove('channel-1');
+      await tester.pumpAndSettle();
+      final transient = File('${temp.path}/transient.m4a')
+        ..writeAsBytesSync([3]);
+      final note = DraftAttachment(
+        id: 'note',
+        kind: DraftAttachmentKind.voiceNote,
+        name: 'transient.m4a',
+        temporary: XFile(transient.path),
+        ownsTemporary: true,
+        duration: const Duration(seconds: 3),
+        waveform: const [0.25, 0.5],
+        mime: 'audio/mp4',
+      );
+      store.save(
+        key: 'channel-1',
+        channelId: 'channel-1',
+        text: '',
+        attachments: [note],
+      );
+      files.copying = Completer<void>();
+      files.fail = true;
+      final result = store.retain(note);
+      await open('away');
+      final relay = container().read(relayConfigProvider.notifier);
+      relay.update(baseUrl: 'https://other.example');
+      expect(container().read(composeDraftsProvider), isEmpty);
+      files.copying!.complete();
+      expect(await result, isFalse);
+      relay.update(baseUrl: config.baseUrl, nsec: config.nsec);
+      await tester.pumpAndSettle();
+      await open();
+      final restored = draft()!.attachments.single;
+      expect((await files.open(store.scope, restored)).path, transient.path);
+      expect(transient.readAsBytesSync(), [3]);
+      // A successful private copy followed by two failed writes keeps
+      // ownership of the original until a later discard succeeds.
+      files.fail = false;
+      prefs.rejectDraftWrites = true;
+      final retry = store.retain(restored);
+      await _pumpUntilUpload(
+        tester,
+        () => draft()?.attachments.single.leaf != null,
+      );
+      expect(await retry, isFalse);
+      expect(transient.existsSync(), isTrue);
+      prefs.rejectDraftWrites = false;
+      final copied = draft()!.attachments.single.leaf!;
+      store.remove('channel-1');
+      await _pumpUntilUpload(
+        tester,
+        () =>
+            !transient.existsSync() &&
+            !temp.listSync(recursive: true).any((e) => e.path.endsWith(copied)),
+      );
+      expect(
+        container().read(composeDraftsProvider).single.attachments.single.leaf,
+        first.leaf,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
   testWidgets(
-    'overlapping picks, draft switches and failed uploads retain every photo',
+    'pending picks survive Back and a failed send stays separate from newer work',
     (tester) async {
       final temp = Directory.systemTemp.createTempSync('overlap-');
       addTearDown(() => temp.deleteSync(recursive: true));
@@ -209,12 +269,19 @@ void draftAttachmentTests() {
           return response.future;
         }),
       );
-      Future<void> open() => tester.pumpWidget(
+      final textSend = Completer<void>();
+      var textStarted = false;
+      Future<void> open([String key = 'editor']) => tester.pumpWidget(
         _buildComposeBar(
+          composeBarKey: key,
           relayConfig: () => _SwitchableRelayConfigNotifier(config),
           overrides: [draftFilesProvider.overrideWithValue(files)],
           uploadService: service,
-          onSend: (_, _, {mediaTags = const []}) async {},
+          onSend: (_, _, {mediaTags = const []}) async {
+            textStarted = true;
+            ComposerSendOrigin.didInsertLocalMessage();
+            await textSend.future;
+          },
         ),
       );
       await open();
@@ -246,105 +313,172 @@ void draftAttachmentTests() {
 
       await _openSystemPhotoPicker(tester);
       await photos(1);
+      await _pumpUntilUpload(
+        tester,
+        () => current()?.attachments.single.leaf != null,
+      );
       final a = current()!.attachments.single.leaf!;
       await send();
       files.copying = Completer<void>();
       await _openSystemPhotoPicker(tester);
-      await _pumpUntilUpload(tester, () => files.copies == 2);
+      await photos(1);
+      expect(current()!.attachments.single.temporary, isNotNull);
       await reject();
-      expect(current(), isNull);
       expect(other().attachments.single.leaf, a);
-      expect(drafts.openRecovered(other()), isFalse);
-      files.copying!.complete();
-      await photos(1);
-      final b = current()!.attachments.single.leaf!;
-      expect(b, isNot(a));
-
-      // Open A during B's upload. Both captions are empty. B's failure must
-      // leave A in the editor even after another keystroke.
-      await send();
-      final first = container
-          .read(composeDraftsProvider)
-          .singleWhere((d) => d.attachments.single.leaf == a);
-      expect(drafts.openRecovered(first), isTrue);
-      await photos(1);
-      await reject();
+      expect(find.text('Retry'), findsOneWidget);
       await _expandComposer(tester);
-      await tester.enterText(find.byType(TextField), 'edited');
-      expect(current()!.attachments.single.leaf, a);
-      expect(other().attachments.single.leaf, b);
-      expect(
-        temp
-            .listSync(recursive: true)
-            .whereType<File>()
-            .any((f) => f.path.endsWith(a)),
-        isTrue,
-      );
-
-      // Reverse the order. This time the next photo is fully saved first.
-      await send();
-      await _openSystemPhotoPicker(tester);
+      await tester.enterText(find.byType(TextField), 'new caption');
+      await open('reopened');
       await photos(1);
-      final c = current()!.attachments.single.leaf!;
-      await reject();
-      expect(current()!.attachments.single.leaf, c);
-      final edited = container
-          .read(composeDraftsProvider)
-          .singleWhere((d) => d.text == 'edited');
-      expect(edited.attachments.single.leaf, a);
-      expect(drafts.openRecovered(edited), isTrue);
-      await _pumpUntilUpload(
-        tester,
-        () =>
-            tester
-                .widget<IconButton>(
-                  find.widgetWithIcon(IconButton, BuzzIcons.arrowUp),
-                )
-                .onPressed !=
-            null,
-      );
-      await tester.pumpAndSettle();
-
-      // An uncommitted second item prevents a switch. After an upload
-      // failure the two photos are still one message beside the new edit.
-      files.fail = true;
-      await _openSystemPhotoPicker(tester);
-      await photos(2);
-      expect(
-        drafts.openRecovered(
-          container.read(composeDraftsProvider).firstWhere((d) => d.recovered),
-        ),
-        isFalse,
-      );
-      expect(current()!.attachments, hasLength(2));
-      await send();
       await _expandComposer(tester);
-      await tester.enterText(find.byType(TextField), 'next');
-      await reject();
-      expect(current()!.text, 'next');
-      final failed = container
-          .read(composeDraftsProvider)
-          .singleWhere((d) => d.text == 'edited');
-      expect(drafts.openRecovered(failed), isTrue);
-      await photos(2);
-      expect(current()!.attachments.last.temporary, isNotNull);
-      expect(
-        container.read(composeDraftsProvider).any((d) => d.text == 'next'),
-        isTrue,
-      );
-      await tester.pumpWidget(const SizedBox.shrink());
-      await _testPrefs.reload();
-      await open();
-      await photos(2);
-      expect(find.textContaining('Attachment unavailable'), findsOneWidget);
+      expect(current()!.text, 'new caption');
       expect(
         tester
             .widget<IconButton>(
               find.widgetWithIcon(IconButton, BuzzIcons.arrowUp),
             )
             .onPressed,
-        isNull,
+        isNotNull,
       );
+      files.copying!.complete();
+      await _pumpUntilUpload(
+        tester,
+        () => current()?.attachments.single.leaf != null,
+      );
+      final b = current()!.attachments.single.leaf!;
+      expect(b, isNot(a));
+      expect(current()!.text, 'new caption');
+      expect(other().attachments.single.leaf, a);
+      // A retry cannot replace a second captionless photo.
+      await tester.enterText(find.byType(TextField), '');
+      response = Completer<http.Response>();
+      await tester.tap(find.text('Retry'));
+      await _pumpUntilUpload(tester, () => requests == 2);
+      await reject();
+      expect(current()!.attachments.single.leaf, b);
+      expect(other().attachments.single.leaf, a);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      await _pumpUntilUpload(
+        tester,
+        () => !temp.listSync(recursive: true).any((f) => f.path.endsWith(b)),
+      );
+      expect(
+        temp.listSync(recursive: true).any((f) => f.path.endsWith(a)),
+        isTrue,
+      );
+
+      // Retry while an unrelated text send clears and later restores its field.
+      response = Completer<http.Response>();
+      await tester.tap(find.text('Retry'));
+      await _pumpUntilUpload(tester, () => requests == 3);
+      await open('another');
+      await tester.pumpAndSettle();
+      await _expandComposer(tester);
+      await tester.enterText(find.byType(TextField), 'text in flight');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp).hitTestable());
+      await _pumpUntilUpload(tester, () => textStarted);
+      response.complete(http.Response('rejected', 400));
+      await _pumpUntilUpload(
+        tester,
+        () => find.text('Retry').evaluate().isNotEmpty,
+      );
+      expect(current(), isNull);
+      textSend.completeError(Exception('text rejected'));
+      await tester.pumpAndSettle();
+      expect(current()!.text, 'text in flight');
+      expect(other().attachments.single.leaf, a);
+
+      // A new batch can be sent before its private copies are ready.
+      await tester.pump(const Duration(seconds: 8));
+      await tester.pumpAndSettle();
+      await _openSystemPhotoPicker(tester);
+      await photos(1);
+      await _pumpUntilUpload(
+        tester,
+        () => current()?.attachments.single.leaf != null,
+      );
+      files.copying = Completer<void>();
+      files.fail = true;
+      await _openSystemPhotoPicker(tester);
+      await photos(2);
+      await send();
+      files.copying!.complete();
+      await _expandComposer(tester);
+      await tester.enterText(find.byType(TextField), 'next');
+      await reject();
+      expect(current()!.text, 'next');
+      final failed = container
+          .read(composeDraftsProvider)
+          .singleWhere((d) => d.attachments.length == 2);
+      expect(failed.attachments.last.temporary, isNotNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _testPrefs.reload();
+      await open();
+      await tester.pumpAndSettle();
+      final before = requests;
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(ValueKey(failed.key)),
+          matching: find.text('Retry'),
+        ),
+      );
+      await _pumpUntilUpload(
+        tester,
+        () =>
+            find.textContaining('Attachment unavailable').evaluate().isNotEmpty,
+      );
+      expect(find.textContaining('Attachment unavailable'), findsOneWidget);
+      expect(requests, before);
+      final reloaded = ProviderScope.containerOf(
+        tester.element(find.byType(ComposeBar)),
+      );
+      final store = reloaded.read(composeDraftsProvider.notifier);
+      const gif = DraftAttachment(
+        kind: DraftAttachmentKind.gif,
+        name: 'GIF',
+        url: 'https://example.org/g.gif',
+        preview: 'https://example.org/p.gif',
+      );
+      for (var i = 0; i < 48; i++) {
+        store.save(
+          key: 'other-$i',
+          channelId: 'other-$i',
+          text: '',
+          attachments: [gif],
+        );
+      }
+      expect(store.hasAttachmentSlot, isFalse);
+      await _openSystemPhotoPicker(tester);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Attachment limit'), findsOneWidget);
+      expect(store.draftFor('channel-1')!.attachments, isEmpty);
+      expect(
+        reloaded
+            .read(composeDraftsProvider)
+            .where((d) => d.attachments.isNotEmpty),
+        hasLength(50),
+      );
+      store.remove('other-0');
+      store.save(
+        key: 'channel-1',
+        channelId: 'channel-1',
+        text: 'next',
+        attachments: List.filled(
+          32,
+          DraftAttachment(
+            kind: DraftAttachmentKind.image,
+            name: 'source.png',
+            temporary: XFile(source.path),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _openSystemPhotoPicker(tester);
+      await tester.pumpAndSettle();
+      expect(store.draftFor('channel-1')!.attachments, hasLength(32));
+      expect(source.existsSync(), isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -363,6 +497,7 @@ void draftAttachmentTests() {
       final prefs = _ComposerSpeechPrefs(_testPrefs);
       _testPrefs = prefs;
       final sent = <String>[];
+      final cleanup = Completer<void>();
       final interrupted = Completer<http.Response>();
       final failed = Completer<http.Response>();
       var attempts = 0;
@@ -407,6 +542,7 @@ void draftAttachmentTests() {
             uploadService: service,
             onSend: (content, recipients, {mediaTags = const []}) async {
               sent.add(content);
+              prefs.holdNextDraftWrite = cleanup;
               prefs.rejectNextDraftWrite = true;
             },
           ),
@@ -426,6 +562,19 @@ void draftAttachmentTests() {
 
       Future<void> pick() async {
         await _openSystemPhotoPicker(tester);
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ComposeBar)),
+        );
+        await _pumpUntilUpload(
+          tester,
+          () => container
+              .read(composeDraftsProvider)
+              .every(
+                (d) =>
+                    d.attachments.isNotEmpty &&
+                    d.attachments.single.leaf != null,
+              ),
+        );
         await tester.pumpAndSettle();
         await _pumpUntilUpload(tester, () => remove.evaluate().isNotEmpty);
         await tester.pumpAndSettle();
@@ -468,27 +617,26 @@ void draftAttachmentTests() {
       interrupted.complete(http.Response('rejected', 400));
       await tester.pump();
       await _testPrefs.reload();
-      await open(text: 'Apple', photo: true);
+      await open();
+      expect(find.text('Retry'), findsOneWidget);
       expect(sent, isEmpty);
       expect(copies().single.readAsBytesSync(), _pngBytes);
       await close();
       // An unavailable file never turns this into a text-only send.
       final saved = copies().single;
       saved.deleteSync();
-      await open(text: 'Apple', photo: true);
-      expect(find.textContaining('Attachment unavailable'), findsOneWidget);
-      expect(
-        tester
-            .widget<IconButton>(
-              find.widgetWithIcon(IconButton, BuzzIcons.arrowUp),
-            )
-            .onPressed,
-        isNull,
+      await open();
+      await tester.tap(find.text('Retry'));
+      await _pumpUntilUpload(
+        tester,
+        () =>
+            find.textContaining('Attachment unavailable').evaluate().isNotEmpty,
       );
+      expect(attempts, 1);
       await close();
       saved.writeAsBytesSync(_pngBytes);
-      await open(text: 'Apple', photo: true);
-      await tester.tap(find.byIcon(BuzzIcons.arrowUp).hitTestable());
+      await open();
+      await tester.tap(find.text('Retry'));
       await _pumpUntilUpload(tester, () => attempts == 2);
       await tester.enterText(find.byType(TextField), 'Next message');
       failed.complete(http.Response('rejected', 400));
@@ -498,20 +646,31 @@ void draftAttachmentTests() {
       final container = ProviderScope.containerOf(
         tester.element(find.byType(ComposeBar)),
       );
-      final drafts = container.read(composeDraftsProvider.notifier);
-      final recovered = container
-          .read(composeDraftsProvider)
-          .singleWhere((d) => d.recovered);
-      expect(recovered.text, 'Apple');
-      drafts.openRecovered(recovered);
-      await _pumpUntilUpload(tester, () => remove.evaluate().isNotEmpty);
-      await tester.pumpAndSettle();
       expect(
-        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        container
+            .read(composeDraftsProvider)
+            .singleWhere((d) => d.recovered)
+            .text,
         'Apple',
       );
-      await tester.tap(find.byIcon(BuzzIcons.arrowUp).hitTestable());
-      await _pumpUntilUpload(tester, () => sent.isNotEmpty && copies().isEmpty);
+      await tester.tap(find.text('Retry'));
+      await _pumpUntilUpload(tester, () => sent.isNotEmpty);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('compose-upload-progress')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, BuzzIcons.arrowUp),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      expect(copies(), hasLength(1));
+      cleanup.complete();
+      await _pumpUntilUpload(tester, () => copies().isEmpty);
       expect(
         sent.single,
         'Apple\n![image](https://relay.example/media/pick.png)',
