@@ -539,7 +539,7 @@ void main() {
     var headerBuilds = 0;
     var messageListBuilds = 0;
     var channelPageBuilds = 0;
-    var threadPageBuilds = 0;
+    var threadViewBuilds = 0;
     var timelineBuilds = 0;
 
     final timelineSub = container.listen(
@@ -570,7 +570,7 @@ void main() {
       final widgetType = element.widget.runtimeType.toString();
       if (widgetType == '_ResolvedChannelDetailPage') channelPageBuilds++;
       if (widgetType == '_MessageList') timelineBuilds++;
-      if (element.widget is ThreadDetailPage) threadPageBuilds++;
+      if (widgetType == '_ThreadDetailView') threadViewBuilds++;
       previousRebuildHook?.call(element, builtOnce);
     };
 
@@ -1015,7 +1015,7 @@ void main() {
     expect(find.byType(ThreadDetailPage), findsOneWidget);
     expect(find.byType(UnreadMessagesDivider), findsNothing);
 
-    threadPageBuilds = 0;
+    threadViewBuilds = 0;
     final unrelatedThreadBurst = [
       for (var i = 0; i < 6; i++)
         post(
@@ -1033,7 +1033,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(channelsPublishes, greaterThan(channelsBeforeOtherBurst));
     expect(
-      threadPageBuilds,
+      threadViewBuilds,
       0,
       reason: 'unread evidence in another channel must not rebuild this thread',
     );
