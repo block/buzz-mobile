@@ -490,6 +490,36 @@ Future<void> _retainAndQueueImages(
   }
 }
 
+// The blobs are already hosted. If only the relay acknowledgement is
+// missing, the existing outbox can replay the exact signed event, including
+// its media tags. Never queue an unsigned retry of an attachment upload.
+Future<void> _deliverUploadedMessage(
+  _ComposeDraftPayload payload,
+  _OutgoingMentions outgoing,
+  ComposeBarOnSend send,
+  ComposeBarOnQueueText? queue,
+) {
+  final tags = [...payload.mediaTags, ...outgoing.referenceTags];
+  Future<void> publish() =>
+      send(payload.content, outgoing.pubkeys, mediaTags: tags);
+  if (queue == null) return publish();
+  return ComposerSendOrigin.uponLocalInsertion(
+    () {},
+    publish,
+    connectionFallback: (event) async {
+      if (event == null) throw RelayNotConnectedError();
+      await queue(
+        const Uuid().v4(),
+        payload.content,
+        payload.content,
+        outgoing.pubkeys,
+        tags,
+        possiblySent: event,
+      );
+    },
+  );
+}
+
 Future<List<BlobDescriptor>> _uploadBatch(
   List<_PendingAttachment> items,
   MediaUploadService service,
@@ -984,11 +1014,15 @@ void _queuePastedImage(
 
 Future<void> _pickThenQueue(
   BuildContext context,
+  WidgetRef ref,
   ValueNotifier<String?> uploadError,
-  void Function(XFile, DraftAttachmentKind) queueAttachment, {
-  required Future<XFile?> Function() pick,
-  required DraftAttachmentKind kind,
-}) async {
+  void Function(XFile, DraftAttachmentKind) queueAttachment,
+  DraftAttachmentKind kind,
+) async {
+  final service = ref.read(mediaUploadServiceProvider);
+  final pick = kind == DraftAttachmentKind.video
+      ? service.pickGalleryVideo
+      : service.pickAttachmentFile;
   uploadError.value = null;
   try {
     final picked = await pick();

@@ -12,6 +12,7 @@ class ComposeBar extends HookConsumerWidget {
   final String? hintText;
   final ComposeBarOnSend onSend;
   final ComposeBarOnQueueText? onQueueText;
+  final String? soloDestination;
   final Future<void> Function()? onMissingRecipient;
 
   /// Temporarily freezes composition while its destination is being changed.
@@ -71,6 +72,7 @@ class ComposeBar extends HookConsumerWidget {
     this.textStyle,
     required this.onSend,
     this.onQueueText,
+    this.soloDestination,
     this.onMissingRecipient,
   });
   @override
@@ -508,6 +510,7 @@ class ComposeBar extends HookConsumerWidget {
 
     bool canSend() =>
         preparingAttachments.value == 0 &&
+        !attachments.drafts.cameraOpen(draftKey) &&
         !attachments.unavailable &&
         !interactionLocked &&
         (controller.text.trim().isNotEmpty || attachments.value.isNotEmpty) &&
@@ -518,6 +521,13 @@ class ComposeBar extends HookConsumerWidget {
       if (retry == null
           ? !canSend()
           : interactionLocked || isSending.value || uploadingCount.value > 0) {
+        return;
+      }
+      if (retry != null && retry.soloDestination != soloDestination) {
+        showBuzzToast(
+          context,
+          'Select the original Solo agent and workspace or edit the message first.',
+        );
         return;
       }
       final input = retry == null ? controller : _retryInput(retry);
@@ -533,21 +543,6 @@ class ComposeBar extends HookConsumerWidget {
           (draftMembers != null && attachments.saved.isNotEmpty
               ? attachments.drafts.draftFor(draftKey)?.fingerprint
               : null);
-      late final String wireText;
-      Future<void> sendWithOrigin(
-        String content,
-        List<String> mentionPubkeys, {
-        List<List<String>> mediaTags = const [],
-      }) => ComposerSendOrigin.run(
-        submittedOrigin,
-        () => ComposerSendOrigin.withDraft(
-          draft,
-          bindings,
-          wireText,
-          () => onSend(content, mentionPubkeys, mediaTags: mediaTags),
-          mediaFingerprint: fingerprint,
-        ),
-      );
       final submittedDraftRevision = draftRevision.value;
       final invalid = input.mentionsInvalid;
       final originalText = input.value;
@@ -600,7 +595,14 @@ class ComposeBar extends HookConsumerWidget {
         mentions,
         nameEnds: nameEnds,
       ).trim();
-      wireText = text;
+      final sendWithOrigin = _withSubmittedDraft(
+        onSend,
+        submittedOrigin,
+        draft,
+        bindings,
+        text,
+        fingerprint,
+      );
       final outgoing = _OutgoingMentions(selectedMentions);
       // Read before any await. These actions belong to this community and
       // refuse to run after a switch, so an Invite answered after a switch
@@ -710,7 +712,7 @@ class ComposeBar extends HookConsumerWidget {
         }
 
         final finish = retry == null
-            ? attachments.beginUpload(clearComposer)
+            ? attachments.beginUpload(clearComposer, soloDestination)
             : attachments.drafts.beginUpload(retry.key);
         if (retry != null && finish == null) return;
         final clearedDraftRevision = draftRevision.value;
@@ -768,10 +770,11 @@ class ComposeBar extends HookConsumerWidget {
             await addMentionedNonMembers();
             if (queueGeneration != uploadGeneration.value) return;
             attachments.cancel = null;
-            await sendWithOrigin(
-              payload.content,
-              outgoing.pubkeys,
-              mediaTags: [...payload.mediaTags, ...outgoing.referenceTags],
+            await _deliverUploadedMessage(
+              payload,
+              outgoing,
+              sendWithOrigin,
+              onQueueText,
             );
             sent = true;
             if (finish == null && queuedEditText == null) {
@@ -971,6 +974,9 @@ class ComposeBar extends HookConsumerWidget {
             onChannelSelect: insertChannel,
             onMentionSelect: insertMention,
           );
+    void pick(DraftAttachmentKind kind) => chooseAttachment(
+      () => _pickThenQueue(context, ref, uploadError, queueAttachment, kind),
+    );
     void openMedia(_AttachmentSurface surface) => _openComposerMedia(
       surface,
       inputTool,
@@ -984,37 +990,27 @@ class ComposeBar extends HookConsumerWidget {
         surface: surface,
         suggestionPanel: suggestionPanel,
         onBack: () => attachmentSurface.value = _AttachmentSurface.menu,
-        onCamera: () => openMedia(_AttachmentSurface.camera),
+        onCamera: () {
+          if (attachments.reserveCamera(
+            () => attachmentSurface.value == _AttachmentSurface.camera,
+          )) {
+            openMedia(_AttachmentSurface.camera);
+          } else {
+            attachmentSurface.value = _AttachmentSurface.closed;
+          }
+        },
         onPhotos: () => openMedia(_AttachmentSurface.photos),
-        onVideo: () => chooseAttachment(() {
-          final service = ref.read(mediaUploadServiceProvider);
-          return _pickThenQueue(
-            context,
-            uploadError,
-            queueAttachment,
-            pick: service.pickGalleryVideo,
-            kind: DraftAttachmentKind.video,
-          );
-        }),
+        onVideo: () => pick(DraftAttachmentKind.video),
         onVoiceNote: () {
           inputTool.value = null;
           attachmentSurface.value = _AttachmentSurface.closed;
           voiceNote.start();
         },
-        onFiles: () => chooseAttachment(() {
-          final service = ref.read(mediaUploadServiceProvider);
-          return _pickThenQueue(
-            context,
-            uploadError,
-            queueAttachment,
-            pick: service.pickAttachmentFile,
-            kind: DraftAttachmentKind.file,
-          );
-        }),
+        onFiles: () => pick(DraftAttachmentKind.file),
         onCapture: (image) async {
           inputTool.value = null;
           attachmentSurface.value = _AttachmentSurface.closed;
-          await retainAndQueueImages([image]);
+          await prepare(() => attachments.capture(image, queueImages));
         },
         onPickAllPhotos: () =>
             prepare(ref.read(mediaUploadServiceProvider).pickGalleryImages),
@@ -1039,32 +1035,19 @@ class ComposeBar extends HookConsumerWidget {
       }
       mentionChooser.close();
       channelQuery.value = null;
-      final panel = buildOverlayPanel(_AttachmentSurface.closed);
       unawaited(
-        iosAttachmentPopover
-            .present(
-              sourceContext: triggerContext,
-              composerKey: sendSurfaceKey,
-              expandedWidth: context.size!.width - 2 * composerHorizontalGutter,
-              onCapture: (image) => retainAndQueueImages([image]),
-              onChoosePhotos: retainAndQueueImages,
-              onAllPhotos: () => chooseAttachment(() async {
-                queueImages(
-                  await ref
-                      .read(mediaUploadServiceProvider)
-                      .pickGalleryImages(),
-                );
-              }, errorMessage: 'Couldn’t open photo library'),
-              onVideo: panel.onVideo,
-              onVoiceNote: panel.onVoiceNote,
-              onFiles: panel.onFiles,
-            )
-            .then((didPresent) {
-              if (!didPresent && context.mounted) {
-                focusNode.unfocus();
-                toggleAttachments();
-              }
-            }),
+        iosAttachmentPopover.open(
+          context,
+          triggerContext,
+          sendSurfaceKey,
+          buildOverlayPanel(_AttachmentSurface.closed),
+          attachments,
+          chooseAttachment,
+          () {
+            focusNode.unfocus();
+            toggleAttachments();
+          },
+        ),
       );
     }
 
@@ -1120,6 +1103,17 @@ class ComposeBar extends HookConsumerWidget {
               Flexible(
                 child: _FailedSends(
                   editor: draftKey,
+                  canEdit: () =>
+                      attachments.current &&
+                      !lockedNow.value &&
+                      !isSending.value &&
+                      uploadingCount.value == 0 &&
+                      preparingAttachments.value == 0 &&
+                      !voiceNote.isPreparing &&
+                      voiceNote.recorder == null &&
+                      controller.text.isEmpty &&
+                      !attachments.hasMedia &&
+                      !attachments.drafts.cameraOpen(draftKey),
                   retry: sending || interactionLocked ? null : send,
                 ),
               ),

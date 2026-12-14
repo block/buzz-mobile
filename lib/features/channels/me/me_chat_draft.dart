@@ -283,6 +283,7 @@ class _MeChatDraft extends HookConsumerWidget {
               if (!scopeChanged && pending.value == null)
                 ComposeBar(
                   channelId: composerKey,
+                  soloDestination: jsonEncode([selected, project.value]),
                   onFocusRestorerChanged: focusOnOpen,
                   interactionLocked: workspace.busy,
                   hintText: 'Message $name',

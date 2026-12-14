@@ -481,3 +481,22 @@ void _useCollapseWhenUnfocused(
     return () => focusNode.removeListener(collapseWhenUnfocused);
   }, [focusNode]);
 }
+
+ComposeBarOnSend _withSubmittedDraft(
+  ComposeBarOnSend send,
+  Rect? origin,
+  String draft,
+  List<Map<String, dynamic>> bindings,
+  String wireText,
+  String? fingerprint,
+) =>
+    (content, recipients, {mediaTags = const []}) => ComposerSendOrigin.run(
+      origin,
+      () => ComposerSendOrigin.withDraft(
+        draft,
+        bindings,
+        wireText,
+        () => send(content, recipients, mediaTags: mediaTags),
+        mediaFingerprint: fingerprint,
+      ),
+    );

@@ -56,7 +56,35 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
       saved.any((item) => item.kind == DraftAttachmentKind.voiceNote) ||
       value.any((item) => item.kind == DraftAttachmentKind.voiceNote);
 
+  bool capturing = false;
+  bool reserveCamera(bool Function() open) {
+    if (!current || !accepts(1)) return false;
+    drafts.reserveCamera(this, key, () => current && (capturing || open()));
+    return true;
+  }
+
+  Future<void> capture(
+    XFile image,
+    bool Function(List<XFile>, {bool deleteAfterUse}) queue,
+  ) async {
+    capturing = true;
+    try {
+      final retained = await retainImages([image]);
+      drafts.releaseCamera(this);
+      if (!current || !queue(retained, deleteAfterUse: true)) {
+        await _deleteXFile(retained.single);
+      }
+    } finally {
+      capturing = false;
+      drafts.releaseCamera(this);
+    }
+  }
+
   bool accepts(int count, {bool replace = false}) {
+    if (drafts.cameraOpen(key)) {
+      error.value = 'Finish taking the photo first.';
+      return false;
+    }
     final used = replace ? 0 : math.max(value.length, saved.length);
     if (used + count > 32 ||
         (!queuedEdit && !hasMedia && !drafts.hasAttachmentSlot)) {
@@ -93,6 +121,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   @override
   void dispose() {
     active = false;
+    drafts.releaseCamera(this);
     if (_restoring && context.mounted && preparing.value > 0) _cancelRestore();
     unawaited(_deleteOwnedAttachments(value));
     super.dispose();
@@ -277,13 +306,16 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
     });
   }
 
-  Future<bool> Function(bool)? beginUpload(VoidCallback clear) {
+  Future<bool> Function(bool)? beginUpload(
+    VoidCallback clear,
+    String? soloDestination,
+  ) {
     if (queuedEdit) return null;
     updating = true;
     try {
       clear();
       saved = const [];
-      return drafts.beginUpload(key);
+      return drafts.beginUpload(key, soloDestination: soloDestination);
     } finally {
       updating = false;
     }

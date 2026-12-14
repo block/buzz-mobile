@@ -728,6 +728,7 @@ void main() {
             meAssistantsProvider.overrideWith(
               (ref) async => const [
                 AgentDirectoryEntry(pubkey: 'agent', displayName: 'Pip'),
+                AgentDirectoryEntry(pubkey: 'other', displayName: 'Dot'),
               ],
             ),
             agentDirectoryProvider.overrideWith((ref) async => []),
@@ -797,6 +798,20 @@ void main() {
         tester.widget<TextField>(find.byType(TextField)).controller!.text,
         isEmpty,
       );
+      await tester.tap(find.byTooltip('Change agent: Pip'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dot'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(upload.calls, 1);
+      expect(find.textContaining('original Solo agent'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Change agent: Dot'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pip'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
       expect(upload.calls, 2);

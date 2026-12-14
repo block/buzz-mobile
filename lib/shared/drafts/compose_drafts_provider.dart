@@ -107,7 +107,7 @@ class ComposeDraft {
       .convert(
         utf8.encode(
           jsonEncode({
-            ...toJson(),
+            ...toJson()..remove('solo_destination'),
             'key': editorKey,
             if (attachments.isNotEmpty)
               'attachments': [
@@ -120,23 +120,29 @@ class ComposeDraft {
       .toString();
   bool get recovered => key.startsWith('upload:') && key != editorKey;
 
-  ComposeDraft _at(String destination, [List<DraftAttachment>? media]) =>
-      ComposeDraft(
-        key: destination,
-        channelId: channelId,
-        threadHeadId: threadHeadId,
-        text: text,
-        attachments: media ?? attachments,
-        mentions: mentions,
-        mentionsInvalid: mentionsInvalid,
-        transcriptionId: transcriptionId,
-        updatedAt: updatedAt,
-        outboxId: outboxId,
-      );
+  ComposeDraft _at(
+    String destination, {
+    List<DraftAttachment>? media,
+    String? solo,
+  }) => ComposeDraft(
+    key: destination,
+    channelId: channelId,
+    threadHeadId: threadHeadId,
+    text: text,
+    attachments: media ?? attachments,
+    soloDestination: destination == editorKey ? null : solo ?? soloDestination,
+    mentions: mentions,
+    mentionsInvalid: mentionsInvalid,
+    transcriptionId: transcriptionId,
+    updatedAt: updatedAt,
+    outboxId: outboxId,
+  );
   final String channelId;
   final String? threadHeadId;
   final String text;
   final List<DraftAttachment> attachments;
+  // A failed Solo send must not silently follow a changed agent or workspace.
+  final String? soloDestination;
 
   /// Picked mentions bound to exact keys at their place in [text], in text
   /// order and never overlapping. Never authorization metadata.
@@ -161,6 +167,7 @@ class ComposeDraft {
     required this.text,
     required this.updatedAt,
     this.attachments = const [],
+    this.soloDestination,
     this.mentions = const [],
     this.mentionsInvalid = false,
     this.transcriptionId,
@@ -170,6 +177,7 @@ class ComposeDraft {
   Map<String, dynamic> toJson() => {
     'key': key,
     'channel_id': channelId,
+    if (soloDestination != null) 'solo_destination': soloDestination,
     if (threadHeadId != null) 'thread_head_id': threadHeadId,
     'text': text,
     if (attachments.isNotEmpty)
@@ -206,6 +214,9 @@ class ComposeDraft {
           ? raw['thread_head_id'] as String
           : null,
       attachments: attachments,
+      soloDestination: raw['solo_destination'] is String
+          ? raw['solo_destination'] as String
+          : null,
       mentions: mentions,
       mentionsInvalid: invalid,
       text: text,
@@ -350,13 +361,16 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       return [
         for (final draft in drafts)
           if (draft.attachments.any((a) => a.id != null && a.leaf == null))
-            draft._at(draft.key, [
-              for (final item in draft.attachments)
-                if (item.leaf == null && item.id != null)
-                  _sources[(scope, item.id!)] ?? item
-                else
-                  item,
-            ])
+            draft._at(
+              draft.key,
+              media: [
+                for (final item in draft.attachments)
+                  if (item.leaf == null && item.id != null)
+                    _sources[(scope, item.id!)] ?? item
+                  else
+                    item,
+              ],
+            )
           else
             draft,
       ];
@@ -365,10 +379,27 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     }
   }
 
-  // A busy text composer must never push an unsent photo out of storage.
-  // Keep the existing text limit and reserve a separate bounded set for media.
-  bool get hasAttachmentSlot =>
-      state.where((d) => d.attachments.isNotEmpty).length < _maxDrafts;
+  // Reserve space while a shutter is available, including during the native
+  // popover. A simultaneous pick must not consume the last slot.
+  final _cameras = <Object, ({String key, bool Function() active})>{};
+
+  void reserveCamera(Object owner, String key, bool Function() active) {
+    _cameras[owner] = (key: key, active: active);
+  }
+
+  void releaseCamera(Object owner) => _cameras.remove(owner);
+
+  bool cameraOpen(String key) =>
+      _cameras.values.any((c) => c.key == key && c.active());
+
+  bool get hasAttachmentSlot {
+    final used = state.where((d) => d.attachments.isNotEmpty);
+    final emptyCameras = {
+      for (final c in _cameras.values)
+        if (c.active() && !used.any((d) => d.key == c.key)) c.key,
+    };
+    return used.length + emptyCameras.length < _maxDrafts;
+  }
 
   static List<ComposeDraft> _keepDrafts(List<ComposeDraft> next) {
     if (next.length <= _maxDrafts) return next;
@@ -490,10 +521,13 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       final next = [
         for (final draft in drafts)
           if (draft == owner)
-            draft._at(draft.key, [
-              for (final entry in draft.attachments)
-                if (entry == item) item.copied(leaf, copy) else entry,
-            ])
+            draft._at(
+              draft.key,
+              media: [
+                for (final entry in draft.attachments)
+                  if (entry == item) item.copied(leaf, copy) else entry,
+              ],
+            )
           else
             draft,
       ];
@@ -505,9 +539,26 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     }
   }
 
+  // Only an explicit Edit may return a failed send to an empty composer.
+  bool editFailed(ComposeDraft row) {
+    if (!row.recovered ||
+        isUploading(row) ||
+        draftFor(row.key) != row ||
+        draftFor(row.editorKey) != null) {
+      return false;
+    }
+    _persist([
+      for (final d in state) d == row ? d._at(row.editorKey) : d,
+    ], mediaChanged: false);
+    return true;
+  }
+
   /// A failed send stays under its own key until explicit retry or discard.
   /// It never takes the editor, even after process death.
-  Future<bool> Function(bool sent)? beginUpload(String key) {
+  Future<bool> Function(bool sent)? beginUpload(
+    String key, {
+    String? soloDestination,
+  }) {
     final submitted = draftFor(key);
     if (submitted == null ||
         submitted.attachments.isEmpty ||
@@ -520,7 +571,8 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     final id = 'upload:${const Uuid().v4()}';
     _uploading.add(id);
     _persist([
-      for (final d in state) d == submitted ? d._at(id) : d,
+      for (final d in state)
+        d == submitted ? d._at(id, solo: soloDestination) : d,
     ], mediaChanged: false);
     return (sent) async {
       if (!ref.mounted || !_uploading.remove(id)) return true;

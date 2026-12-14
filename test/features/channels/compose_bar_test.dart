@@ -55,6 +55,7 @@ import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/mentions/mention_candidates_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
+import 'package:buzz/features/channels/text_outbox_delivery.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/photo_library.dart';
 import 'package:buzz/features/channels/voice_note_play_pause_icon.dart';
@@ -4409,6 +4410,27 @@ void main() {
     testWidgets('opening the native attachment popover keeps composer focus', (
       tester,
     ) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method != 'create') return null;
+        if (call.arguments case {
+          'viewType': 'buzz/navigation_glass',
+          'id': final int id,
+        }) {
+          final channel = MethodChannel('buzz/navigation_glass/$id');
+          messenger.setMockMethodCallHandler(channel, (_) async => null);
+          addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
       final previousPlatform = debugDefaultTargetPlatformOverride;
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       var presentCalls = 0;
@@ -4450,6 +4472,49 @@ void main() {
 
         expect(presentCalls, 1);
         expect(textField.focusNode?.hasFocus, isTrue);
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ComposeBar)),
+        );
+        final drafts = container.read(composeDraftsProvider.notifier);
+        expect(drafts.cameraOpen('channel-1'), isTrue);
+        final dir = Directory.systemTemp.createTempSync('camera-cap-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final capture = File('${dir.path}/shot.png')
+          ..writeAsBytesSync(_pngBytes);
+        var captured = false;
+        unawaited(
+          _sendNativeAttachmentPopoverCall(
+            tester,
+            'cameraCaptured',
+            capture.path,
+          ).then((_) => captured = true),
+        );
+        await _pumpUntilUpload(tester, () => captured);
+        expect(capture.existsSync(), isFalse);
+        await _sendNativeAttachmentPopoverCall(tester, 'dismissed');
+        await tester.pumpAndSettle();
+        expect(drafts.cameraOpen('channel-1'), isFalse);
+        final staged = drafts.draftFor('channel-1')!.attachments.single;
+        expect(staged.temporary, isNotNull);
+        expect(File(staged.temporary!.path).readAsBytesSync(), _pngBytes);
+        drafts.save(
+          key: 'channel-1',
+          channelId: 'channel-1',
+          text: 'Hello',
+          attachments: List.filled(32, staged),
+        );
+        await tester.pumpAndSettle();
+        await _tapComposerControl(tester, 'Attachments', index: 0);
+        await tester.pumpAndSettle();
+        expect(presentCalls, 1);
+        expect(find.textContaining('Attachment limit'), findsOneWidget);
+        drafts.remove('channel-1');
+        await _pumpUntilUpload(
+          tester,
+          () => !File(staged.temporary!.path).existsSync(),
+        );
+        await tester.pumpAndSettle();
       } finally {
         await _sendNativeAttachmentPopoverCall(tester, 'dismissed');
         await tester.pumpWidget(const SizedBox.shrink());

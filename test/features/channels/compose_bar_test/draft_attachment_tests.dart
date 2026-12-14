@@ -22,7 +22,106 @@ class _ControlledDraftFiles extends DraftFiles {
   }
 }
 
+// The first publish reaches the relay, but its OK never reaches the client.
+class _LosePhotoAck extends _ConnectedRelay {
+  final events = <NostrEvent>[];
+
+  @override
+  Future<NostrEvent> publish(
+    NostrEvent event, {
+    Duration timeout = const Duration(seconds: 8),
+    Future<bool> Function()? mayPublish,
+  }) async {
+    events.add(event);
+    if (events.length == 1) throw RelayAckLostError();
+    return event;
+  }
+}
+
 void draftAttachmentTests() {
+  testWidgets(
+    'an accepted thread photo whose OK is lost keeps one signed event',
+    (tester) async {
+      final root = Directory.systemTemp.createTempSync('lost-photo-ack-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final account = nostr.Keys.generate();
+      final scope = (communityId: 'one', pubkey: account.public);
+      final store = TextOutboxStore(directory: () async => root);
+      addTearDown(store.close);
+      final relay = _LosePhotoAck();
+      final sender = SendMessage(
+        signedEventRelay: SignedEventRelay(session: relay, nsec: account.nsec),
+        fetchMembers: (_) async => const [],
+        readUserCache: () => const {},
+        addLocalMessage: (_, _) {},
+        completeLocalMessage: (_, _) {},
+        removeLocalMessage: (_, _) {},
+      );
+      var queued = false;
+      await tester.pumpWidget(
+        _buildComposeBar(
+          threadHeadId: 'parent',
+          uploadService: _MixedGalleryService(XFile('unused.mp4')),
+          onSend: (content, recipients, {mediaTags = const []}) => sender(
+            channelId: 'channel-1',
+            parentEventId: 'parent',
+            rootEventId: 'root',
+            content: content,
+            mentionPubkeys: recipients,
+            mediaTags: mediaTags,
+          ),
+          onQueueText:
+              (id, text, content, recipients, tags, {possiblySent}) async {
+                await store.enqueue(scope, id, (
+                  channelId: 'channel-1',
+                  parentId: 'parent',
+                  rootId: 'root',
+                  text: text,
+                  content: content,
+                  recipients: recipients,
+                  tags: tags,
+                  implicitSoloAgent: null,
+                  personal: false,
+                ), possiblySent: possiblySent);
+                queued = true;
+              },
+        ),
+      );
+      await _expandComposer(tester);
+      final field = tester.widget<TextField>(find.byType(TextField));
+      field.contentInsertionConfiguration!.onContentInserted(
+        KeyboardInsertedContent(
+          mimeType: 'image/png',
+          uri: 'content://clipboard/photo.png',
+          data: _pngBytes,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await _pumpUntilUpload(tester, () => queued);
+      await tester.pumpAndSettle();
+      expect(find.text('Not sent'), findsNothing);
+      expect(find.text('Retry'), findsNothing);
+      await tester.runAsync(() async {
+        final reopened = TextOutboxStore(directory: () async => root);
+        addTearDown(reopened.close);
+        final pending = (await reopened.list(scope)).single;
+        expect(pending.signedEvent!.toJson(), relay.events.single.toJson());
+        expect(pending.draft.tags.any((t) => t.first == 'imeta'), isTrue);
+        await TextOutboxDelivery(
+          store: reopened,
+          releaseDraft: (_) async => true,
+          sender: sender,
+          showAccepted: (_, _) {},
+        ).drain(scope, () => true);
+        expect(await reopened.list(scope), isEmpty);
+      });
+      expect(relay.events, hasLength(2));
+      expect(relay.events.last.toJson(), relay.events.first.toJson());
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   test('late upload cleanup retries in its original community only', () async {
     final prefs = _ComposerSpeechPrefs(_testPrefs);
     final config = RelayConfig(
@@ -450,6 +549,11 @@ void draftAttachmentTests() {
         );
       }
       expect(store.hasAttachmentSlot, isFalse);
+      await _openAttachmentMenu(tester);
+      await tester.tap(find.text('Camera'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('camera-preview')), findsNothing);
+      expect(find.textContaining('Attachment limit'), findsOneWidget);
       await _openSystemPhotoPicker(tester);
       await tester.pumpAndSettle();
       expect(find.textContaining('Attachment limit'), findsOneWidget);
@@ -478,6 +582,29 @@ void draftAttachmentTests() {
       await _openSystemPhotoPicker(tester);
       await tester.pumpAndSettle();
       expect(store.draftFor('channel-1')!.attachments, hasLength(32));
+      final edit = find.descendant(
+        of: find.byKey(ValueKey(failed.key)),
+        matching: find.text('Edit'),
+      );
+      await tester.ensureVisible(edit);
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+      expect(store.draftFor('channel-1')!.attachments, hasLength(32));
+      expect(store.draftFor(failed.key), isNotNull);
+      store.remove('channel-1');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(edit);
+      await tester.tap(edit);
+      await photos(2);
+      expect(store.draftFor(failed.key), isNull);
+      expect(store.draftFor('channel-1')!.text, 'text in flight');
+      await tester.tap(remove.last);
+      await tester.pumpAndSettle();
+      expect(
+        store.draftFor('channel-1')!.attachments.single.leaf,
+        failed.attachments.first.leaf,
+      );
+      expect(store.draftFor('channel-1')!.text, 'text in flight');
       expect(source.existsSync(), isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
     },

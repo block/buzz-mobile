@@ -13,8 +13,13 @@ _MarkdownEditingController _retryInput(ComposeDraft draft) {
 }
 
 class _FailedSends extends ConsumerWidget {
-  const _FailedSends({required this.editor, required this.retry});
+  const _FailedSends({
+    required this.editor,
+    required this.retry,
+    required this.canEdit,
+  });
   final String editor;
+  final bool Function() canEdit;
   final ValueChanged<ComposeDraft>? retry;
 
   @override
@@ -34,7 +39,8 @@ class _FailedSends extends ConsumerWidget {
         )
         .rows;
     if (rows.isEmpty) return const SizedBox.shrink();
-    return ConstrainedBox(
+    return Container(
+      color: context.colors.surface,
       constraints: BoxConstraints(
         maxHeight: MediaQuery.sizeOf(context).height * .25,
       ),
@@ -63,6 +69,17 @@ class _FailedSends extends ConsumerWidget {
                     TextButton(
                       onPressed: retry == null ? null : () => retry!(row),
                       child: Text('Retry', semanticsLabel: 'Retry $name'),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        if (!canEdit() || !store.editFailed(row)) {
+                          showBuzzToast(
+                            context,
+                            'Finish your current draft before editing this message.',
+                          );
+                        }
+                      },
+                      child: Text('Edit', semanticsLabel: 'Edit $name'),
                     ),
                     TextButton(
                       onPressed: () async {
