@@ -974,6 +974,8 @@ class ComposeBar extends HookConsumerWidget {
             onChannelSelect: insertChannel,
             onMentionSelect: insertMention,
           );
+    bool reserveCamera(bool Function() open) =>
+        attachments.reserveCamera(voiceNoteRef.value, open);
     void pick(DraftAttachmentKind kind) => chooseAttachment(
       () => _pickThenQueue(context, ref, uploadError, queueAttachment, kind),
     );
@@ -991,7 +993,7 @@ class ComposeBar extends HookConsumerWidget {
         suggestionPanel: suggestionPanel,
         onBack: () => attachmentSurface.value = _AttachmentSurface.menu,
         onCamera: () {
-          if (attachments.reserveCamera(
+          if (reserveCamera(
             () => attachmentSurface.value == _AttachmentSurface.camera,
           )) {
             openMedia(_AttachmentSurface.camera);
@@ -1041,7 +1043,7 @@ class ComposeBar extends HookConsumerWidget {
           triggerContext,
           sendSurfaceKey,
           buildOverlayPanel(_AttachmentSurface.closed),
-          attachments,
+          reserveCamera,
           chooseAttachment,
           () {
             focusNode.unfocus();

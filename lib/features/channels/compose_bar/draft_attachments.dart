@@ -57,8 +57,12 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
       value.any((item) => item.kind == DraftAttachmentKind.voiceNote);
 
   bool capturing = false;
-  bool reserveCamera(bool Function() open) {
-    if (!current || !accepts(1)) return false;
+  bool reserveCamera(_ComposerVoiceNote voiceNote, bool Function() open) {
+    if (!current ||
+        _rejectsNonVoiceAttachment(voiceNote, this, error) ||
+        !accepts(1)) {
+      return false;
+    }
     drafts.reserveCamera(this, key, () => current && (capturing || open()));
     return true;
   }

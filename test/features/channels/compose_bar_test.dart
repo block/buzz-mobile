@@ -4478,6 +4478,13 @@ void main() {
         );
         final drafts = container.read(composeDraftsProvider.notifier);
         expect(drafts.cameraOpen('channel-1'), isTrue);
+        await _sendNativeAttachmentPopoverCall(tester, 'dismissed');
+        await tester.pumpAndSettle();
+        expect(drafts.cameraOpen('channel-1'), isFalse);
+        await _tapComposerControl(tester, 'Attachments', index: 0);
+        await tester.pumpAndSettle();
+        expect(presentCalls, 2);
+        expect(drafts.cameraOpen('channel-1'), isTrue);
         final dir = Directory.systemTemp.createTempSync('camera-cap-');
         addTearDown(() => dir.deleteSync(recursive: true));
         final capture = File('${dir.path}/shot.png')
@@ -4507,14 +4514,33 @@ void main() {
         await tester.pumpAndSettle();
         await _tapComposerControl(tester, 'Attachments', index: 0);
         await tester.pumpAndSettle();
-        expect(presentCalls, 1);
+        expect(presentCalls, 2);
         expect(find.textContaining('Attachment limit'), findsOneWidget);
         drafts.remove('channel-1');
         await _pumpUntilUpload(
           tester,
           () => !File(staged.temporary!.path).existsSync(),
         );
+        drafts.save(
+          key: 'channel-1',
+          channelId: 'channel-1',
+          text: '',
+          attachments: const [
+            DraftAttachment(
+              kind: DraftAttachmentKind.voiceNote,
+              name: 'voice.m4a',
+            ),
+          ],
+        );
         await tester.pumpAndSettle();
+        await _tapComposerControl(tester, 'Attachments', index: 0);
+        await tester.pumpAndSettle();
+        expect(presentCalls, 2);
+        expect(
+          find.text('A voice note must be the only attachment.'),
+          findsOneWidget,
+        );
+        expect(drafts.cameraOpen('channel-1'), isFalse);
       } finally {
         await _sendNativeAttachmentPopoverCall(tester, 'dismissed');
         await tester.pumpWidget(const SizedBox.shrink());

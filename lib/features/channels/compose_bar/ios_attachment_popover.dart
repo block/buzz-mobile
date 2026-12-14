@@ -26,6 +26,8 @@ class _IOSAttachmentPopoverCallbacks {
   });
 }
 
+typedef _ReserveCamera = bool Function(bool Function() open);
+
 class _IOSAttachmentPopoverCoordinator {
   static final Object _cancelledSupportCheck = Object();
 
@@ -35,14 +37,13 @@ class _IOSAttachmentPopoverCoordinator {
   _IOSAttachmentPopoverCallbacks? _callbacks;
   Completer<void>? _pendingSupportCancellation;
   bool _didPresent = false;
-  bool _selected = false;
   bool _handlerInstalled = false;
 
   _IOSAttachmentPopoverCoordinator(this._channel);
 
   Future<bool> present({
     required Object owner,
-    required bool Function() reserve,
+    required _ReserveCamera reserve,
     required BuildContext sourceContext,
     required GlobalKey composerKey,
     required double expandedWidth,
@@ -62,9 +63,8 @@ class _IOSAttachmentPopoverCoordinator {
 
     final supportCancellation = Completer<void>();
     _activeOwner = owner;
-    _selected = false;
     _pendingSupportCancellation = supportCancellation;
-    _callbacks = _IOSAttachmentPopoverCallbacks(
+    final callbacks = _IOSAttachmentPopoverCallbacks(
       onCapture: onCapture,
       onChoosePhotos: onChoosePhotos,
       onAllPhotos: onAllPhotos,
@@ -72,6 +72,7 @@ class _IOSAttachmentPopoverCoordinator {
       onVoiceNote: onVoiceNote,
       onFiles: onFiles,
     );
+    _callbacks = callbacks;
     _ensureHandler();
 
     try {
@@ -105,7 +106,9 @@ class _IOSAttachmentPopoverCoordinator {
       final composerOrigin = composer.localToGlobal(Offset.zero);
       // A native popover can go straight to capture. Reserve only once
       // support and ownership are settled, before presenting the shutter.
-      if (!reserve()) {
+      // The composer may open this popover repeatedly. Only this
+      // presentation owns the slot until its first action or dismissal.
+      if (!reserve(() => identical(_callbacks, callbacks))) {
         _clearOwner(owner);
         return true;
       }
@@ -160,7 +163,7 @@ class _IOSAttachmentPopoverCoordinator {
 
   Future<void> _handleMethodCall(MethodCall call) async {
     final callbacks = _callbacks;
-    _selected = true;
+    _callbacks = null;
     switch (call.method) {
       case 'cameraCaptured':
         if (call.arguments case final String path) {
@@ -188,7 +191,6 @@ class _IOSAttachmentPopoverCoordinator {
         callbacks?.onFiles();
       case 'dismissed':
         _activeOwner = null;
-        _callbacks = null;
         _didPresent = false;
     }
   }
@@ -207,8 +209,6 @@ class _IOSAttachmentPopoverCoordinator {
 }
 
 class _IOSAttachmentPopoverController {
-  bool get canCapture =>
-      isActive && !_iosAttachmentPopoverCoordinator._selected;
   bool get isActive =>
       identical(_iosAttachmentPopoverCoordinator._activeOwner, this);
 
@@ -217,13 +217,13 @@ class _IOSAttachmentPopoverController {
     BuildContext trigger,
     GlobalKey key,
     _AttachmentSurfacePanel panel,
-    _DraftAttachments attachments,
+    _ReserveCamera reserve,
     void Function(Future<void> Function(), {String? errorMessage}) choose,
     VoidCallback fallback,
   ) async {
     final shown = await _iosAttachmentPopoverCoordinator.present(
       owner: this,
-      reserve: () => attachments.reserveCamera(() => canCapture),
+      reserve: reserve,
       sourceContext: trigger,
       composerKey: key,
       expandedWidth: context.size!.width - 2 * composerHorizontalGutter,

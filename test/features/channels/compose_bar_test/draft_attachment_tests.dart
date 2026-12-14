@@ -278,6 +278,20 @@ void draftAttachmentTests() {
         find.text('A voice note must be the only attachment.'),
         findsOneWidget,
       );
+      await _openAttachmentMenu(tester);
+      await tester.tap(find.text('Camera'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('camera-preview')), findsNothing);
+      expect(
+        container()
+            .read(composeDraftsProvider.notifier)
+            .cameraOpen('channel-1'),
+        isFalse,
+      );
+      expect(
+        find.text('A voice note must be the only attachment.'),
+        findsOneWidget,
+      );
       files.opening!.complete();
       final preview = find.byWidgetPredicate(
         (widget) => widget.key.toString().contains(second.leaf!),
