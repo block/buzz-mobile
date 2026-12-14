@@ -880,8 +880,9 @@ void main() {
       double? nativeHeight;
       final messenger = tester.binding.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(bridge, (call) async {
-        if (call.method == 'height')
+        if (call.method == 'height') {
           nativeHeight = call.arguments['height'] as double;
+        }
         return null;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
