@@ -162,9 +162,9 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   /// Retries of a variant answering 503 while the relay builds it. The waits
   /// double from [debugVariantRetryDelay] (and honor a longer `Retry-After`),
-  /// so five retries span about 30 s.
-  static const _maxVariantRetries = 5;
-  static const _maxVariantRetryDelay = Duration(seconds: 16);
+  /// so the retries span about 3 s before the original loads instead.
+  static const _maxVariantRetries = 2;
+  static const _maxVariantRetryDelay = Duration(seconds: 2);
 
   @visibleForTesting
   static Duration debugVariantRetryDelay = const Duration(seconds: 1);
@@ -339,7 +339,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     if (saved != null) return saved;
     try {
       return await _download(variantUrl, fetch);
-    } on _MissingVariantException {
+    } on _NoVariantException {
       return _download(url, fetch);
     }
   }
@@ -374,12 +374,24 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   /// [source]'s bytes downloaded, and saved once they decode.
   Future<Uint8List> _download(String source, _SharedFetch fetch) async {
-    final bytes = await _fetchBytes(source, fetch.aborted);
+    final response = await _fetch(source, fetch.aborted);
+    final bytes = response.bytes;
+    fetch.source = source;
     final cache = diskCache;
     if (cache != null) {
       final immutable = _isContentAddressed(source);
-      fetch.onDecoded = () =>
-          unawaited(cache.write(source, bytes, immutable: immutable));
+      // A variant URL serves the original's bytes and type when the original
+      // needs no resizing (small enough, or animated). Save those as the
+      // original too, so a full-resolution load reuses them.
+      final type = response.headers['content-type'];
+      final isOriginal =
+          source != url && type != null && !type.startsWith('image/webp');
+      fetch.onDecoded = () {
+        unawaited(cache.write(source, bytes, immutable: immutable));
+        if (isOriginal) {
+          unawaited(cache.write(url, bytes, immutable: immutable));
+        }
+      };
     }
     return bytes;
   }
@@ -392,6 +404,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     if (cache == null) return null;
     final hit = await cache.read(source);
     if (hit == null) return null;
+    fetch.source = source;
     // Refresh only after the decode, so a refresh can never land before the
     // removal of bytes that failed it.
     if (hit.isStale) fetch.onDecoded = () => _scheduleRefresh(cache, source);
@@ -431,7 +444,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     try {
       // Nobody is waiting on it, so it stops only when its cache retires.
       if (cache.isClosed) return;
-      final bytes = await _fetchBytes(source, cache.closed);
+      final bytes = (await _fetch(source, cache.closed)).bytes;
       // Nothing displays these bytes yet, so check they decode before they
       // replace the saved copy.
       await _checkDecodes(bytes, source);
@@ -479,7 +492,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
     if (cancelled) throw StateError('Media bytes load cancelled');
     try {
-      await _checkDecodes(bytes, url);
+      await _checkDecodes(bytes, fetch.source);
     } on Object {
       fetch.settle(decoded: false);
       rethrow;
@@ -521,7 +534,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// Downloads [source]: [url], or its [variant]. Completing [abort] means
   /// every load waiting for this download was abandoned, so the URL is not
   /// put on cooldown.
-  Future<Uint8List> _fetchBytes(String source, Future<void> abort) async {
+  Future<BoundedResponse> _fetch(String source, Future<void> abort) async {
     final cooldownKey = _cooldownKey(source);
     final until = _cooldownUntil[cooldownKey];
     if (until != null) {
@@ -534,8 +547,10 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     final uri = Uri.parse(source);
     final isVariant = source != url;
     var response = await _get(uri, abort, cooldownKey);
-    // 503 means the relay is building the variant. Falling back would fetch
-    // the large original the variant exists to avoid, so wait for it.
+    // 503 means the relay is building the variant. Wait briefly, since the
+    // original is the large file the variant exists to avoid, but load it
+    // after that: the relay builds two at a time, so a screen of new photos
+    // can keep it busy far longer than anyone should look at an error.
     for (
       var retry = 0;
       isVariant && response.statusCode == 503 && retry < _maxVariantRetries;
@@ -544,9 +559,13 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       await _waitForVariant(uri, response, retry, abort);
       response = await _get(uri, abort, cooldownKey);
     }
-    if (response.statusCode == 404 && isVariant) {
+    if (isVariant && response.statusCode == 404) {
       MediaImage._rememberBounded(_missingVariants, source);
-      throw const _MissingVariantException();
+      throw const _NoVariantException();
+    }
+    // Not remembered or put on cooldown: the next load may find it built.
+    if (isVariant && response.statusCode == 503) {
+      throw const _NoVariantException();
     }
     if (response.statusCode == 404 && isThumbnailFallback) {
       // Older or externally populated media may have no generated thumbnail.
@@ -563,12 +582,11 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
         uri: uri,
       );
     }
-    final bytes = response.bytes;
-    if (bytes.isEmpty) {
+    if (response.bytes.isEmpty) {
       _cooldownUntil[cooldownKey] = debugNow().add(_defaultCooldown);
       throw NetworkImageLoadException(statusCode: 200, uri: uri);
     }
-    return bytes;
+    return response;
   }
 
   Future<BoundedResponse> _get(
@@ -649,9 +667,10 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       'scale: ${scale.toStringAsFixed(1)})';
 }
 
-/// The relay has no copy of the requested variant; load the original.
-class _MissingVariantException implements Exception {
-  const _MissingVariantException();
+/// The relay has no copy of the requested variant, or is still building it;
+/// load the original.
+class _NoVariantException implements Exception {
+  const _NoVariantException();
 }
 
 /// Stops waiting for [provider]'s image before its first frame arrives.
@@ -811,6 +830,10 @@ class _SharedFetch {
 
   /// Completes when every load waiting for this download was abandoned.
   Future<void> get aborted => _abort.future;
+
+  /// The URL that supplied the bytes, from disk or the network: [url], or
+  /// one of its variants.
+  late String source;
 
   /// Run by the first load that decodes a frame: saves downloaded bytes,
   /// or refreshes stale saved ones.

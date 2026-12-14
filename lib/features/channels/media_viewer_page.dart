@@ -276,6 +276,8 @@ class MediaImageViewerPage extends HookConsumerWidget {
     );
     final zoomResetListener = useRef<VoidCallback?>(null);
     final fullResolutionIndices = useState<Set<int>>(<int>{});
+    // Photos whose original failed during the current gesture.
+    final failedUpgrades = useRef(<int>{});
     final isTransformed = useState(false);
     final disableHeroOnDismiss = useState(false);
     final dragOffset = useState(0.0);
@@ -348,15 +350,30 @@ class MediaImageViewerPage extends HookConsumerWidget {
       isDragging.value = false;
     }
 
+    bool needsFullResolution(int index) =>
+        images[index].previewDecodeWidth != null &&
+        !fullResolutionIndices.value.contains(index) &&
+        !failedUpgrades.value.contains(index);
+
     void upgradeToFullResolution(int index) {
-      if (images[index].previewDecodeWidth == null ||
-          fullResolutionIndices.value.contains(index)) {
-        return;
-      }
+      if (!needsFullResolution(index)) return;
       fullResolutionIndices.value = {...fullResolutionIndices.value, index};
     }
 
+    // The original failed and the timeline's copy is back on screen. Drop
+    // the upgrade so a later pinch tries again, but not the one in progress,
+    // which would only hit the cooldown on every frame.
+    void dropFailedUpgrade(int index) {
+      if (!failedUpgrades.value.add(index)) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        fullResolutionIndices.value = {...fullResolutionIndices.value}
+          ..remove(index);
+      });
+    }
+
     void onImageInteractionStart(int index, ScaleStartDetails details) {
+      failedUpgrades.value.remove(index);
       if (details.pointerCount > 1) {
         upgradeToFullResolution(index);
       }
@@ -367,16 +384,8 @@ class MediaImageViewerPage extends HookConsumerWidget {
 
     void onImageInteractionUpdate(int index, ScaleUpdateDetails details) {
       if (details.pointerCount > 1 || details.scale != 1) {
-        final needsFullResolution =
-            images[index].previewDecodeWidth != null &&
-            !fullResolutionIndices.value.contains(index);
-        if (isDragging.value || needsFullResolution) {
-          if (needsFullResolution) {
-            fullResolutionIndices.value = {
-              ...fullResolutionIndices.value,
-              index,
-            };
-          }
+        if (isDragging.value || needsFullResolution(index)) {
+          upgradeToFullResolution(index);
           isDragging.value = false;
           dragOffset.value = 0;
         }
@@ -614,7 +623,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                             // Until a pinch asks for full resolution, show
                             // the timeline's copy so the hero reuses it. The
                             // original may not be saved, so if it fails to
-                            // load, that copy stays.
+                            // load, that copy stays until the next pinch.
                             final upgraded =
                                 preview != null &&
                                 fullResolutionIndices.value.contains(index);
@@ -662,10 +671,13 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                             'message-media-image-viewer-image:$index',
                                           ),
                                           errorBuilder: upgraded
-                                              ? (_, _, _) => viewerImage(
-                                                  preview,
-                                                  errorBuilder: failure,
-                                                )
+                                              ? (_, _, _) {
+                                                  dropFailedUpgrade(index);
+                                                  return viewerImage(
+                                                    preview,
+                                                    errorBuilder: failure,
+                                                  );
+                                                }
                                               : failure,
                                         ),
                                       ),

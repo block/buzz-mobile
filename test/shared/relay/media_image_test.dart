@@ -274,8 +274,8 @@ void main() {
   });
 
   group('MediaImageProvider fetching', () {
-    test('a variant waits while the relay builds it, and loads the original '
-        'only when the relay has none', () async {
+    test('a variant waits briefly while the relay builds it, then loads the '
+        'original, and remembers only that the relay has none', () async {
       MediaImageProvider.debugResetMissingVariants();
       MediaImageProvider.debugVariantRetryDelay = Duration.zero;
       addTearDown(
@@ -310,13 +310,15 @@ void main() {
       expect(await load(MediaVariant.emoji), _pngBytes);
       expect(requested, ['.emoji.webp', '.emoji.webp']);
 
-      // A relay that keeps building never pushes the original instead.
+      // A relay that stays busy gets a short wait, then the original loads.
       requested.clear();
-      await expectLater(
-        load(MediaVariant.large),
-        throwsA(isA<NetworkImageLoadException>()),
-      );
-      expect(requested, List.filled(6, '.large.webp'));
+      expect(await load(MediaVariant.large), _pngBytes);
+      expect(requested, [...List.filled(3, '.large.webp'), '.png']);
+
+      // The 503 isn't remembered, so the next load asks for the variant again.
+      requested.clear();
+      await load(MediaVariant.large);
+      expect(requested.first, '.large.webp');
 
       requested.clear();
       expect(await load(MediaVariant.medium), _pngBytes);
@@ -353,6 +355,89 @@ void main() {
 
       expect(bytes, _pngBytes);
       expect(requested, isEmpty);
+    });
+
+    test(
+      'a variant that fails to decode goes on cooldown, not its original',
+      () async {
+        MediaImageProvider.debugResetCooldowns();
+        addTearDown(MediaImageProvider.debugResetCooldowns);
+        final original = '$_relayBase/media/${'b3' * 32}.png';
+        final requested = <String>[];
+        final client = http_testing.MockClient((request) async {
+          requested.add(request.url.toString());
+          return request.url.toString() == original
+              ? http.Response.bytes(_pngBytes, 200)
+              : http.Response('not an image', 200);
+        });
+        Future<Uint8List> load({MediaVariant? variant}) => MediaImageProvider(
+          url: original,
+          auth: _auth(),
+          client: client,
+          variant: variant,
+        ).loadEncodedBytes(cancel: Completer<void>().future);
+
+        await expectLater(load(variant: MediaVariant.emoji), throwsA(anything));
+        requested.clear();
+        await expectLater(
+          load(variant: MediaVariant.emoji),
+          throwsA(isA<MediaImageCooldownException>()),
+        );
+        expect(requested, isEmpty);
+        expect(await load(), _pngBytes);
+        expect(requested, [original]);
+      },
+    );
+
+    test('saves original bytes a variant URL served as the original', () async {
+      final directory = await Directory.systemTemp.createTemp('media_variant');
+      final cache = MediaDiskCache.open(directory);
+      addTearDown(() async {
+        await cache.dispose();
+        await directory.delete(recursive: true);
+      });
+      final requested = <String>[];
+      final client = http_testing.MockClient((request) async {
+        requested.add(request.url.toString());
+        final type = request.url.path.contains('/${'a1' * 32}')
+            ? 'image/png'
+            : 'image/webp';
+        return http.Response.bytes(
+          _pngBytes,
+          200,
+          headers: {'content-type': type},
+        );
+      });
+      Future<Uint8List> load(String url, {MediaVariant? variant}) =>
+          MediaImageProvider(
+            url: url,
+            auth: _auth(),
+            client: client,
+            diskCache: cache,
+            variant: variant,
+          ).loadEncodedBytes(cancel: Completer<void>().future);
+      Future<void> settle(String url) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (!await cache.contains(url) &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }
+
+      // The relay served the original's PNG at the medium URL, so a pinch
+      // for the original reuses it.
+      final small = '$_relayBase/media/${'a1' * 32}.png';
+      await load(small, variant: MediaVariant.medium);
+      await settle(small);
+      requested.clear();
+      expect(await load(small), _pngBytes);
+      expect(requested, isEmpty);
+
+      // A resized WebP copy is not the original.
+      final large = '$_relayBase/media/${'a2' * 32}.png';
+      await load(large, variant: MediaVariant.medium);
+      await settle(large.replaceFirst('.png', '.medium.webp'));
+      expect(await cache.contains(large), isFalse);
     });
 
     test('shows a saved copy of another size at once', () async {
