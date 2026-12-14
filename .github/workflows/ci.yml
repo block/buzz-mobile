@@ -297,15 +297,14 @@ jobs:
             "$@"
           }
           boot
-          # DRY RUN (revert before merge): simulate the simulator shutting
-          # itself down after boot, then again after the last test.
-          xcrun simctl shutdown "$device"
+          # DRY RUN (revert before merge): a genuine failure on a running
+          # simulator must fail the step on the first try, with no retry.
+          on_sim false
           on_sim /bin/bash scripts/test-mobile-pagination-accessibility.sh "$device"
           on_sim /bin/bash scripts/test-mobile-carousel.sh "$device"
           on_sim /bin/bash scripts/test-mobile-member-picker.sh "$device"
           on_sim "${xcode[@]}" -parallel-testing-enabled NO \
             -only-testing:RunnerTests test-without-building
-          xcrun simctl shutdown "$device"
       - name: Build complete unsigned iOS release
         if: matrix.lane == 'release'
         run: |
