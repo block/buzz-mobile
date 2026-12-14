@@ -61,20 +61,17 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
   /// sharp without reloading. That happens even with no one listening: the
   /// image cache keeps this completer and shows its latest frame next time.
   /// When the download fails, the next listener, such as the image coming
-  /// back into view, tries again. [onUpgraded] runs once the frame is
-  /// replaced.
+  /// back into view, tries again.
   void upgrade(
     Future<Uint8List?> Function() download,
     ImageDecoderCallback decode,
-    double scale, {
-    required VoidCallback onUpgraded,
-  }) {
+    double scale,
+  ) {
     unawaited(() async {
       final bytes = await download();
       if (_disposed) return;
       if (bytes == null) {
-        _retryUpgrade = () =>
-            upgrade(download, decode, scale, onUpgraded: onUpgraded);
+        _retryUpgrade = () => upgrade(download, decode, scale);
         return;
       }
       final ui.Image image;
@@ -95,7 +92,6 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
         return;
       }
       setImage(ImageInfo(image: image, scale: scale, debugLabel: debugLabel));
-      onUpgraded();
     }());
   }
 

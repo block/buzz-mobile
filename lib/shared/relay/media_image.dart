@@ -278,12 +278,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
             final sharper = fetched?.sharper;
             fetched = null;
             if (decoded && sharper != null) {
-              completer.upgrade(
-                sharper,
-                decode,
-                key.scale,
-                onUpgraded: () => _recache(key, completer),
-              );
+              completer.upgrade(sharper, decode, key.scale);
             }
             // Report only bytes that decoded, so observers such as the picker's
             // bytes cache never keep an error body.
@@ -294,25 +289,6 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
         )..addOnLastListenerRemovedCallback(() {
           if (!abandoned.isCompleted) abandoned.complete();
         });
-  }
-
-  /// Re-adds [completer] to the image cache, which charges an entry its
-  /// first frame's size, so it charges the sharper frame that replaced that.
-  /// Holding the completer across the swap keeps the eviction from disposing
-  /// an image no one is showing.
-  static void _recache(MediaImageProvider key, ImageStreamCompleter completer) {
-    final cache = PaintingBinding.instance.imageCache;
-    final handle = completer.keepAlive();
-    try {
-      // Leave a newer load of the same image that replaced this one.
-      if (!identical(cache.putIfAbsent(key, () => completer), completer)) {
-        return;
-      }
-      cache.evict(key);
-      cache.putIfAbsent(key, () => completer);
-    } finally {
-      handle.dispose();
-    }
   }
 
   Future<ui.Codec> _loadAsync(

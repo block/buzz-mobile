@@ -797,11 +797,6 @@ void main() {
               ..removeListener(probe);
             return width == 4;
           });
-          // The image cache charges the sharper frame, not the stand-in's.
-          expect(
-            PaintingBinding.instance.imageCache.currentSizeBytes,
-            4 * 4 * 4,
-          );
           expect(await show(1), [4], reason: 'kept off screen');
           expect(requests, 1);
         }
