@@ -60,6 +60,31 @@ void main() {
     expect(pending.keys, urls.take(5));
   });
 
+  test('a finished load lets go of its cancel handle', () async {
+    final pending = <String, Completer<Uint8List>>{};
+    final cancelled = <String>[];
+    final emoji = NativeSheetEmoji(
+      lookup: (_) => null,
+      load: (url, cancel) {
+        // The loader keeps the download, and its bytes, attached to this
+        // handle until it completes.
+        unawaited(cancel.then((_) => cancelled.add(url)));
+        return (pending[url] = Completer<Uint8List>()).future;
+      },
+      send: (_, _) {},
+    );
+    const done = 'https://relay.example/media/done.png';
+    const slow = 'https://relay.example/media/slow.png';
+    emoji
+      ..request(done)
+      ..request(slow);
+    pending[done]!.complete(Uint8List(1));
+    await _wait(0);
+    emoji.close();
+    await _wait(0);
+    expect(cancelled, [slow]);
+  });
+
   test('sends bytes another surface loaded without a download, and nothing '
       'once closed', () async {
     const cached = 'https://relay.example/media/cached.png';

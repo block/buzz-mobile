@@ -30,6 +30,9 @@ class NativeSheetEmoji {
   final _requested = <String>{};
   final _queued = Queue<String>();
   final _closed = Completer<void>();
+  // One per running load, dropped when it ends: a finished load stays
+  // attached to its handle, and through it to the downloaded bytes.
+  final _cancels = <Completer<void>>{};
   var _running = 0;
 
   /// Sends [url]'s bytes to the sheet once: right away when another surface
@@ -60,11 +63,15 @@ class NativeSheetEmoji {
   }
 
   Future<void> _load(String url) async {
+    final cancel = Completer<void>();
+    _cancels.add(cancel);
     Uint8List? bytes;
     try {
-      bytes = await load(url, _closed.future);
+      bytes = await load(url, cancel.future);
     } on Object {
       // The sheet shows its fallback.
+    } finally {
+      _cancels.remove(cancel);
     }
     _send(url, bytes);
   }
@@ -73,5 +80,11 @@ class NativeSheetEmoji {
     if (!_closed.isCompleted) send(url, bytes);
   }
 
-  void close() => _closed.complete();
+  void close() {
+    _closed.complete();
+    for (final cancel in _cancels) {
+      cancel.complete();
+    }
+    _cancels.clear();
+  }
 }
