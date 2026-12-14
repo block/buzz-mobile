@@ -5,6 +5,8 @@ String hostedFlowProblemMessage(
 ) => switch (problem) {
   HostedFlowProblem.communityCreationRejected =>
     'This community could not be created. Leave setup to choose another address, or check your hosted community limit in Builderlab.',
+  HostedFlowProblem.communityNameTaken =>
+    'This community address is already taken.',
   HostedFlowProblem.unsupportedEnvironment =>
     'This community needs a different or unsupported Builderlab environment. Use an app build configured for this community.',
   HostedFlowProblem.accountSetupRequired =>
@@ -26,8 +28,6 @@ String hostedFlowProblemMessage(
     'Your browser signed in to a different account. Sign in to your original account on the web, then reopen setup. Your saved account and keys have been kept.',
   HostedFlowProblem.identityUnreadable =>
     'Your saved identity could not be read safely. Leave setup and recover access to this device’s secure storage before continuing.',
-  HostedFlowProblem.unsupportedPlatform =>
-    'Creating a secure backup requires iOS 17 or later. Update iOS to continue. You can still use self-hosted communities.',
   HostedFlowProblem.backupUnavailable =>
     'Secure backup is not supported on this device yet. Your identity has been kept; joining requires a confirmed backup.',
   HostedFlowProblem.requestRejected =>

@@ -82,6 +82,15 @@ class MessagePreview extends HookConsumerWidget {
           for (final piece in pieces)
             switch (piece) {
               PreviewText(:final text) => TextSpan(text: text),
+              PreviewMessageLink(:final link) => TextSpan(
+                text: ref.watch(
+                  linkedMessageLabelProvider((
+                    link: link,
+                    knownName: _channelNameForId(channelNames, link.channelId),
+                    cacheOnly: true,
+                  )),
+                ),
+              ),
               PreviewMention(
                 :final pubkey,
                 :final label,

@@ -15,6 +15,8 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -57,6 +59,7 @@ part 'channels_provider_follow_cases.dart';
 part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
 part 'channels_provider_unread_revision_cases.dart';
+part 'channels_provider_saved_page_cases.dart';
 
 /// Tests for [ChannelsNotifier] in the pure-Nostr world.
 ///
@@ -80,6 +83,7 @@ void main() {
   _confirmedJoinCases();
   _threadFollowCases();
   _savedDirectoryCases();
+  _savedPageCatchUpCases();
   _threadInterestCases();
   const myPk = 'me';
 
@@ -3844,6 +3848,41 @@ void main() {
       },
     );
 
+    test('a catch-up never asks past the cutoff of a stale floor', () async {
+      int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+      );
+      // An idle screen publishes the floor once an hour, so it can be an
+      // hour behind the cutoff.
+      final staleFloor = readStateFloor(now()) - 3600;
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          readStateProvider.overrideWith(
+            () => _FixedReadState(
+              ReadStateState(
+                isReady: true,
+                pubkey: myPk,
+                contexts: const {},
+                version: 1,
+                retentionFloor: staleFloor,
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final from = now();
+      await container.read(channelsProvider.future);
+      await _waitUntil(() => session.queryBatches.any(isUnread));
+      await _settle();
+      for (final filter in session.queryBatches.firstWhere(isUnread)) {
+        expect(filter.since, greaterThan(readStateFloor(from)));
+      }
+    });
+
     test('a channel whose fallback failed catches up over its whole window '
         'again', () async {
       int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -5709,6 +5748,15 @@ class _BridgeDownRelaySession extends _FakeRelaySession {
     _batchOf([filter]),
     () => super.fetchHistory(filter, timeout: timeout),
   );
+}
+
+class _FixedReadState extends ReadStateNotifier {
+  _FixedReadState(this.fixed);
+
+  final ReadStateState fixed;
+
+  @override
+  ReadStateState build() => fixed;
 }
 
 class _ActivityReadState extends ReadStateNotifier {

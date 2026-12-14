@@ -125,7 +125,7 @@ class _UpdateHeadline extends HookWidget {
             DefaultTextStyle.of(context).style.merge(style),
             Directionality.of(context),
             MediaQuery.textScalerOf(context),
-            motion.value * 600 - 100,
+            motion.value * 600,
           ),
           child: Opacity(
             opacity: 0,
@@ -163,11 +163,17 @@ class _HeadlineRevealPainter extends CustomPainter {
     final letters = text.characters;
     final delay = math.min(16.0, 280 / math.max(1, letters.length - 1));
     var offset = 0;
+    var settledEnd = 0;
     for (final (i, letter) in letters.indexed) {
       final start = offset;
       offset += letter.length;
       final progress = ((elapsed - i * delay) / 220).clamp(0.0, 1.0);
-      if (progress == 0 || letter.trim().isEmpty) continue;
+      if (progress == 0) break;
+      if (progress == 1) {
+        settledEnd = offset;
+        continue;
+      }
+      if (letter.trim().isEmpty) continue;
       final eased = Curves.easeOut.transform(progress);
       final blur = 3 * (1 - eased);
       for (final box in paragraph.getBoxesForSelection(
@@ -186,6 +192,19 @@ class _HeadlineRevealPainter extends CustomPainter {
         canvas.restore();
         canvas.restore();
       }
+    }
+    // Fully revealed letters share a single paint with no blur layers.
+    if (settledEnd > 0) {
+      final clip = Path();
+      for (final box in paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: 0, extentOffset: settledEnd),
+      )) {
+        clip.addRect(box.toRect());
+      }
+      canvas.save();
+      canvas.clipPath(clip);
+      paragraph.paint(canvas, Offset.zero);
+      canvas.restore();
     }
     paragraph.dispose();
   }
@@ -281,7 +300,8 @@ class _LoadingGreeting extends StatelessWidget {
     'Collecting your updates',
     'Checking your mentions',
     'Pulling on threads',
-    'Checking your DMs',
+    'Looking for new DMs',
+    'Catching up on channels',
   ];
   @override
   Widget build(BuildContext context) {

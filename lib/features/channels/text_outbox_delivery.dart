@@ -85,14 +85,9 @@ final class TextOutboxDelivery {
           mediaTags: [
             ...draft.tags,
             // The row id keeps two sends of the same text signed in the same
-            // second apart; a saved event keeps the identity it was signed
-            // with.
-            if (saved == null)
-              ['client-id', message.id]
-            else
-              for (final tag in saved.tags)
-                if (tag.isNotEmpty && (tag[0] == 'client-id' || tag[0] == 'ms'))
-                  tag,
+            // second apart. A saved event is republished as signed, so it
+            // needs no stamp tags here.
+            if (saved == null) ['client-id', message.id],
           ],
           validateDelivery: validateScope,
           // Sign-out can begin while the publish waits on the relay's rate

@@ -29,15 +29,22 @@ class FakeRelay {
   /// [now] is the session's wall clock, so a test can model OS suspension:
   /// time passes while no timer runs. [elapsed] is its monotonic clock for
   /// durations, by default the test's fake time, which [now] does not move.
-  FakeRelay({DateTime Function()? now, Duration Function()? elapsed})
-    : _now = now,
-      _elapsed = elapsed {
+  ///
+  /// [keys] signs the app user in as an existing identity, so a second relay
+  /// can stand in for the same account after a restart.
+  FakeRelay({
+    DateTime Function()? now,
+    Duration Function()? elapsed,
+    nostr.Keys? keys,
+  }) : _now = now,
+       _elapsed = elapsed,
+       keys = keys ?? nostr.Keys.generate() {
     addTearDown(() {
       expect(unanswerable, isEmpty, reason: 'requests FakeRelay cannot answer');
     });
   }
 
-  final keys = nostr.Keys.generate();
+  final nostr.Keys keys;
   final stored = <NostrEvent>[];
   final published = <NostrEvent>[];
   final reqs = <List<dynamic>>[];
@@ -50,6 +57,7 @@ class FakeRelay {
   final _rejections = <({bool Function(NostrEvent) match, String message})>[];
   final _refusals =
       <({bool Function(Map<String, dynamic>) match, String message})>[];
+  final _stalls = <({bool Function(Map<String, dynamic>) match, int after})>[];
   final _queryFailures =
       <({bool Function(Map<String, dynamic>) match, String body})>[];
   Completer<void>? _okHold;
@@ -91,6 +99,14 @@ class FakeRelay {
     bool Function(Map<String, dynamic> filter) match,
     String message,
   ) => _refusals.add((match: match, message: message));
+
+  /// Sends only the first [after] stored events of the next REQ with a
+  /// filter [match] accepts, and never its EOSE, as a relay stalled partway
+  /// through a replay. The test then drops the connection or moves on.
+  void stallReplay(
+    bool Function(Map<String, dynamic> filter) match, {
+    required int after,
+  }) => _stalls.add((match: match, after: after));
 
   /// Stores history without notifying live subscriptions.
   /// Closes the live subscriptions a filter [match] accepts with CLOSED
@@ -222,8 +238,11 @@ class FakeRelay {
           final history = _query(filters);
           if (history == null) return;
           socket._live[subId] = filters;
+          final stall = _stalls.indexWhere((d) => filters.any(d.match));
+          final stallAfter = stall < 0 ? null : _stalls.removeAt(stall).after;
           scheduleMicrotask(() {
-            for (final event in history) {
+            for (final (index, event) in history.indexed) {
+              if (index == stallAfter) return;
               socket._reply(['EVENT', subId, event.toJson()]);
             }
             socket._reply(['EOSE', subId]);
@@ -383,11 +402,21 @@ class FakeRelay {
       return http.Response(_queryFailures.removeAt(failure).body, 503);
     }
     if (filters.length == 1 && filters.single['read_state_snapshot'] == 1) {
-      expect(filters.single, {
-        'kinds': [30078],
-        'authors': [pubkey],
-        'read_state_snapshot': 1,
-      });
+      // Recorded, not `expect`ed: this runs inside a `pump`, where the test
+      // framework rejects a nested expectation.
+      final filter = filters.single;
+      final kinds = filter['kinds'];
+      final authors = filter['authors'];
+      if (filter.length != 3 ||
+          kinds is! List ||
+          kinds.length != 1 ||
+          kinds.single != 30078 ||
+          authors is! List ||
+          authors.length != 1 ||
+          authors.single != pubkey) {
+        unanswerable.add('read_state_snapshot filter $filter');
+        return http.Response('unanswerable', 501);
+      }
       // Atomic snapshots retain one NIP-33 head per coordinate, including
       // unrelated own kind-30078 state, without a time or result-count cap.
       final heads = <String, NostrEvent>{};
@@ -411,6 +440,10 @@ class FakeRelay {
     }
     final events = filters.length == 1 && filters.single['top_level'] == true
         ? _channelWindow(filters.single)
+        : filters.length == 1 && filters.single.containsKey('thread_cursor')
+        ? _threadPage(filters.single)
+        : filters.length == 1 && filters.single['resolve_thread_roots'] == true
+        ? _threadRoots(filters.single)
         : _query(filters);
     if (events == null) return http.Response('unanswerable', 501);
     return http.Response(jsonEncode([for (final e in events) e.toJson()]), 200);
@@ -478,6 +511,76 @@ class FakeRelay {
         sig: 'sig',
       ),
     ];
+  }
+
+  /// The thread owners of deletion targets (`resolve_thread_roots`): the relay
+  /// answers a kind:39005 summary per target that is a reply, and nothing for
+  /// a top-level post. Reply summaries are not synthesized yet.
+  List<NostrEvent>? _threadRoots(Map<String, dynamic> filter) {
+    final channel = (filter['#h'] as List).single as String;
+    final ids = (filter['ids'] as List).cast<String>();
+    final replies = stored.where(
+      (e) =>
+          ids.contains(e.id) &&
+          e.channelId == channel &&
+          e.threadReference.parentId != null,
+    );
+    if (replies.isNotEmpty) {
+      unanswerable.add('resolve_thread_roots for replies');
+      return null;
+    }
+    return const [];
+  }
+
+  /// Insertion-complete thread reply page (`thread_cursor`, `thread_cursor_id`,
+  /// `depth_limit`, optional `include_aux`), ordered by `(created_at ASC, id ASC)`.
+  List<NostrEvent>? _threadPage(Map<String, dynamic> filter) {
+    final channel = ((filter['#h'] as List).single as String).toLowerCase();
+    final rootId = (filter['#e'] as List).single as String;
+    final cursorTs = filter['thread_cursor'] as int;
+    final cursorId = (filter['thread_cursor_id'] as String?) ?? '';
+    final limit = filter['limit'] as int?;
+    final base = {
+      for (final MapEntry(:key, :value) in filter.entries)
+        if (!_threadPageKeys.contains(key)) key: value,
+    };
+    if (!_answerable([base])) return null;
+    final rows = <NostrEvent>[];
+    for (final event in stored) {
+      if (!_matches(base, event)) continue;
+      final ref = event.threadReference;
+      if (ref.parentId == null || ref.rootId != rootId) continue;
+      if (event.kind == EventKind.reaction ||
+          event.kind == EventKind.deletion) {
+        continue;
+      }
+      final afterCursor =
+          event.createdAt > cursorTs ||
+          (event.createdAt == cursorTs && event.id.compareTo(cursorId) > 0);
+      if (!afterCursor) continue;
+      rows.add(event);
+    }
+    rows.sort(
+      (a, b) => a.createdAt != b.createdAt
+          ? a.createdAt.compareTo(b.createdAt)
+          : a.id.compareTo(b.id),
+    );
+    final page = limit == null ? rows : rows.take(limit).toList();
+    if (filter['include_aux'] != true) return page;
+    final targets = {rootId, for (final row in page) row.id};
+    final aux = stored.where(
+      (event) =>
+          event.channelId?.toLowerCase() == channel &&
+          (event.kind == EventKind.reaction ||
+              event.kind == EventKind.streamMessageEdit ||
+              event.kind == EventKind.deletion ||
+              event.kind == EventKind.nip29DeleteEvent) &&
+          event.tags.any(
+            (tag) =>
+                tag.length > 1 && tag[0] == 'e' && targets.contains(tag[1]),
+          ),
+    );
+    return [...page, ...aux];
   }
 }
 
@@ -561,6 +664,13 @@ const _windowKeys = {
   'include_aux',
   'before_id',
   'until',
+  'limit',
+};
+const _threadPageKeys = {
+  'thread_cursor',
+  'thread_cursor_id',
+  'depth_limit',
+  'include_aux',
   'limit',
 };
 

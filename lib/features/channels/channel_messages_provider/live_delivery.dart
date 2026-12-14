@@ -93,7 +93,7 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
     var eventsChanged = false;
     var summariesChanged = false;
     var addedReplyToOverlay = false;
-    final invalidatedThreadRoots = <String>{};
+    final liveRepliesByThreadRoot = <String, List<NostrEvent>>{};
     final overflowCandidateRoots = <String>{};
     final confirmedEventIds = <String>[];
     final confirmedLocalRepliesByRoot = <String, Set<String>>{};
@@ -123,10 +123,14 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
           final thread = event.threadReference;
           if (thread.parentId != null) {
             if (thread.rootId case final rootId?) {
-              invalidatedThreadRoots.add(rootId);
+              (liveRepliesByThreadRoot[rootId] ??= <NostrEvent>[]).add(event);
             }
             if (thread.parentId case final parentId?) {
-              invalidatedThreadRoots.add(parentId);
+              if (parentId != thread.rootId) {
+                (liveRepliesByThreadRoot[parentId] ??= <NostrEvent>[]).add(
+                  event,
+                );
+              }
             }
           }
         }
@@ -185,6 +189,13 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
             }
           }
         } else {
+          // The initial window query's snapshot can miss this event. Keep it
+          // to merge once that page is installed, under the window's rules.
+          // A local send is already in the store, and a rollback removes it
+          // from there.
+          if (_initialWindowQueryInFlight && authoritative) {
+            _liveEventsDuringInitialWindowQuery.add(event);
+          }
           if (legacyEvents == null) {
             legacyEvents = List<NostrEvent>.of(
               _historyState.value ?? _lastKnownMessages ?? const <NostrEvent>[],
@@ -270,9 +281,12 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
       _notifySummaryListeners();
     }
 
-    // Invalidate thread reply queries once per affected root/parent.
-    for (final root in invalidatedThreadRoots) {
-      _invalidateThreadRoot(root);
+    // Fold live replies into any open thread once per flush without
+    // re-querying the relay. threadRepliesProvider still refetches on
+    // reconnect, the error Retry, reopening the thread, a settled error on the
+    // next live reply, and a recount that proves a removal.
+    for (final entry in liveRepliesByThreadRoot.entries) {
+      _foldLiveThreadReplies(entry.key, entry.value);
     }
 
     // Confirm local overlays after the reply has been stored so clearing its

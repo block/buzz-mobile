@@ -29,7 +29,6 @@ import 'package:buzz/shared/relay/media_image.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -189,37 +188,9 @@ void main() {
           findsOneWidget,
         );
       }
-      // iOS 16 stops before any identity generation, binding or admission.
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('buzz/hosted_hpke'),
-        (_) async => false,
-      );
-      try {
-        await f.flow.signInAccount();
-        expect(f.flow.problem, HostedFlowProblem.unsupportedPlatform);
-        expect(await f.store.read(), isNull);
-        expect(f.bound, isNull);
-        expect(f.probes, isEmpty);
-      } finally {
-        debugDefaultTargetPlatformOverride = null;
-      }
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('buzz/hosted_hpke'),
-        (call) async => call.method == 'isSupported'
-            ? true
-            : {
-                'enc': Uint8List.fromList([4, ...List.filled(64, 2)]),
-                'ciphertext': Uint8List(48),
-              },
-      );
-      if (importing) {
-        // Keep the authenticated account; import is an in-app setup action.
-        await f.settle(tester);
-        await tester.tap(find.byTooltip('Back').hitTestable());
-      } else {
-        await f.flow.signOutAccount();
-      }
+      // Importing keeps the authenticated account; import is an in-app setup
+      // action.
+      if (!importing) await f.flow.signOutAccount();
       await f.settle(tester);
       expect(await f.store.read(), isNull);
       var failUpload = true;
@@ -1833,21 +1804,9 @@ void main() {
         // Account restoration may resume independently of the Add choices.
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           const MethodChannel('buzz/hosted_hpke'),
-          (call) async {
-            expect(
-              call.method,
-              'isSupported',
-              reason: 'Recovery must not seal a new backup',
-            );
-            return false;
-          },
+          (call) async => fail('Recovery must not seal a new backup'),
         );
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        try {
-          await f.flow.signInAccount();
-        } finally {
-          debugDefaultTargetPlatformOverride = null;
-        }
+        await f.flow.signInAccount();
         await f.settle(tester);
         expect(f.flow.stage, HostedFlowStage.chooseCommunities);
         expect(f.probes, isEmpty);
@@ -2076,6 +2035,95 @@ void main() {
     },
     requiresAuthDomain: true,
   );
+
+  journey('a taken address keeps the create form open to choose another', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    f.takenNames.add('taken-home');
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    await f.tap(tester, 'Create a community');
+    final input = find.byKey(const Key('community-create-input'));
+    await tester.enterText(input.hitTestable(), 'taken-home');
+    await f.tap(tester, 'Continue');
+    expect(
+      find.text('This community address is already taken.').hitTestable(),
+      findsOneWidget,
+    );
+    expect(f.flow.stage, HostedFlowStage.idle);
+    expect(f.owned, isEmpty);
+    expect(await f.storage.loadAll(), isEmpty);
+    // The same address cannot be resubmitted until it is edited.
+    final continueButton = find.widgetWithText(FilledButton, 'Continue');
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+    await tester.enterText(input.hitTestable(), 'new-home');
+    await f.settle(tester);
+    expect(find.text('This community address is already taken.'), findsNothing);
+    await f.tap(tester, 'Continue');
+    expect(find.byType(ProfileSetupPage, skipOffstage: false), findsOneWidget);
+    await tester.enterText(find.byType(TextField).hitTestable(), 'Creator');
+    await f.tap(tester, 'Continue');
+    await f.tap(tester, 'Skip');
+    final saved = (await f.storage.loadAll()).single;
+    expect(saved.relayUrl, 'wss://new-home.communities.buzz.xyz');
+    expect(f.sent('/v1/buzz/communities'), hasLength(2));
+    expect(f.owned, hasLength(1));
+  });
+
+  journey('a taken address from a resumed create opens the create form', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    f.takenNames.add('taken-home');
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    // As a create resumed after restart does, start without the form open.
+    await f.flow.start(HostedCreateCommunity('taken-home'));
+    await f.settle(tester);
+    expect(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.text('This community address is already taken.').hitTestable(),
+      findsOneWidget,
+    );
+    // Leaving the form drops the error rather than carrying it elsewhere.
+    await tester.tap(find.byTooltip('Back').hitTestable());
+    await f.settle(tester);
+    await f.tap(tester, 'Enter community link');
+    expect(find.text('This community address is already taken.'), findsNothing);
+    expect(f.flow.problem, isNull);
+  });
+
+  journey('signing out after create shows the signed-out landing', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    await f.tap(tester, 'Create a community');
+    await tester.enterText(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      'new-home',
+    );
+    await f.tap(tester, 'Continue');
+    expect(find.byType(ProfileSetupPage, skipOffstage: false), findsOneWidget);
+    await f.flow.signOutAccount();
+    await f.settle(tester);
+    expect(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      findsNothing,
+    );
+    expect(find.text('or sign in with email').hitTestable(), findsOneWidget);
+  });
 
   journey(
     'create survives a lost response and restart, then joins the same owned community',

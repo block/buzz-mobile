@@ -207,9 +207,12 @@ void main() {
       ['e', 'parent', '', 'reply'],
       ['mention', _reference],
       ['client-id', 'one'],
+      ['ms', matches(RegExp(r'^\d{1,3}$'))],
     ]);
     // The same text sent twice stays two messages, even signed in one second.
-    expect(relay.published.last.tags.last, ['client-id', 'again']);
+    expect(relay.published.last.tags.where((tag) => tag.first == 'client-id'), [
+      ['client-id', 'again'],
+    ]);
     expect(relay.stored.map((event) => event.id).toSet(), hasLength(4));
     expect(accepted.map((event) => event.id), [
       for (final event in relay.published) event.id,

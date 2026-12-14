@@ -5,6 +5,93 @@ const _maxCachedRepliesPerRoot = 256;
 const _maxCachedReplies = 2048;
 
 extension _ChannelHistoryPagination on ChannelMessagesNotifier {
+  Future<(List<NostrEvent>, List<NostrEvent>)> _fetchNewestHistory(
+    RelaySessionNotifier session,
+    int initVersion,
+  ) async {
+    if (flatTimeline) {
+      _usingChannelWindow = false;
+      final history = await session.fetchHistory(
+        NostrFilters.messages(channelId),
+      );
+      history.sort(compareChannelTimelineEventsChronologically);
+      return (history, history.reversed.toList());
+    }
+    try {
+      _initialWindowQueryInFlight = true;
+      final pageVersion = ++_threadQuerySerial;
+      final wireEvents = await session.queryRelay([_channelWindowFilter(null)]);
+      if (!_isCurrentInit(initVersion)) {
+        return const (<NostrEvent>[], <NostrEvent>[]);
+      }
+      final page = parseChannelWindowResponse(wireEvents, channelId, null);
+      _initialWindowQueryInFlight = false;
+      _updateWindowStore(
+        (store) => replaceNewestChannelWindow(
+          store,
+          page,
+          retainLiveSummaryRootIds: _liveSummaryRootsDuringInitialWindowQuery,
+        ),
+      );
+      _reconnectSummaries = const {};
+      _liveSummaryRootsDuringInitialWindowQuery.clear();
+      bool isTimelineRow(NostrEvent event) =>
+          EventKind.channelTimelineContentKinds.contains(event.kind);
+      final buffered = [
+        for (final event in _liveEventsDuringInitialWindowQuery)
+          if (isTimelineRow(event) ||
+              EventKind.channelAuxEventKinds.contains(event.kind))
+            event,
+      ];
+      _liveEventsDuringInitialWindowQuery.clear();
+      final knownIds = {for (final event in _windowStore.liveOverlay) event.id};
+      // The page's snapshot predates these replies, so they are no evidence
+      // against its counts. Their live summaries reconcile them instead.
+      final liveReplyIds = {
+        for (final event in buffered)
+          if (!knownIds.contains(event.id)) event.id,
+      };
+      // One merge: a burst during a slow query must not sort once per event.
+      _updateWindowStore(
+        (store) => mergeLiveChannelWindowEvents(
+          store,
+          buffered,
+          isTimelineRow: isTimelineRow,
+          retainOutsideWindow: (event) =>
+              event.threadReference.parentId != null &&
+              _retainedDeepLinkEventIds.contains(event.threadReference.rootId),
+        ),
+      );
+      _pruneOffWindowReplies();
+      _usingChannelWindow = true;
+      _reconcilePageSummaries(page, pageVersion, liveReplyIds: liveReplyIds);
+      // After the page's counts, so the floors of evicted threads survive.
+      _trimReplyOverlay();
+      _reachedOldest = !channelWindowHasMore(_windowStore);
+      return (_windowEvents(), wireEvents);
+    } catch (error) {
+      if (!_isCurrentInit(initVersion)) rethrow;
+      _initialWindowQueryInFlight = false;
+      _liveSummaryRootsDuringInitialWindowQuery.clear();
+      _liveEventsDuringInitialWindowQuery.clear();
+      // Legacy history would re-run the timed-out work another way.
+      // An access refusal must reach the outer cache-clearing handler. A
+      // second transport cannot turn that refusal into a transient failure.
+      if (isRelayDeadlineError(error) || isRelayChannelAccessDenied(error)) {
+        rethrow;
+      }
+      debugPrint(
+        '[ChannelMessagesNotifier] channel window unavailable for $channelId, falling back to WS history: $error',
+      );
+      _usingChannelWindow = false;
+      final history = await session.fetchHistory(
+        NostrFilters.messages(channelId),
+      );
+      history.sort(compareChannelTimelineEventsChronologically);
+      return (history, history.reversed.toList());
+    }
+  }
+
   Future<ChannelWindowPage> _fetchWindowPage(
     RelaySessionNotifier session,
     ChannelPageCursor? cursor,
@@ -175,8 +262,9 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
           ..sort(compareChannelTimelineEventsChronologically);
     if (preceding.isEmpty) return false;
     _legacyHistoryCursor = _nextCursor(preceding, oldest, 'Channel history');
-    final currentIds = _historyState.value?.map((e) => e.id).toSet() ?? {};
-    final deduped = preceding.where((e) => !currentIds.contains(e.id)).toList();
+    final seenIds = _historyState.value?.map((e) => e.id).toSet() ?? {};
+    // A relay can repeat an event within one page, not just across pages.
+    final deduped = preceding.where((e) => seenIds.add(e.id)).toList();
     // Advance even when a page consists entirely of previously retained rows.
     _historyState = _historyState.whenData((events) {
       final merged = [...deduped, ...events];

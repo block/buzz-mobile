@@ -109,21 +109,27 @@ Future<Channel> _createMeChat(
   final container = ProviderScope.containerOf(ref.context, listen: false);
   final messenger = ScaffoldMessenger.maybeOf(ref.context);
   final pending = MeChatCreation.pending(sync);
-  final initialMessage = initialContent == null
-      ? null
-      : pending?.initialMessage ??
-            NostrEvent.fromJson(
-              signNostrEvent(
-                kind: EventKind.streamMessage,
-                content: initialContent,
-                tags: [
-                  ['h', channelId],
-                  ['p', assistant],
-                  ...initialMediaTags,
-                ],
-                secretKey: sync.privateHex,
-              ).toMap(),
-            );
+  NostrEvent? initialMessage;
+  if (initialContent != null) {
+    initialMessage = pending?.initialMessage;
+    if (initialMessage == null) {
+      final stamp = ClientStamp.now();
+      initialMessage = NostrEvent.fromJson(
+        signNostrEvent(
+          kind: EventKind.streamMessage,
+          content: initialContent,
+          tags: [
+            ['h', channelId],
+            ['p', assistant],
+            ...initialMediaTags,
+            ...stamp.tags,
+          ],
+          secretKey: sync.privateHex,
+          createdAt: stamp.createdAt,
+        ).toMap(),
+      );
+    }
+  }
   // Desktop's unified record can arrive mid-creation and owns filings then.
   String? filing() =>
       ref.read(channelSectionsProvider).editable ? project : null;

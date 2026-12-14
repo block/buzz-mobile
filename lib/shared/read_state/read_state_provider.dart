@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:math' show max;
 
+import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -89,11 +92,16 @@ class ReadStateState {
   bool isForcedUnread(String contextId) =>
       forcedUnreadContexts.containsKey(contextId);
 
-  int? effectiveTimestamp(String contextId) {
+  /// The read time for [contextId], at least the retention floor. The
+  /// published floor can lag up to an hour, so a caller that must not reach
+  /// past the cutoff passes [now], in Unix seconds, to floor it at that time.
+  int? effectiveTimestamp(String contextId, {int? now}) {
     if (pubkey == null || retentionFloor == 0 || isOverrideContext(contextId)) {
       return contexts[contextId];
     }
-    final floor = retentionFloor;
+    final floor = now == null
+        ? retentionFloor
+        : max(retentionFloor, readStateFloor(now));
     final stored = contexts[contextId];
     return stored == null || stored < floor ? floor : stored;
   }
@@ -188,7 +196,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     final floorTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (_manager != manager) return;
       manager.maintainOverrideClock();
-      _emitManagerState(manager);
+      _emitManagerState(manager, quiet: true);
     });
 
     ref.onDispose(() {
@@ -203,7 +211,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       if (next == AppLifecycleState.paused ||
           next == AppLifecycleState.detached ||
           next == AppLifecycleState.hidden) {
-        unawaited(manager.flush());
+        unawaited(manager.flush(foldViewportReads: true));
       } else if (next == AppLifecycleState.resumed) {
         manager.maintainOverrideClock();
         unawaited(manager.retrySync());
@@ -219,6 +227,9 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       }
     });
 
+    if (manager.recoveredViewportFold case final fold?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => fold());
+    }
     Future.microtask(() async {
       await manager.initialize();
       if (_manager != manager) return;
@@ -244,6 +255,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     var removed = _forcedUnreadContexts.remove(contextId) != null;
     if (clearForcedMessages) {
@@ -257,6 +269,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       contextId,
       unixTimestamp,
       explicit: explicit,
+      fromReadingDwell: fromReadingDwell,
     );
     if (removed) _refreshForcedState();
     if (explicit) clearCovered(scope: contextId);
@@ -407,7 +420,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     return _manager;
   }
 
-  void _emitManagerState(ReadStateManager manager) {
+  void _emitManagerState(ReadStateManager manager, {bool quiet = false}) {
     if (_manager != manager) return;
     final advances = manager.drainSyncedAdvances();
     for (final contextId in advances) {
@@ -426,12 +439,30 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
           ) >
           force.baseline,
     );
-    state = _stateFromManager(
+    final next = _stateFromManager(
       manager,
       isReady: _isInitialized,
       previousVersion: state.version,
     );
+    // The clock tick publishes only a real change. The retention floor moves
+    // every second, so the tick counts it once per hour.
+    if (quiet && _sameApartFromClock(state, next)) return;
+    state = next;
   }
+
+  static bool _sameApartFromClock(ReadStateState a, ReadStateState b) =>
+      a.isReady == b.isReady &&
+      a.pubkey == b.pubkey &&
+      a.retentionFloor ~/ 3600 == b.retentionFloor ~/ 3600 &&
+      mapEquals(a.contexts, b.contexts) &&
+      mapEquals(a.forcedUnreadContexts, b.forcedUnreadContexts) &&
+      mapEquals(a.threadFollows, b.threadFollows) &&
+      a.threadFollowsIncomplete == b.threadFollowsIncomplete &&
+      identical(a.syncError, b.syncError) &&
+      a.syncUnsupported == b.syncUnsupported &&
+      a.syncFailed == b.syncFailed &&
+      a.loadPending == b.loadPending &&
+      setEquals(a.failedClears, b.failedClears);
 
   ReadStateState _stateFromManager(
     ReadStateManager manager, {
@@ -441,7 +472,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     return ReadStateState(
       isReady: isReady,
       pubkey: manager.pubkey,
-      retentionFloor: readStateFloor(currentUnixSeconds()),
+      retentionFloor: readStateFloor(dateTimeToUnixSeconds(clock.now())!),
       contexts: manager.effectiveContexts,
       version: (previousVersion ?? 0) + 1,
       forcedUnreadContexts: Map.unmodifiable({
@@ -465,6 +496,24 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
 final readStateProvider = NotifierProvider<ReadStateNotifier, ReadStateState>(
   ReadStateNotifier.new,
 );
+
+/// The channels the reader marked unread themselves. Read state publishes a
+/// new value on every read-marker advance; this one notifies only when the
+/// set of marked channels changes.
+final forcedUnreadChannelIdsProvider =
+    NotifierProvider<_ForcedUnreadChannelIds, Set<String>>(
+      _ForcedUnreadChannelIds.new,
+    );
+
+class _ForcedUnreadChannelIds extends Notifier<Set<String>> {
+  @override
+  bool updateShouldNotify(Set<String> previous, Set<String> next) =>
+      !setEquals(previous, next);
+
+  @override
+  Set<String> build() =>
+      ref.watch(readStateProvider.select((r) => r.locallyForcedChannelIds));
+}
 
 String? _normalizePubkey(String? value) {
   final normalized = value?.trim().toLowerCase();
