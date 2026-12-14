@@ -527,6 +527,11 @@ void main() {
     test('reads a bracket inside a bare link as part of it', () {
       final url = 'https://example.org/?filter=[${'a' * 700}]';
       expect(previewCutNear('$url after', 600), url.length);
+      // A bare-looking destination or label inside a link is no bare link.
+      final long = '[b](https://example.org/${'a' * 1300})';
+      expect(previewCutNear('[docs](https://example.org)$long', 600), 27);
+      const label = '[https://example.org](https://example.org)';
+      expect(previewCutNear('$label$long', 600), label.length);
     });
 
     test('never splits a surrogate pair', () {
