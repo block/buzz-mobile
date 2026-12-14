@@ -207,6 +207,8 @@ Future<T?> showNativeProfileSheet<T>({
     route.removeFrom(navigator);
     try {
       if (presented) {
+        // Submit the destination before reattaching Flutter at full-window size.
+        if (interactiveDismissal) await WidgetsBinding.instance.endOfFrame;
         final needsFrame = await _channel.invokeMethod<bool>('dismiss', {
           'id': id,
         });

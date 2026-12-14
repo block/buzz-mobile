@@ -87,7 +87,7 @@ final class BuzzRootController: UIViewController {
     attachSurface(to: self)
   }
 
-  func attachSurface(to destination: UIViewController) {
+  func attachSurface(to destination: UIViewController, below cover: UIView? = nil) {
     guard surface.parent !== destination else { return }
     if surface.parent != nil {
       surface.willMove(toParent: nil)
@@ -95,7 +95,11 @@ final class BuzzRootController: UIViewController {
       surface.removeFromParent()
     }
     destination.addChild(surface)
-    destination.view.addSubview(surface.view)
+    if let cover {
+      destination.view.insertSubview(surface.view, belowSubview: cover)
+    } else {
+      destination.view.addSubview(surface.view)
+    }
     surface.view.frame = destination.view.bounds
     surface.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     surface.didMove(toParent: destination)

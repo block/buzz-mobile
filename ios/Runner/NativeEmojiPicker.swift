@@ -521,15 +521,12 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
   }
 
   private func restoreSurface(_ session: Session) {
-    session.source.attachSurface(to: session.source)
-    session.source.view.bringSubviewToFront(session.backdrop)
+    session.source.attachSurface(to: session.source, below: session.backdrop)
   }
   func presentationControllerDidDismiss(_ controller: UIPresentationController) {
     guard let s = sessions.last, controller.presentedViewController === s.host else { return }
     // Keep the chat snapshot covering Flutter until Dart removes the profile
     // route and submits a full-window frame.
-    restoreSurface(s)
-    s.backdrop.isUserInteractionEnabled = false
     channel.invokeMethod("dismissed", arguments: ["id": s.id])
   }
   func sheetPresentationControllerDidChangeSelectedDetentIdentifier(_ sheet: UISheetPresentationController) {
