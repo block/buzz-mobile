@@ -12,6 +12,8 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/buzz_agent_icon.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
@@ -150,6 +152,31 @@ void main() {
     );
 
     expect(_plainText(tester), 'Image');
+  });
+
+  testWidgets('disposes every tap recognizer when a link repeats', (
+    tester,
+  ) async {
+    final live = <Object>{};
+    void track(ObjectEvent event) {
+      if (event.object is! TapGestureRecognizer) return;
+      if (event is ObjectCreated) live.add(event.object);
+      if (event is ObjectDisposed) live.remove(event.object);
+    }
+
+    FlutterMemoryAllocations.instance.addListener(track);
+    addTearDown(() => FlutterMemoryAllocations.instance.removeListener(track));
+    await tester.pumpWidget(
+      _testable(
+        const MessagePreview(
+          content: '[docs](https://example.org) [docs](https://example.org)',
+          openLinks: true,
+        ),
+      ),
+    );
+    await tester.pumpWidget(const SizedBox());
+
+    expect(live, isEmpty);
   });
 
   testWidgets('a struck-out link is struck and still tappable', (tester) async {

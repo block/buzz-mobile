@@ -85,7 +85,8 @@ class MessagePreview extends HookConsumerWidget {
     final channelTap = useRef(onChannelTap)..value = onChannelTap;
     final recognizers = useMemoized(
       () => {
-        for (final piece in pieces.whereType<PreviewLink>())
+        // Equal links share one recognizer, so none is created and dropped.
+        for (final piece in pieces.whereType<PreviewLink>().toSet())
           // Files on the relay stay readable text until the shared
           // attachment opener bounds its download.
           if (!ref.read(mediaGetAuthServiceProvider).isRelayMediaUrl(piece.url))
