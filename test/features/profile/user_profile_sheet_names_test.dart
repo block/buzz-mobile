@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:async';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/profile/profile_details.dart';
@@ -434,6 +435,17 @@ void main() {
     testWidgets(
       'Led by opens the standard compact profile (lead has pubkey: $hasPubkey)',
       (tester) async {
+        final native = defaultTargetPlatform == TargetPlatform.iOS;
+        const bridge = MethodChannel('buzz/profile_sheet');
+        final calls = <String>[];
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(bridge, (call) async {
+          calls.add(call.method);
+          return call.method == 'prepare' || call.method == 'present'
+              ? true
+              : null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
@@ -468,28 +480,36 @@ void main() {
         final originalPortrait = tester.getSize(
           find.byKey(const ValueKey('selected-profile-avatar')),
         );
-        final originalDetent = tester
-            .widget<DraggableScrollableSheet>(
-              find.byType(DraggableScrollableSheet),
-            )
-            .initialChildSize;
+        final originalDetent = native
+            ? null
+            : tester
+                  .widget<DraggableScrollableSheet>(
+                    find.byType(DraggableScrollableSheet),
+                  )
+                  .initialChildSize;
         sheet.onLead!((
           name: 'Lead',
           avatarUrl: null,
           pubkey: hasPubkey ? other : null,
         ));
         await tester.pumpAndSettle();
-        expect(route!.isActive, isFalse);
+        expect(route!.isActive, native);
+        if (native) {
+          expect(calls.where((call) => call == 'prepare'), hasLength(1));
+          expect(calls, contains('showCompactProfile'));
+        }
         expect(find.text('Lead'), findsOneWidget);
         expect(find.byType(BackButton), findsNothing);
-        expect(
-          tester
-              .widget<DraggableScrollableSheet>(
-                find.byType(DraggableScrollableSheet),
-              )
-              .initialChildSize,
-          originalDetent,
-        );
+        if (!native) {
+          expect(
+            tester
+                .widget<DraggableScrollableSheet>(
+                  find.byType(DraggableScrollableSheet),
+                )
+                .initialChildSize,
+            originalDetent,
+          );
+        }
         expect(
           tester.getSize(find.byKey(const ValueKey('selected-profile-avatar'))),
           originalPortrait,
@@ -516,6 +536,10 @@ void main() {
         );
         expect(find.text('Open Scout'), findsOneWidget);
       },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
     );
   }
 

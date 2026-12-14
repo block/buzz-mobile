@@ -28,6 +28,7 @@ import '../../shared/widgets/avatar_shape.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../../shared/widgets/modal_presentation.dart';
+import '../../shared/widgets/native_profile_sheet.dart';
 import '../../shared/widgets/progressive_animated_avatar.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
@@ -77,30 +78,40 @@ Future<void> showUserProfileSheet(
       showRailCloseButton: true,
       detentCorners: true,
       initiallyExpanded: expanded,
-      builder: (sheetContext) {
-        final person = current;
-        return UserProfileSheet(
-          pubkey: person == null ? pubkey : person.pubkey,
-          rosterName: person?.name,
-          initialAvatarUrl: person?.avatarUrl,
-          sheetControls: true,
-          initiallyExpanded: expanded,
-          details: person == null ? details : const ProfileDetails(),
-          names: person == null ? names : null,
-          contextualActions: person == null ? contextualActions : null,
-          onLead: (lead) {
-            final route = ModalRoute.of(sheetContext);
-            if (next != null || route?.isCurrent != true) return;
-            next = lead;
-            closingRoute = route;
-            Navigator.of(sheetContext).pop();
-          },
-          onEditProfile: () {
-            editRequested = true;
-            Navigator.of(sheetContext).pop();
-          },
-        );
-      },
+      builder: (_) => HookBuilder(
+        builder: (sheetContext) {
+          final nativeSheet = NativeProfileSheet.maybeOf(sheetContext);
+          final selection = useState(current);
+          final person = selection.value;
+          return UserProfileSheet(
+            key: ObjectKey(person),
+            pubkey: person == null ? pubkey : person.pubkey,
+            rosterName: person?.name,
+            initialAvatarUrl: person?.avatarUrl,
+            sheetControls: true,
+            initiallyExpanded: expanded && person == null,
+            details: person == null ? details : const ProfileDetails(),
+            names: person == null ? names : null,
+            contextualActions: person == null ? contextualActions : null,
+            onLead: (lead) {
+              final route = ModalRoute.of(sheetContext);
+              if (next != null || route?.isCurrent != true) return;
+              if (nativeSheet != null) {
+                selection.value = lead;
+                unawaited(nativeSheet.showCompactProfile());
+                return;
+              }
+              next = lead;
+              closingRoute = route;
+              Navigator.of(sheetContext).pop();
+            },
+            onEditProfile: () {
+              editRequested = true;
+              Navigator.of(sheetContext).pop();
+            },
+          );
+        },
+      ),
     );
     if (next == null) break;
     await closingRoute?.completed;

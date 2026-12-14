@@ -439,6 +439,13 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
           self.channel.invokeMethod("expanded", arguments: ["id": id, "expanded": true])
         }
         result(nil)
+      case "showCompactProfile":
+        if let s = self.sessions.last, s.id == id, let sheet = s.host.sheetPresentationController {
+          s.host.scroll.setContentOffset(.zero, animated: false)
+          sheet.animateChanges { sheet.selectedDetentIdentifier = self.compact }
+          self.channel.invokeMethod("expanded", arguments: ["id": id, "expanded": false])
+        }
+        result(nil)
       case "resetScroll":
         if let s = self.sessions.last, s.id == id {
           s.host.scroll.setContentOffset(.zero, animated: false)
