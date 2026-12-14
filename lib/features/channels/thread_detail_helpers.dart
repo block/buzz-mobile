@@ -294,7 +294,7 @@ class _ThreadTailIntent {
 }
 
 ({
-  AsyncValue<List<NostrEvent>> relayReplyState,
+  ThreadReplySources replySources,
   List<TimelineMessage> allMsgs,
   TimelineMessage? savedHead,
   Set<String> savedOnlyIds,
@@ -424,7 +424,7 @@ _watchThreadMessages(
     ],
   );
   return (
-    relayReplyState: relayReplyState,
+    replySources: replySources,
     allMsgs: allMsgs,
     // Relay history can replace the saved replies before the channel's
     // separate exact-ID lookup finds a head outside its normal history.
