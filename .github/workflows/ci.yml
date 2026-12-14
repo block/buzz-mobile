@@ -297,9 +297,6 @@ jobs:
             "$@"
           }
           boot
-          # DRY RUN (revert before merge): a genuine failure on a running
-          # simulator must fail the step on the first try, with no retry.
-          on_sim false
           on_sim /bin/bash scripts/test-mobile-pagination-accessibility.sh "$device"
           on_sim /bin/bash scripts/test-mobile-carousel.sh "$device"
           on_sim /bin/bash scripts/test-mobile-member-picker.sh "$device"
