@@ -2096,14 +2096,14 @@ class RunnerTests: XCTestCase {
     XCTAssertNotNil(UIImage(data: sanitized))
   }
 
-  func testEncodeJpegScrubsUIKitOutput() throws {
-    let fixture = try fixtureData(named: "UIKitEncoded", extension: "jpg")
-    let image = try XCTUnwrap(UIImage(data: fixture))
-
+  func testEncodeJpegScrubsMetadataAndFitsTheRelayPixelLimit() throws {
+    let source = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 6000, height: 5000))
+    let image = UIImage(ciImage: source, scale: 2, orientation: .right)
     let encoded = try XCTUnwrap(MediaSanitizer.encodeJpeg(image))
-
     try assertMatchesRelayImageMetadataPolicy(encoded, mimeType: "image/jpeg")
-    XCTAssertNotNil(UIImage(data: encoded))
+    let size = try XCTUnwrap(UIImage(data: encoded)).size
+    XCTAssertTrue((24_980_000...25_000_000).contains(size.width * size.height))
+    XCTAssertEqual(size.height / size.width, 1.2, accuracy: 0.001)
   }
 
   func testSanitizeDisplayP3ImagePreservesRenderedColorInSRGB() throws {

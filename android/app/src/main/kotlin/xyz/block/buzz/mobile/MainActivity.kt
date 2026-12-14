@@ -11,6 +11,7 @@ import android.media.MediaExtractor
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.os.Bundle
+import android.util.Size
 import com.google.android.play.agesignals.AgeSignalsException
 import com.google.android.play.agesignals.model.AgeSignalsErrorCode
 import com.google.android.play.agesignals.AgeSignalsAccessRequest
@@ -23,6 +24,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.UUID
+import kotlin.math.sqrt
 
 internal fun ageSignalPayload(ageUpper: Int?, ageLower: Int? = null): Map<String, Any?> {
     val validRange = (ageUpper == null || ageUpper >= 0) &&
@@ -67,6 +69,19 @@ internal fun replyWithAgeSignalError(
 }
 
 internal object AndroidImageProcessor {
+    // The relay rejects images above 25 megapixels (buzz-media check_image_pixels).
+    private const val MAX_UPLOAD_PIXELS = 25_000_000L
+
+    private fun scaledUploadSize(width: Int, height: Int): Size? {
+        val pixels = width.toLong() * height
+        if (pixels <= MAX_UPLOAD_PIXELS) return null
+        val scale = sqrt(MAX_UPLOAD_PIXELS.toDouble() / pixels)
+        return Size(
+            (width * scale).toInt().coerceAtLeast(1),
+            (height * scale).toInt().coerceAtLeast(1),
+        )
+    }
+
     fun decodeSrgbBitmap(bytes: ByteArray): Bitmap? {
         val decoded = decodeColorManagedBitmap(bytes) ?: return null
         val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
@@ -86,7 +101,10 @@ internal object AndroidImageProcessor {
     private fun decodeColorManagedBitmap(bytes: ByteArray): Bitmap? {
         runCatching {
             val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
-            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                scaledUploadSize(info.size.width, info.size.height)?.let {
+                    decoder.setTargetSize(it.width, it.height)
+                }
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
             }
@@ -95,7 +113,9 @@ internal object AndroidImageProcessor {
         val options = BitmapFactory.Options().apply {
             inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+        val target = scaledUploadSize(bitmap.width, bitmap.height) ?: return bitmap
+        return Bitmap.createScaledBitmap(bitmap, target.width, target.height, true)
     }
 
     fun encodeAndScrub(
