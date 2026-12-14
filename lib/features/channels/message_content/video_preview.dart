@@ -21,6 +21,7 @@ class _MessageVideoPreview extends HookConsumerWidget {
     final posterUrl = imeta?.posterUrl;
     final posterVariant = MediaVariant.covering(
       messageMediaMaxWidth(context) * MediaQuery.devicePixelRatioOf(context),
+      imeta?.aspectRatio,
     );
 
     return Padding(

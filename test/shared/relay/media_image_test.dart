@@ -209,7 +209,7 @@ void main() {
       expect(
         [
           for (final width in [1, 1280, 1281, 2560, 2561])
-            MediaVariant.covering(width),
+            MediaVariant.covering(width, 4 / 3),
         ],
         [
           MediaVariant.medium,
@@ -219,6 +219,17 @@ void main() {
           null,
         ],
       );
+    });
+
+    test('covers a portrait image by its longer side', () {
+      // A 1200x4800 upload's medium copy is only 320px wide.
+      expect(MediaVariant.covering(320, 1 / 4), MediaVariant.medium);
+      expect(MediaVariant.covering(630, 1 / 4), MediaVariant.large);
+      expect(MediaVariant.covering(641, 1 / 4), isNull);
+    });
+
+    test('loads the original for an image of unknown shape', () {
+      expect(MediaVariant.covering(100, null), isNull);
     });
   });
 
@@ -317,7 +328,7 @@ void main() {
       expect(requested, ['.png']);
     });
 
-    test('shows a saved original when its variant cannot download', () async {
+    test('shows a saved original without waiting on its variant', () async {
       final directory = await Directory.systemTemp.createTemp('media_variant');
       final cache = MediaDiskCache.open(directory);
       addTearDown(() async {
@@ -341,7 +352,7 @@ void main() {
       ).loadEncodedBytes(cancel: Completer<void>().future);
 
       expect(bytes, _pngBytes);
-      expect(requested, [original.replaceFirst('.png', '.medium.webp')]);
+      expect(requested, isEmpty);
     });
 
     test(

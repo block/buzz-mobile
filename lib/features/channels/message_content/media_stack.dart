@@ -97,9 +97,12 @@ class _MessageImageStack extends HookConsumerWidget {
           final physicalDecodeWidth =
               (cardWidth * MediaQuery.devicePixelRatioOf(context))
                   .ceilToDouble();
-          final variant = MediaVariant.covering(physicalDecodeWidth);
-          final providers = [
+          final variants = [
             for (final item in items)
+              MediaVariant.covering(physicalDecodeWidth, item.aspectRatio),
+          ];
+          final providers = [
+            for (final (i, item) in items.indexed)
               if (item.isVideo && item.posterUrl == null)
                 null
               else
@@ -110,7 +113,7 @@ class _MessageImageStack extends HookConsumerWidget {
                     url: item.isVideo ? item.posterUrl! : item.url,
                     auth: auth,
                     client: ref.watch(mediaHttpClientProvider),
-                    variant: variant,
+                    variant: variants[i],
                   ),
                 ),
           ];
@@ -248,7 +251,7 @@ class _MessageImageStack extends HookConsumerWidget {
                 : MediaImage(
                     url: item.isVideo ? item.posterUrl! : item.url,
                     decodeWidth: decodeWidth,
-                    variant: variant,
+                    variant: variants[i],
                     fit: BoxFit.cover,
                     semanticLabel: items.length == 1
                         ? null

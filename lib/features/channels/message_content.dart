@@ -1009,6 +1009,7 @@ class _MessageImagePreview extends HookConsumerWidget {
                 decodeWidth: previewDecodeWidth,
                 variant: MediaVariant.covering(
                   previewDecodeWidth * MediaQuery.devicePixelRatioOf(context),
+                  imeta?.aspectRatio,
                 ),
                 fit: layout.fit,
                 semanticLabel: semanticLabel,

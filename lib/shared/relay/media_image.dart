@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -311,32 +312,30 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
   }
 
-  /// The bytes of [variant] when the relay has it, else of [url]. A variant
-  /// that fails to download for any other reason shows an original saved
-  /// on disk, such as one an older build loaded, so it still shows offline.
+  /// The bytes of [variant] when the relay has it, else of [url]. A saved
+  /// copy of either shows without waiting on the network, so an original
+  /// an older build saved still shows at once, and offline.
   Future<Uint8List> _loadBytes(_SharedFetch fetch) async {
     final variantUrl = _variantUrl;
     if (variantUrl == null || _missingVariants.contains(variantUrl)) {
       return _loadSource(url, fetch);
     }
+    final saved =
+        await _readSaved(variantUrl, fetch) ?? await _readSaved(url, fetch);
+    if (saved != null) return saved;
     try {
-      return await _loadSource(variantUrl, fetch);
+      return await _download(variantUrl, fetch);
     } on _MissingVariantException {
-      return _loadSource(url, fetch);
-    } on FetchCancelledException {
-      rethrow;
-    } on Object {
-      final saved = await _readSaved(url, fetch);
-      if (saved == null) rethrow;
-      return saved;
+      return _download(url, fetch);
     }
   }
 
-  /// [source]'s bytes from [diskCache] when saved there, else downloaded
-  /// (and saved once they decode).
-  Future<Uint8List> _loadSource(String source, _SharedFetch fetch) async {
-    final saved = await _readSaved(source, fetch);
-    if (saved != null) return saved;
+  /// [source]'s bytes from [diskCache] when saved there, else downloaded.
+  Future<Uint8List> _loadSource(String source, _SharedFetch fetch) async =>
+      await _readSaved(source, fetch) ?? await _download(source, fetch);
+
+  /// [source]'s bytes downloaded, and saved once they decode.
+  Future<Uint8List> _download(String source, _SharedFetch fetch) async {
     final bytes = await _fetchBytes(source, fetch.aborted);
     final cache = diskCache;
     if (cache != null) {
@@ -835,11 +834,16 @@ enum MediaVariant {
   /// The variant's longer side, in pixels.
   final int longEdge;
 
-  /// The smallest photo variant that covers an image drawn [physicalWidth]
-  /// device pixels wide, or null when only the original does.
-  static MediaVariant? covering(num physicalWidth) {
-    if (physicalWidth <= medium.longEdge) return medium;
-    if (physicalWidth <= large.longEdge) return large;
+  /// The smallest photo variant that covers an image of [aspectRatio]
+  /// (width / height) drawn [physicalWidth] device pixels wide, or null when
+  /// only the original does. A variant bounds the longer side, so a portrait
+  /// image needs a longer one than its width. Without [aspectRatio] the
+  /// image could be any shape, so only the original surely covers it.
+  static MediaVariant? covering(num physicalWidth, double? aspectRatio) {
+    if (aspectRatio == null) return null;
+    final longEdge = physicalWidth / math.min(1, aspectRatio);
+    if (longEdge <= medium.longEdge) return medium;
+    if (longEdge <= large.longEdge) return large;
     return null;
   }
 }

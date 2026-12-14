@@ -643,6 +643,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                                       MediaQuery.devicePixelRatioOf(
                                                         context,
                                                       ),
+                                                  image.aspectRatio,
                                                 ),
                                           boundDecodeToLayout: false,
                                           fit: BoxFit.contain,

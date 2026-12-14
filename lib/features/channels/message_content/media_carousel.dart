@@ -183,8 +183,11 @@ class _MessageImageCarousel extends HookConsumerWidget {
             ];
             final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
             final previewVariants = [
-              for (final width in previewDecodeWidths)
-                MediaVariant.covering(width * devicePixelRatio),
+              for (var index = 0; index < items.length; index++)
+                MediaVariant.covering(
+                  previewDecodeWidths[index] * devicePixelRatio,
+                  items[index].aspectRatio,
+                ),
             ];
             final previewProviders = [
               for (var index = 0; index < items.length; index++)
