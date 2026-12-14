@@ -20,6 +20,9 @@ class MessagePreview extends HookConsumerWidget {
   /// Draws links as links that open their target, as in the thread view.
   final bool openLinks;
 
+  /// Opens a channel link; without it, the deep-link dispatcher does.
+  final void Function(String channelId)? onChannelTap;
+
   const MessagePreview({
     super.key,
     required this.content,
@@ -31,6 +34,7 @@ class MessagePreview extends HookConsumerWidget {
     this.baseStyle,
     this.textAlign,
     this.openLinks = false,
+    this.onChannelTap,
   });
 
   @override
@@ -77,11 +81,13 @@ class MessagePreview extends HookConsumerWidget {
         openLinks,
       ],
     );
+    final channelTap = useRef(onChannelTap)..value = onChannelTap;
     final recognizers = useMemoized(
       () => {
         for (final piece in pieces.whereType<PreviewLink>())
           piece: TapGestureRecognizer()
-            ..onTap = () => _openLink(ref, piece.url),
+            ..onTap = () =>
+                unawaited(_openLink(context, ref, piece, channelTap.value)),
       },
       [pieces],
     );
@@ -202,13 +208,43 @@ class MessagePreview extends HookConsumerWidget {
   }
 }
 
-void _openLink(WidgetRef ref, String url) {
-  final uri = Uri.tryParse(url);
-  if (uri == null) return;
+/// Opens [link] as the thread view does: channels through [onChannelTap],
+/// message and invite links through the dispatcher, files on the current
+/// relay through the authenticated downloader, and other web links outside.
+Future<void> _openLink(
+  BuildContext context,
+  WidgetRef ref,
+  PreviewLink link,
+  void Function(String channelId)? onChannelTap,
+) async {
+  final uri = Uri.parse(link.url);
   if (uri.scheme == 'buzz') {
-    ref.read(pendingDeepLinkProvider.notifier).open(uri);
-  } else if (uri.scheme == 'http' || uri.scheme == 'https') {
-    launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (parseBuzzDeepLink(uri) case ChannelDeepLink(
+      :final channelId,
+    ) when onChannelTap != null) {
+      onChannelTap(channelId);
+    } else {
+      ref.read(pendingDeepLinkProvider.notifier).open(uri);
+    }
+    return;
+  }
+  final auth = ref.read(mediaGetAuthServiceProvider);
+  if (!auth.isRelayMediaUrl(link.url)) {
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+    return;
+  }
+  try {
+    await ref.read(openDownloadedFileProvider)(
+      link.url,
+      auth.headersFor(link.url),
+      link.label,
+    );
+  } catch (_) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+      const SnackBar(content: Text('Could not open attachment')),
+      kind: ToastKind.error,
+    );
   }
 }
 

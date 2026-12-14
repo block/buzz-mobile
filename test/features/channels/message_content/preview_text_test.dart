@@ -387,6 +387,28 @@ void main() {
       );
     });
 
+    test('only links the thread view can open become links', () {
+      final pieces = messagePreviewPieces(
+        '[add](buzz://community/add?relay=x) '
+        '[repo](buzz://repo?owner=${'ab' * 32}&d=app) '
+        '[bad](buzz://channel/%FF)',
+        maxLines: 2,
+        links: true,
+      );
+      expect(pieces.whereType<PreviewLink>(), isEmpty);
+    });
+
+    test('escaped label text stays literal', () {
+      expect(
+        messagePreviewPieces(
+          r'[a\_b \*c\*](https://x.y)',
+          maxLines: 2,
+          links: true,
+        ),
+        [const PreviewLink('a_b *c*', 'https://x.y')],
+      );
+    });
+
     test('media links become their kind', () {
       expect(_pieces('look ![](https://x.y/a.png) [clip](https://x.y/b.mp4)'), [
         const PreviewText('look '),

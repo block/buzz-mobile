@@ -503,9 +503,7 @@ class _PreviewBuilder {
         continue;
       }
       final uri = Uri.tryParse(url);
-      final deepLink = uri?.scheme == 'buzz'
-          ? parseBuzzDeepLink(uri!) ?? parseEntityDeepLink(uri)
-          : null;
+      final deepLink = uri?.scheme == 'buzz' ? _buzzLink(uri!) : null;
       if (deepLink is ChannelDeepLink && !links) {
         add(PreviewChannel(buzzChannelLabel(deepLink.channelId, _channelName)));
         continue;
@@ -523,10 +521,23 @@ class _PreviewBuilder {
       }
       // As in the thread view, a link showing its own URL shows a short label.
       final short = shown == url ? buzzLinkLabel(deepLink, _channelName) : null;
-      if (links) {
+      // Only targets the thread view can open get a tap.
+      final tappable =
+          links &&
+          switch (deepLink) {
+            ChannelDeepLink() || MessageDeepLink() || InviteDeepLink() => true,
+            null => uri?.scheme == 'http' || uri?.scheme == 'https',
+            _ => false,
+          };
+      if (tappable) {
         add(
           PreviewLink(
-            short ?? (shown == url ? url : _unwrapEmphasis(shown)),
+            short ??
+                (shown == url
+                    ? url
+                    : unshieldMarkdownEscapes(
+                        _unwrapEmphasis(shieldMarkdownEscapes(shown)),
+                      )),
             url,
           ),
         );
@@ -537,6 +548,15 @@ class _PreviewBuilder {
       }
     }
     _tokens(_unwrapEmphasis(source.substring(start)));
+  }
+
+  /// The Buzz destination of [uri], or null when it has none or is malformed.
+  static BuzzDeepLink? _buzzLink(Uri uri) {
+    try {
+      return parseBuzzDeepLink(uri) ?? parseEntityDeepLink(uri);
+    } on FormatException {
+      return null;
+    }
   }
 
   String? _channelName(String channelId) {
