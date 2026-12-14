@@ -158,7 +158,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       rootId: queryRootId,
     );
     final (
-      :relayReplyState,
+      :replySources,
       :allMsgs,
       :savedHead,
       :savedOnlyIds,
@@ -175,6 +175,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       headFromSavedPage: headFromSavedPage,
       initialMessageId: initialMessageId,
     );
+    final relayReplyState = replySources.relay;
     final relayRepliesAvailable = relayReplyState.value != null;
     final initialTargetReadyForHighlight = useState(false);
     final highlightedMessageId = _useLandingHighlight(
@@ -703,7 +704,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       ref,
       (scope: repliesArgs, headId: threadHead.id),
       relayRepliesAvailable ? childrenByParent : null,
-      confirmedHistory: relayReplyState.value,
+      replySources: replySources,
       savedOnlyIds: savedOnlyIds,
     );
     final route = ModalRoute.of(context);

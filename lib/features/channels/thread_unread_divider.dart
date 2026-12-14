@@ -3,7 +3,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
-import '../../shared/relay/nostr_models.dart';
 import 'channels_provider.dart';
 import 'thread_replies_provider.dart';
 import 'timeline_message.dart';
@@ -20,7 +19,7 @@ class _ThreadUnreadEntry {
   WidgetRef ref,
   ({ThreadRepliesArgs scope, String headId}) thread,
   Map<String, List<TimelineMessage>>? confirmedChildren, {
-  required List<NostrEvent>? confirmedHistory,
+  required ThreadReplySources replySources,
   required Set<String> savedOnlyIds,
 }) {
   final args = thread.scope;
@@ -33,11 +32,17 @@ class _ThreadUnreadEntry {
     [thread, readStateReady],
   );
   final channels = ref.read(channelsProvider.notifier);
+  final observedAtEntry = useMemoized(
+    () =>
+        channels.observedUnreadEventsByChannel[args.channelId]?.values
+            .toList() ??
+        const <ObservedUnreadEvent>[],
+    [entry],
+  );
   final entryUnreadIds = useMemoized(() {
     if (readState == null) return const <String>{};
-    final observed = channels.observedUnreadEventsByChannel[args.channelId];
     return {
-      for (final event in observed?.values ?? const <ObservedUnreadEvent>[])
+      for (final event in observedAtEntry)
         if (_wasUnread(event, args, readState)) event.id,
       for (final entry in readState.forcedUnreadContexts.entries)
         if (entry.value == args.channelId &&
@@ -46,11 +51,19 @@ class _ThreadUnreadEntry {
     };
   }, [entry, readState]);
   // The first relay history result can contain unread replies before the
-  // directory records their evidence. Later live arrivals aren't in it.
-  final historyIds = useMemoized(
-    () => confirmedHistory?.map((event) => event.id).toSet(),
-    [entry, confirmedHistory != null],
-  );
+  // directory records their evidence. A reply delivered live during that
+  // scan can also appear in its result, so exclude those live arrivals.
+  final liveAtEntry = useMemoized(() => replySources.live, [entry]);
+  final history = replySources.relay.value;
+  final historyIds = useMemoized(() {
+    if (history == null) return null;
+    final liveArrivalIds = {for (final event in replySources.live) event.id}
+      ..removeAll(liveAtEntry.map((event) => event.id));
+    return {
+      for (final event in history)
+        if (!liveArrivalIds.contains(event.id)) event.id,
+    };
+  }, [entry, history != null]);
   final unreadRevision =
       entry.boundary != null || readState == null || historyIds == null
       ? null
