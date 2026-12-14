@@ -105,9 +105,13 @@ class ProfileSheetLayout extends HookConsumerWidget {
         _compactHeight -
         emptyStatusInsetReduction +
         (largerPortrait ? teamPortraitSize - profilePortraitSize + 8 : 0);
-    final compactHeight = baseHeight + compactExtraHeight.value;
+    final minimumHeight = baseHeight + compactExtraHeight.value;
     final heroKey = useMemoized(GlobalKey.new);
     final heroHeight = useState(280.0);
+    final compactHeight = math.max(
+      minimumHeight,
+      contentTopInset + heroHeight.value,
+    );
     final detents = useMemoized(DraggableScrollableController.new);
     useEffect(() => detents.dispose, [detents]);
     final useDetents = sheetControls && !embedded;
@@ -144,7 +148,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
                     strip.size
               : null;
           final dimensions = (
-            baseHeight + extra,
+            math.max(baseHeight + extra, contentTopInset + box.size.height),
             contentTopInset + document.size.height + safe.bottom,
             active,
             showGrabber,
@@ -312,7 +316,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
                                   key: heroKey,
                                   constraints: BoxConstraints(
                                     minHeight: useDetents
-                                        ? compactHeight - headerInset
+                                        ? minimumHeight - contentTopInset
                                         : 0,
                                   ),
                                   child: Align(

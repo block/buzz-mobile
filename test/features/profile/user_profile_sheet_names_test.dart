@@ -872,6 +872,70 @@ void main() {
     expect(find.byType(UserProfileSheet), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets(
+    'compact height includes a wrapping name and its action',
+    (tester) async {
+      const bridge = MethodChannel('buzz/profile_sheet');
+      final native = defaultTargetPlatform == TargetPlatform.iOS;
+      double? nativeHeight;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        if (call.method == 'height')
+          nativeHeight = call.arguments['height'] as double;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+      final offset = ValueNotifier(0.0);
+      addTearDown(offset.dispose);
+      const profile = ProfileSheetLayout(
+        hero: Column(
+          children: [
+            SizedBox(height: 108),
+            Text('Robin Example', style: TextStyle(fontSize: 26)),
+            Text('Message'),
+          ],
+        ),
+        body: SizedBox(height: 800),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: 320,
+                  height: 600,
+                  child: MediaQuery(
+                    data: const MediaQueryData(
+                      textScaler: TextScaler.linear(2),
+                    ),
+                    child: native
+                        ? NativeProfileSheet(
+                            id: 1,
+                            expanded: false,
+                            offset: offset,
+                            child: profile,
+                          )
+                        : profile,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final actionBottom = tester.getBottomLeft(find.text('Message')).dy;
+      final viewport = tester.getRect(find.byType(SingleChildScrollView).first);
+      final height = native ? nativeHeight! : viewport.height;
+      expect(actionBottom - viewport.top, lessThanOrEqualTo(height));
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   testWidgets('Android dismisses a compact profile with a slow body drag', (
     tester,
   ) async {
