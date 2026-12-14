@@ -1503,8 +1503,8 @@ private final class ProfileGlobe: NSObject, FlutterPlatformView {
     sheet.navigationBar.scrollEdgeAppearance = bar
     sheet.navigationBar.tintColor = .white
     detail.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction:
-      UIAction { [weak sheet] _ in sheet?.dismiss(animated: true) })
-    presenter.present(sheet, animated: true)
+      UIAction { [weak sheet] _ in sheet?.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) })
+    presenter.present(sheet, animated: !UIAccessibility.isReduceMotionEnabled)
   }
 
   func view() -> UIView { viewport }
