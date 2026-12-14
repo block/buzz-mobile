@@ -90,6 +90,34 @@ class NativeProfileSheet extends InheritedWidget {
       oldWidget.id != id;
 }
 
+// A profile owns its overlaid menus and dialogs. A page pushed above them
+// (for example a notification destination) has its own navigation lifetime.
+class _ProfileRoute<T> extends PageRouteBuilder<T> {
+  _ProfileRoute({required super.pageBuilder})
+    : super(
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+      );
+
+  Route<dynamic>? _next;
+
+  @override
+  void didChangeNext(Route<dynamic>? nextRoute) {
+    super.didChangeNext(nextRoute);
+    _next = nextRoute;
+  }
+
+  void removeFrom(NavigatorState navigator) {
+    if (!isActive) return;
+    var next = _next;
+    while (next is PopupRoute && next.isActive) {
+      navigator.removeRoute(next);
+      next = _next;
+    }
+    navigator.removeRoute(this);
+  }
+}
+
 Future<T?> showNativeProfileSheet<T>({
   required BuildContext context,
   bool initiallyExpanded = false,
@@ -102,9 +130,7 @@ Future<T?> showNativeProfileSheet<T>({
   final offset = ValueNotifier(0.0);
   final expanded = ValueNotifier(initiallyExpanded);
   final compactVisibility = ValueNotifier(initiallyExpanded ? 0.0 : 1.0);
-  final route = PageRouteBuilder<T>(
-    transitionDuration: Duration.zero,
-    reverseTransitionDuration: Duration.zero,
+  final route = _ProfileRoute<T>(
     pageBuilder: (_, _, _) => ValueListenableBuilder<bool>(
       valueListenable: expanded,
       builder: (routeContext, large, child) => NativeProfileSheet(
@@ -146,10 +172,7 @@ Future<T?> showNativeProfileSheet<T>({
     dismiss: ({bool interactive = false}) {
       interactiveDismissal |= interactive;
       cancelled = true;
-      if (route.isActive) {
-        navigator.popUntil((candidate) => identical(candidate, route));
-        navigator.removeRoute(route);
-      }
+      route.removeFrom(navigator);
     },
     expanded: expanded,
     compactVisibility: compactVisibility,
@@ -181,7 +204,7 @@ Future<T?> showNativeProfileSheet<T>({
       if (shown || !route.isActive) return await closed;
     }
   } finally {
-    if (route.isActive) navigator.removeRoute(route);
+    route.removeFrom(navigator);
     try {
       if (presented) {
         final needsFrame = await _channel.invokeMethod<bool>('dismiss', {

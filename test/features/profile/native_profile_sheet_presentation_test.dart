@@ -68,67 +68,96 @@ void main() {
     expect(calls.single.arguments['document'], 1614);
   });
 
-  testWidgets(
-    'interactive dismissal reveals the chat after the profile route leaves',
-    (tester) async {
-      const bridge = MethodChannel('buzz/profile_sheet');
-      final messenger = tester.binding.defaultBinaryMessenger;
-      final restored = Completer<bool>();
-      final calls = <String>[];
-      int? id;
-      messenger.setMockMethodCallHandler(bridge, (call) async {
-        calls.add(call.method);
-        id = call.arguments['id'] as int;
-        if (call.method == 'dismiss') return restored.future;
-        if (call.method == 'reveal') {
-          expect(find.text('Chat').hitTestable(), findsOneWidget);
-          expect(find.text('Profile'), findsNothing);
-          return null;
-        }
-        return true;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (ctx) => TextButton(
-              onPressed: () => showNativeProfileSheet<void>(
-                context: ctx,
-                builder: (profileContext) => TextButton(
-                  onPressed: () => showModalBottomSheet<void>(
-                    context: profileContext,
-                    builder: (_) => const Text('Copy link'),
-                  ),
-                  child: const Text('Profile'),
-                ),
-                fallback: () async {},
+  for (final linked in [false, true]) {
+    testWidgets(
+      'chat receives taps at native reveal with a profile menu (new conversation: $linked)',
+      (tester) async {
+        const bridge = MethodChannel('buzz/profile_sheet');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final restored = Completer<bool>();
+        final calls = <String>[];
+        final nav = GlobalKey<NavigatorState>();
+        final destination = linked ? 'Linked conversation' : 'Chat';
+        var taps = 0;
+        int? id;
+        messenger.setMockMethodCallHandler(bridge, (call) async {
+          calls.add(call.method);
+          id = call.arguments['id'] as int;
+          if (call.method == 'dismiss') return restored.future;
+          if (call.method == 'reveal') {
+            expect(find.text('Copy link'), findsNothing);
+            expect(find.text(destination).hitTestable(), findsOneWidget);
+            expect(find.text('Profile', skipOffstage: false), findsNothing);
+            return null;
+          }
+          return true;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: nav,
+            home: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () {
+                  if (id != null) {
+                    taps++;
+                    return;
+                  }
+                  showNativeProfileSheet<void>(
+                    context: ctx,
+                    builder: (profileContext) => TextButton(
+                      onPressed: () => showModalBottomSheet<void>(
+                        context: profileContext,
+                        builder: (_) => const Text('Copy link'),
+                      ),
+                      child: const Text('Profile'),
+                    ),
+                    fallback: () async {},
+                  );
+                },
+                child: const Text('Chat'),
               ),
-              child: const Text('Chat'),
             ),
           ),
-        ),
-      );
-      await tester.tap(find.text('Chat'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Profile'));
-      await tester.pumpAndSettle();
-      expect(find.text('Copy link'), findsOneWidget);
-      await messenger.handlePlatformMessage(
-        bridge.name,
-        const StandardMethodCodec().encodeMethodCall(
-          MethodCall('dismissed', {'id': id}),
-        ),
-        (_) {},
-      );
-      await tester.pumpAndSettle();
-      expect(calls, ['prepare', 'present', 'dismiss']);
-      restored.complete(true);
-      await tester.pumpAndSettle();
-      expect(calls.last, 'reveal');
-      expect(find.text('Copy link'), findsNothing);
-    },
-  );
-
+        );
+        await tester.tap(find.text('Chat'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Profile'));
+        await tester.pumpAndSettle();
+        expect(find.text('Copy link'), findsOneWidget);
+        if (linked) {
+          unawaited(
+            nav.currentState!.push(
+              MaterialPageRoute<void>(
+                builder: (_) => TextButton(
+                  onPressed: () => taps++,
+                  child: Text(destination),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+        await messenger.handlePlatformMessage(
+          bridge.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('dismissed', {'id': id}),
+          ),
+          (_) {},
+        );
+        await tester.pump();
+        expect(calls, ['prepare', 'present', 'dismiss']);
+        restored.complete(true);
+        for (var i = 0; i < 5 && calls.last != 'reveal'; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(calls.last, 'reveal');
+        await tester.tap(find.text(destination));
+        expect(taps, 1);
+        expect(find.text('Copy link', skipOffstage: false), findsNothing);
+      },
+    );
+  }
   testWidgets('external navigation waits for a preparing profile to restore', (
     tester,
   ) async {
