@@ -707,6 +707,141 @@ void main() {
       expect(widths, [1, 4]);
     });
 
+    test('a stand-in off screen takes the sharper copy, and a failed one '
+        'retries when shown again', () async {
+      final directory = await Directory.systemTemp.createTemp('media_variant');
+      final cache = MediaDiskCache.open(directory);
+      addTearDown(() async {
+        await cache.dispose();
+        await directory.delete(recursive: true);
+      });
+      var now = DateTime(2026, 12, 14);
+      MediaImageProvider.debugNow = () => now;
+      addTearDown(() => MediaImageProvider.debugNow = DateTime.now);
+      final large = await _square(4);
+      for (final failFirst in [false, true]) {
+        final original =
+            '$_relayBase/media/${(failFirst ? 'ea' : 'e9') * 32}.png';
+        await cache.write(
+          original.replaceFirst('.png', '.medium.webp'),
+          _pngBytes,
+          immutable: true,
+        );
+        var requests = 0;
+        final release = Completer<void>();
+        final client = http_testing.MockClient((request) async {
+          requests++;
+          await release.future;
+          if (failFirst && requests == 1) return http.Response('', 500);
+          return http.Response.bytes(
+            large,
+            200,
+            headers: {'content-type': 'image/webp'},
+          );
+        });
+        final provider = MediaImageProvider(
+          url: original,
+          auth: _auth(),
+          client: client,
+          diskCache: cache,
+          variant: MediaVariant.large,
+        );
+        Future<List<int>> show(int frames, {required bool stay}) async {
+          final widths = <int>[];
+          final stream = provider.resolve(ImageConfiguration.empty);
+          final listener = ImageStreamListener(
+            (image, _) => widths.add(image.image.width),
+          );
+          stream.addListener(listener);
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          while (widths.length < frames && DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          if (!stay) stream.removeListener(listener);
+          return widths;
+        }
+
+        // The medium shows, then scrolls away before large arrives.
+        expect(await show(1, stay: false), [1]);
+        release.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (failFirst) {
+          // Shown again after the failure's cooldown, it retries.
+          now = now.add(const Duration(hours: 1));
+          expect(await show(2, stay: true), [1, 4], reason: 'retried');
+          expect(requests, 2);
+        } else {
+          expect(await show(1, stay: true), [4], reason: 'kept off screen');
+          expect(requests, 1);
+        }
+      }
+    });
+
+    test('a background download of the original shares it with a '
+        'full-resolution load, whichever starts first', () async {
+      final auth = _auth();
+      for (final refreshFirst in [true, false]) {
+        final directory = await Directory.systemTemp.createTemp('media_orig');
+        final cache = MediaDiskCache.open(directory);
+        addTearDown(() async {
+          await cache.dispose();
+          await directory.delete(recursive: true);
+        });
+        final original =
+            '$_relayBase/media/${(refreshFirst ? 'f6' : 'f7') * 32}.png';
+        // Only the large copy is saved; this preview needs the original.
+        await cache.write(
+          original.replaceFirst('.png', '.large.webp'),
+          _pngBytes,
+          immutable: true,
+        );
+        final requested = <String>[];
+        final release = Completer<void>();
+        final client = http_testing.MockClient((request) async {
+          requested.add(request.url.toString());
+          await release.future;
+          return http.Response.bytes(_pngBytes, 200);
+        });
+        Future<Uint8List> load({required bool fullResolution}) =>
+            MediaImageProvider(
+              url: original,
+              auth: auth,
+              client: client,
+              diskCache: cache,
+              fullResolution: fullResolution,
+            ).loadEncodedBytes(cancel: Completer<void>().future);
+        Future<void> originalRequested() async {
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          while (!requested.contains(original) &&
+              DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+
+        final Future<Uint8List> pinch;
+        if (refreshFirst) {
+          // The preview shows the large copy and fetches the original behind
+          // it; the pinch comes while that download is open.
+          expect(await load(fullResolution: false), _pngBytes);
+          await originalRequested();
+          pinch = load(fullResolution: true);
+        } else {
+          pinch = load(fullResolution: true);
+          await originalRequested();
+          expect(await load(fullResolution: false), _pngBytes);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        release.complete();
+        expect(await pinch, _pngBytes);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(
+          requested.where((url) => url == original),
+          hasLength(1),
+          reason: 'refreshFirst: $refreshFirst',
+        );
+      }
+    });
+
     test(
       'a URL without a variant to load shares downloads and cooldowns',
       () async {

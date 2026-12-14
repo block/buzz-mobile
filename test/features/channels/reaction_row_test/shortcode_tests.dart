@@ -109,7 +109,7 @@ void shortcodeReactionTests() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the native sheet gets a shortcode image once Dart loads it', (
+  testWidgets('the native sheet gets each shortcode image once, from Dart', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -122,7 +122,8 @@ void shortcodeReactionTests() {
     messenger.setMockMethodCallHandler(connectivity, (_) async => null);
     addTearDown(() => messenger.setMockMethodCallHandler(connectivity, null));
     Map<Object?, Object?>? payload;
-    final updates = <Map<Object?, Object?>>[];
+    final images = <Object?, Object?>{};
+    var imageSends = 0;
     final completion = Completer<Map<String, Object?>>();
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       NativeMessagePresentation.channel,
@@ -131,8 +132,10 @@ void shortcodeReactionTests() {
           payload = call.arguments as Map<Object?, Object?>;
           return completion.future;
         }
-        if (call.method == 'updateReactions') {
-          updates.add(call.arguments as Map<Object?, Object?>);
+        if (call.method == 'emojiImage') {
+          final args = call.arguments as Map<Object?, Object?>;
+          images[args['url']] = args['bytes'];
+          imageSends++;
         }
         return <String, Object?>{};
       },
@@ -168,26 +171,28 @@ void shortcodeReactionTests() {
       for (final reaction in payload['reactions'] as List)
         (reaction as Map)['emoji']: reaction,
     };
-    // Swift fetches nothing: every custom emoji starts on its placeholder.
+    // Swift fetches nothing: a custom emoji's row names the image it waits
+    // for, and a tagless shortcode has none.
     final sent = rows(payload!);
     for (final shortcode in [':approve:', ':broken:', ':ghost:']) {
       expect(sent[shortcode]!.containsKey('url'), isFalse);
       expect(sent[shortcode]!['isShortcode'], isTrue);
     }
-    expect(sent[_fire]!.containsKey('url'), isFalse);
+    expect(sent[':approve:']!['imageKey'], approveUrl);
+    expect(sent[':broken:']!['imageKey'], brokenUrl);
+    expect(sent[':ghost:']!.containsKey('imageKey'), isFalse);
+    expect(sent[_fire]!.containsKey('imageKey'), isFalse);
     expect(sent[_fire]!.containsKey('isShortcode'), isFalse);
 
-    for (var i = 0; i < 50 && updates.isEmpty; i++) {
+    for (var i = 0; i < 50 && imageSends < 2; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
       await tester.pump(const Duration(milliseconds: 50));
     }
-    final updated = rows(updates.last);
-    expect(updated[':approve:']!['url'], approveUrl);
-    expect(updated[':approve:']!['bytes'], png);
-    expect(updated[':broken:']!.containsKey('url'), isFalse);
-    expect(updated[':ghost:']!.containsKey('url'), isFalse);
+    // Each image is sent once; a failed one is sent as null.
+    expect(images, {approveUrl: png, brokenUrl: null});
+    expect(imageSends, 2);
     completion.complete(<String, Object?>{});
     await tester.pumpAndSettle();
     debugDefaultTargetPlatformOverride = null;

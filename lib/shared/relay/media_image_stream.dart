@@ -53,31 +53,53 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
   }
 
   final _listeners = <ImageStreamListener>[];
+  var _disposed = false;
+  VoidCallback? _retryUpgrade;
 
-  /// Replaces the smaller stand-in on screen with [bytes], decoded as the
-  /// first frame was, so the image repaints sharp without reloading.
-  Future<void> show(
-    Uint8List? bytes,
+  /// Replaces the smaller stand-in with the requested size once [download]
+  /// delivers it, decoded as the first frame was, so the image repaints
+  /// sharp without reloading. That happens even with no one listening: the
+  /// image cache keeps this completer and shows its latest frame next time.
+  /// When the download fails, the next listener, such as the image coming
+  /// back into view, tries again.
+  void upgrade(
+    Future<Uint8List?> Function() download,
     ImageDecoderCallback decode,
     double scale,
-  ) async {
-    if (bytes == null || !hasListeners) return;
-    final ui.Image image;
-    try {
-      final codec = await decode(await ui.ImmutableBuffer.fromUint8List(bytes));
-      try {
-        image = (await codec.getNextFrame()).image;
-      } finally {
-        codec.dispose();
+  ) {
+    unawaited(() async {
+      final bytes = await download();
+      if (_disposed) return;
+      if (bytes == null) {
+        _retryUpgrade = () => upgrade(download, decode, scale);
+        return;
       }
-    } on Object {
-      return;
-    }
-    if (!hasListeners) {
-      image.dispose();
-      return;
-    }
-    setImage(ImageInfo(image: image, scale: scale, debugLabel: debugLabel));
+      final ui.Image image;
+      try {
+        final codec = await decode(
+          await ui.ImmutableBuffer.fromUint8List(bytes),
+        );
+        try {
+          image = (await codec.getNextFrame()).image;
+        } finally {
+          codec.dispose();
+        }
+      } on Object {
+        return;
+      }
+      if (_disposed) {
+        image.dispose();
+        return;
+      }
+      setImage(ImageInfo(image: image, scale: scale, debugLabel: debugLabel));
+    }());
+  }
+
+  @override
+  void onDisposed() {
+    _disposed = true;
+    _retryUpgrade = null;
+    super.onDisposed();
   }
 
   @override
@@ -108,6 +130,9 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
   void addListener(ImageStreamListener listener) {
     _listeners.add(listener);
     super.addListener(listener);
+    final retry = _retryUpgrade;
+    _retryUpgrade = null;
+    retry?.call();
   }
 
   @override
@@ -184,9 +209,9 @@ class _SharedFetch {
   /// Completes when every load waiting for this download was abandoned.
   Future<void> get aborted => _abort.future;
 
-  /// The requested size's bytes, downloading once a smaller saved copy that
-  /// stands in for them has decoded; null when they fail.
-  Future<Uint8List?>? sharper;
+  /// Downloads the requested size in the background, for a smaller saved
+  /// copy standing in for it. Completes with null when that fails.
+  Future<Uint8List?> Function()? sharper;
 
   /// The URL that supplied the bytes, from disk or the network: [url], or
   /// one of its variants.

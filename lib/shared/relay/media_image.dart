@@ -278,11 +278,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
             final sharper = fetched?.sharper;
             fetched = null;
             if (decoded && sharper != null) {
-              unawaited(
-                sharper.then(
-                  (bytes) => completer.show(bytes, decode, key.scale),
-                ),
-              );
+              completer.upgrade(sharper, decode, key.scale);
             }
             // Report only bytes that decoded, so observers such as the picker's
             // bytes cache never keep an error body.
@@ -396,10 +392,10 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       final saved = await _readSaved(sizeUrl, fetch);
       if (saved == null) continue;
       if (requested == null || size.longEdge < requested.longEdge) {
-        final sharper = Completer<Uint8List?>();
-        fetch.sharper = sharper.future;
-        fetch.onDecoded = () =>
-            sharper.complete(_scheduleRefresh(cache, variantUrl ?? url));
+        // Repeat calls share the queued download.
+        final sharper = fetch.sharper = () =>
+            _scheduleRefresh(cache, variantUrl ?? url);
+        fetch.onDecoded = () => unawaited(sharper());
       }
       return saved;
     }
@@ -439,7 +435,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   }
 
   Future<bool> _isOriginal(BoundedResponse response) async {
-    final type = response.headers['content-type'];
+    final type = response.headers['content-type']?.toLowerCase();
     if (type != null && !type.startsWith('image/webp')) return true;
     // A WebP original has a built variant's type; only its hash tells them
     // apart.
@@ -460,6 +456,11 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     try {
       final bytes = await other.bytes;
       fetch.source = url;
+      // Whichever load decodes first saves the download, even if [other]'s
+      // loads have left.
+      final save = other.onDecoded;
+      other.onDecoded = null;
+      fetch.onDecoded = save;
       return bytes;
     } finally {
       leave();
@@ -519,6 +520,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     try {
       // Nobody is waiting on it, so it stops only when its cache retires.
       if (cache.isClosed) return null;
+      if (source == url) return await _refreshOriginal(cache);
       final response = await _fetch(source, cache.closed);
       // Nothing displays these bytes yet, so check they decode before they
       // replace the saved copy.
@@ -529,6 +531,29 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       // The stale bytes stay; the next load after the cooldown retries.
       debugPrint('[MediaImageProvider] refresh of $source failed: $error');
       return null;
+    }
+  }
+
+  /// Downloads the original in the background as a shared fetch, so a load
+  /// that needs it meanwhile, such as a pinch, joins this download, and this
+  /// joins one already running.
+  Future<Uint8List> _refreshOriginal(MediaDiskCache cache) async {
+    final key = _originalFetchKey;
+    final fetch = _inFlight[key] ??= _SharedFetch((fetch) async {
+      fetch.source = url;
+      final response = await _fetch(
+        url,
+        Future.any([fetch.aborted, cache.closed]),
+      );
+      await _checkDecodes(response.bytes, url);
+      await _save(cache, url, response);
+      return response.bytes;
+    }, onFinished: (fetch) => _inFlight.removeWhere((_, s) => s == fetch));
+    fetch.join();
+    try {
+      return await fetch.bytes;
+    } finally {
+      fetch.leave();
     }
   }
 

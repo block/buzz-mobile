@@ -100,7 +100,7 @@ Future<bool> _showNativeReactionDetails(
       List<CustomEmoji> palette,
     ) {
       final url = _reactionImageUrl(reaction, palette);
-      final bytes = url == null ? null : sheetEmoji.bytesFor(url);
+      if (url != null) sheetEmoji.request(url);
       return {
         'emoji': reaction.emoji,
         'label': dataset.displayName(reaction.emoji),
@@ -108,11 +108,11 @@ Future<bool> _showNativeReactionDetails(
         'selected': reaction.reactedByCurrentUser,
         'burst': isPositiveEmojiParticle(reaction.emoji),
         'users': reaction.userPubkeys.toSet().toList(),
-        // `isShortcode` tells the native glyph never to print the text, so a
-        // custom emoji shows its placeholder until its bytes arrive.
+        // `isShortcode` tells the native glyph never to print the text. The
+        // glyph waits for `imageKey`'s image, which is sent once by itself.
         if (url != null || _isShortcodeReaction(reaction.emoji))
           'isShortcode': true,
-        if (url != null && bytes != null) ...{'url': url, 'bytes': bytes},
+        'imageKey': ?url,
       };
     }
 
@@ -155,7 +155,13 @@ Future<bool> _showNativeReactionDetails(
         emojiBytes.remember(url, bytes);
         return bytes;
       },
-      onLoaded: updateReactions,
+      send: (url, bytes) => unawaited(
+        NativeMessagePresentation.present('emojiImage', {
+          'requestId': requestId,
+          'url': url,
+          'bytes': bytes,
+        }),
+      ),
     );
 
     reactions.addListener(updateReactions);

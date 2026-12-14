@@ -31,6 +31,15 @@ final class NativeMessagePresentationCoordinator: NSObject, UIAdaptivePresentati
       result([:])
       return
     }
+    if call.method == "emojiImage" {
+      if data["requestId"] as? String == requestID,
+        let sheet = presented as? NativeReactionDetailsViewController,
+        let url = data["url"] as? String {
+        sheet.updateEmojiImage(url: url, bytes: (data["bytes"] as? FlutterStandardTypedData)?.data)
+      }
+      result([:])
+      return
+    }
     if call.method == "updateProfiles" {
       if data["requestId"] as? String == requestID,
         let sheet = presented as? NativeReactionDetailsViewController,

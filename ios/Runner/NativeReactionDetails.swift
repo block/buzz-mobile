@@ -20,6 +20,11 @@ final class NativeReactionDetailsViewController: UIViewController, UITableViewDa
   private var filterHeight: NSLayoutConstraint?
   private var rows: [(String, [String: Any])] = []
   private var burstGlyphs: [UILabel] = []
+  // Custom emoji images by URL. Flutter sends each one once; it is decoded
+  // once and reused by every glyph and rebuild for the life of the sheet.
+  private var emojiImages: [String: UIImage] = [:]
+  private var failedEmoji: Set<String> = []
+  private let waitingGlyphs = NSHashTable<NativeMessageGlyph>.weakObjects()
 
   private func rebuildRows() {
     rows = reactions.flatMap { reaction in
@@ -203,7 +208,7 @@ final class NativeReactionDetailsViewController: UIViewController, UITableViewDa
     button.accessibilityLabel = reaction.map { "\($0["label"] as? String ?? emoji ?? "") \(title)" } ?? title
     if selected { button.accessibilityTraits.insert(.selected) }
     if let reaction {
-      let glyph = NativeMessageGlyph(data: reaction, size: 22, isReaction: true)
+      let glyph = reactionGlyph(reaction, size: 22)
       glyph.isUserInteractionEnabled = false
       glyph.translatesAutoresizingMaskIntoConstraints = false
       button.addSubview(glyph)
@@ -293,6 +298,39 @@ final class NativeReactionDetailsViewController: UIViewController, UITableViewDa
     table.reloadData()
   }
 
+  private func reactionGlyph(_ reaction: [String: Any], size: CGFloat) -> NativeMessageGlyph {
+    let glyph = NativeMessageGlyph(data: reaction, size: size, isReaction: true)
+    if let key = glyph.imageKey {
+      if let image = emojiImages[key] {
+        glyph.show(image)
+      } else if failedEmoji.contains(key) {
+        glyph.showFallback()
+      } else {
+        waitingGlyphs.add(glyph)
+      }
+    }
+    return glyph
+  }
+
+  /// Shows a custom emoji's image, which Flutter sends once, on just the
+  /// glyphs waiting for it. Nil bytes, or bytes that don't decode, show the
+  /// fallback.
+  func updateEmojiImage(url: String, bytes: Data?) {
+    let finish = { [weak self] (decoded: UIImage?) in
+      guard let self else { return }
+      if let decoded { emojiImages[url] = decoded } else { failedEmoji.insert(url) }
+      for glyph in waitingGlyphs.allObjects where glyph.imageKey == url {
+        if let decoded { glyph.show(decoded) } else { glyph.showFallback() }
+        waitingGlyphs.remove(glyph)
+      }
+    }
+    guard let bytes else { finish(nil); return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let decoded = NativeMessageImageLoader.decode(bytes)
+      DispatchQueue.main.async { finish(decoded) }
+    }
+  }
+
   /// A failed toggle leaves the sheet as it was, so say why above it.
   func showNotice(_ message: String) {
     guard presentedViewController == nil else {
@@ -339,7 +377,7 @@ final class NativeReactionDetailsViewController: UIViewController, UITableViewDa
     label.font = .preferredFont(forTextStyle: .body)
     label.adjustsFontForContentSizeCategory = true
     label.numberOfLines = 0
-    let emoji = NativeMessageGlyph(data: reaction, size: 26, isReaction: true)
+    let emoji = reactionGlyph(reaction, size: 26)
     let row = UIStackView(arrangedSubviews: [avatar, label, emoji])
     row.alignment = .center
     row.spacing = 12
@@ -370,21 +408,30 @@ private final class NativeReactionCloseButton: UIButton {
 
 /// Short-lived image loader. Auth is supplied for the specific URL by Buzz's
 /// existing media auth service; redirects are refused to avoid forwarding it.
-/// Encoded `bytes` Flutter already downloaded are shown without a fetch. A
-/// custom emoji ([isReaction] with a `url`, or flagged `isShortcode`) never
+/// Encoded `bytes` Flutter already downloaded are shown without a fetch, and
+/// a reaction with an `imageKey` waits for the reactions sheet to show the
+/// image Flutter sends for it. A custom emoji ([isReaction] with a `url` or
+/// `imageKey`, or flagged `isShortcode`) never
 /// shows its `:shortcode:` text, which is illegible at this size: it stays blank
 /// while loading and shows sparkles, like the native emoji picker, if there is
 /// no image or it cannot be loaded. An avatar keeps its initial behind the
 /// image.
 final class NativeMessageGlyph: UIView {
+  /// The custom emoji image the reactions sheet shows here once Flutter
+  /// sends it. Such a glyph never fetches.
+  let imageKey: String?
+  private let customEmoji: Bool
+  private let fallbackSize: CGFloat
   private var cancelLoad: (() -> Void)?
   private let label = UILabel()
   private let image = UIImageView()
 
   init(data: [String: Any], size: CGFloat, isReaction: Bool = false) {
-    super.init(frame: .zero)
     let raw = data["url"] as? String
-    let customEmoji = isReaction && (raw != nil || data["isShortcode"] as? Bool == true)
+    imageKey = isReaction ? data["imageKey"] as? String : nil
+    customEmoji = isReaction && (raw != nil || imageKey != nil || data["isShortcode"] as? Bool == true)
+    fallbackSize = size
+    super.init(frame: .zero)
     label.text = customEmoji ? nil : data["emoji"] as? String
     label.textAlignment = .center
     label.font = .systemFont(ofSize: size)
@@ -401,12 +448,9 @@ final class NativeMessageGlyph: UIView {
         child.bottomAnchor.constraint(equalTo: bottomAnchor),
       ])
     }
-    let fallback = { [weak self] in
-      guard let self, customEmoji else { return }
-      image.image = NativeTabler.image("sparkles", size: size)
-      image.tintColor = .secondaryLabel
-      image.contentMode = .center
-    }
+    let fallback = { [weak self] in self?.showFallback() }
+    // Blank until the sheet shows its image or fallback.
+    if imageKey != nil { return }
     guard let raw else { fallback(); return }
     if let bytes = data["bytes"] as? FlutterStandardTypedData {
       DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -429,9 +473,16 @@ final class NativeMessageGlyph: UIView {
     }
   }
 
-  private func show(_ loaded: UIImage) {
+  func show(_ loaded: UIImage) {
     image.image = UIAccessibility.isReduceMotionEnabled ? loaded.images?.first ?? loaded : loaded
     label.isHidden = true
+  }
+
+  func showFallback() {
+    guard customEmoji else { return }
+    image.image = NativeTabler.image("sparkles", size: fallbackSize)
+    image.tintColor = .secondaryLabel
+    image.contentMode = .center
   }
 
   @available(*, unavailable)

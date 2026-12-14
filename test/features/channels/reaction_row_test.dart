@@ -1017,6 +1017,7 @@ void main() {
       );
       var fetches = 0;
       Map<Object?, Object?>? payload;
+      final images = <Map<Object?, Object?>>[];
       final completion = Completer<Map<String, Object?>>();
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         NativeMessagePresentation.channel,
@@ -1024,6 +1025,9 @@ void main() {
           if (call.method == 'reactions') {
             payload = call.arguments as Map<Object?, Object?>;
             return completion.future;
+          }
+          if (call.method == 'emojiImage') {
+            images.add(call.arguments as Map<Object?, Object?>);
           }
           return <String, Object?>{};
         },
@@ -1083,8 +1087,12 @@ void main() {
       await tester.pumpAndSettle();
 
       final reaction = (payload!['reactions'] as List).single as Map;
-      expect(reaction['url'], 'https://relay.example/media/party.png');
-      expect(reaction['bytes'], png);
+      expect(reaction['imageKey'], 'https://relay.example/media/party.png');
+      expect(reaction.containsKey('bytes'), isFalse);
+      expect(images, hasLength(1));
+      expect(images.single['url'], 'https://relay.example/media/party.png');
+      expect(images.single['bytes'], png);
+      expect(fetches, 1);
       completion.complete(<String, Object?>{});
       await tester.pumpAndSettle();
       debugDefaultTargetPlatformOverride = null;
@@ -1113,7 +1121,7 @@ void main() {
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
       );
       final requests = <String>[];
-      final updates = <Map<Object?, Object?>>[];
+      final images = <Map<Object?, Object?>>[];
       Map<Object?, Object?>? payload;
       final completion = Completer<Map<String, Object?>>();
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -1123,8 +1131,8 @@ void main() {
             payload = call.arguments as Map<Object?, Object?>;
             return completion.future;
           }
-          if (call.method == 'updateReactions') {
-            updates.add(call.arguments as Map<Object?, Object?>);
+          if (call.method == 'emojiImage') {
+            images.add(call.arguments as Map<Object?, Object?>);
           }
           return <String, Object?>{};
         },
@@ -1177,8 +1185,9 @@ void main() {
       // Swift fetches nothing, so it never gives up on the 503 itself.
       final reaction = (payload!['reactions'] as List).single as Map;
       expect(reaction.containsKey('url'), isFalse);
+      expect(reaction['imageKey'], url);
       expect(reaction['isShortcode'], isTrue);
-      for (var i = 0; i < 50 && updates.isEmpty; i++) {
+      for (var i = 0; i < 50 && images.isEmpty; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
@@ -1186,9 +1195,8 @@ void main() {
       }
       // The pill loads the same copy; nothing asks for the original.
       expect(requests, everyElement(variantUrl));
-      final updated = (updates.last['reactions'] as List).single as Map;
-      expect(updated['url'], url);
-      expect(updated['bytes'], png);
+      expect(images.single['url'], url);
+      expect(images.single['bytes'], png);
       completion.complete(<String, Object?>{});
       await tester.pumpAndSettle();
       debugDefaultTargetPlatformOverride = null;

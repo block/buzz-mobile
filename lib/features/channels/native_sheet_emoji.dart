@@ -4,16 +4,15 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 
 /// Custom emoji images for the native reactions sheet, which downloads
-/// nothing itself: a row carries an emoji's bytes once they are here, and
-/// shows its placeholder until then. Loading here lets the shared loader
-/// read the disk cache, wait out a variant the relay is still building and
-/// fall back to the original, which the sheet's own loader can't.
+/// nothing itself. Each emoji's bytes go to the sheet once, which decodes
+/// them once and shows them on just the glyphs waiting for them. Loading here
+/// lets the shared loader read the disk cache, wait out a variant the relay
+/// is still building and fall back to the original.
 class NativeSheetEmoji {
   NativeSheetEmoji({
     required this.lookup,
     required this.load,
-    required this.onLoaded,
-    this.batch = const Duration(milliseconds: 100),
+    required this.send,
   });
 
   /// Bytes another surface already loaded, or null.
@@ -22,34 +21,30 @@ class NativeSheetEmoji {
   /// Loads [url]'s bytes, giving up once `cancel` completes.
   final Future<Uint8List> Function(String url, Future<void> cancel) load;
 
-  /// Resends the rows. Called once per [batch] of arrivals, since the sheet
-  /// rebuilds every row on each resend.
-  final VoidCallback onLoaded;
-  final Duration batch;
+  /// Sends [url]'s bytes to the sheet, or null when they can't be loaded.
+  final void Function(String url, Uint8List? bytes) send;
 
-  /// Emoji downloading at once, and the largest kept, both as the sheet's
-  /// own loader allowed.
+  /// Emoji downloading at once, as the sheet's own loader allowed.
   static const maxLoads = 4;
-  static const maxBytes = 8 * 1024 * 1024;
 
-  // Kept for the life of the sheet, unlike the shared bytes cache, so an
-  // emoji over that cache's size limit never falls back to its placeholder.
-  final _bytes = <String, Uint8List>{};
-  final _loading = <String>{};
+  final _requested = <String>{};
   final _queued = Queue<String>();
-  var _running = 0;
   final _closed = Completer<void>();
-  Timer? _flush;
+  var _running = 0;
 
-  /// [url]'s bytes, or null while they load.
-  Uint8List? bytesFor(String url) {
-    final bytes = _bytes[url] ?? lookup(url);
-    if (bytes != null) return _bytes[url] = bytes;
-    if (!_closed.isCompleted && _loading.add(url)) {
-      _queued.add(url);
-      _pump();
+  /// Sends [url]'s bytes to the sheet once: right away when another surface
+  /// already loaded them, otherwise after a queued download.
+  void request(String url) {
+    if (_closed.isCompleted || !_requested.add(url)) return;
+    final cached = lookup(url);
+    if (cached != null) {
+      // After the message the caller is building, which presents or updates
+      // the sheet.
+      scheduleMicrotask(() => _send(url, cached));
+      return;
     }
-    return null;
+    _queued.add(url);
+    _pump();
   }
 
   void _pump() {
@@ -65,24 +60,18 @@ class NativeSheetEmoji {
   }
 
   Future<void> _load(String url) async {
+    Uint8List? bytes;
     try {
-      final bytes = await load(url, _closed.future);
-      // Larger ones keep their placeholder.
-      if (bytes.length > maxBytes) return;
-      _bytes[url] = bytes;
+      bytes = await load(url, _closed.future);
     } on Object {
-      // The row keeps its placeholder.
-      return;
+      // The sheet shows its fallback.
     }
-    if (_closed.isCompleted) return;
-    _flush ??= Timer(batch, () {
-      _flush = null;
-      onLoaded();
-    });
+    _send(url, bytes);
   }
 
-  void close() {
-    _closed.complete();
-    _flush?.cancel();
+  void _send(String url, Uint8List? bytes) {
+    if (!_closed.isCompleted) send(url, bytes);
   }
+
+  void close() => _closed.complete();
 }
