@@ -110,22 +110,36 @@ void _useAgentMentionPrefill({
   final members = source == null || source.pubkeys.isEmpty
       ? null
       : ref.watch(channelMembersProvider(channelId)).asData?.value;
-  final memberCandidates = members == null
-      ? const <MentionCandidate>[]
-      : buildMentionCandidates(
-          members: members,
-          relayAgents: const [],
-          sharedChannelIds: const {},
-          userCache: ref.watch(userCacheProvider),
-          ownerByAgentPubkey:
-              ref.watch(agentOwnersProvider).asData?.value ?? const {},
-        );
-  final agents = <MentionCandidate>[
-    for (final pubkey in source?.pubkeys ?? const <String>[])
-      ?memberCandidates
-          .where((c) => c.pubkey == pubkey && c.isAgent && c.isMember)
-          .firstOrNull,
-  ];
+  // The composer rebuilds on every keystroke; look the agents up in the
+  // roster only when it or the source changes. The first entry for a key
+  // wins, as in the mention chooser.
+  final sourceMembers = useMemoized(() {
+    final found = <String, ChannelMember>{};
+    if (members == null) return found;
+    final wanted = source!.pubkeys.toSet();
+    for (final member in members) {
+      final pubkey = member.pubkey.toLowerCase();
+      if (wanted.contains(pubkey)) found.putIfAbsent(pubkey, () => member);
+      if (found.length == wanted.length) break;
+    }
+    return found;
+  }, [members, source]);
+  final agents = <MentionCandidate>[];
+  if (members != null) {
+    final userCache = ref.watch(userCacheProvider);
+    final ownerByAgentPubkey =
+        ref.watch(agentOwnersProvider).asData?.value ?? const {};
+    for (final pubkey in source!.pubkeys) {
+      final member = sourceMembers[pubkey];
+      if (member == null) continue;
+      final candidate = memberMentionCandidate(
+        member,
+        userCache: userCache,
+        ownerByAgentPubkey: ownerByAgentPubkey,
+      );
+      if (candidate.isAgent) agents.add(candidate);
+    }
+  }
   final agentsKey = agents.map((a) => '${a.pubkey}:${a.label}').join(',');
   // The message whose prefill the viewer has settled, by editing or removing.
   final settledFor = useRef<String?>(null);
