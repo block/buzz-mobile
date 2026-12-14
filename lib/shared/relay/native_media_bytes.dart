@@ -96,8 +96,9 @@ class NativeMediaBytes {
       // A saved copy loads at once, without waiting for a slot.
       if (!await isSaved(url)) {
         downloading = await _startDownload(cancel.future);
-        if (!downloading) throw StateError('Media bytes load cancelled');
       }
+      // Cancelled during the disk check or while queued.
+      if (cancel.isCompleted) throw StateError('Media bytes load cancelled');
       return await load(url, cancel.future);
     } finally {
       _cancels.remove(id);
@@ -105,8 +106,7 @@ class NativeMediaBytes {
     }
   }
 
-  /// Waits for a download slot; false when [cancel] comes first, so a request
-  /// cancelled while queued never downloads.
+  /// Waits for a download slot; false when [cancel] comes first.
   Future<bool> _startDownload(Future<void> cancel) async {
     if (_downloads < maxDownloads) {
       _downloads++;

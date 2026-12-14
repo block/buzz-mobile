@@ -34,6 +34,29 @@ void main() {
     await expectLater(running, throwsStateError);
   });
 
+  test('a request cancelled while checking the disk never loads', () async {
+    final checking = Completer<bool>();
+    final loaded = <String>[];
+    final mediaBytes = NativeMediaBytes(
+      lookup: (_) => null,
+      isSaved: (_) => checking.future,
+      load: (url, _) async {
+        loaded.add(url);
+        return Uint8List(1);
+      },
+    );
+    final request = mediaBytes.handle(
+      const MethodCall('mediaBytes', {
+        'id': 1,
+        'url': 'https://relay.example/media/gone.png',
+      }),
+    )!;
+    await mediaBytes.handle(const MethodCall('cancelMediaBytes', 1));
+    checking.complete(true);
+    await expectLater(request, throwsStateError);
+    expect(loaded, isEmpty);
+  });
+
   test('answers only media bytes calls', () {
     final mediaBytes = NativeMediaBytes(
       lookup: (_) => Uint8List(1),

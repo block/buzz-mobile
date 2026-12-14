@@ -847,7 +847,9 @@ void main() {
             'id': 3,
             'url': 'https://example.test/slow.png',
           });
-          await tester.pump();
+          while (mediaClient.requests.length < 2) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
           await _sendNativeEmojiPickerCall(tester, 'cancelMediaBytes', 3);
           await expectLater(slow, throwsA(isA<PlatformException>()));
           expect(mediaClient.requests, hasLength(2));
