@@ -265,11 +265,7 @@ class _LocationCard extends HookWidget {
                 if (remoteOnly) 'Remote',
               ].join(' · '),
             ),
-            if (local != null)
-              (
-                label: remoteOnly ? 'Local time' : 'Current time',
-                value: caption,
-              ),
+            if (local != null) (label: 'Local time', value: caption),
           ],
         );
       }

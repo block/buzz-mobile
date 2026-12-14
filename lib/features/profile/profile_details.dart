@@ -252,12 +252,14 @@ class ProfileDetailsCards extends StatelessWidget {
                     const SizedBox(height: 32),
                   ],
                   if (hasLocation) ...[
-                    ProfileSectionLabel(
-                      label: hasPlace ? 'Office Location' : 'Local time',
-                      title: true,
-                      opaqueTitle: true,
-                    ),
-                    const SizedBox(height: 8),
+                    if (hasPlace) ...[
+                      const ProfileSectionLabel(
+                        label: 'Office Location',
+                        title: true,
+                        opaqueTitle: true,
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     _LocationCard(
                       details: details,
                       avatarUrl: avatarUrl,

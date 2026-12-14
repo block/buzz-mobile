@@ -65,7 +65,7 @@ void main() {
         expect(find.text('Local time'), findsOneWidget);
         if (city == null) {
           expect(find.text('Office Location'), findsNothing);
-          expect(find.text('Current time'), findsOneWidget);
+          expect(find.text('Current time'), findsNothing);
         }
       } else {
         expect(
