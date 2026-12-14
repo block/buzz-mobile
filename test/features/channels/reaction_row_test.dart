@@ -558,10 +558,9 @@ void main() {
       expect(avatar['headers'], {
         'Nostr-Federated-Identity': 'Bearer $_aliceAvatarUrl',
       });
+      // Only avatars fetch natively; Dart loads emoji and sends their bytes.
       final reaction = (calls.first['reactions'] as List).single as Map;
-      expect(reaction['headers'], {
-        'Nostr-Federated-Identity': 'Bearer $_customEmojiUrl',
-      });
+      expect(reaction.containsKey('headers'), isFalse);
       // Directory/roster changes must propagate without a user-cache event.
       directoryName = 'Helper';
       container.invalidate(channelIdentityNamesProvider('channel'));
@@ -744,13 +743,14 @@ void main() {
       issuerGate.complete();
       await tester.pumpAndSettle();
       expect(issued, issuedBeforeSheet + 1);
-      expect(
-        authOf(reactionUpdates.last.single),
-        'Bearer ${testAssertion('token-$issued')}',
-      );
+      // Only avatars fetch natively, so only profiles are resent.
       expect(
         authOf(profileUpdates.last[_alice]),
         'Bearer ${testAssertion('token-$issued')}',
+      );
+      expect(
+        reactionUpdates.expand((rows) => rows).map(authOf),
+        everyElement(isNull),
       );
       completion.complete(<String, Object?>{});
       await tester.pumpAndSettle();
@@ -764,7 +764,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(payloads, hasLength(2));
       expect(
-        authOf((payloads.last['reactions'] as List).single),
+        authOf((payloads.last['profiles'] as Map)[_alice]),
         'Bearer ${testAssertion('token-$issued')}',
       );
       expect(reactionUpdates, isEmpty);
@@ -1174,18 +1174,20 @@ void main() {
       );
       await tester.pump();
 
+      // Swift fetches nothing, so it never gives up on the 503 itself.
       final reaction = (payload!['reactions'] as List).single as Map;
-      expect(reaction['url'], variantUrl);
-      expect(reaction['bytes'], isNull);
+      expect(reaction.containsKey('url'), isFalse);
+      expect(reaction['isShortcode'], isTrue);
       for (var i = 0; i < 50 && updates.isEmpty; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
       }
       // The pill loads the same copy; nothing asks for the original.
       expect(requests, everyElement(variantUrl));
       final updated = (updates.last['reactions'] as List).single as Map;
+      expect(updated['url'], url);
       expect(updated['bytes'], png);
       completion.complete(<String, Object?>{});
       await tester.pumpAndSettle();

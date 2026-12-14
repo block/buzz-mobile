@@ -109,12 +109,20 @@ void shortcodeReactionTests() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the native sheet is told which shortcodes have no image', (
+  testWidgets('the native sheet gets a shortcode image once Dart loads it', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    // The media loads reach the app's connectivity listener.
+    const connectivity = MethodChannel(
+      'dev.fluttercommunity.plus/connectivity_status',
+    );
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(connectivity, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(connectivity, null));
     Map<Object?, Object?>? payload;
+    final updates = <Map<Object?, Object?>>[];
     final completion = Completer<Map<String, Object?>>();
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       NativeMessagePresentation.channel,
@@ -122,6 +130,9 @@ void shortcodeReactionTests() {
         if (call.method == 'reactions') {
           payload = call.arguments as Map<Object?, Object?>;
           return completion.future;
+        }
+        if (call.method == 'updateReactions') {
+          updates.add(call.arguments as Map<Object?, Object?>);
         }
         return <String, Object?>{};
       },
@@ -132,7 +143,11 @@ void shortcodeReactionTests() {
         null,
       ),
     );
-    final client = MockClient((_) async => http.Response('missing', 404));
+    final client = MockClient(
+      (request) async => request.url.path.contains('approve')
+          ? http.Response.bytes(png, 200)
+          : http.Response('missing', 404),
+    );
     addTearDown(client.close);
     await tester.pumpWidget(
       WidgetHelpers.testable(
@@ -145,20 +160,34 @@ void shortcodeReactionTests() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
     await tester.longPress(find.byKey(const ValueKey('reaction-pill-:ghost:')));
-    await tester.pumpAndSettle();
+    await tester.pump();
 
-    final sent = {
-      for (final reaction in payload!['reactions'] as List)
+    Map<Object?, Map<Object?, Object?>> rows(Map<Object?, Object?> payload) => {
+      for (final reaction in payload['reactions'] as List)
         (reaction as Map)['emoji']: reaction,
     };
-    expect(sent[':approve:']!['url'], approveUrl);
-    expect(sent[':approve:']!['isShortcode'], isTrue);
-    expect(sent[':ghost:']!.containsKey('url'), isFalse);
-    expect(sent[':ghost:']!['isShortcode'], isTrue);
+    // Swift fetches nothing: every custom emoji starts on its placeholder.
+    final sent = rows(payload!);
+    for (final shortcode in [':approve:', ':broken:', ':ghost:']) {
+      expect(sent[shortcode]!.containsKey('url'), isFalse);
+      expect(sent[shortcode]!['isShortcode'], isTrue);
+    }
     expect(sent[_fire]!.containsKey('url'), isFalse);
     expect(sent[_fire]!.containsKey('isShortcode'), isFalse);
+
+    for (var i = 0; i < 50 && updates.isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final updated = rows(updates.last);
+    expect(updated[':approve:']!['url'], approveUrl);
+    expect(updated[':approve:']!['bytes'], png);
+    expect(updated[':broken:']!.containsKey('url'), isFalse);
+    expect(updated[':ghost:']!.containsKey('url'), isFalse);
     completion.complete(<String, Object?>{});
     await tester.pumpAndSettle();
     debugDefaultTargetPlatformOverride = null;
