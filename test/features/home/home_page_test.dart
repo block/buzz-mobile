@@ -44,7 +44,7 @@ import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
 import 'package:buzz/shared/extensions/extension_registry.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
-import 'package:buzz/features/channels/open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';

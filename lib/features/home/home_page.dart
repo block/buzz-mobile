@@ -40,7 +40,7 @@ import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
 import '../activity/activity_page.dart';
 import '../activity/inbox_unread_provider.dart';
 import '../channels/channels_page.dart';
-import '../channels/open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import '../search/search_page.dart';
 import 'catch_up_feed.dart';
 import 'catch_up_page.dart';
