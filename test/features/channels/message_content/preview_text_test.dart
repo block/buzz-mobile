@@ -465,10 +465,16 @@ void main() {
         ], reason: link);
       }
 
-      final repo = 'buzz://repo?owner=${'ab' * 32}&d=app';
-      expect(messagePreviewPieces('[$repo]($repo)', maxLines: 2, links: true), [
-        PreviewText(repo),
-      ]);
+      for (final repo in [
+        'buzz://repo?owner=${'ab' * 32}&d=app',
+        'buzz://repo?owner=${'ab' * 32}&d=app-__docs__',
+      ]) {
+        expect(
+          messagePreviewPieces('[$repo]($repo)', maxLines: 2, links: true),
+          [PreviewText(repo)],
+          reason: repo,
+        );
+      }
     });
 
     test('escaped label text stays literal', () {

@@ -563,6 +563,8 @@ class _PreviewBuilder {
         );
       } else if (short != null && !links) {
         text(short);
+      } else if (links && shown == url) {
+        text(url);
       } else {
         _tokens(_unwrapEmphasis(shieldMarkdownEscapes(shown)));
         // A link with no tap keeps its destination readable.
