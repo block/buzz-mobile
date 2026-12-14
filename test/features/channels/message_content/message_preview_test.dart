@@ -149,6 +149,38 @@ void main() {
     expect(_plainText(tester), 'Image');
   });
 
+  testWidgets('untappable links keep their labels and formatting', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _testable(
+        const MessagePreview(
+          content: '**Runbook** [Diagram](https://example.org/diagram.png)',
+          openLinks: true,
+          tapLinks: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(_plainText(tester), 'Runbook Diagram');
+    final spans = <TextSpan>[];
+    tester.widget<RichText>(find.byType(RichText).first).text.visitChildren((
+      span,
+    ) {
+      if (span is TextSpan) spans.add(span);
+      return true;
+    });
+    expect(
+      spans
+          .where((span) => span.style?.fontWeight == FontWeight.w600)
+          .single
+          .text,
+      'Runbook',
+    );
+    expect(spans.where((span) => span.recognizer != null), isEmpty);
+  });
+
   testWidgets('renders nothing for empty content', (tester) async {
     await tester.pumpWidget(_testable(const MessagePreview(content: '')));
 

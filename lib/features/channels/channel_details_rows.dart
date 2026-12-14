@@ -17,7 +17,8 @@ class _ChannelDetailsHero extends StatelessWidget {
   final Widget? avatar;
 
   /// Opens a channel link in the description. Without it, as in the native
-  /// iOS sheet's separate engine, description links aren't tappable.
+  /// iOS sheet's separate engine, description links keep their labels but
+  /// aren't tappable.
   final void Function(String channelId)? onChannelTap;
 
   @override
@@ -68,7 +69,8 @@ class _ChannelDetailsHero extends StatelessWidget {
               content: description,
               maxLines: 3,
               textAlign: TextAlign.center,
-              openLinks: onChannelTap != null,
+              openLinks: true,
+              tapLinks: onChannelTap != null,
               onChannelTap: onChannelTap,
               baseStyle: context.textTheme.bodyMedium?.copyWith(
                 color: context.colors.onSurfaceVariant,

@@ -20,6 +20,10 @@ class MessagePreview extends HookConsumerWidget {
   /// Draws links as links that open their target, as in the thread view.
   final bool openLinks;
 
+  /// With [openLinks], whether links respond to taps. When false they keep
+  /// their labels but read as plain text.
+  final bool tapLinks;
+
   /// Opens a channel link; without it, the deep-link dispatcher does.
   final void Function(String channelId)? onChannelTap;
 
@@ -34,6 +38,7 @@ class MessagePreview extends HookConsumerWidget {
     this.baseStyle,
     this.textAlign,
     this.openLinks = false,
+    this.tapLinks = true,
     this.onChannelTap,
   });
 
@@ -84,12 +89,13 @@ class MessagePreview extends HookConsumerWidget {
     final channelTap = useRef(onChannelTap)..value = onChannelTap;
     final recognizers = useMemoized(
       () => {
-        for (final piece in pieces.whereType<PreviewLink>())
-          piece: TapGestureRecognizer()
-            ..onTap = () =>
-                unawaited(_openLink(context, ref, piece, channelTap.value)),
+        if (tapLinks)
+          for (final piece in pieces.whereType<PreviewLink>())
+            piece: TapGestureRecognizer()
+              ..onTap = () =>
+                  unawaited(_openLink(context, ref, piece, channelTap.value)),
       },
-      [pieces],
+      [pieces, tapLinks],
     );
     useEffect(
       () => () {
@@ -140,10 +146,12 @@ class MessagePreview extends HookConsumerWidget {
                           cacheOnly: true,
                         )),
                       ),
-                style: TextStyle(
-                  color: context.colors.tertiary,
-                  decoration: TextDecoration.underline,
-                ),
+                style: tapLinks
+                    ? TextStyle(
+                        color: context.colors.tertiary,
+                        decoration: TextDecoration.underline,
+                      )
+                    : null,
                 recognizer: recognizers[piece],
               ),
               PreviewMessageLink(:final link) => TextSpan(
