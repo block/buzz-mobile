@@ -34,6 +34,7 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
   final reads = ref.watch(_forumReadsProvider(channelId));
+  final read = _ReadLifetime(ref);
   final List<NostrEvent> events;
   try {
     events = await session.fetchHistory(
@@ -46,14 +47,18 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
       '[forumPostsProvider] access ${refused ? 'refused' : 'still refused'} '
       'for $channelId: $error',
     );
-    reads
-      ..postsRefused = true
-      ..discardPreviousPostsResult = false;
+    if (read.isCurrent) {
+      reads
+        ..postsRefused = true
+        ..discardPreviousPostsResult = false;
+    }
     return const ForumPostsResponse.accessDenied();
   }
-  reads
-    ..postsRefused = false
-    ..discardPreviousPostsResult = false;
+  if (read.isCurrent) {
+    reads
+      ..postsRefused = false
+      ..discardPreviousPostsResult = false;
+  }
   return ForumPostsResponse.fromEvents(events, limit: _postListLimit);
 });
 
@@ -111,6 +116,20 @@ class _ForumReads {
   bool discardPreviousMessagesResult;
 }
 
+/// Whether one run of a forum read is still the one its provider listens to.
+///
+/// Invalidating or rebuilding a provider starts a new read while an earlier
+/// one may still be waiting for the relay. The provider drops the earlier
+/// read's result, and that read must not write what it found to
+/// [_ForumReads] either.
+class _ReadLifetime {
+  _ReadLifetime(Ref ref) {
+    ref.onDispose(() => isCurrent = false);
+  }
+
+  bool isCurrent = true;
+}
+
 /// Fetches the desktop (kind:9) and agent (kind:40002) messages of forum
 /// [channelId] that may be posts. [forumPostListProvider] drops the replies
 /// among them.
@@ -134,16 +153,17 @@ final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
   final reads = ref.watch(_forumReadsProvider(channelId));
+  final read = _ReadLifetime(ref);
   final List<NostrEvent> events;
   try {
     events = await _fetchForumMessages(session, channelId);
   } catch (error) {
     if (!isRelayChannelAccessDenied(error)) rethrow;
     debugPrint('[forumMessagesProvider] access refused for $channelId: $error');
-    reads.discardPreviousMessagesResult = false;
+    if (read.isCurrent) reads.discardPreviousMessagesResult = false;
     return const ForumMessages.accessDenied();
   }
-  reads.discardPreviousMessagesResult = false;
+  if (read.isCurrent) reads.discardPreviousMessagesResult = false;
   // The HTTP endpoint appends an event describing the page it served, so the
   // events are checked against what was asked for.
   return ForumMessages([

@@ -968,6 +968,206 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('a forum-post read that answers after a newer read was '
+        'refused access does not end the refusal', (tester) async {
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+
+      // The read the timer starts gets no answer yet.
+      final olderRead = session.forumPostsHeld = Completer<void>();
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete(const []);
+      expect(session.forumPostReads, 2);
+
+      // The next timer read starts while that one is waiting, and is
+      // refused.
+      session.forumPostsHeld = null;
+      session.forumPostsError = RelayClosedException(
+        RelayCall.history,
+        'restricted: not a channel member',
+      );
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(session.forumPostReads, 3);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+
+      // The older read now answers with posts. Its answer is not used.
+      session.forumPostsError = null;
+      olderRead.complete();
+      await _settle(tester);
+      expect(_shownPosts(tester), isEmpty);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+
+      // The refusal still stands, so a Retry that times out is one request.
+      session.forumPostsError = RelayTimeoutException(
+        RelayCall.history,
+        'Relay history request timed out',
+      );
+      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      for (var checked = 0; checked < 3; checked++) {
+        expect(session.forumPostReads, 4);
+        expect(session.messageQueries, hasLength(4));
+        expect(find.text('Failed to load posts'), findsOneWidget);
+        expect(find.byKey(const ValueKey('load-error-retry')), findsOneWidget);
+        await _elapse(tester, seconds: 30);
+      }
+      await _unmount(tester);
+    });
+
+    testWidgets('a forum-post read that is refused access after a newer '
+        'read succeeded does not start a refusal', (tester) async {
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+
+      // The read the timer starts gets no answer yet, and the next timer
+      // read succeeds while it is waiting.
+      final olderRead = session.forumPostsHeld = Completer<void>();
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete(const []);
+      session.forumPostsHeld = null;
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(session.forumPostReads, 3);
+
+      // The older read is now refused. Its answer is not used.
+      session.forumPostsError = RelayClosedException(
+        RelayCall.history,
+        'restricted: not a channel member',
+      );
+      olderRead.complete();
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+
+      // With no refusal standing, a timeout is an ordinary failure: the
+      // forum-post read is repeated.
+      session.forumPostsError = RelayTimeoutException(
+        RelayCall.history,
+        'Relay history request timed out',
+      );
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete(const []);
+      final readsAfterTimeout = session.forumPostReads;
+      await _elapse(tester, seconds: 10);
+      expect(session.forumPostReads, greaterThan(readsAfterTimeout));
+      await _unmount(tester);
+    });
+
+    testWidgets('after another account signs in, a forum-post read that '
+        'answers after a newer read failed does not bring back the earlier '
+        'account\'s refusal', (tester) async {
+      final session = _ForumListSession(forumPosts: [mobilePost])
+        ..forumPostsError = RelayClosedException(
+          RelayCall.history,
+          'restricted: not a channel member',
+        );
+      await tester.pumpWidget(_buildForumList(session, retry: _noRetry));
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+
+      // The new account's first read gets no answer yet.
+      final olderRead = session.forumPostsHeld = Completer<void>();
+      session.forumPostsError = null;
+      _switchAccount(tester);
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      expect(session.forumPostReads, 2);
+
+      // The timer starts a newer read, which times out.
+      session.forumPostsHeld = null;
+      session.forumPostsError = RelayTimeoutException(
+        RelayCall.history,
+        'Relay history request timed out',
+      );
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(session.forumPostReads, 3);
+
+      // The older read answers with posts. Its answer is not used.
+      session.forumPostsError = null;
+      olderRead.complete();
+      await _settle(tester);
+      expect(_shownPosts(tester), isEmpty);
+
+      // The next timer read times out as well. Both timeouts are ordinary
+      // failures, so the timer keeps reading, and a read that succeeds
+      // shows the posts.
+      session.forumPostsError = RelayTimeoutException(
+        RelayCall.history,
+        'Relay history request timed out',
+      );
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(session.forumPostReads, 4);
+      session.forumPostsError = null;
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(session.forumPostReads, 5);
+      expect(_shownPosts(tester), ['Mobile post']);
+      await _unmount(tester);
+    });
+
+    testWidgets('after another account signs in, a desktop and agent read '
+        'that answers after a newer read failed does not bring back the '
+        'earlier account\'s refusal', (tester) async {
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      final readFailed = session.fallbackError;
+      session.fallbackError = RelayClosedException(
+        RelayCall.history,
+        'restricted: not a channel member',
+      );
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+
+      // The new account's first desktop and agent read gets no answer yet.
+      session.fallbackError = readFailed;
+      _switchAccount(tester);
+      await _settle(tester);
+      final olderRead = session.messageQueries.last;
+
+      // A newer read starts, as it does after a post is deleted, and fails.
+      ProviderScope.containerOf(
+        tester.element(find.byType(ForumPostsView)),
+      ).invalidate(forumMessagesProvider(_channelId));
+      await _settle(tester);
+      expect(session.messageQueries, hasLength(3));
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+      expect(find.text(messagesFailed), findsOneWidget);
+
+      // The older read answers. Its answer is not used: when the timer read
+      // fails too, the posts stay on screen with the failure beside them.
+      olderRead.complete(const []);
+      await _settle(tester);
+      await _elapse(tester, seconds: 15);
+      expect(session.messageQueries, hasLength(4));
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+      expect(find.text(messagesFailed), findsOneWidget);
+      await _unmount(tester);
+    });
+
     testWidgets('stops reading desktop and agent posts on the timer after a '
         'relay deadline, until the forum is reopened or Retry', (tester) async {
       final deadline = RelayQueryException(503, '{"error":"query timed out"}');
