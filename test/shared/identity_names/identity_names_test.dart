@@ -415,6 +415,42 @@ void main() {
     expect(label, _whole(sources, roster)[member]!.name);
   });
 
+  test(
+    'a name shaped like a compact npub finds its bucket for every prefix',
+    () {
+      // The bucket is read back from the name's three characters after
+      // `npub1`, which carry the key's first 15 bits. The fourth digit varies
+      // as well, so each of the 32 bech32 characters appears in each of the
+      // three places.
+      final member = _key('4');
+      final seen = [<String>{}, <String>{}, <String>{}];
+      for (var prefix = 0; prefix < 4096; prefix++) {
+        final unnamed =
+            '${prefix.toRadixString(16).padLeft(3, '0')}'
+            '${(prefix >> 4 & 15).toRadixString(16)}${'7' * 60}';
+        final compact = shortPubkey(unnamed);
+        for (var i = 0; i < 3; i++) {
+          seen[i].add(compact[5 + i]);
+        }
+        final sources = IdentityNameSources(
+          viewer: _logan,
+          profiles: {
+            ..._sources().profiles,
+            member: UserProfile(pubkey: member, displayName: compact),
+          },
+        );
+        final roster = [unnamed, member, _logan];
+        final whole = _whole(sources, roster)[member]!;
+
+        // Named as an unnamed member's compact npub, so the name alone is not
+        // enough to tell the two apart.
+        expect(whole.qualifier, isNotNull, reason: unnamed);
+        expect(sources.scope(roster).resolve(member), whole, reason: unnamed);
+      }
+      expect([for (final characters in seen) characters.length], [32, 32, 32]);
+    },
+  );
+
   test('profiles outside the context do not create collisions', () {
     final names = _sources().scope([_wesAgent]);
     expect(names.labelFor(_wesAgent), 'Honey');
