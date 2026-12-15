@@ -11,7 +11,7 @@ class ProfileHeaderClock extends HookWidget {
     final label = [
       ?_displayLocation(city),
       if (zone != null)
-        DateFormat('h:mm a', 'en_US').format(tz.TZDateTime.from(now, zone)),
+        TimeOfDay.fromDateTime(tz.TZDateTime.from(now, zone)).format(context),
     ].join(' · ');
     if (label.isEmpty) return const SizedBox.shrink();
     final ios = Theme.of(context).platform == TargetPlatform.iOS;

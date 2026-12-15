@@ -231,57 +231,40 @@ class _LocationCard extends HookWidget {
       final country = comma > 0 ? location.substring(comma + 1).trim() : '';
       final clock = local == null
           ? ''
-          : DateFormat('h:mm a', 'en_US').format(local);
+          : TimeOfDay.fromDateTime(local).format(context);
       final caption = [
         clock,
         if (differenceLabel.isNotEmpty) differenceLabel,
       ].join(' · ');
-      final remoteOnly =
-          details.city
-                  ?.split(',')
-                  .any((part) => part.trim().toLowerCase() == 'remote') ==
-              true &&
-          (location.isEmpty || isProfileCountry(location));
-      if (coords == null && (remoteOnly || location.isEmpty)) {
-        final zoneLabel = switch (details.timeZone) {
-          'US/Eastern' ||
-          'America/New_York' ||
-          'America/Detroit' ||
-          'America/Toronto' => 'Eastern Time',
+      if (coords == null && (city == null || isProfileCountry(city))) {
+        final remote = details.city?.toLowerCase().contains('remote') ?? false;
+        final region = switch (zone?.name) {
+          'US/Eastern' || 'America/New_York' => 'East Coast',
+          'America/Detroit' || 'America/Toronto' => 'Eastern Time',
           'US/Central' || 'America/Chicago' => 'Central Time',
           'US/Mountain' || 'America/Denver' => 'Mountain Time',
-          'US/Pacific' ||
-          'America/Los_Angeles' ||
+          'US/Pacific' || 'America/Los_Angeles' => 'West Coast',
           'America/Vancouver' => 'Pacific Time',
-          _ =>
-            remoteOnly ? local?.timeZoneName : zone?.name.replaceAll('_', ' '),
+          _ => zone?.name.replaceAll('_', ' '),
         };
-        if (location.isEmpty && zoneLabel != null && local != null) {
-          return Column(
-            children: [
-              _aboutIconRow(
-                context,
-                BuzzIcons.world,
-                'Time zone',
-                zoneLabel,
-                afterBio: followsBio,
-              ),
+        final label = [
+          ?region,
+          if (city != null && (!remote || region == null)) city,
+          if (remote) 'Remote',
+        ].join(' · ');
+        return Column(
+          children: [
+            _aboutIconRow(
+              context,
+              BuzzIcons.world,
+              region == null ? 'Location' : 'Time zone',
+              label,
+              afterBio: followsBio,
+            ),
+            if (local != null) ...[
               _aboutDivider(context),
               _aboutIconRow(context, BuzzIcons.clock, 'Local time', caption),
             ],
-          );
-        }
-        return _FactRows(
-          fields: [
-            (
-              label: zoneLabel == null ? 'Location' : 'Time zone',
-              value: [
-                ?zoneLabel,
-                if (location.isNotEmpty) location,
-                if (remoteOnly) 'Remote',
-              ].join(' · '),
-            ),
-            if (local != null) (label: 'Local time', value: caption),
           ],
         );
       }

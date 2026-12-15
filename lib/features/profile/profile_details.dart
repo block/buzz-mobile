@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:intl/intl.dart';
 import 'package:timezone/data/latest.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:url_launcher/url_launcher.dart';
@@ -139,6 +138,10 @@ class ProfileDetailsCards extends StatelessWidget {
         ? about.trim()
         : details.talkToMeAbout?.trim() ?? '';
     if (Theme.of(context).platform == TargetPlatform.iOS) {
+      final city = _displayLocation(details.city);
+      final showOffice =
+          details.coordinates != null ||
+          (city != null && !isProfileCountry(city));
       final personal = {
         for (final field in details.personal)
           if (field.value.trim().isNotEmpty) field.label: field,
@@ -176,7 +179,7 @@ class ProfileDetailsCards extends StatelessWidget {
         ), copyable: true);
       }
       if (pronunciation != null) addRow(Icons.graphic_eq, pronunciation);
-      if (hasLocation && !hasPlace) {
+      if (hasLocation && !showOffice) {
         rows.add(
           _LocationCard(
             details: details,
@@ -186,9 +189,11 @@ class ProfileDetailsCards extends StatelessWidget {
           ),
         );
       }
+      if (personal.isNotEmpty) {
+        rows.add(_FactRows(fields: personal.values.toList()));
+      }
       if (pronouns != null) addRow(Icons.format_quote, pronouns);
-      final hasAbout =
-          description.isNotEmpty || rows.isNotEmpty || personal.isNotEmpty;
+      final hasAbout = description.isNotEmpty || rows.isNotEmpty;
       final hasRoster = details.lead != null || details.teammates.isNotEmpty;
       final teamName = details.team
           .where((f) => f.label == 'Team' && f.value.trim().isNotEmpty)
@@ -223,13 +228,12 @@ class ProfileDetailsCards extends StatelessWidget {
                         textStyle: _profileBodyTextStyle,
                       ),
                     for (final (index, row) in rows.indexed) ...[
-                      if (index > 0) _aboutDivider(context),
+                      if (row is _FactRows &&
+                          (index > 0 || description.isNotEmpty))
+                        const SizedBox(height: 32)
+                      else if (index > 0)
+                        _aboutDivider(context),
                       row,
-                    ],
-                    if (personal.isNotEmpty) ...[
-                      if (description.isNotEmpty || rows.isNotEmpty)
-                        const SizedBox(height: 32),
-                      _FactRows(fields: personal.values.toList()),
                     ],
                     const SizedBox(height: 30),
                   ],
@@ -237,7 +241,7 @@ class ProfileDetailsCards extends StatelessWidget {
                     _ArtworkFact(label: 'NIP-05', value: address),
                     const SizedBox(height: 30),
                   ],
-                  if (hasPlace) ...[
+                  if (showOffice) ...[
                     const ProfileSectionLabel(
                       label: 'Office Location',
                       title: true,
@@ -381,6 +385,7 @@ String? _displayLocation(String? raw) {
 
 // Representative centres for named directory regions without supplied coordinates.
 const _directoryCentres = {
+  'london, gb': (latitude: 51.51, longitude: -0.13),
   'san francisco, us': (latitude: 37.7749, longitude: -122.4194),
   'denver metro, us': (latitude: 39.7392, longitude: -104.9903),
   'nyc metro, us': (latitude: 40.7128, longitude: -74.0060),

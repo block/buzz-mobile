@@ -15,7 +15,7 @@ void main() {
     expect(compactProfileCity('Paris, France'), 'Paris, FR');
     expect(compactProfileCity('Remote'), 'Remote');
   });
-  testWidgets('maps named remote areas and shows only the country otherwise', (
+  testWidgets('maps named regions and shows remote clocks under About', (
     tester,
   ) async {
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -30,12 +30,13 @@ void main() {
       ),
     );
     for (final (city, label, latitude) in [
+      ('London, GB', 'London', 51.51),
       ('San Francisco (Remote), US', 'San Francisco', 37.7749),
       ('Denver Metro (Remote), US', 'Denver Metro', 39.7392),
       ('NYC Metro (Remote), US', 'NYC Metro', 40.7128),
       ('Southern CA (Remote), US', 'Southern CA', 34.0),
-      (null, 'Eastern Time', null),
-      ('Remote, US', 'Eastern Time · US · Remote', null),
+      (null, 'East Coast', null),
+      ('Remote, US', 'East Coast · Remote', null),
     ]) {
       await tester.pumpWidget(
         ProviderScope(
@@ -61,23 +62,19 @@ void main() {
       );
       if (latitude == null) {
         expect(globe, findsNothing);
-        if (city != null) {
-          expect(find.text('Time zone'), findsOneWidget);
-          expect(find.text('Local time'), findsOneWidget);
-        }
-        if (city == null) {
-          expect(find.byIcon(BuzzIcons.world), findsOneWidget);
-          expect(find.byType(Divider), findsOneWidget);
-          expect(find.bySemanticsLabel('Time zone'), findsOneWidget);
-          expect(find.bySemanticsLabel('Local time'), findsOneWidget);
-          expect(find.byIcon(BuzzIcons.clock), findsOneWidget);
-          expect(
-            tester.getTopLeft(find.text('About')).dy,
-            lessThan(tester.getTopLeft(find.text(label)).dy),
-          );
-          expect(find.text('Office Location'), findsNothing);
-          expect(find.text('Current time'), findsNothing);
-        }
+        expect(find.text('Time zone'), findsNothing);
+        expect(find.text('Local time'), findsNothing);
+        expect(find.byIcon(BuzzIcons.world), findsOneWidget);
+        expect(find.byType(Divider), findsOneWidget);
+        expect(find.bySemanticsLabel('Time zone'), findsOneWidget);
+        expect(find.bySemanticsLabel('Local time'), findsOneWidget);
+        expect(find.byIcon(BuzzIcons.clock), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('About')).dy,
+          lessThan(tester.getTopLeft(find.text(label)).dy),
+        );
+        expect(find.text('Office Location'), findsNothing);
+        expect(find.text('Current time'), findsNothing);
       } else {
         expect(
           (tester.widget<UiKitView>(globe).creationParams as Map)['latitude'],
@@ -86,6 +83,107 @@ void main() {
       }
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets('iOS updates About in place when directory data arrives', (
+    tester,
+  ) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    for (final use24HourClock in [false, true]) {
+      for (final city in [null, 'Remote, US', 'London, GB', null]) {
+        final mapped = city == 'London, GB';
+        final details = ProfileDetails(
+          city: city,
+          timeZone: 'Europe/London',
+          personal: [
+            if (city != null) ...[
+              (label: 'Email', value: 'alex@example.org'),
+              (label: 'Pronouns', value: 'they/them'),
+            ],
+          ],
+          team: [if (city != null) (label: 'Team', value: 'Design')],
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: MediaQuery(
+                  data: MediaQueryData(alwaysUse24HourFormat: use24HourClock),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        ProfileHeaderClock(
+                          city: city,
+                          zoneName: details.timeZone,
+                        ),
+                        ProfileDetailsCards(
+                          about: 'Bio',
+                          avatarUrl: null,
+                          username: 'alex',
+                          ldap: 'alex',
+                          details: details,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('About'), findsOneWidget);
+        expect(find.text('Contact'), findsNothing);
+        expect(find.text('Pronouns'), findsNothing);
+        expect(find.text('alex'), findsOneWidget);
+        expect(
+          find.text('alex@example.org'),
+          city == null ? findsNothing : findsOneWidget,
+        );
+        expect(find.text('Team'), city == null ? findsNothing : findsOneWidget);
+        expect(
+          find.text('Office Location'),
+          mapped ? findsOneWidget : findsNothing,
+        );
+        expect(find.byType(UiKitView), mapped ? findsOneWidget : findsNothing);
+        expect(
+          find.byIcon(BuzzIcons.world),
+          mapped ? findsNothing : findsOneWidget,
+        );
+        expect(
+          find.byIcon(BuzzIcons.clock),
+          mapped ? findsNothing : findsOneWidget,
+        );
+        final clocks = find.textContaining(RegExp(r'\d{1,2}:\d{2}'));
+        expect(clocks, findsNWidgets(2));
+        for (final label in tester.widgetList<Text>(clocks)) {
+          expect(RegExp('AM|PM').hasMatch(label.data!), !use24HourClock);
+        }
+        final dividers = find.byType(Divider);
+        expect(dividers, findsNWidgets(city != null && !mapped ? 4 : 2));
+        for (final divider in dividers.evaluate()) {
+          expect(
+            tester.getTopLeft(find.byWidget(divider.widget)).dx,
+            tester.getTopLeft(find.text('alex')).dx,
+          );
+        }
+        if (city != null && !mapped) {
+          expect(
+            tester.getTopLeft(find.text('they/them')).dy,
+            greaterThan(tester.getTopLeft(clocks.last).dy),
+          );
+        }
+      }
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('iOS globe tracks appearance and lets the profile scroll', (
     tester,
   ) async {
