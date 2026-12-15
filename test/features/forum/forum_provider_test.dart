@@ -1,8 +1,14 @@
+import 'dart:async';
+
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_provider.dart';
+import 'package:buzz/shared/auth/auth_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart' as http_testing;
+import 'package:nostr/nostr.dart' as nostr;
 
 const _forum = 'forum-1';
 const _otherForum = 'forum-2';
@@ -166,6 +172,143 @@ Future<List<String>> _postIds(_FakeRelaySession session) async {
 
 Never _bridgeFails(NostrFilter _) =>
     throw RelayQueryException(500, '{"error":"internal server error"}');
+
+const _firstRelay = 'https://first.example';
+const _secondRelay = 'https://second.example';
+
+/// The app's own relay session over two communities' relays, faked at the
+/// HTTP client and the WebSocket. The session starts on [_firstRelay], whose
+/// HTTP query stays out until the test ends it through [firstRelayQuery].
+class _TwoCommunities {
+  _TwoCommunities() {
+    final session = RelaySessionNotifier(
+      httpClient: http_testing.MockClient(
+        (request) => request.url.origin == _firstRelay
+            ? firstRelayQuery.future
+            : Future.value(http.Response('[]', 200)),
+      ),
+      socketFactory:
+          ({
+            required wsUrl,
+            required nsec,
+            required onMessage,
+            required onConnected,
+            required onDisconnected,
+          }) {
+            final socket = _RecordingSocket(
+              wsUrl: wsUrl,
+              nsec: nsec,
+              onMessage: onMessage,
+              onConnected: onConnected,
+              onDisconnected: onDisconnected,
+            );
+            sockets.add(socket);
+            return socket;
+          },
+    );
+    container = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        relayConfigProvider.overrideWith(() => _config),
+        authProvider.overrideWith(_SignedIn.new),
+      ],
+    );
+    addTearDown(container.dispose);
+  }
+
+  final _nsec = nostr.Keys.generate().nsec;
+  late final _config = _RelayConfig(_firstRelay, _nsec);
+  late final ProviderContainer container;
+
+  /// The answer of the first relay's HTTP query.
+  final firstRelayQuery = Completer<http.Response>();
+
+  /// One socket for each relay the session connected to, in order.
+  final sockets = <_RecordingSocket>[];
+
+  /// Connects the session to the first relay.
+  Future<void> open() async {
+    await container.read(authProvider.future);
+    container.listen(relaySessionProvider, (_, _) {});
+    await _connectNewestSocket();
+  }
+
+  /// Switches community: the session is rebuilt for the second relay and
+  /// connects to it.
+  Future<void> switchCommunity() async {
+    _config.update(baseUrl: _secondRelay, nsec: _nsec);
+    await _connectNewestSocket();
+  }
+
+  Future<void> _connectNewestSocket() async {
+    await _pendingWork();
+    sockets.last.connectSuccessfully();
+    await _pendingWork();
+  }
+
+  /// Starts the desktop and agent read of [_forum]. The result is what the
+  /// read fails with, or null if it succeeds.
+  Future<Object?> readMessages() => container
+      .read(forumMessagesProvider(_forum).future)
+      .then<Object?>((_) => null, onError: (Object error) => error);
+}
+
+/// Lets the work already scheduled run, such as sending a request or
+/// handling its answer.
+Future<void> _pendingWork() => Future<void>.delayed(Duration.zero);
+
+class _RelayConfig extends RelayConfigNotifier {
+  _RelayConfig(this._baseUrl, this._nsec);
+
+  final String _baseUrl;
+  final String _nsec;
+
+  @override
+  RelayConfig build() => RelayConfig(baseUrl: _baseUrl, nsec: _nsec);
+}
+
+class _SignedIn extends AuthNotifier {
+  @override
+  Future<AuthState> build() async =>
+      const AuthState(status: AuthStatus.authenticated);
+}
+
+/// A relay WebSocket that connects when told and records what the app sends.
+class _RecordingSocket extends RelaySocket {
+  _RecordingSocket({
+    required super.wsUrl,
+    required super.nsec,
+    required super.onMessage,
+    required super.onConnected,
+    required super.onDisconnected,
+  }) : _receive = onMessage,
+       _connected = onConnected;
+
+  final void Function(List<dynamic> message) _receive;
+  final void Function() _connected;
+  final _sent = <List<dynamic>>[];
+
+  /// The history requests (REQ) the app sent on this socket.
+  List<List<dynamic>> get historyRequests => [
+    for (final frame in _sent)
+      if (frame.first == 'REQ') frame,
+  ];
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  void send(List<dynamic> payload) => _sent.add(payload);
+
+  @override
+  void dispose() {}
+
+  void connectSuccessfully() => _connected();
+
+  /// Ends history request [request] with no events.
+  void answerEmpty(List<dynamic> request) => _receive(['EOSE', request[1]]);
+}
 
 void main() {
   group('forum post list', () {
@@ -404,6 +547,70 @@ void main() {
       );
 
       expect(await _postIds(session), [_id(2), _id(1)]);
+    });
+  });
+
+  group('desktop and agent read on the app\'s relay session', () {
+    test('falls back to a WebSocket read on the same relay when the HTTP '
+        'query loses its connection', () async {
+      final relays = _TwoCommunities();
+      await relays.open();
+      final read = relays.readMessages();
+      await _pendingWork();
+
+      relays.firstRelayQuery.completeError(
+        http.ClientException('Connection closed'),
+      );
+      await _pendingWork();
+
+      final request = relays.sockets.single.historyRequests.single;
+      expect(request[2], {
+        'kinds': [_desktopMessage, _agentMessage],
+        'limit': 50,
+        '#h': [_forum],
+      });
+      relays.sockets.single.answerEmpty(request);
+      expect(await read, isNull);
+    });
+
+    test('sends no WebSocket read to either relay when the HTTP query is '
+        'answered after a community switch', () async {
+      final relays = _TwoCommunities();
+      await relays.open();
+      final read = relays.readMessages();
+      await _pendingWork();
+
+      await relays.switchCommunity();
+      // A relay with no query endpoint: the answer that falls back when
+      // there was no switch.
+      relays.firstRelayQuery.complete(http.Response('not found', 404));
+      await _pendingWork();
+
+      expect(relays.sockets, hasLength(2));
+      for (final socket in relays.sockets) {
+        expect(socket.historyRequests, isEmpty);
+      }
+      expect(await read, isStateError);
+    });
+
+    test('sends no WebSocket read to either relay when the HTTP query '
+        'loses its connection after a community switch', () async {
+      final relays = _TwoCommunities();
+      await relays.open();
+      final read = relays.readMessages();
+      await _pendingWork();
+
+      await relays.switchCommunity();
+      relays.firstRelayQuery.completeError(
+        http.ClientException('Connection closed'),
+      );
+      await _pendingWork();
+
+      expect(relays.sockets, hasLength(2));
+      for (final socket in relays.sockets) {
+        expect(socket.historyRequests, isEmpty);
+      }
+      expect(await read, isA<http.ClientException>());
     });
   });
 

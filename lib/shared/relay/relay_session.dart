@@ -141,6 +141,11 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   /// before reading from or publishing through it.
   String? get relayUrl => _relayUrl;
 
+  /// Counts the times this session was rebuilt or disposed. A rebuild can
+  /// keep the relay and change who is signed in, so work that awaits
+  /// compares this, not [relayUrl], before it sends a further request.
+  int get contextGeneration => _contextGeneration;
+
   /// Changes when a rebuild (e.g. auth completing) drops every live
   /// subscription without a CLOSED, so a holder can tell its own is gone.
   Object get liveSubscriptionOwner => _liveSubscriptionOwner;

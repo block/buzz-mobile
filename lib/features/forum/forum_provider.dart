@@ -105,6 +105,10 @@ final forumPostListProvider = Provider.family<List<ForumPost>, String>((
 ///
 /// What follows a failed query depends on how it failed:
 ///
+/// - The session was rebuilt while the query was out, as when the user
+///   switches community: the failure is rethrown with no second request,
+///   whatever the failure was. The session now serves another community,
+///   and a WebSocket request would ask that one for this forum.
 /// - The client times out waiting for the HTTP answer, the connection is
 ///   lost, or the relay answers with an error status (404 from a relay with
 ///   no such endpoint included): one WebSocket request for the same kinds
@@ -122,6 +126,7 @@ Future<List<NostrEvent>> _fetchForumMessages(
   RelaySessionNotifier session,
   String channelId,
 ) async {
+  final generation = session.contextGeneration;
   try {
     return await session.queryRelay([
       NostrFilters.forumMessages(
@@ -131,7 +136,10 @@ Future<List<NostrEvent>> _fetchForumMessages(
       ),
     ]);
   } catch (error) {
-    if (isRelayDeadlineError(error) || isRelayChannelAccessDenied(error)) {
+    final sessionRebuilt = session.contextGeneration != generation;
+    if (sessionRebuilt ||
+        isRelayDeadlineError(error) ||
+        isRelayChannelAccessDenied(error)) {
       rethrow;
     }
     debugPrint(
