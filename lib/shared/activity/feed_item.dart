@@ -95,17 +95,12 @@ class HomeFeedResponse {
   /// False when a source failed to load, so the feed may be missing items.
   final bool complete;
 
-  /// True while Activity reads again because items a full source showed
-  /// turned quiet: older items may follow. Not ready, but not a failure.
-  final bool settling;
-
   HomeFeedResponse({
     required this.mentions,
     required this.needsAction,
     required this.activity,
     required this.agentActivity,
     this.complete = true,
-    this.settling = false,
   });
 
   factory HomeFeedResponse.fromJson(Map<String, dynamic> json) {

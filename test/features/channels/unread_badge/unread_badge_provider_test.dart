@@ -66,20 +66,18 @@ FeedItem _item({
   category: category,
 );
 
-HomeFeedResponse _feed(
-  List<FeedItem> items, {
-  bool complete = true,
-  bool settling = false,
-}) => HomeFeedResponse(
-  mentions: items.where((item) => item.category == 'mention').toList(),
-  needsAction: items.where((item) => item.category == 'needs_action').toList(),
-  activity: items.where((item) => item.category == 'activity').toList(),
-  agentActivity: items
-      .where((item) => item.category == 'agent_activity')
-      .toList(),
-  complete: complete,
-  settling: settling,
-);
+HomeFeedResponse _feed(List<FeedItem> items, {bool complete = true}) =>
+    HomeFeedResponse(
+      mentions: items.where((item) => item.category == 'mention').toList(),
+      needsAction: items
+          .where((item) => item.category == 'needs_action')
+          .toList(),
+      activity: items.where((item) => item.category == 'activity').toList(),
+      agentActivity: items
+          .where((item) => item.category == 'agent_activity')
+          .toList(),
+      complete: complete,
+    );
 
 class _Fixture {
   _Fixture({
@@ -363,20 +361,6 @@ void main() {
     await fixture.load();
     expect(fixture.badge, UnreadBadge.pending);
   });
-
-  test(
-    'pending while Activity rereads for messages that turned quiet',
-    () async {
-      final fixture = _Fixture(
-        contexts: {'ch-a': 100},
-        activity: _ActivityNotifier(
-          (_) async => _feed([_item()], settling: true),
-        ),
-      );
-      await fixture.load();
-      expect(fixture.badge, UnreadBadge.pending);
-    },
-  );
 
   test('pending while Activity has not loaded', () async {
     final fixture = _Fixture(
@@ -675,7 +659,9 @@ void main() {
     );
     await fixture.load();
 
-    // The refill reads to the end of history, so the feed is complete.
+    // The one agents-only mention leaves the window short of the limit, so
+    // Activity pages once, as main does; that page reaches the end of
+    // history, and the extension-quiet mention isn't shown.
     final feed = await fixture.container.read(activityProvider.future);
     expect(feed.mentions, hasLength(48));
     expect(feed.complete, isTrue);

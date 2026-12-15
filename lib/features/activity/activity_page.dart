@@ -517,9 +517,7 @@ class ActivityPage extends HookConsumerWidget {
       // A read that failed with nothing to show offers Retry, not an empty
       // inbox.
       bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
-    } else if (allItems.isEmpty &&
-        (!hasLoadedOnce.value || feed?.settling == true)) {
-      // A reread for messages that turned quiet is still loading.
+    } else if (!hasLoadedOnce.value && allItems.isEmpty) {
       bodySliver = const _LoadingSkeleton();
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(

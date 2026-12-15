@@ -16,7 +16,6 @@ import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
-import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
 import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
@@ -86,6 +85,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     histories.add(filter);
     if (failHistory) throw StateError('relay unavailable');
+    if (failPages && filter.until != null) {
+      throw StateError('page read failed');
+    }
     final h = filter.tags['#h'];
     if (h != null && failDmHistory) throw StateError('DM read failed');
     if (h != null) dmQueries.add(h);
@@ -570,16 +572,11 @@ void main() {
   });
 
   // How the window's agent mentions turn quiet: the extension names the
-  // channel before the feed is read, while it is read, after it, or the
-  // channel was named but only listed (its type known) after the read.
-  for (final when in [
-    'named before',
-    'named during',
-    'named after',
-    'listed after',
-  ]) {
-    test('a full mention window that turns quiet, $when the read, is paged '
-        'past to the end of history and stays complete', () async {
+  // channel before the feed is read, after it, or the channel was named but
+  // only listed (its type known) after the read.
+  for (final when in ['named before', 'named after', 'listed after']) {
+    test('a full mention window that turns quiet, $when the read, hides them, '
+        'pages nothing and stays complete', () async {
       final agent = 'a' * 64;
       final person = 'b' * 64;
       NostrEvent mention(String id, String author, int at) => NostrEvent(
@@ -630,328 +627,47 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
-      void name(List<QuietAgentConversation> conversations) =>
-          (container.read(quietAgentScopesProvider.notifier) as _QuietScopes)
-              .set(QuietAgentScopes.of(conversations));
-      const named = [QuietAgentConversation.channel('channel-1')];
-
-      await container.read(channelsProvider.future);
-      if (when == 'named before' || when == 'listed after') name(named);
-      final start = session.queries.length;
-      final gate = when == 'named during'
-          ? session.mentionFetchGate = Completer<void>()
-          : null;
       final inbox = container.listen(inboxItemsProvider, (_, _) {});
       addTearDown(inbox.close);
-      if (gate != null) {
-        // The extension names it while the first batch is on the relay.
-        await pumpEventQueue();
-        name(named);
-        container.read(quietAgentMessagesProvider);
-        session.mentionFetchGate = null;
-        gate.complete();
-      }
-      final first = await container.read(activityProvider.future);
-      var feed = first;
-      if (when == 'named after' || when == 'listed after') {
-        expect(first.mentions, hasLength(49));
-        expect(first.complete, isTrue);
+      void name() =>
+          (container.read(quietAgentScopesProvider.notifier) as _QuietScopes)
+              .set(
+                QuietAgentScopes.of(const [
+                  QuietAgentConversation.channel('channel-1'),
+                ]),
+              );
+
+      await container.read(channelsProvider.future);
+      if (when != 'named after') name();
+      var feed = await container.read(activityProvider.future);
+      final reads = session.queries.length;
+      if (when == 'named before') {
+        expect(feed.mentions, isEmpty);
+        expect(feed.complete, isTrue);
+      } else {
+        expect(feed.mentions, hasLength(49));
+        expect(feed.complete, isTrue);
         if (when == 'named after') {
-          name(named);
+          name();
           container.read(quietAgentMessagesProvider);
         } else {
           channels.list([channel]);
         }
-        // Activity reads once more, with main's read, and pages past them.
-        await pumpEventQueue();
+        await Future<void>.value();
         feed = await container.read(activityProvider.future);
-        expect(feed, isNot(same(first)));
+        expect(feed.complete, isTrue);
       }
-      expect(feed.mentions.map((item) => item.id), ['older-person']);
-      expect(feed.complete, isTrue);
-      expect(inbox.read().map((item) => item.id), ['older-person']);
-      // One batch and one page, which ends history; a read before the
-      // change adds its batch.
-      final reads = session.queries.length;
-      expect(reads - start, when == 'named before' ? 2 : 3);
-
-      // A later change that quiets nothing it showed reads nothing again.
-      name([...named, const QuietAgentConversation.channel('channel-2')]);
-      container.read(quietAgentMessagesProvider);
-      await pumpEventQueue();
-      expect(session.queries.length, reads);
-      expect(await container.read(activityProvider.future), same(feed));
+      // A known limit, as main has for full windows: the older person's
+      // mention stays hidden until newer mentions push the quiet ones out.
+      expect(inbox.read(), isEmpty);
+      expect(
+        feed.mentions.map((item) => item.id),
+        isNot(contains('older-person')),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(session.queries.length, reads, reason: 'no page past them');
     });
   }
-
-  // Each naming lands while a read's first batch is on the relay. Two are
-  // caught by the read itself; a third reaches the read cap and is caught
-  // once the feed is published.
-  for (final namings in [2, 3]) {
-    test('$namings namings across the first reads still page past every '
-        'quiet mention', () async {
-      final agent = 'a' * 64;
-      final person = 'b' * 64;
-      final ids = ['one', 'two', 'three'].take(namings).toList();
-      NostrEvent mention(String id, String author, String channel, int at) =>
-          NostrEvent(
-            id: id,
-            pubkey: author,
-            createdAt: 1_700_000_000 + at,
-            kind: 9,
-            tags: [
-              const ['p', 'me_pk'],
-              ['h', channel],
-            ],
-            content: 'progress',
-            sig: '',
-          );
-      // 40 older person mentions behind 50 agent mentions spread over the
-      // channels.
-      final session = _RecordingSessionNotifier();
-      for (var i = 0; i < 40; i++) {
-        session.seed(
-          mention('person-${i.toString().padLeft(2, '0')}', person, 'one', i),
-        );
-      }
-      for (var i = 0; i < 50; i++) {
-        session.seed(
-          mention(
-            'agent-${i.toString().padLeft(2, '0')}',
-            agent,
-            ids[i % namings],
-            100 + i,
-          ),
-        );
-      }
-      Channel channel(String id) => Channel(
-        id: id,
-        name: id,
-        channelType: 'stream',
-        visibility: 'open',
-        description: '',
-        createdBy: 'x',
-        createdAt: DateTime(2025),
-        memberCount: 2,
-        isMember: true,
-      );
-      final container = ProviderContainer(
-        overrides: [
-          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
-          myPubkeyProvider.overrideWithValue('me_pk'),
-          relaySessionProvider.overrideWith(() => session),
-          channelsProvider.overrideWith(
-            () => _FixedChannelsNotifier([for (final id in ids) channel(id)]),
-          ),
-          quietAgentScopesProvider.overrideWith(_QuietScopes.new),
-          knownAgentPubkeysProvider.overrideWithValue({agent}),
-          userCacheProvider.overrideWith(_NoProfiles.new),
-        ],
-      );
-      addTearDown(container.dispose);
-      void name(Iterable<String> channels) {
-        (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
-          QuietAgentScopes.of([
-            for (final id in channels) QuietAgentConversation.channel(id),
-          ]),
-        );
-        container.read(quietAgentMessagesProvider);
-      }
-
-      await container.read(channelsProvider.future);
-      var gate = session.batchGate = Completer<void>();
-      final inbox = container.listen(inboxItemsProvider, (_, _) {});
-      addTearDown(inbox.close);
-      await pumpEventQueue();
-      for (var k = 1; k <= namings; k++) {
-        name(ids.take(k));
-        final next = k < namings ? Completer<void>() : null;
-        session.batchGate = next;
-        gate.complete();
-        if (next == null) break;
-        await pumpEventQueue();
-        gate = next;
-      }
-
-      var feed = await container.read(activityProvider.future);
-      if (namings == 3) {
-        await pumpEventQueue();
-        feed = await container.read(activityProvider.future);
-      }
-      expect(feed.mentions, hasLength(40));
-      expect(feed.mentions.every((item) => item.pubkey == person), isTrue);
-      expect(feed.complete, isTrue);
-      expect(inbox.read(), hasLength(40));
-    });
-  }
-
-  test('a reread for quiet messages keeps Home and the badge pending, '
-      'without an error, until it settles', () async {
-    final agent = 'a' * 64;
-    final person = 'b' * 64;
-    NostrEvent mention(String id, String author, String channel, int at) =>
-        NostrEvent(
-          id: id,
-          pubkey: author,
-          createdAt: 1_700_000_000 + at,
-          kind: 9,
-          tags: [
-            const ['p', 'me_pk'],
-            ['h', channel],
-          ],
-          content: 'progress',
-          sig: '',
-        );
-    // An older person's mention behind 50 agent mentions in another channel.
-    final session = _RecordingSessionNotifier()
-      ..seed(mention('older-person', person, 'one', 0));
-    for (var i = 0; i < 50; i++) {
-      session.seed(
-        mention('agent-${i.toString().padLeft(2, '0')}', agent, 'two', 1 + i),
-      );
-    }
-    final container = _quietContainer(session, agent, [
-      'one',
-      'two',
-    ], readReady: true);
-    final inbox = container.listen(inboxItemsProvider, (_, _) {});
-    addTearDown(inbox.close);
-    final ready = container.listen(catchUpCountReadyProvider, (_, _) {});
-    addTearDown(ready.close);
-    await container.read(channelsProvider.future);
-    final loaded = await container.read(activityProvider.future);
-    expect(loaded.mentions, hasLength(50));
-    await pumpEventQueue();
-    expect(ready.read(), isTrue);
-    expect(container.read(catchUpIncompleteProvider), isFalse);
-
-    // Named while the reread's batch is held.
-    final gate = session.batchGate = Completer<void>();
-    _name(container, ['two']);
-    await pumpEventQueue();
-    final settling = container.read(activityProvider).requireValue;
-    expect(settling.settling, isTrue);
-    expect(inbox.read(), isEmpty);
-    expect(ready.read(), isFalse);
-    expect(container.read(catchUpIncompleteProvider), isFalse);
-
-    session.batchGate = null;
-    gate.complete();
-    await pumpEventQueue();
-    final settled = container.read(activityProvider).requireValue;
-    expect(settled.settling, isFalse);
-    expect(settled.complete, isTrue);
-    expect(ready.read(), isTrue);
-    expect(inbox.read().map((item) => item.id), ['older-person']);
-  });
-
-  for (final quietCount in [1, 60, 160]) {
-    test('with $quietCount quiet mentions in a full window, a live event '
-        'sends one query and keeps what main shows', () async {
-      final agent = 'a' * 64;
-      final person = 'b' * 64;
-      NostrEvent mention(String id, String author, String channel, int at) =>
-          NostrEvent(
-            id: id,
-            pubkey: author,
-            createdAt: 1_700_000_000 + at,
-            kind: 9,
-            tags: [
-              const ['p', 'me_pk'],
-              ['h', channel],
-            ],
-            content: 'progress',
-            sig: '',
-          );
-      final session = _RecordingSessionNotifier();
-      for (var i = 0; i < 60; i++) {
-        session.seed(
-          mention('person-${i.toString().padLeft(2, '0')}', person, 'one', i),
-        );
-      }
-      for (var i = 0; i < quietCount; i++) {
-        session.seed(
-          mention(
-            'agent-${i.toString().padLeft(3, '0')}',
-            agent,
-            'two',
-            100 + i,
-          ),
-        );
-      }
-      final container = _quietContainer(session, agent, ['one', 'two']);
-      _name(container, ['two']);
-      final inbox = container.listen(inboxItemsProvider, (_, _) {});
-      addTearDown(inbox.close);
-      await container.read(channelsProvider.future);
-      await container.read(activityProvider.future);
-      await pumpEventQueue();
-      // Main's depth is the window and three pages: 200 messages.
-      final shown = (200 - quietCount).clamp(0, 50);
-      expect(inbox.read(), hasLength(shown));
-
-      var published = 0;
-      final feeds = container.listen(activityProvider, (_, _) => published++);
-      addTearDown(feeds.close);
-      for (var live = 0; live < 3; live++) {
-        final queries = session.queries.length;
-        final before = published;
-        session.emit(mention('live-agent-$live', agent, 'two', 1000 + live));
-        // The live refresh publishes once it has read.
-        await _waitFor(() => published > before);
-        await pumpEventQueue();
-        expect(session.queries.length - queries, 1, reason: 'live $live');
-        final depth = 200 - quietCount - live - 1;
-        expect(inbox.read(), hasLength(depth.clamp(0, 50)));
-      }
-      final feed = container.read(activityProvider).requireValue;
-      expect(feed.complete, isTrue);
-    });
-  }
-
-  test('naming a channel during the first batch, then failing the second '
-      'read, keeps the mentions the first read found', () async {
-    final agent = 'a' * 64;
-    final person = 'b' * 64;
-    final session = _RecordingSessionNotifier();
-    NostrEvent mention(String id, String author, int at) => NostrEvent(
-      id: id,
-      pubkey: author,
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: const [
-        ['p', 'me_pk'],
-        ['h', 'one'],
-      ],
-      content: 'progress',
-      sig: '',
-    );
-    for (var i = 0; i < 49; i++) {
-      session.seed(
-        mention('person-${i.toString().padLeft(2, '0')}', person, i),
-      );
-    }
-    session.seed(mention('agent', agent, 100));
-    final container = _quietContainer(session, agent, ['one']);
-    await container.read(channelsProvider.future);
-    final first = session.batchGate = Completer<void>();
-    final inbox = container.listen(inboxItemsProvider, (_, _) {});
-    addTearDown(inbox.close);
-    await pumpEventQueue();
-    _name(container, ['one']);
-    // The second read's batch is held, then fails on both transports.
-    final second = session.batchGate = Completer<void>();
-    first.complete();
-    await pumpEventQueue();
-    session.failHistory = true;
-    session.batchGate = null;
-    second.complete();
-    final feed = await container.read(activityProvider.future);
-
-    expect(feed.complete, isFalse);
-    expect(inbox.read(), hasLength(49));
-    expect(inbox.read().map((item) => item.id), isNot(contains('agent')));
-  });
 
   test('a pull to refresh that fails on both transports keeps the rows the '
       'feed showed', () async {
@@ -976,93 +692,50 @@ void main() {
     expect(inbox.read(), hasLength(49));
   });
 
-  test('a pull to refresh pages again, and drops a paged mention the relay '
-      'no longer returns', () async {
-    final agent = 'a' * 64;
-    final person = 'b' * 64;
-    NostrEvent mention(String id, String author, String channel, int at) =>
-        NostrEvent(
-          id: id,
-          pubkey: author,
-          createdAt: 1_700_000_000 + at,
-          kind: 9,
-          tags: [
-            const ['p', 'me_pk'],
-            ['h', channel],
-          ],
-          content: 'progress',
-          sig: '',
-        );
-    final session = _RecordingSessionNotifier()
-      ..seed(mention('older-person', person, 'one', 0));
-    for (var i = 0; i < 50; i++) {
+  test('a source whose page keeps failing keeps no more rows than one read '
+      'shows', () async {
+    NostrEvent agentsOnly(String id, int at) => NostrEvent(
+      id: id,
+      pubkey: 'agent_pk',
+      createdAt: at,
+      kind: 9,
+      tags: const [
+        ['p', 'me_pk'],
+        ['h', 'channel-1'],
+        ['audience', 'agents'],
+      ],
+      content: 'progress',
+      sig: '',
+    );
+    final session = _RecordingSessionNotifier();
+    for (var i = 0; i < 49; i++) {
       session.seed(
-        mention('agent-${i.toString().padLeft(2, '0')}', agent, 'two', 1 + i),
+        _mentionEvent('old-${i.toString().padLeft(2, '0')}', 100 + i),
       );
     }
-    final container = _quietContainer(session, agent, ['one', 'two']);
-    _name(container, ['two']);
+    // One agents-only mention keeps the window short, so each read pages.
+    session.seed(agentsOnly('agents-only', 200));
+    final container = _quietContainer(session, 'a' * 64, const []);
     final inbox = container.listen(inboxItemsProvider, (_, _) {});
     addTearDown(inbox.close);
     await container.read(channelsProvider.future);
     await container.read(activityProvider.future);
     await pumpEventQueue();
-    expect(inbox.read().map((item) => item.id), ['older-person']);
-
-    session.unseed('older-person');
-    final queries = session.queries.length;
-    await container.read(activityProvider.notifier).refresh();
-    await pumpEventQueue();
-    expect(session.queries.length - queries, 2, reason: 'a batch and a page');
-    expect(inbox.read(), isEmpty);
-  });
-
-  test('a failed reread for quiet messages keeps the rows the feed showed '
-      'and reports the read incomplete', () async {
-    final agent = 'a' * 64;
-    final person = 'b' * 64;
-    final session = _RecordingSessionNotifier();
-    NostrEvent mention(String id, String author, int at) => NostrEvent(
-      id: id,
-      pubkey: author,
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: const [
-        ['p', 'me_pk'],
-        ['h', 'one'],
-      ],
-      content: 'progress',
-      sig: '',
-    );
-    for (var i = 0; i < 49; i++) {
-      session.seed(
-        mention('person-${i.toString().padLeft(2, '0')}', person, i),
-      );
-    }
-    session.seed(mention('agent', agent, 100));
-    final container = _quietContainer(session, agent, ['one']);
-    final inbox = container.listen(inboxItemsProvider, (_, _) {});
-    addTearDown(inbox.close);
-    await container.read(channelsProvider.future);
-    expect(
-      (await container.read(activityProvider.future)).mentions,
-      hasLength(50),
-    );
-
-    session.failHistory = true;
-    _name(container, ['one']);
-    await pumpEventQueue();
-    final feed = container.read(activityProvider).requireValue;
-    expect(feed.settling, isFalse);
-    expect(feed.complete, isFalse);
     expect(inbox.read(), hasLength(49));
-    expect(inbox.read().map((item) => item.id), isNot(contains('agent')));
 
-    // It isn't reread again until something else reads it.
-    final reads = session.queries.length;
-    _name(container, ['one', 'two']);
-    await pumpEventQueue();
-    expect(session.queries.length, reads);
+    // Ten newer mentions arrive, and every page now fails on both transports.
+    session.failPages = true;
+    for (var round = 0; round < 2; round++) {
+      for (var i = 0; i < 10; i++) {
+        session.seed(_mentionEvent('new-$round-$i', 300 + round * 10 + i));
+      }
+      await container.read(activityProvider.notifier).refresh();
+      await pumpEventQueue();
+      final feed = container.read(activityProvider).requireValue;
+      expect(feed.complete, isFalse, reason: 'round $round');
+      expect(feed.mentions, hasLength(49), reason: 'round $round');
+      expect(feed.mentions.first.id, 'new-$round-9');
+    }
   });
 
   test('an approval that arrives while the first read pages past quiet '
@@ -2803,15 +2476,6 @@ ProviderContainer _quietContainer(
   );
   addTearDown(container.dispose);
   return container;
-}
-
-void _name(ProviderContainer container, List<String> channelIds) {
-  (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
-    QuietAgentScopes.of([
-      for (final id in channelIds) QuietAgentConversation.channel(id),
-    ]),
-  );
-  container.read(quietAgentMessagesProvider);
 }
 
 class _CaughtUpChannels extends _FixedChannelsNotifier {
