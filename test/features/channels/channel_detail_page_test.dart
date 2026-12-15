@@ -3637,6 +3637,65 @@ void main() {
     });
 
     testWidgets(
+      'an agent found by direct DM lookup counts as an agent for sends',
+      (tester) async {
+        final relaySession = _IdentityUpdateRelaySession()
+          ..directIdentityProfiles = const [
+            NostrEvent(
+              id: 'old-agent-profile',
+              pubkey: 'alice',
+              createdAt: 1,
+              kind: 10100,
+              tags: [],
+              content: '{"name":"Agent"}',
+              sig: 'sig',
+            ),
+          ];
+        final dmChannel = Channel(
+          id: _channelId,
+          name: 'Agent DM',
+          channelType: 'dm',
+          visibility: 'private',
+          description: 'Direct message',
+          createdBy: 'self',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          participants: const ['Self', 'Alice'],
+          participantPubkeys: const ['self', 'alice'],
+          isMember: true,
+        );
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            channel: dmChannel,
+            relaySessionNotifier: relaySession,
+            members: [
+              ChannelMember(
+                pubkey: 'self',
+                role: 'member',
+                joinedAt: DateTime(2025),
+              ),
+              ChannelMember(
+                pubkey: 'alice',
+                role: 'member',
+                joinedAt: DateTime(2025),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Only the direct history read found her; no live event arrived.
+        expect(relaySession.directIdentityFilter, isNotNull);
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ChannelDetailPage)),
+        );
+        expect(container.read(resolvedAgentPubkeysProvider), {'alice'});
+      },
+    );
+
+    testWidgets(
       'keeps Huddle hidden if the live identity subscription closes',
       (tester) async {
         final relaySession = _IdentityUpdateRelaySession();

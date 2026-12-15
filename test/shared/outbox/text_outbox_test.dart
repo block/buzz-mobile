@@ -9,6 +9,7 @@ import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/text_outbox_delivery.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
@@ -393,8 +394,10 @@ void main() {
         showAccepted: (_, _) {},
       );
 
-  /// Queues a 1:1 DM with an agent through the composer's path.
-  Future<String> queueAgentDm() async {
+  /// Queues a 1:1 DM with an agent through the composer's path. With
+  /// [resolvedByDm], the cached profile is plain and only the DM page's own
+  /// identity lookup knows the partner is an agent.
+  Future<String> queueAgentDm({bool resolvedByDm = false}) async {
     final agent = 'a' * 64;
     final dm = Channel(
       id: 'channel',
@@ -415,12 +418,17 @@ void main() {
         latestChannelMembersProvider(dm.id).overrideWithValue(null),
         userCacheProvider.overrideWith(
           () => _Cache({
-            agent: UserProfile(pubkey: agent, ownerPubkey: _reference),
+            agent: resolvedByDm
+                ? UserProfile(pubkey: agent, declaresAgent: false)
+                : UserProfile(pubkey: agent, ownerPubkey: _reference),
           }),
         ),
       ],
     );
     addTearDown(container.dispose);
+    if (resolvedByDm) {
+      container.read(resolvedAgentPubkeysProvider.notifier).add(agent);
+    }
     await container.read(queueConversationTextProvider)(
       scope: _scope,
       id: 'send',
@@ -489,6 +497,30 @@ void main() {
       ],
     );
   });
+
+  test(
+    'a 1:1 agent only the DM lookup resolved is tagged when the composer '
+    'queues it, through a restart, from a plain profile with no directory',
+    () async {
+      final agent = await queueAgentDm(resolvedByDm: true);
+      reopen();
+
+      final relay = _Relay();
+      expect(
+        await delivery(
+          relay,
+          profiles: {agent: UserProfile(pubkey: agent, declaresAgent: false)},
+        ).drain(_scope, () => true),
+        isFalse,
+      );
+      expect(
+        relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+        [
+          ['p', agent],
+        ],
+      );
+    },
+  );
 
   test('a queued DM with a known person, as in a muted DM, signs without '
       'tagging them', () async {

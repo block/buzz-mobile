@@ -34,6 +34,10 @@ Future<void Function()> _subscribeToDmIdentityUpdates(
   final agentPubkeys = <String>{};
 
   void publishAgentPubkeys() {
+    // Whether found by the direct history read or the live subscription,
+    // sends from anywhere count these as agents.
+    final resolved = ref.read(resolvedAgentPubkeysProvider.notifier);
+    agentPubkeys.forEach(resolved.add);
     onAgentPubkeysChanged(Set.unmodifiable(agentPubkeys));
   }
 
@@ -47,7 +51,6 @@ Future<void Function()> _subscribeToDmIdentityUpdates(
       }
     } else if (event.kind == 10100) {
       agentPubkeys.add(event.pubkey.toLowerCase());
-      ref.read(resolvedAgentPubkeysProvider.notifier).add(event.pubkey);
       publishAgentPubkeys();
       ref.invalidate(agentDirectoryProvider);
       ref.invalidate(agentOwnersProvider);

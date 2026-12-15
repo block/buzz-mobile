@@ -105,9 +105,7 @@ final queueConversationTextProvider = Provider(
                 senderPubkey: scope.pubkey,
                 explicitMentions: recipients,
                 dmPartners: dmPartners,
-                knownAgentPubkeys: () => ref.exists(knownAgentPubkeysProvider)
-                    ? ref.read(knownAgentPubkeysProvider)
-                    : const {},
+                knownAgentPubkeys: () => readSendAgentPubkeys(ref),
                 profiles: () => ref.read(userCacheProvider),
               )
             : recipients;

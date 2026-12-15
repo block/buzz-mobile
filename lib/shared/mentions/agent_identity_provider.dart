@@ -162,6 +162,16 @@ class ResolvedAgentPubkeys extends Notifier<Set<String>> {
   }
 }
 
+/// The agents a send can count without waiting on the network: the directory
+/// only if something already built it (a cold notification reply must not
+/// start that read), plus agents a conversation resolved directly. Live
+/// sends and queued text both decide a 1:1 partner's tag from this.
+Set<String> readSendAgentPubkeys(Ref ref) => {
+  if (ref.exists(knownAgentPubkeysProvider))
+    ...ref.read(knownAgentPubkeysProvider),
+  ...ref.read(resolvedAgentPubkeysProvider),
+};
+
 /// Pubkeys currently known to represent agents across the active relay.
 ///
 /// Message surfaces that do not own channel membership can use this shared
