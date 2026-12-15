@@ -1,5 +1,4 @@
 import '../../shared/read_state/read_state_provider.dart';
-import '../../shared/read_state/read_state_format.dart' show msgContextKey;
 import 'channel.dart';
 import 'channels_provider.dart';
 import 'unread_badge/observed_unread_event.dart';
@@ -90,7 +89,6 @@ _computeHighlights({
         forced: forcedChannelIds.contains(channel.id),
         latestObserved: latestObserved,
         observedEvents: observedEventsByChannel[channel.id],
-        channelsNotifier: channelsNotifier,
         separateAttention: separateAttention,
       );
       if (memo != null && revision != null) {
@@ -122,7 +120,6 @@ int _channelHighlights({
   required bool forced,
   required int? latestObserved,
   required Map<String, ObservedUnreadEvent>? observedEvents,
-  required ChannelsNotifier channelsNotifier,
   required bool separateAttention,
 }) {
   var flags = 0;
@@ -152,13 +149,6 @@ int _channelHighlights({
       readState.effectiveTimestamp,
     );
     if (readAt != null && event.createdAt <= readAt) continue;
-    final message = event.activityEvent;
-    final viewer = readState.pubkey;
-    if (message != null &&
-        channelsNotifier.isAnsweredMention(message, viewer) &&
-        !readState.isForcedUnread(msgContextKey(event.id))) {
-      continue;
-    }
     if (!separateAttention || channel.isDm || !event.attention) {
       flags |= _unread;
       if (separateAttention &&

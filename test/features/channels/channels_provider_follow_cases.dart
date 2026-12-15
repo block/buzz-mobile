@@ -40,7 +40,6 @@ void _threadFollowCases() {
       String channelType = 'stream',
       Set<String> muted = const {},
       _TestMutes? mutes,
-      List<Override> overrides = const [],
     }) async {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, 'me')],
@@ -52,7 +51,6 @@ void _threadFollowCases() {
       final container = _buildContainer(
         session: session,
         follows: follows,
-        overrides: overrides,
         mutes: mutes ?? _TestMutes(initiallyMuted: muted),
       );
       addTearDown(container.dispose);
@@ -188,181 +186,6 @@ void _threadFollowCases() {
       content: 'mine',
       sig: 'sig',
     );
-    test(
-      'replying moves the original mention to Threads and a new mention still counts',
-      () async {
-        final (container, session, _) = await start();
-        NostrEvent mention(String id, List<List<String>> tags, int time) =>
-            NostrEvent(
-              id: id,
-              pubkey: 'alice',
-              createdAt: time,
-              kind: 9,
-              tags: [
-                ...tags,
-                ['p', 'me'],
-              ],
-              content: 'question',
-              sig: 'sig',
-            );
-        InboxItem row() => container.read(observedInboxItemsProvider).single;
-        session.emit(
-          mention(root, [
-            ['h', _channelA],
-          ], base),
-        );
-        await _settle();
-        expect(matchesInboxFilter(row(), InboxFilter.mention), isTrue);
-        expect(matchesInboxFilter(row(), InboxFilter.thread), isFalse);
-        session.emit(ownReply);
-        await _settle();
-        expect(matchesInboxFilter(row(), InboxFilter.mention), isFalse);
-        expect(row().threadRootId, root);
-        expect(isInboxEventRead(row().item, markerOf: (_) => null), isTrue);
-        session.emit(reply);
-        await _settle();
-        expect(row().item.id, reply.id);
-        expect(isInboxEventRead(row().item, markerOf: (_) => null), isFalse);
-        session.emit(mention('new-question', reply.tags, base + 60));
-        await _settle();
-        expect(matchesInboxFilter(row(), InboxFilter.thread), isTrue);
-        expect(
-          row().groupItems
-              .where((e) => e.category == 'mention')
-              .map((e) => e.id),
-          ['new-question'],
-        );
-      },
-    );
-
-    test(
-      'only a direct reply clears a mention and a synced read clears Mark unread',
-      () async {
-        SharedPreferences.setMockInitialValues({});
-        final prefs = await SharedPreferences.getInstance();
-        final reads = _FixedReadState(
-          const ReadStateState(
-            isReady: true,
-            pubkey: 'me',
-            contexts: {},
-            version: 1,
-          ),
-        );
-        final (container, session, _) = await start(
-          overrides: [
-            savedPrefsProvider.overrideWithValue(prefs),
-            readStateProvider.overrideWith(() => reads),
-          ],
-        );
-        final nested = 'd' * 64;
-        void send(String id, String author, int offset, [String? parent]) {
-          session.emit(
-            NostrEvent(
-              id: id,
-              pubkey: author,
-              createdAt: base + offset,
-              kind: 9,
-              tags: [
-                ['h', _channelA],
-                if (author != 'me') ['p', 'me'],
-                if (parent != null) ...[
-                  ['e', root, '', 'root'],
-                  ['e', parent, '', 'reply'],
-                ],
-              ],
-              content: 'question',
-              sig: 'sig',
-            ),
-          );
-        }
-
-        bool hasDot() => computeChannelListHighlights(
-          channels: container.read(channelsProvider).requireValue,
-          readState: container.read(readStateProvider),
-          channelsNotifier: container.read(channelsProvider.notifier),
-        ).attention.contains(_channelA);
-        send(root, 'alice', 1);
-        send(nested, 'bob', 2, root);
-        await _settle();
-        expect(hasDot(), isTrue);
-        send('my-nested', 'me', 3, nested);
-        await _settle();
-        expect(
-          container
-              .read(observedInboxItemsProvider)
-              .single
-              .groupItems
-              .where((e) => e.category == 'mention')
-              .map((e) => e.id),
-          [root],
-        );
-        expect(hasDot(), isTrue);
-        session.emit(ownReply);
-        await _settle();
-        expect(hasDot(), isFalse);
-        expect(container.read(channelUnreadCardsProvider(_channelA)), isEmpty);
-        container.read(inboxLocalStateProvider.notifier).markUnread([
-          root,
-        ], baseline: 0);
-        expect(
-          container.read(channelUnreadCardsProvider(_channelA)).single.threadId,
-          root,
-        );
-        expect(container.read(catchUpFeedProvider).single.threadId, root);
-        reads.advance(threadContextKey(root), base + 50);
-        expect(container.read(channelUnreadCardsProvider(_channelA)), isEmpty);
-        expect(container.read(catchUpFeedProvider), isEmpty);
-      },
-    );
-
-    test(
-      'an answered DM stays out of Home until explicitly marked unread',
-      () async {
-        SharedPreferences.setMockInitialValues({});
-        final prefs = await SharedPreferences.getInstance();
-        final reads = _FixedReadState(
-          const ReadStateState(
-            isReady: true,
-            pubkey: 'me',
-            contexts: {},
-            version: 1,
-          ),
-        );
-        final (container, session, _) = await start(
-          channelType: 'dm',
-          overrides: [
-            savedPrefsProvider.overrideWithValue(prefs),
-            readStateProvider.overrideWith(() => reads),
-          ],
-        );
-        session.emit(
-          NostrEvent(
-            id: root,
-            pubkey: 'alice',
-            kind: 9,
-            createdAt: base,
-            content: 'question',
-            tags: const [
-              ['h', _channelA],
-              ['p', 'me'],
-            ],
-            sig: '',
-          ),
-        );
-        await _settle();
-        expect(container.read(catchUpFeedProvider).single.messageId, root);
-        session.emit(ownReply);
-        await _settle();
-        expect(container.read(catchUpFeedProvider), isEmpty);
-        container.read(inboxLocalStateProvider.notifier).markUnread([
-          root,
-        ], baseline: 0);
-        expect(container.read(catchUpFeedProvider).single.messageId, root);
-        reads.advance(threadContextKey(root), base + 60);
-        expect(container.read(catchUpFeedProvider), isEmpty);
-      },
-    );
-
     final post = NostrEvent(
       id: 'channel-post',
       pubkey: 'alice',

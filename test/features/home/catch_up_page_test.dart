@@ -26,7 +26,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/emoji/emoji_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
-import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/channels/channel.dart';
@@ -783,39 +782,6 @@ void main() {
     expect(find.byType(CatchUpPage), findsOneWidget);
   });
 
-  testWidgets(
-    'a reopened answered mention keeps its sender and message actions',
-    (tester) async {
-      final event = inboxRows(
-        'Which frame?',
-      ).firstWhere((row) => row.id == 'mention').item.asAnsweredMention();
-      await _openHome(
-        tester,
-        inbox: buildInboxItems([event]),
-        reactions: _Reactions(),
-      );
-      final container = ProviderScope.containerOf(
-        tester.element(find.byType(CatchUpPage)),
-        listen: false,
-      );
-      container.read(inboxLocalStateProvider.notifier).markUnread([
-        event.id,
-      ], baseline: 0);
-      await tester.pumpAndSettle();
-      expect(
-        container.read(channelUnreadCardsProvider('mobile')).single.threadId,
-        event.id,
-      );
-      expect(find.text('Honey mentioned you'), findsOneWidget);
-      final target = find.text('Which frame?');
-      await Scrollable.ensureVisible(tester.element(target), alignment: .5);
-      await tester.pumpAndSettle();
-      await tester.longPress(target);
-      await tester.pumpAndSettle();
-      expect(find.text('Copy text'), findsOneWidget);
-    },
-  );
-
   testWidgets('mention card renders emphasis and a signed mention chip', (
     tester,
   ) async {
@@ -1122,23 +1088,6 @@ void main() {
       );
     }
 
-    final answerKey =
-        'buzz-thread-answers.v1:${channelDirectoryScope(a, root)}';
-    await prefs.setString(answerKey, jsonEncode({'mention': 101}));
-    await openSaved(
-      a,
-      reads: _Reads(
-        initial: const ReadStateState(
-          isReady: true,
-          pubkey: root,
-          contexts: {},
-          version: 1,
-        ),
-      ),
-    );
-    expect(find.text('First community mention'), findsNothing);
-    expect(find.text('Keep the wide shot.'), findsOneWidget);
-    await prefs.remove(answerKey);
     await openSaved(a);
     expect(find.text('First community mention'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);

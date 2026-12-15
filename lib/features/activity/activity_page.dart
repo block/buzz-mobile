@@ -59,6 +59,7 @@ import 'activity_provider.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
+import '../../shared/activity/thread_participation.dart';
 import 'inbox_item.dart';
 import 'inbox_local_state_provider.dart';
 import 'inbox_read_state.dart';
@@ -176,15 +177,20 @@ class ActivityPage extends HookConsumerWidget {
     // Mentions, Threads and sender filters apply to each event before
     // regrouping, so a row shows the matching activity rather than a later
     // unrelated message from the same conversation.
+    final participated = ref.watch(threadParticipationProvider);
+    bool joinedOpener(FeedItem event) =>
+        event.category == 'mention' && participated.contains(myPk, event.id);
+
     final candidates = buildInboxItems(
       allItems
           .expand((i) => i.groupItems)
           .where(
             (e) =>
                 (filter.value != InboxFilter.mention ||
-                    e.category == 'mention') &&
+                    (e.category == 'mention' && !joinedOpener(e))) &&
                 (filter.value != InboxFilter.thread ||
-                    inboxThreadRoot(e) != null) &&
+                    isThreadReply(e.tags) ||
+                    joinedOpener(e)) &&
                 includesSender(e),
           ),
       isDmChannel: (id) =>
@@ -197,7 +203,8 @@ class ActivityPage extends HookConsumerWidget {
         sender.value != 'Anyone';
     final visibleItems = [
       for (final item in candidates)
-        if (matchesInboxFilter(item, filter.value) &&
+        if ((filter.value == InboxFilter.thread ||
+                matchesInboxFilter(item, filter.value)) &&
             (!unreadOnly.value || !isDone(item)))
           item,
     ];
@@ -236,7 +243,9 @@ class ActivityPage extends HookConsumerWidget {
       bool inContext(FeedItem e) =>
           e.channelId == channelId &&
           (isDmRow || !readsByOwnMark(e)) &&
-          (rootId == null || inboxThreadRoot(e) == rootId);
+          (rootId == null ||
+              (isThreadReply(e.tags) &&
+                  threadReferenceOf(e.tags).rootId == rootId));
       final events = {
         for (final e in [
           ...allItems.expand((i) => i.groupItems),
@@ -351,15 +360,16 @@ class ActivityPage extends HookConsumerWidget {
 
     void markItemUnread(InboxItem item) {
       final readState = ref.read(readStateProvider);
-      ref.read(inboxLocalStateProvider.notifier).markUnreadAt({
-        for (final event in [item.item, ...item.groupItems])
-          event.id:
-              inboxEventReadAt(
-                event,
-                markerOf: (id) => readState.contexts[id],
-              ) ??
-              0,
-      }, scope: scopeOf(item));
+      ref
+          .read(inboxLocalStateProvider.notifier)
+          .markUnread(
+            groupedInboxItemIds(item),
+            baseline: inboxItemReadAt(
+              item,
+              markerOf: (contextId) => readState.contexts[contextId],
+            ),
+            scope: scopeOf(item),
+          );
     }
 
     Future<void> openItem(InboxItem item) async {
@@ -424,13 +434,7 @@ class ActivityPage extends HookConsumerWidget {
       // Deep-link to the represented message: oldest unread in the group,
       // falling back to the latest event.
       final target = item.deepLinkTarget(
-        (event) =>
-            !hasUnreadOverride(
-              event,
-              localState.unreadBaselines,
-              (id) => readState.contexts[id],
-            ) &&
-            isInboxEventRead(event, markerOf: markerOf),
+        (event) => isInboxEventRead(event, markerOf: markerOf),
       );
       final thread = threadReferenceOf(target.tags);
       // A reply also sent to the channel opens in its thread when the row is
@@ -438,7 +442,10 @@ class ActivityPage extends HookConsumerWidget {
       final threadRootId =
           isBroadcastReply(target.tags) && item.threadRootId == null
           ? null
-          : thread.parentId ?? (target.isAnsweredMention ? target.id : null);
+          : thread.parentId ??
+                (filter.value == InboxFilter.thread && joinedOpener(target)
+                    ? target.id
+                    : null);
 
       if (!context.mounted) return;
       openConversation(

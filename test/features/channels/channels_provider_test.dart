@@ -44,7 +44,6 @@ import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
-import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_read_state.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
@@ -5753,8 +5752,6 @@ class _BridgeDownRelaySession extends _FakeRelaySession {
 
 class _FixedReadState extends ReadStateNotifier {
   _FixedReadState(this.fixed);
-
-  void advance(String key, int at) => state = state.copyWithContext(key, at);
 
   final ReadStateState fixed;
 

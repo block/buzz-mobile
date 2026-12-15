@@ -7,6 +7,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/activity/thread_participation.dart';
 import '../../shared/crypto/event_signing.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/channels/channel_list_snapshot.dart';
@@ -42,7 +43,6 @@ part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
 part 'channel_thread_follows.dart';
-part 'channel_thread_interest.dart';
 part 'channel_latest_activity.dart';
 
 const _channelTypeOrder = {'stream': 0, 'forum': 1, 'dm': 2};
@@ -139,7 +139,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final Set<String> _unscopedUnreadDeletedIds = {};
   Set<String> _participatedRootIds = {};
   Set<String> _authoredRootIds = {};
-  final _threadInterest = _ThreadInterest();
+  String? _threadInterestPubkey;
   bool _hasLoaded = false;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
@@ -266,7 +266,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // previous relay or identity and must not reach this scope's state.
       _refreshCoordinator.retireScope();
     }
-    if (pubkey != null) _loadThreadInterestStores(pubkey, relayBaseUrl);
     final snapshot =
         (_hasLoaded ? state.value : null) ??
         _restoreSnapshot(pubkey, relayBaseUrl);
@@ -395,6 +394,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   }) async {
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null) throw StateError('No signing identity available');
+    _loadThreadInterestStores(myPk);
     final saveSnapshot = _saveSnapshot;
 
     final session = ref.read(relaySessionProvider.notifier);
@@ -939,15 +939,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       }
     }
     _noteMutedSkip(event, channel.id, myPk, mutedChannelIds);
-    if (updatedChannel == null && !unreadInserted) {
-      if (!activityChanged) return;
-      if (_threadInterest.flushPending &&
-          event.pubkey == myPk &&
-          event.threadReference.parentId != null) {
-        _threadInterest.publishReplies = true;
-        return;
-      }
-    }
+    if (updatedChannel == null && !activityChanged && !unreadInserted) return;
     final updated = List<Channel>.of(channels);
     if (updatedChannel != null) updated[idx] = updatedChannel;
     state = AsyncData(updated);
@@ -955,6 +947,43 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
   Set<String> _mutedChannelIds() =>
       mutedChannelIdsOf(ref.read(channelMutesProvider));
+
+  void _loadThreadInterestStores(String pubkey) {
+    final normalizedPubkey = pubkey.toLowerCase();
+    if (_threadInterestPubkey == normalizedPubkey) return;
+    _threadInterestPubkey = normalizedPubkey;
+    try {
+      final prefs = ref.read(savedPrefsProvider);
+      _participatedRootIds = _readRootIdSet(
+        prefs.getString('$_participatedRootIdsPrefix:$normalizedPubkey'),
+      );
+      _authoredRootIds = _readRootIdSet(
+        prefs.getString('$_authoredRootIdsPrefix:$normalizedPubkey'),
+      );
+    } catch (_) {
+      _participatedRootIds = {};
+      _authoredRootIds = {};
+    }
+    _publishParticipation(normalizedPubkey);
+  }
+
+  void _writeThreadInterestStores(String pubkey) {
+    final normalizedPubkey = pubkey.toLowerCase();
+    _publishParticipation(normalizedPubkey);
+    try {
+      final prefs = ref.read(savedPrefsProvider);
+      prefs.setString(
+        '$_participatedRootIdsPrefix:$normalizedPubkey',
+        _encodeRootIdSet(_participatedRootIds),
+      );
+      prefs.setString(
+        '$_authoredRootIdsPrefix:$normalizedPubkey',
+        _encodeRootIdSet(_authoredRootIds),
+      );
+    } catch (_) {
+      // Ignore storage failures; in-memory interest still works this session.
+    }
+  }
 
   void clearObservedUnreadForChannel(String channelId) {
     _latestObservedByChannel.remove(channelId);

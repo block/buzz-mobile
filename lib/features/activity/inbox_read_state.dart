@@ -16,7 +16,9 @@ int? inboxEventReadAt(
 }) {
   final channelId = event.channelId;
   if (channelId == null) return null;
-  final rootId = inboxThreadRoot(event);
+  final rootId = isThreadReply(event.tags)
+      ? threadReferenceOf(event.tags).rootId
+      : null;
   return maxReadAt([
     markerOf(channelId),
     markerOf(msgContextKey(event.id)),
@@ -32,20 +34,8 @@ bool isInboxEventRead(
   FeedItem event, {
   required int? Function(String contextId) markerOf,
 }) {
-  if (event.isAnsweredMention) return true;
   final readAt = inboxEventReadAt(event, markerOf: markerOf);
   return readAt != null && event.createdAt <= readAt;
-}
-
-/// A single DM row can contain messages from unrelated threads.
-bool hasUnreadOverride(
-  FeedItem event,
-  Map<String, int> baselines,
-  int? Function(String) markerOf,
-) {
-  final baseline = baselines[event.id];
-  return baseline != null &&
-      (inboxEventReadAt(event, markerOf: markerOf) ?? 0) <= baseline;
 }
 
 /// The newest marker covering any grouped event of [item], or 0.
@@ -74,15 +64,14 @@ bool isInboxItemDone(
   required Map<String, int> localUnreadOverrides,
   required Set<String> localDoneSet,
 }) {
-  for (final event in _groupedEvents(item)) {
-    if (hasUnreadOverride(
-      event,
-      localUnreadOverrides,
-      rawMarkerOf ?? markerOf,
-    )) {
-      return false;
-    }
+  final ids = groupedInboxItemIds(item);
+  final baselines = [for (final id in ids) ?localUnreadOverrides[id]];
+  if (baselines.isNotEmpty &&
+      inboxItemReadAt(item, markerOf: rawMarkerOf ?? markerOf) <=
+          baselines.reduce((a, b) => a > b ? a : b)) {
+    return false;
   }
+
   if (item.item.channelId == null) return localDoneSet.contains(item.id);
   return _groupedEvents(
     item,
@@ -120,7 +109,7 @@ List<String> groupedInboxItemIds(InboxItem item) {
   int? timestamp;
   for (final groupItem in item.groupItems) {
     if (groupItem.channelId != channelId ||
-        inboxThreadRoot(groupItem) != null ||
+        isThreadReply(groupItem.tags) ||
         readsByOwnMark(groupItem)) {
       continue;
     }

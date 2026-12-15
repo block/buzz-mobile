@@ -510,8 +510,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         ...batchDeletedIds,
         ...headDeletedIds,
       });
-      if (threadInterestChanged ||
-          recordedAtByChannel.isNotEmpty ||
+      if (recordedAtByChannel.isNotEmpty ||
           appliedDeletion ||
           coverageChanged) {
         _publishUnreadCatchUp(recordedAtByChannel);

@@ -48,9 +48,8 @@ class _MessagesActivityTargets
         channel.key: (
           unreadCount: channel.value.length,
           messageId: channel.value.first.first.id,
-          threadHeadId: inboxThreadRoot(channel.value.first.first) != null
-              ? channel.value.first.first.threadHeadId ??
-                    channel.value.first.first.id
+          threadHeadId: isThreadReply(channel.value.first.first.tags)
+              ? channel.value.first.first.threadHeadId
               : null,
           at: channel.value.first.first.createdAt,
         ),
@@ -70,6 +69,10 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
       final items = ref.watch(messagesActivityItemsProvider);
       final groups = <String, Map<String, Map<String, FeedItem>>>{};
       for (final row in items) {
+        late final rawReadAt = inboxItemReadAt(
+          row,
+          markerOf: (id) => read.contexts[id],
+        );
         final unread = <FeedItem>[];
         // The inbox includes its representative event in groupItems.
         for (final event in row.groupItems) {
@@ -79,20 +82,16 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
                   event.kind != EventKind.streamMessageV2)) {
             continue;
           }
-          if (!event.isAnsweredMention &&
-              event.category != 'mention' &&
+          if (event.category != 'mention' &&
               !(event.category == 'activity' &&
                   (isThreadReply(event.tags) ||
                       isChannelSentReply(event.tags)))) {
             continue;
           }
+          final baseline = local.unreadBaselines[event.id];
           if (!read.isForcedUnread(msgContextKey(event.id)) &&
               isInboxEventRead(event, markerOf: read.effectiveTimestamp) &&
-              !hasUnreadOverride(
-                event,
-                local.unreadBaselines,
-                (id) => read.contexts[id],
-              )) {
+              (baseline == null || rawReadAt > baseline)) {
             continue;
           }
           unread.add(event);
@@ -116,9 +115,7 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
       }
 
       int representative(FeedItem a, FeedItem b) {
-        if ((a.category == 'mention') != (b.category == 'mention')) {
-          return a.category == 'mention' ? -1 : 1;
-        }
+        if (a.category != b.category) return a.category == 'mention' ? -1 : 1;
         return newest(a, b);
       }
 

@@ -1,6 +1,97 @@
 part of 'channels_provider_test.dart';
 
 void _threadActivityCases() {
+  testWidgets(
+    'my first reply moves a mention into Activity Threads immediately',
+    (tester) async {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final self = '1' * 64;
+      final root = 'c' * 64;
+      for (final parent in [root, 'b' * 64]) {
+        final session = _FakeRelaySession(
+          memberships: [_membership(_channelA, self)],
+          metadata: [_meta(id: _channelA, name: 'general')],
+          recentMessages: [
+            NostrEvent(
+              id: root,
+              pubkey: 'a' * 64,
+              createdAt: now - 60,
+              kind: 9,
+              tags: [
+                ['h', _channelA],
+                ['p', self],
+              ],
+              content: 'Question',
+              sig: '',
+            ),
+          ],
+        );
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              savedPrefsProvider.overrideWithValue(prefs),
+              myPubkeyProvider.overrideWithValue(self),
+              relaySessionProvider.overrideWith(() => session),
+              appLifecycleProvider.overrideWith(_FakeAppLifecycleNotifier.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const ActivityPage(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Future<void> choose(String label) async {
+          await tester.tap(find.byKey(const ValueKey('activity-type-menu')));
+          await tester.pumpAndSettle();
+          final option = find.descendant(
+            of: find.byKey(const ValueKey('activity-type-popover')),
+            matching: find.text(label),
+          );
+          await tester.tapAt(tester.getCenter(option));
+          await tester.pumpAndSettle();
+        }
+
+        final row = find.byKey(ValueKey('inbox-row-$root'));
+        await choose('Mentions');
+        expect(row, findsOneWidget);
+        await choose('Threads');
+        expect(row, findsNothing);
+        session.emit(
+          NostrEvent(
+            id: 'd' * 64,
+            pubkey: self,
+            createdAt: now,
+            kind: 9,
+            tags: [
+              ['h', _channelA],
+              ['e', root, '', 'root'],
+              ['e', parent, '', 'reply'],
+            ],
+            content: 'Answer',
+            sig: '',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(row, findsOneWidget);
+        await choose('Mentions');
+        expect(row, findsNothing);
+        await choose('Threads');
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        final page = tester.widget<ChannelDetailPage>(
+          find.byType(ChannelDetailPage),
+        );
+        expect(page.initialThreadRootId, root);
+        expect(page.initialMessageId, root);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
   testWidgets('open an unmentioned reply from Activity Threads', (
     tester,
   ) async {

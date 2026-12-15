@@ -27,20 +27,6 @@ class FeedItem {
     required this.category,
   });
 
-  bool get isAnsweredMention => category == 'answered_mention';
-
-  FeedItem asAnsweredMention() => FeedItem(
-    id: id,
-    kind: kind,
-    pubkey: pubkey,
-    content: content,
-    createdAt: createdAt,
-    channelId: channelId,
-    channelName: channelName,
-    tags: tags,
-    category: 'answered_mention',
-  );
-
   factory FeedItem.fromJson(Map<String, dynamic> json) => FeedItem(
     id: json['id'] as String,
     kind: json['kind'] as int,

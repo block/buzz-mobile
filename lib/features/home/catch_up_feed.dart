@@ -567,8 +567,9 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
   final legacy = ref.watch(meGroupsProvider).asData?.value.channels ?? [];
   if (!reads.isReady) return [];
   final result = <CatchUpEntry>[];
-  final directory = ref.read(channelsProvider.notifier);
-  final observed = directory.observedUnreadEventsByChannel;
+  final observed = ref
+      .read(channelsProvider.notifier)
+      .observedUnreadEventsByChannel;
   final joined = {
     for (final c in channels)
       if (c.isMember && !c.isArchived) c.id: c,
@@ -578,18 +579,23 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
   final viewer = ref.watch(myPubkeyProvider);
   for (final row in ref.watch(_homeInboxProvider)) {
     final channel = joined[row.item.channelId];
-    if (channel == null || !channel.isDm) continue;
+    if (channel == null ||
+        !channel.isDm ||
+        isInboxItemDone(
+          row,
+          markerOf: reads.effectiveTimestamp,
+          rawMarkerOf: (id) => reads.contexts[id],
+          localUnreadOverrides: local.unreadBaselines,
+          localDoneSet: local.doneIds,
+        )) {
+      continue;
+    }
     for (final e in [row.item, ...row.groupItems]) {
       if (!EventKind.channelMessageEventKinds.contains(e.kind) ||
           e.pubkey == viewer ||
           e.displayContent.trim().isEmpty ||
           (isInboxEventRead(e, markerOf: reads.effectiveTimestamp) &&
-              !reads.isForcedUnread(msgContextKey(e.id)) &&
-              !hasUnreadOverride(
-                e,
-                local.unreadBaselines,
-                (id) => reads.contexts[id],
-              ))) {
+              !local.unreadBaselines.containsKey(e.id))) {
         continue;
       }
       (dmInbox[channel.id] ??= {})[e.id] = _previewEvent(e);
@@ -609,8 +615,6 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       // Addressed messages have their own mention or thread card.
       if (!c.isDm && record.activityEvent != null) continue;
       final event = record.recapEvent;
-      // Reopened answers come from dmInbox, which evaluates each override.
-      if (event != null && directory.isAnsweredMention(event, viewer)) continue;
       if (event != null &&
           event.content.trim().isNotEmpty &&
           event.createdAt >
@@ -737,20 +741,20 @@ final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
     final events = {
       for (final event in [e, ...row.groupItems]) event.id: event,
     };
-    final unread = events.values.where(
-      (event) =>
-          reads.isForcedUnread(msgContextKey(event.id)) ||
-          !isInboxEventRead(event, markerOf: reads.effectiveTimestamp) ||
-          hasUnreadOverride(
-            event,
-            local.unreadBaselines,
-            (id) => reads.contexts[id],
-          ),
+    late final rawReadAt = inboxItemReadAt(
+      row,
+      markerOf: (id) => reads.contexts[id],
     );
+    final unread = events.values.where((event) {
+      final baseline = local.unreadBaselines[event.id];
+      return reads.isForcedUnread(msgContextKey(event.id)) ||
+          !isInboxEventRead(event, markerOf: reads.effectiveTimestamp) ||
+          (baseline != null && rawReadAt <= baseline);
+    });
     final groups = <String, List<FeedItem>>{};
     for (final event in unread) {
       if (event.category == 'mention' ||
-          inboxThreadRoot(event) != null ||
+          isThreadReply(event.tags) ||
           isChannelSentReply(event.tags)) {
         (groups[inboxConversationId(event.tags, event.id)] ??= []).add(event);
       }
@@ -767,7 +771,7 @@ final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
         _unreadCard(
           c,
           group,
-          id: _isMentionCard(event)
+          id: event.category == 'mention'
               ? event.id
               : 'thread:${inboxConversationId(event.tags, event.id)}',
           source: c.isSoloChat(legacy) || c.isDm ? c.name : '#${c.name}',
@@ -802,10 +806,6 @@ final channelUnreadCardsProvider = Provider.autoDispose
       ];
     });
 
-bool _isMentionCard(FeedItem event) =>
-    event.category == 'mention' ||
-    (event.isAnsweredMention && event.threadHeadId == null);
-
 CatchUpEntry _unreadCard(
   Channel channel,
   List<FeedItem> group, {
@@ -816,10 +816,14 @@ CatchUpEntry _unreadCard(
   // Preserve an unread opener even when a newer mention represents the inbox row.
   final event =
       group
-          .where((event) => _isMentionCard(event) && event.threadHeadId == null)
+          .where(
+            (event) =>
+                event.category == 'mention' &&
+                threadReferenceOf(event.tags).parentId == null,
+          )
           .firstOrNull ??
       group.first;
-  final mention = _isMentionCard(event);
+  final mention = event.category == 'mention';
   final thread = threadReferenceOf(event.tags);
   final replies =
       [
@@ -835,12 +839,9 @@ CatchUpEntry _unreadCard(
     channel: channel,
     messageId: event.id,
     messageKind: event.kind,
-    threadId:
-        isBroadcastReply(event.tags) &&
-            !broadcastInThread &&
-            !event.isAnsweredMention
+    threadId: isBroadcastReply(event.tags) && !broadcastInThread
         ? null
-        : thread.parentId ?? inboxThreadRoot(event),
+        : thread.parentId,
     replyHeadId: thread.parentId ?? event.id,
     replyRootId: thread.rootId ?? event.id,
     section: mention ? 'Mentions' : 'Thread replies',
@@ -854,7 +855,7 @@ CatchUpEntry _unreadCard(
     at: event.createdAt,
     mentionIds: {
       for (final item in group)
-        if (!channel.isDm && _isMentionCard(item)) item.id,
+        if (!channel.isDm && item.category == 'mention') item.id,
     },
     marks: {for (final item in group) item.id: item.createdAt},
   );

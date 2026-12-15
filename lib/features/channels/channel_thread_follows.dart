@@ -19,15 +19,25 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     Set<String> unfollowed,
   ) => isDm && !muted ? const {} : unfollowed;
 
+  void _publishParticipation(String viewer) => ref
+      .read(threadParticipationProvider)
+      .publish(viewer, _participatedRootIds);
+
+  /// Adds [event]'s thread to the in-memory interest sets; true when new.
+  /// Callers persist with [_writeThreadInterestStores], once per batch: each
+  /// write re-encodes both whole sets on the main thread.
+  bool _addSelfThreadInterest(NostrEvent event) {
+    final ref = event.threadReference;
+    final target = ref.rootId != null ? _participatedRootIds : _authoredRootIds;
+    return target.add(ref.rootId ?? event.id);
+  }
+
   /// Records the user's own thread interest and the thread's channel.
   void _noteThreadEvent(NostrEvent event, String channelId, String? myPk) {
-    final changed =
-        myPk != null &&
-        EventKind.channelMessageEventKinds.contains(event.kind) &&
+    if (myPk != null &&
         event.pubkey.toLowerCase() == myPk.toLowerCase() &&
-        _addSelfThreadInterest(event);
-    if (changed) {
-      _scheduleThreadInterestWrite(myPk);
+        _addSelfThreadInterest(event)) {
+      _writeThreadInterestStores(myPk);
     }
     _noteThreadChannel(event, channelId);
   }

@@ -221,7 +221,7 @@ class _FeedCard extends HookConsumerWidget {
 
     final standaloneMention =
         item.section == 'Mentions' &&
-        (item.threadId == null || item.threadId == item.messageId) &&
+        item.threadId == null &&
         item.channelMessages.isEmpty;
     final threadCard =
         item.section == 'Thread replies' ||
