@@ -348,5 +348,19 @@ Set<String> loadMentionProfiles(
     for (final pubkey in read.references)
       if (unnamed(pubkey)) pubkey,
   ]);
+  // A named key whose name only a background lookup cached still gets its
+  // verified name.
+  final cache = ref.read(userCacheProvider.notifier);
+  final seen = [
+    for (final pubkey in {...read.mentions, ...read.references})
+      if (!unnamed(pubkey) && cache.needsSeenTracking(pubkey)) pubkey,
+  ];
+  if (seen.isNotEmpty) {
+    Future.microtask(() {
+      if (ref.context.mounted) {
+        ref.read(userCacheProvider.notifier).trackSeen(seen);
+      }
+    });
+  }
   return {...read.mentions, ...read.references};
 }

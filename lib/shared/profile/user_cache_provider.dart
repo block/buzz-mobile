@@ -70,6 +70,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   final Set<String> _background = {};
   final Set<String> _backgroundPending = {};
   final Set<String> _backgroundInFlight = {};
+
+  /// Keys whose profile a background lookup or [admit] stored without
+  /// tracking their verified names. A surface that shows one of these names
+  /// tracks it then ([trackSeen]), as it would have looked it up itself.
+  final Set<String> _untracked = {};
   bool _backgroundFlushing = false;
   Timer? _backgroundTimer;
 
@@ -92,6 +97,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _retriedLive.clear();
     _background.clear();
     _backgroundInFlight.clear();
+    _untracked.clear();
     // A rebuild closes the subscription, so the next link opens a new one.
     _reconnects = null;
     ref.onDispose(() {
@@ -195,6 +201,39 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     return absent == null || DateTime.now().difference(absent) >= _absentFor;
   }
 
+  /// Whether a surface that shows [pubkey]'s cached name should call
+  /// [trackSeen]: a background lookup stored the profile without tracking
+  /// its verified name. Cheap, so a build can check it.
+  bool needsSeenTracking(String pubkey) =>
+      _untracked.contains(pubkey.toLowerCase());
+
+  /// Tracks the verified names of [pubkeys] someone sees whose profiles only
+  /// a background lookup stored ([needsSeenTracking]); others are already
+  /// tracked by whatever loaded them. Reads no kind 0.
+  void trackSeen(Iterable<String> pubkeys) {
+    final keys = [
+      for (final pubkey in pubkeys)
+        if (_untracked.contains(pubkey.toLowerCase())) pubkey.toLowerCase(),
+    ];
+    if (keys.isNotEmpty) _trackVerified(keys);
+  }
+
+  /// Notes the [keys] a background read stored a profile for whose verified
+  /// names nothing tracks yet, bounded like the absent answers.
+  void _noteUntracked(Iterable<String> keys) {
+    final verified = ref.read(verifiedProfilesProvider.notifier);
+    for (final key in keys) {
+      if (state.containsKey(key) && verified.needsTracking(key)) {
+        _untracked
+          ..remove(key)
+          ..add(key);
+      }
+    }
+    while (_untracked.length > _maxAbsent) {
+      _untracked.remove(_untracked.first);
+    }
+  }
+
   /// Whether a link someone sees to [pubkey] should call [requestLinked]:
   /// its profile needs a lookup ([needsLinkedLookup]), or its verified name
   /// isn't tracked yet. A profile can be cached without that, when a
@@ -283,6 +322,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       return false;
     }
     final keys = {for (final event in events) event.pubkey.toLowerCase()};
+    _noteUntracked(keys);
     // A restored name whose record couldn't be read is still checked again.
     _unrevalidated.removeAll(keys.difference(malformed));
     _linkedUnanswered.removeAll(keys);
@@ -415,8 +455,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }
 
   /// Anyone whose name is needed may also have a NIP-FI verified name.
-  void _trackVerified(Iterable<String> pubkeys) =>
-      ref.read(verifiedProfilesProvider.notifier).track(pubkeys);
+  void _trackVerified(Iterable<String> pubkeys) {
+    final keys = [for (final pubkey in pubkeys) pubkey.toLowerCase()];
+    _untracked.removeAll(keys);
+    ref.read(verifiedProfilesProvider.notifier).track(keys);
+  }
 
   /// Schedules a linked key on the path it was asked for.
   void _scheduleLinked(String pubkey) => _background.contains(pubkey)
@@ -565,6 +608,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         _retriedLive.removeAll(batch);
         _background.removeAll(batch);
         unanswered.removeAll(batch);
+        if (background) _noteUntracked(batch);
         final answered = DateTime.now();
         for (final pubkey in batch) {
           if (state.containsKey(pubkey)) continue;

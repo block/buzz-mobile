@@ -18294,6 +18294,39 @@ void main() {
       },
     );
 
+    testWidgets(
+      'a message row and a named mention track a name only a background '
+      'read cached',
+      (tester) async {
+        // Review of block/buzz-mobile#197: a quiet check can cache a
+        // person's kind 0 in the background, which tracks no verified name.
+        // A row that shows their name, as author or named mention, tracks it.
+        final author = 'd' * 64;
+        final named = 'e' * 64;
+        final users = _SeenTrackingUsers({
+          author: UserProfile(pubkey: author, displayName: 'Self'),
+          named: UserProfile(pubkey: named, displayName: 'Named'),
+        });
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: 'seen',
+                pubkey: author,
+                content: 'cc @Named',
+                extraTags: [
+                  ['p', named],
+                ],
+              ),
+            ],
+            userCacheNotifier: users,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(users.seen, containsAll([author, named]));
+      },
+    );
+
     testWidgets('a row loads only the identity links it draws as pills', (
       tester,
     ) async {
@@ -26951,6 +26984,20 @@ class _LinkedProfileSession extends _IdentityUpdateRelaySession {
           ),
     ];
   }
+}
+
+/// A cache whose every profile only a background read stored: it records
+/// the keys a surface tracks as seen.
+class _SeenTrackingUsers extends _FakeUserCacheNotifier {
+  _SeenTrackingUsers(super.users);
+
+  final seen = <String>{};
+
+  @override
+  bool needsSeenTracking(String pubkey) => !seen.contains(pubkey);
+
+  @override
+  void trackSeen(Iterable<String> pubkeys) => seen.addAll(pubkeys);
 }
 
 /// A cache that already holds [profile], as a background lookup leaves it.

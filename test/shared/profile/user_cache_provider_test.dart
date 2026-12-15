@@ -640,8 +640,7 @@ void main() {
       addTearDown(container.dispose);
       final cache = container.read(userCacheProvider.notifier);
       cache.requestInBackground([key]);
-      await session.firstRequest.future;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await _untilCached(container, key);
       expect(cache.state[key]?.displayName, 'Self');
       expect(verified.tracked, isEmpty);
 
@@ -656,6 +655,53 @@ void main() {
       expect(session.requestCount, 1);
     },
   );
+
+  test('a name only a background read cached is tracked once someone sees '
+      'it, without reading kind 0 again', () async {
+    final looked = 'd' * 64;
+    final admitted = 'e' * 64;
+    final loaded = 'f' * 64;
+    final verified = _TrackedVerified();
+    final session = _RecordingProfileSession(
+      results: [
+        Future.value([
+          _profileEvent(id: 'p', pubkey: looked, createdAt: 1, name: 'Seen'),
+        ]),
+        Future.value([
+          _profileEvent(id: 'l', pubkey: loaded, createdAt: 1, name: 'L'),
+        ]),
+      ],
+    );
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground([looked]);
+    await _untilCached(container, looked);
+    expect(
+      await cache.admit([
+        _profileEvent(id: 'a', pubkey: admitted, createdAt: 1, name: 'A'),
+      ]),
+      isTrue,
+    );
+    expect(verified.tracked, isEmpty);
+    expect(cache.needsSeenTracking(looked), isTrue);
+    expect(cache.needsSeenTracking(admitted), isTrue);
+
+    cache.trackSeen([looked, admitted, loaded]);
+    expect(verified.tracked, unorderedEquals([looked, admitted]));
+    expect(cache.needsSeenTracking(looked), isFalse);
+    expect(cache.needsSeenTracking(admitted), isFalse);
+    expect(session.requestCount, 1);
+
+    // A key a foreground read loaded is tracked by it, never noted.
+    await cache.preload([loaded]);
+    expect(cache.needsSeenTracking(loaded), isFalse);
+  });
 
   test('a repeated background ask never resends a failed lookup', () {
     fakeAsync((async) {
