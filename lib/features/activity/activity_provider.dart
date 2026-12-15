@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/mentions/mention_tags.dart';
+import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
@@ -116,6 +117,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // reads again, and the new read holds no quiet items, so it can't repeat
     // until the classifier changes again.
     ref.listen(quietAgentMessagesProvider, (_, quiet) {
+      _requestUnknownSenders(state.asData?.value, quiet);
       if (_quietOpensFullWindow(quiet)) _scheduleLiveRefresh(generation);
     });
 
@@ -653,7 +655,38 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete: fetched.complete && refill.complete,
     );
     _fullWindowIds[response] = refill.fullWindowIds;
+    _requestUnknownSenders(response, ref.read(quietAgentMessagesProvider));
     return response;
+  }
+
+  /// Asks for the profiles that would say whether [feed]'s items in named
+  /// conversations are agents': their senders, and the agents relayed
+  /// messages name. Activity history skips channel catch-up for messages
+  /// already read, so nothing else asks for a relayed agent only its
+  /// `relayed-from` tag names. Called when the feed is read and when the
+  /// classifier changes, since a conversation may be named after the feed
+  /// was read; [QuietAgentMessages.unknownSenders] returns each key once.
+  void _requestUnknownSenders(
+    HomeFeedResponse? feed,
+    QuietAgentMessages quiet,
+  ) {
+    if (feed == null) return;
+    final channelTypes = _channelTypes(ref.read(channelsProvider));
+    final senders = <String>{
+      for (final item in feed.all)
+        if (item.channelId case final channelId?)
+          ...quiet.unknownSenders(
+            _itemEvent(item),
+            channelType: channelTypes[channelId],
+            channelId: channelId,
+          ),
+    };
+    if (senders.isEmpty) return;
+    scheduleMicrotask(() {
+      if (ref.mounted) {
+        ref.read(userCacheProvider.notifier).requestLinked(senders);
+      }
+    });
   }
 
   /// Whether [quiet] makes an item of the current feed quiet in a source that

@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
+import 'package:buzz/shared/agents/quiet_agent_messages.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
@@ -587,15 +588,106 @@ void main() {
       isNot(contains('older-person')),
     );
 
+    final refreshed = Completer<HomeFeedResponse>();
+    final feeds = container.listen(activityProvider, (_, next) {
+      final value = next.asData?.value;
+      if (value != null &&
+          value.mentions.any((item) => item.id == 'older-person') &&
+          !refreshed.isCompleted) {
+        refreshed.complete(value);
+      }
+    });
+    addTearDown(feeds.close);
     (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
       QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
     );
     expect(inbox.read(), isEmpty, reason: 'quiet at once');
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    feed = await container.read(activityProvider.future);
+    feed = await refreshed.future;
     expect(feed.mentions.map((item) => item.id), ['older-person']);
     expect(inbox.read().map((item) => item.id), ['older-person']);
   });
+
+  for (final scopeFirst in [true, false]) {
+    test(
+      'Activity asks once for the profile of the agent a relayed mention '
+      'names in a named channel, '
+      '${scopeFirst ? 'named before' : 'named after'} the feed is read',
+      () async {
+        final tess = 'c' * 64;
+        final helper = 'd' * 64;
+        final session = _RecordingSessionNotifier()
+          ..seed(
+            NostrEvent(
+              id: 'relayed',
+              pubkey: tess,
+              createdAt: 1_700_000_000,
+              kind: 9,
+              tags: [
+                const ['p', 'me_pk'],
+                const ['h', 'channel-1'],
+                ['relayed-from', helper],
+              ],
+              content: 'step done',
+              sig: '',
+            ),
+          );
+        final container = ProviderContainer(
+          overrides: [
+            relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+            myPubkeyProvider.overrideWithValue('me_pk'),
+            relaySessionProvider.overrideWith(() => session),
+            channelsProvider.overrideWith(
+              () => _FixedChannelsNotifier([
+                Channel(
+                  id: 'channel-1',
+                  name: 'general',
+                  channelType: 'stream',
+                  visibility: 'open',
+                  description: '',
+                  createdBy: 'x',
+                  createdAt: DateTime(2025),
+                  memberCount: 2,
+                  isMember: true,
+                ),
+              ]),
+            ),
+            quietAgentScopesProvider.overrideWith(_QuietScopes.new),
+            knownAgentPubkeysProvider.overrideWithValue(const {}),
+            userCacheProvider.overrideWith(_LinkedLookups.new),
+          ],
+        );
+        addTearDown(container.dispose);
+        final lookups =
+            container.read(userCacheProvider.notifier) as _LinkedLookups;
+        void name() =>
+            (container.read(quietAgentScopesProvider.notifier) as _QuietScopes)
+                .set(
+                  QuietAgentScopes.of(const [
+                    QuietAgentConversation.channel('channel-1'),
+                  ]),
+                );
+
+        await container.read(channelsProvider.future);
+        if (scopeFirst) name();
+        final feed = await container.read(activityProvider.future);
+        expect(feed.mentions.map((item) => item.id), ['relayed']);
+        await Future<void>.value();
+        if (!scopeFirst) {
+          expect(lookups.requested, isEmpty, reason: 'nothing named yet');
+          name();
+          container.read(quietAgentMessagesProvider);
+          await Future<void>.value();
+        }
+        expect(lookups.requested.where((key) => key == helper), [helper]);
+
+        // Another change to the classifier asks for nothing again.
+        name();
+        container.read(quietAgentMessagesProvider);
+        await Future<void>.value();
+        expect(lookups.requested.where((key) => key == helper), [helper]);
+      },
+    );
+  }
 
   test('paging past quiet mentions refills only up to the limit', () async {
     NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
@@ -2029,4 +2121,11 @@ class _QuietScopes extends QuietAgentScopesNotifier {
 class _NoProfiles extends UserCacheNotifier {
   @override
   Map<String, UserProfile> build() => const {};
+}
+
+class _LinkedLookups extends _NoProfiles {
+  final requested = <String>[];
+
+  @override
+  void requestLinked(Iterable<String> pubkeys) => requested.addAll(pubkeys);
 }

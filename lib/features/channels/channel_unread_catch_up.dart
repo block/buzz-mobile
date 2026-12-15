@@ -702,6 +702,10 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _homeRoots.retry.schedule(retryRoots);
       }
       if (recoveredInterest) _writeThreadInterestStores(myPk);
+      // An extension may have named a conversation, or an agent may have
+      // become known, during the root lookup. The replies still pending then
+      // weren't held, so nothing pruned them: classify them afresh.
+      final recordQuiet = _lifecycleRef.read(quietAgentMessagesProvider);
       final changed = <String, int>{};
       for (final event in candidates) {
         final channel = channelById[event.channelId];
@@ -710,7 +714,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
                 true ||
             !_authoredRootIds.contains(event.threadReference.rootId) ||
             event.pubkey == myPk ||
-            _isQuiet(event, channel, quiet) ||
+            _isQuiet(event, channel, recordQuiet) ||
             event.createdAt <=
                 (_lifecycleRef
                         .read(readStateProvider)
@@ -740,7 +744,12 @@ extension _UnreadCatchUp on ChannelsNotifier {
         }
         // Broadcast replies can already be recorded as ordinary unread.
         _observedUnreadEventsByChannel[channel.id]?.remove(event.id);
-        if (_recordUnreadEvent(channel, event, myPk, quiet: quiet).recorded) {
+        if (_recordUnreadEvent(
+          channel,
+          event,
+          myPk,
+          quiet: recordQuiet,
+        ).recorded) {
           changed[channel.id] = max(changed[channel.id] ?? 0, event.createdAt);
         }
       }
