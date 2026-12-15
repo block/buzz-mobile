@@ -33,6 +33,12 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   final List<({NostrFilter filter, void Function(NostrEvent) onEvent})>
   _subscriptions = [];
   Completer<void>? mentionFetchGate;
+
+  /// Every batch [queryRelay] was asked for, in order.
+  final List<List<NostrFilter>> queries = [];
+
+  /// Holds page reads (filters with `until`) while set.
+  Completer<void>? pageGate;
   bool failNextMentionFetch = false;
   bool failNextQueryRelay = false;
   // Both history transports fail while set, as when the relay is unreachable.
@@ -93,6 +99,10 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queryFilterCounts.add(filters.length);
+    queries.add(filters);
+    if (filters.any((filter) => filter.until != null)) {
+      await pageGate?.future;
+    }
     if (failHistory) throw StateError('relay unavailable');
     if (failDmHistory && filters.any((f) => f.tags.containsKey('#h'))) {
       throw StateError('DM read failed');
@@ -519,7 +529,7 @@ void main() {
     addTearDown(container.dispose);
 
     await container.read(channelsProvider.future);
-    final feed = await container.read(activityProvider.future);
+    final feed = await _pagedFeed(container);
 
     expect(feed.all.map((item) => item.id), ['z-mention']);
     expect(container.read(inboxItemsProvider).map((item) => item.id), [
@@ -598,6 +608,8 @@ void main() {
       }
     });
     addTearDown(feeds.close);
+    await container.read(activityProvider.notifier).pagesSettled;
+    final before = session.queries.length;
     (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
       QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
     );
@@ -605,6 +617,13 @@ void main() {
     feed = await refreshed.future;
     expect(feed.mentions.map((item) => item.id), ['older-person']);
     expect(inbox.read().map((item) => item.id), ['older-person']);
+    // Only the mention source lost items, and it pages on from its cursor,
+    // the oldest event of its window; no source is read again.
+    final paged = session.queries.sublist(before);
+    expect(paged, hasLength(1));
+    expect(paged.single, hasLength(1));
+    expect(paged.single.single.until, 1_700_000_001);
+    expect(paged.single.single.extensions['before_id'], 'agent-01');
   });
 
   for (final scopeFirst in [true, false]) {
@@ -689,6 +708,53 @@ void main() {
     );
   }
 
+  test('Activity shows the first page before paging past quiet messages, '
+      'then merges what the page finds', () async {
+    NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
+      id: id,
+      pubkey: 'agent_pk',
+      createdAt: 1_700_000_000 + at,
+      kind: 9,
+      tags: [
+        ['p', 'me_pk'],
+        ['h', 'channel-1'],
+        if (quiet) ['audience', 'agents'],
+      ],
+      content: 'hi',
+      sig: '',
+    );
+    final session = _RecordingSessionNotifier()
+      ..seed(mention('quiet', 1000, quiet: true))
+      ..seed(mention('older', 1))
+      ..pageGate = Completer<void>();
+    for (var i = 0; i < 49; i++) {
+      session.seed(mention('new-$i', 900 + i));
+    }
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(const <Channel>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(channelsProvider.future);
+    final first = await container.read(activityProvider.future);
+    await _waitFor(
+      () => session.queries.any((batch) => batch.any((f) => f.until != null)),
+    );
+    expect(first.mentions, hasLength(49), reason: 'the page is still out');
+
+    session.pageGate!.complete();
+    final paged = await _pagedFeed(container);
+    expect(paged.mentions, hasLength(50));
+    expect(paged.mentions.last.id, 'older');
+  });
+
   test('paging past quiet mentions refills only up to the limit', () async {
     NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
       id: id,
@@ -726,7 +792,7 @@ void main() {
     addTearDown(container.dispose);
 
     await container.read(channelsProvider.future);
-    final feed = await container.read(activityProvider.future);
+    final feed = await _pagedFeed(container);
 
     expect(feed.mentions, hasLength(50));
     expect(feed.mentions.map((item) => item.id), contains('old-49'));
@@ -769,7 +835,7 @@ void main() {
       addTearDown(container.dispose);
 
       await container.read(channelsProvider.future);
-      final feed = await container.read(activityProvider.future);
+      final feed = await _pagedFeed(container);
 
       expect(feed.mentions, hasLength(50));
       expect(feed.mentions.map((item) => item.id), contains('older'));
@@ -809,7 +875,7 @@ void main() {
       );
       addTearDown(container.dispose);
       await container.read(channelsProvider.future);
-      return container.read(activityProvider.future);
+      return _pagedFeed(container);
     }
 
     test('a DM window full of quiet messages is refilled', () async {
@@ -2109,6 +2175,13 @@ class _UnfollowedRoots extends ThreadFollowsNotifier {
   @override
   ThreadFollowsState build() =>
       ThreadFollowsState(unfollowedRootIds: rootIds, incomplete: false);
+}
+
+/// The feed once it has paged past its quiet messages.
+Future<HomeFeedResponse> _pagedFeed(ProviderContainer container) async {
+  await container.read(activityProvider.future);
+  await container.read(activityProvider.notifier).pagesSettled;
+  return container.read(activityProvider.future);
 }
 
 class _QuietScopes extends QuietAgentScopesNotifier {
