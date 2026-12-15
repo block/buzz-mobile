@@ -14,6 +14,8 @@ import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
 
+part 'activity_paging.dart';
+
 typedef DmResurfaceAction = Future<String> Function(List<String> pubkeys);
 
 final dmResurfaceActionProvider = Provider<DmResurfaceAction>(
@@ -442,8 +444,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       do {
         _refreshQueued = false;
         try {
-          final next = await _fetch();
+          var next = await _fetch();
           if (generation != _subscriptionGeneration) return;
+          // Published at once, so live items show without waiting for any
+          // paging, and rows already shown that this read didn't reach stay
+          // until a page replaces them, or for good if it fails.
+          next = _keepingUnreached(next, state.asData?.value);
           _setPagingFor(next);
           state = AsyncData(next);
           _queuePaging(generation);
@@ -688,7 +694,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       if (identical(_paging, run)) {
         _paging = null;
         _pagingGeneration = null;
-        if (generation == _subscriptionGeneration) _setPaging(false);
+        if (generation == _subscriptionGeneration) {
+          // A request queued after the drain's last check, before this
+          // callback, would otherwise wait for the next read.
+          if (_pagingQueued) {
+            _queuePaging(generation);
+          } else {
+            _setPaging(false);
+          }
+        }
       }
     });
     _paging = run;
@@ -718,39 +732,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         if (!ref.mounted || generation != _subscriptionGeneration) return;
         final feed = _pages[base];
         if (feed == null) continue;
-        final quiet = _quietTest();
-        if (feed.wantsPage(quiet)) _setPaging(true);
-        final session = ref.read(relaySessionProvider.notifier);
-        final found = <NostrEvent>[];
-        var complete = true;
-        for (final window in feed.windows) {
-          final page = await window.pageOn(
-            quiet,
-            (filter) => _queryWithWebSocketFallback(session, [filter]),
-          );
-          found.addAll(page.found);
-          complete = complete && page.complete;
-          if (!ref.mounted || generation != _subscriptionGeneration) return;
-        }
-        if (found.isEmpty && complete) continue;
+        if (feed.wantsPage(_quietTest())) _setPaging(true);
+        final next = await _pagePass(base, generation);
+        if (next == null) return;
+        if (identical(next, base)) continue;
         // A newer read replaced the feed meanwhile: it pages on its own.
         if (!identical(state.asData?.value, base)) continue;
-        base = _response(
-          _FeedPages(
-            // Items that turned quiet since are left out, as a new read would.
-            events: [
-              for (final event in feed.events)
-                if (!quiet(event)) event,
-              ...found,
-            ],
-            windows: feed.windows,
-            myPk: feed.myPk,
-            dmChannelIds: feed.dmChannelIds,
-          ),
-          complete: base.complete && complete,
-        );
-        state = AsyncData(base);
-        _requestUnknownSenders(base, ref.read(quietAgentMessagesProvider));
+        base = next;
+        state = AsyncData(next);
+        _requestUnknownSenders(next, ref.read(quietAgentMessagesProvider));
       }
     } catch (error) {
       debugPrint(
@@ -767,6 +757,87 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         state = AsyncData(_response(feed, complete: false));
       }
     }
+  }
+
+  /// One paging pass over [base]'s sources. Returns [base] itself when no
+  /// source found anything and every page succeeded, the merged feed
+  /// otherwise, or null once [generation] is retired.
+  Future<HomeFeedResponse?> _pagePass(
+    HomeFeedResponse base,
+    int generation,
+  ) async {
+    final feed = _pages[base];
+    if (feed == null) return base;
+    final quiet = _quietTest();
+    final session = ref.read(relaySessionProvider.notifier);
+    final found = <NostrEvent>[];
+    var complete = true;
+    // A switch of community or account mid-pass must not send this feed's
+    // filters on the session's new connection: checked before every page,
+    // and before the WebSocket fallback.
+    bool current() => ref.mounted && generation == _subscriptionGeneration;
+    for (final window in feed.windows) {
+      if (!current()) return null;
+      final page = await window.pageOn(
+        quiet,
+        (filter) async => current()
+            ? _queryWithWebSocketFallback(session, [filter], isCurrent: current)
+            : (events: const <NostrEvent>[], complete: false),
+      );
+      found.addAll(page.found);
+      complete = complete && page.complete;
+      if (!current()) return null;
+    }
+    if (found.isEmpty && complete) return base;
+    final ids = <String>{};
+    return _response(
+      _FeedPages(
+        // Items that turned quiet since are left out, as a new read would. A
+        // row a refresh kept ([_keepingUnreached]) and a page found again
+        // shows once.
+        events: [
+          for (final event in [...feed.events, ...found])
+            if (!quiet(event) && ids.add(event.id)) event,
+        ],
+        windows: feed.windows,
+        myPk: feed.myPk,
+        dmChannelIds: feed.dmChannelIds,
+      ),
+      complete: base.complete && complete,
+    );
+  }
+
+  /// [next], with the rows of [shown] its read didn't reach kept beside it:
+  /// rows older than the cursor of a source they belong to that may hold
+  /// more. A row the read reached and left out was deleted or turned quiet,
+  /// and goes. So a refresh doesn't empty rows paging had found, while its
+  /// own paging is out or after it fails.
+  HomeFeedResponse _keepingUnreached(
+    HomeFeedResponse next,
+    HomeFeedResponse? shown,
+  ) {
+    final feed = _pages[next];
+    final before = shown == null ? null : _pages[shown];
+    if (feed == null || before == null) return next;
+    final quiet = _quietTest();
+    final ids = {for (final event in feed.events) event.id};
+    final kept = [
+      for (final event in before.events)
+        if (!ids.contains(event.id) &&
+            !quiet(event) &&
+            feed.windows.any((window) => window.unreached(event)))
+          event,
+    ];
+    if (kept.isEmpty) return next;
+    return _response(
+      _FeedPages(
+        events: [...feed.events, ...kept],
+        windows: feed.windows,
+        myPk: feed.myPk,
+        dmChannelIds: feed.dmChannelIds,
+      ),
+      complete: next.complete,
+    );
   }
 
   /// Says, before [feed] is published, whether it still pages, so Home
@@ -834,8 +905,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   Future<({List<NostrEvent> events, bool complete})>
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
-    List<NostrFilter> filters,
-  ) async {
+    List<NostrFilter> filters, {
+    bool Function()? isCurrent,
+  }) async {
     try {
       return (events: await session.queryRelay(filters), complete: true);
     } catch (error) {
@@ -844,11 +916,19 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         'using bounded websocket fallback: $error',
       );
     }
+    // A caller that has moved on (see [isCurrent]) sends nothing more.
+    if (isCurrent != null && !isCurrent()) {
+      return (events: const <NostrEvent>[], complete: false);
+    }
 
     const fallbackConcurrency = 4;
     final events = <NostrEvent>[];
     var complete = true;
     for (var start = 0; start < filters.length; start += fallbackConcurrency) {
+      if (isCurrent != null && !isCurrent()) {
+        complete = false;
+        break;
+      }
       final end = start + fallbackConcurrency < filters.length
           ? start + fallbackConcurrency
           : filters.length;
@@ -1043,134 +1123,4 @@ List<InboxItem> _inboxRows(Ref ref, Iterable<FeedItem> items) {
       if (channel.isDm) channel.id,
   };
   return buildInboxItems(items, isDmChannel: dmChannelIds.contains);
-}
-
-/// What a published feed was built from, for paging past quiet messages.
-class _FeedPages {
-  _FeedPages({
-    required this.events,
-    required this.windows,
-    required this.myPk,
-    required this.dmChannelIds,
-  });
-
-  /// The feed's events, quiet ones left out when they were read.
-  final List<NostrEvent> events;
-  final List<_SourceWindow> windows;
-  final String myPk;
-  final Set<String> dmChannelIds;
-
-  /// Whether a source would read a page now.
-  bool wantsPage(bool Function(NostrEvent event) quiet) =>
-      windows.any((window) => window.wantsPage(quiet));
-}
-
-/// One source's relay window: the events read from its pages so far, quiet
-/// ones included, in relay order. The last is the cursor its next page
-/// starts from, so a source pages on without reading its window again.
-class _SourceWindow {
-  _SourceWindow(this.filter, Iterable<NostrEvent> batch) {
-    final page = _window(batch);
-    page.forEach(_consume);
-    _exhausted = page.length < filter.limit;
-  }
-
-  static const _maxPages = 3;
-
-  final NostrFilter filter;
-  final _read = <NostrEvent>[];
-  final _seen = <String>{};
-  bool _exhausted = false;
-
-  /// How many of [_read] were not quiet after the last pass, or null before
-  /// the first.
-  int? _shown;
-
-  void _consume(NostrEvent event) {
-    _read.add(event);
-    _seen.add(event.id);
-  }
-
-  /// This source's matches in [events] not read yet, in relay order, up to
-  /// its limit. The first batch holds every source's matches, so each
-  /// source's window is rebuilt from it; matches past the limit came from
-  /// overlapping sources and may still belong on a later page.
-  List<NostrEvent> _window(Iterable<NostrEvent> events) {
-    final ids = <String>{};
-    return ActivityNotifier._relayOrder([
-      for (final event in events)
-        if (ActivityNotifier._matchesFilter(filter, event) &&
-            !_seen.contains(event.id) &&
-            ids.add(event.id))
-          event,
-    ]).take(filter.limit).toList();
-  }
-
-  /// Whether [pageOn] would read a page now.
-  bool wantsPage(bool Function(NostrEvent event) quiet) {
-    if (_exhausted) return false;
-    final shown = _read.where((event) => !quiet(event)).length;
-    if (shown >= filter.limit) return false;
-    return switch (_shown) {
-      null => true,
-      final before => shown < before,
-    };
-  }
-
-  /// Pages on from the cursor while this source shows fewer than its limit
-  /// and more pages may follow, a few pages at most, but only before the
-  /// first pass or when it shows fewer items than after the last one: a
-  /// source that lost nothing isn't read. Returns the events found that are
-  /// not quiet, up to the limit, and whether every page read succeeded.
-  Future<({List<NostrEvent> found, bool complete})> pageOn(
-    bool Function(NostrEvent event) quiet,
-    Future<({List<NostrEvent> events, bool complete})> Function(
-      NostrFilter filter,
-    )
-    query,
-  ) async {
-    var shown = _read.where((event) => !quiet(event)).length;
-    final found = <NostrEvent>[];
-    var complete = true;
-    final lost = switch (_shown) {
-      null => true,
-      final before => shown < before,
-    };
-    var pages = 0;
-    while (lost && !_exhausted && shown < filter.limit && pages < _maxPages) {
-      pages++;
-      // The relay's composite cursor, so events sharing the boundary second
-      // are not skipped.
-      final last = _read.last;
-      final next = await query(
-        NostrFilter(
-          kinds: filter.kinds,
-          tags: filter.tags,
-          limit: filter.limit,
-          until: last.createdAt,
-          extensions: {'before_id': last.id},
-        ),
-      );
-      if (!next.complete) {
-        complete = false;
-        break;
-      }
-      final page = _window(next.events);
-      var consumed = 0;
-      for (final event in page) {
-        if (shown >= filter.limit) break;
-        _consume(event);
-        consumed++;
-        if (!quiet(event)) {
-          found.add(event);
-          shown++;
-        }
-      }
-      if (consumed == page.length && page.length < filter.limit) {
-        _exhausted = true;
-      }
-    }
-    _shown = shown;
-    return (found: found, complete: complete);
-  }
 }
