@@ -186,6 +186,53 @@ void _threadFollowCases() {
       content: 'mine',
       sig: 'sig',
     );
+    test(
+      'replying moves the original mention to Threads and a new mention still counts',
+      () async {
+        final (container, session, _) = await start();
+        NostrEvent mention(String id, List<List<String>> tags, int time) =>
+            NostrEvent(
+              id: id,
+              pubkey: 'alice',
+              createdAt: time,
+              kind: 9,
+              tags: [
+                ...tags,
+                ['p', 'me'],
+              ],
+              content: 'question',
+              sig: 'sig',
+            );
+        InboxItem row() => container.read(observedInboxItemsProvider).single;
+        session.emit(
+          mention(root, [
+            ['h', _channelA],
+          ], base),
+        );
+        await _settle();
+        expect(matchesInboxFilter(row(), InboxFilter.mention), isTrue);
+        expect(matchesInboxFilter(row(), InboxFilter.thread), isFalse);
+        session.emit(ownReply);
+        await _settle();
+        expect(matchesInboxFilter(row(), InboxFilter.mention), isFalse);
+        expect(row().threadRootId, root);
+        expect(isInboxEventRead(row().item, markerOf: (_) => null), isTrue);
+        session.emit(reply);
+        await _settle();
+        expect(row().item.id, reply.id);
+        expect(isInboxEventRead(row().item, markerOf: (_) => null), isFalse);
+        session.emit(mention('new-question', reply.tags, base + 60));
+        await _settle();
+        expect(matchesInboxFilter(row(), InboxFilter.thread), isTrue);
+        expect(
+          row().groupItems
+              .where((e) => e.category == 'mention')
+              .map((e) => e.id),
+          ['new-question'],
+        );
+      },
+    );
+
     final post = NostrEvent(
       id: 'channel-post',
       pubkey: 'alice',

@@ -183,7 +183,8 @@ class ActivityPage extends HookConsumerWidget {
             (e) =>
                 (filter.value != InboxFilter.mention ||
                     e.category == 'mention') &&
-                (filter.value != InboxFilter.thread || isThreadReply(e.tags)) &&
+                (filter.value != InboxFilter.thread ||
+                    inboxThreadRoot(e) != null) &&
                 includesSender(e),
           ),
       isDmChannel: (id) =>
@@ -235,9 +236,7 @@ class ActivityPage extends HookConsumerWidget {
       bool inContext(FeedItem e) =>
           e.channelId == channelId &&
           (isDmRow || !readsByOwnMark(e)) &&
-          (rootId == null ||
-              (isThreadReply(e.tags) &&
-                  threadReferenceOf(e.tags).rootId == rootId));
+          (rootId == null || inboxThreadRoot(e) == rootId);
       final events = {
         for (final e in [
           ...allItems.expand((i) => i.groupItems),
@@ -434,7 +433,7 @@ class ActivityPage extends HookConsumerWidget {
       final threadRootId =
           isBroadcastReply(target.tags) && item.threadRootId == null
           ? null
-          : thread.parentId;
+          : thread.parentId ?? (target.isAnsweredMention ? target.id : null);
 
       if (!context.mounted) return;
       openConversation(

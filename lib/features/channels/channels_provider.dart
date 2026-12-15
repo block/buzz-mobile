@@ -137,6 +137,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
   Set<String> _participatedRootIds = {};
+  Set<String> _repliedParentIds = {};
+
+  bool hasRepliedToMessage(String id, String? pubkey) =>
+      pubkey != null &&
+      _threadInterestPubkey == pubkey.toLowerCase() &&
+      (_participatedRootIds.contains(id) || _repliedParentIds.contains(id));
   Set<String> _authoredRootIds = {};
   String? _threadInterestPubkey;
   bool _hasLoaded = false;
@@ -265,6 +271,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // previous relay or identity and must not reach this scope's state.
       _refreshCoordinator.retireScope();
     }
+    if (pubkey != null) _loadThreadInterestStores(pubkey);
     final snapshot =
         (_hasLoaded ? state.value : null) ??
         _restoreSnapshot(pubkey, relayBaseUrl);
@@ -393,7 +400,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   }) async {
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null) throw StateError('No signing identity available');
-    _loadThreadInterestStores(myPk);
     final saveSnapshot = _saveSnapshot;
 
     final session = ref.read(relaySessionProvider.notifier);
@@ -911,7 +917,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final activityChanged =
         EventKind.channelMessageEventKinds.contains(event.kind) &&
         _activity.noteLive(event);
-    _noteThreadEvent(event, channel.id, myPk);
+    final interestChanged = _noteThreadEvent(event, channel.id, myPk);
 
     var unreadInserted = false;
     Channel? updatedChannel;
@@ -938,7 +944,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       }
     }
     _noteMutedSkip(event, channel.id, myPk, mutedChannelIds);
-    if (updatedChannel == null && !activityChanged && !unreadInserted) return;
+    if (updatedChannel == null &&
+        !activityChanged &&
+        !unreadInserted &&
+        !interestChanged) {
+      return;
+    }
     final updated = List<Channel>.of(channels);
     if (updatedChannel != null) updated[idx] = updatedChannel;
     state = AsyncData(updated);
@@ -956,11 +967,15 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _participatedRootIds = _readRootIdSet(
         prefs.getString('$_participatedRootIdsPrefix:$normalizedPubkey'),
       );
+      _repliedParentIds = _readRootIdSet(
+        prefs.getString('buzz-thread-replied-parents.v1:$normalizedPubkey'),
+      );
       _authoredRootIds = _readRootIdSet(
         prefs.getString('$_authoredRootIdsPrefix:$normalizedPubkey'),
       );
     } catch (_) {
       _participatedRootIds = {};
+      _repliedParentIds = {};
       _authoredRootIds = {};
     }
   }
@@ -971,7 +986,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _addSelfThreadInterest(NostrEvent event) {
     final ref = event.threadReference;
     final target = ref.rootId != null ? _participatedRootIds : _authoredRootIds;
-    return target.add(ref.rootId ?? event.id);
+    final added = target.add(ref.rootId ?? event.id);
+    final parent = ref.parentId;
+    if (parent == null || parent == ref.rootId) return added;
+    return _repliedParentIds.add(parent) || added;
   }
 
   void _writeThreadInterestStores(String pubkey) {
@@ -981,6 +999,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       prefs.setString(
         '$_participatedRootIdsPrefix:$normalizedPubkey',
         _encodeRootIdSet(_participatedRootIds),
+      );
+      prefs.setString(
+        'buzz-thread-replied-parents.v1:$normalizedPubkey',
+        _encodeRootIdSet(_repliedParentIds),
       );
       prefs.setString(
         '$_authoredRootIdsPrefix:$normalizedPubkey',

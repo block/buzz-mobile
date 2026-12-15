@@ -863,5 +863,14 @@ List<InboxItem> _inboxRows(Ref ref, Iterable<FeedItem> items) {
     for (final channel in channels)
       if (channel.isDm) channel.id,
   };
-  return buildInboxItems(items, isDmChannel: dmChannelIds.contains);
+  final myPk = ref.watch(myPubkeyProvider);
+  final channelsNotifier = ref.read(channelsProvider.notifier);
+  return buildInboxItems([
+    for (final event in items)
+      if (event.category == 'mention' &&
+          channelsNotifier.hasRepliedToMessage(event.id, myPk))
+        event.asAnsweredMention()
+      else
+        event,
+  ], isDmChannel: dmChannelIds.contains);
 }

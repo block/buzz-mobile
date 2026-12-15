@@ -43,6 +43,15 @@ bool isThreadReply(List<List<String>> tags) {
   return threadReferenceOf(tags).parentId != null && !isBroadcastReply(tags);
 }
 
+String? inboxThreadRoot(FeedItem event) {
+  if (event.isAnsweredMention) {
+    return threadReferenceOf(event.tags).rootId ?? event.id;
+  }
+  return isThreadReply(event.tags)
+      ? threadReferenceOf(event.tags).rootId
+      : null;
+}
+
 /// Stable conversation identity: `rootId ?? parentId ?? event.id`, except
 /// ordinary (non-thread) DM messages, which group by DM channel identity so
 /// one DM conversation renders as one row. Mirrors desktop's
@@ -93,9 +102,7 @@ class InboxItem {
   /// Root id if any grouped event carries thread-reply tags.
   String? get threadRootId {
     for (final candidate in [item, ...groupItems]) {
-      if (isThreadReply(candidate.tags)) {
-        return threadReferenceOf(candidate.tags).rootId;
-      }
+      if (inboxThreadRoot(candidate) case final root?) return root;
     }
     return null;
   }
@@ -170,7 +177,7 @@ bool matchesInboxFilter(InboxItem item, InboxFilter filter) {
     InboxFilter.thread => [
       item.item,
       ...item.groupItems,
-    ].any((i) => isThreadReply(i.tags)),
+    ].any((i) => inboxThreadRoot(i) != null),
     InboxFilter.mention => item.categories.contains('mention'),
     InboxFilter.needsAction => item.categories.contains('needs_action'),
     InboxFilter.activity => item.categories.contains('activity'),

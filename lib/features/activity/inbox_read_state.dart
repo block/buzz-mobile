@@ -34,6 +34,7 @@ bool isInboxEventRead(
   FeedItem event, {
   required int? Function(String contextId) markerOf,
 }) {
+  if (event.isAnsweredMention) return true;
   final readAt = inboxEventReadAt(event, markerOf: markerOf);
   return readAt != null && event.createdAt <= readAt;
 }
