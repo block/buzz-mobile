@@ -1483,33 +1483,48 @@ void main() {
       tags: const [],
       category: 'mention',
     ).asAnsweredMention();
-    final older = answered(threadIdRoot1, now - 120);
+    final ordinaryReply = FeedItem(
+      id: threadIdParentDashReply,
+      kind: 9,
+      pubkey: testMention.pubkey,
+      content: 'Ordinary DM reply',
+      createdAt: now - 120,
+      channelId: dmChannel.id,
+      channelName: 'dm',
+      tags: const [
+        ['e', threadIdRoot1, '', 'root'],
+        ['e', threadIdRoot1, '', 'reply'],
+      ],
+      category: 'activity',
+    );
     final newer = answered(threadIdThreadDashRoot, now - 60);
-    await tester.pumpWidget(
-      await buildTestable(
-        channels: [dmChannel],
-        readContexts: {'dm1': now - 30, threadContextKey(newer.id): now},
-        overrides: [
-          inboxItemsProvider.overrideWithValue(
-            buildInboxItems([newer, older], isDmChannel: (_) => true),
-          ),
-        ],
-      ),
-    );
-    await tester.pumpAndSettle();
-    ProviderScope.containerOf(tester.element(find.byType(ActivityPage)))
-        .read(inboxLocalStateProvider.notifier)
-        .markUnread([older.id, newer.id], baseline: now - 30);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(ValueKey('inbox-row-${newer.id}')));
-    await tester.pumpAndSettle();
-    final page = tester.widget<ChannelDetailPage>(
-      find.byType(ChannelDetailPage),
-    );
-    expect(page.initialThreadRootId, older.id);
-    expect(page.initialMessageId, older.id);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
+    for (final older in [answered(threadIdRoot1, now - 120), ordinaryReply]) {
+      await tester.pumpWidget(
+        await buildTestable(
+          channels: [dmChannel],
+          readContexts: {'dm1': now - 30, threadContextKey(newer.id): now},
+          overrides: [
+            inboxItemsProvider.overrideWithValue(
+              buildInboxItems([newer, older], isDmChannel: (_) => true),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      ProviderScope.containerOf(tester.element(find.byType(ActivityPage)))
+          .read(inboxLocalStateProvider.notifier)
+          .markUnread([older.id, newer.id], baseline: now - 30);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('inbox-row-${newer.id}')));
+      await tester.pumpAndSettle();
+      final page = tester.widget<ChannelDetailPage>(
+        find.byType(ChannelDetailPage),
+      );
+      expect(page.initialThreadRootId, threadIdRoot1);
+      expect(page.initialMessageId, older.id);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('thread filter matches grouped thread replies', (tester) async {

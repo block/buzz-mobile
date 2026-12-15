@@ -425,12 +425,11 @@ class ActivityPage extends HookConsumerWidget {
       // falling back to the latest event.
       final target = item.deepLinkTarget(
         (event) =>
-            !(event.isAnsweredMention &&
-                hasUnreadOverride(
-                  event,
-                  localState.unreadBaselines,
-                  (id) => readState.contexts[id],
-                )) &&
+            !hasUnreadOverride(
+              event,
+              localState.unreadBaselines,
+              (id) => readState.contexts[id],
+            ) &&
             isInboxEventRead(event, markerOf: markerOf),
       );
       final thread = threadReferenceOf(target.tags);
