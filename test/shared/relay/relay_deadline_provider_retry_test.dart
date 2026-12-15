@@ -47,16 +47,6 @@ class _DeadlineWsSession extends RelaySessionNotifier {
     // WebSocket CLOSED: Exception("error: query timed out")
     throw Exception('error: query timed out');
   }
-
-  // The forum list also reads over the HTTP bridge. The same deadline there
-  // is not repeated as a WebSocket read, so [historyCount] counts builds.
-  @override
-  Future<List<NostrEvent>> queryRelay(
-    List<NostrFilter> filters, {
-    Duration timeout = const Duration(seconds: 8),
-  }) async {
-    throw RelayException(503, '{"error":"query timed out"}');
-  }
 }
 
 class _OrdinaryErrorSession extends RelaySessionNotifier {

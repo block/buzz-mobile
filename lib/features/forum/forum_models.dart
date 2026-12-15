@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/thread_reference.dart';
 
 /// A top-level forum post with an optional thread summary.
 @immutable
@@ -185,22 +186,31 @@ class ForumPostsResponse {
     );
   }
 
-  /// Build the newest [limit] posts from events of the post kinds, which may
-  /// come from more than one request.
-  ///
-  /// An event with a reply parent is a reply, never a post, whatever its
-  /// kind. An event that appears twice is one post. Posts are sorted
-  /// newest-first, and posts created in the same second by ascending id, the
-  /// order the relay pages in.
+  /// Build the newest [limit] posts from events of the post kinds. See
+  /// [ForumPostsResponse.newest] for which events are posts.
   factory ForumPostsResponse.fromEvents(
     List<NostrEvent> events, {
     required int limit,
+  }) =>
+      ForumPostsResponse.newest(events.map(ForumPost.fromEvent), limit: limit);
+
+  /// Build the newest [limit] posts from [candidates], which may come from
+  /// more than one request.
+  ///
+  /// A candidate with a reply parent is a reply, never a post, whatever its
+  /// kind. A candidate that appears twice is one post. Posts are sorted
+  /// newest-first, and posts created in the same second by ascending id,
+  /// which is the relay's order (NIP-CW: `created_at DESC, id ASC`).
+  factory ForumPostsResponse.newest(
+    Iterable<ForumPost> candidates, {
+    required int limit,
   }) {
-    final topLevelById = {
-      for (final event in events)
-        if (event.threadReference.parentId == null) event.id: event,
+    final postsById = {
+      for (final candidate in candidates)
+        if (parseThreadReference(candidate.tags).parentId == null)
+          candidate.eventId: candidate,
     };
-    final posts = topLevelById.values.map(ForumPost.fromEvent).toList()
+    final posts = postsById.values.toList()
       ..sort((a, b) {
         final newestFirst = b.createdAt.compareTo(a.createdAt);
         return newestFirst != 0 ? newestFirst : a.eventId.compareTo(b.eventId);

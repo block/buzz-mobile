@@ -126,12 +126,33 @@ ProviderContainer _container(_FakeRelaySession session) {
   return container;
 }
 
-/// The ids of the posts the forum list shows, top to bottom.
+/// What the forum list has once both of its reads have settled.
+typedef _ForumList = ({List<String> postIds, Object? messagesError});
+
+/// Runs the forum-post read and the desktop and agent read of [session]'s
+/// relay, and returns the ids of the posts the list shows, top to bottom,
+/// with what the desktop and agent read failed with, if it did.
+Future<_ForumList> _forumList(_FakeRelaySession session) async {
+  final container = _container(session);
+  final messages = container
+      .read(forumMessagesProvider(_forum).future)
+      .then<Object?>((_) => null, onError: (Object error) => error);
+  await container.read(forumPostsProvider(_forum).future);
+  final messagesError = await messages;
+  return (
+    postIds: [
+      for (final post in container.read(forumPostListProvider(_forum)))
+        post.eventId,
+    ],
+    messagesError: messagesError,
+  );
+}
+
+/// The ids of the posts the forum list shows when both reads succeed.
 Future<List<String>> _postIds(_FakeRelaySession session) async {
-  final response = await _container(
-    session,
-  ).read(forumPostsProvider(_forum).future);
-  return [for (final post in response.posts) post.eventId];
+  final list = await _forumList(session);
+  expect(list.messagesError, isNull);
+  return list.postIds;
 }
 
 Never _bridgeFails(NostrFilter _) =>
@@ -277,32 +298,38 @@ void main() {
             throw RelayQueryException(503, '{"error":"query timed out"}'),
       );
 
-      expect(await _postIds(session), [_id(1)]);
+      final list = await _forumList(session);
+
+      expect(list.messagesError, predicate(isRelayDeadlineError));
+      expect(list.postIds, [_id(1)]);
       expect(session.historyFilters.single.kinds, [_forumPost]);
     });
 
-    test(
-      'shows the mobile posts when the bridge and the fallback fail',
-      () async {
-        final session = _FakeRelaySession(
-          [
-            _event(1, kind: _forumPost, createdAt: 100),
-            _event(2, kind: _desktopMessage, createdAt: 200),
-          ],
-          bridge: _bridgeFails,
-          messageHistoryError: RelayClosedException(
-            RelayCall.history,
-            'error: could not connect to the database',
-          ),
-        );
+    test('keeps the mobile posts and reports the failure when the bridge and '
+        'the fallback fail', () async {
+      final session = _FakeRelaySession(
+        [
+          _event(1, kind: _forumPost, createdAt: 100),
+          _event(2, kind: _desktopMessage, createdAt: 200),
+        ],
+        bridge: _bridgeFails,
+        messageHistoryError: RelayClosedException(
+          RelayCall.history,
+          'error: could not connect to the database',
+        ),
+      );
 
-        expect(await _postIds(session), [_id(1)]);
-        expect(session.historyFilters, hasLength(2));
-      },
-    );
+      final list = await _forumList(session);
 
-    test('fails when the desktop and agent read is refused access', () async {
+      expect(list.messagesError, isA<RelayClosedException>());
+      expect(list.postIds, [_id(1)]);
+      expect(session.historyFilters, hasLength(2));
+    });
+
+    test('reports a refusal of access to the desktop and agent read', () async {
       final refusals = <String, _FakeRelaySession>{
+        // A defensive case: the bridge is not known to refuse this query,
+        // but a refusal from it must not turn into an ordinary failure.
         'by the bridge': _FakeRelaySession(
           [_event(1, kind: _forumPost, createdAt: 100)],
           bridge: (_) => throw RelayQueryException(
@@ -321,9 +348,9 @@ void main() {
       };
 
       for (final MapEntry(key: refusedBy, value: session) in refusals.entries) {
-        await expectLater(
-          _container(session).read(forumPostsProvider(_forum).future),
-          throwsA(predicate(isRelayChannelAccessDenied)),
+        expect(
+          (await _forumList(session)).messagesError,
+          predicate(isRelayChannelAccessDenied),
           reason: refusedBy,
         );
       }

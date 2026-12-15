@@ -119,6 +119,7 @@ Widget _buildPostsView({
       forumPostsProvider(ch.id).overrideWith((ref) async => postsResponse),
       relayClientProvider.overrideWithValue(
         RelayClient(baseUrl: 'http://localhost:3000'),
+        forumMessagesProvider(ch.id).overrideWith((ref) async => const []),
       ),
     ],
     child: MaterialApp(
