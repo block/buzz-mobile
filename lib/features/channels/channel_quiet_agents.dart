@@ -28,10 +28,14 @@ extension _ChannelQuietAgents on ChannelsNotifier {
           channelType: channel.channelType,
           channelId: channel.id,
         );
-    if (sender == null) return;
+    if (sender != null) _requestProfiles([sender]);
+  }
+
+  /// Asks the user cache for [senders]' profiles after the current build.
+  void _requestProfiles(List<String> senders) {
     scheduleMicrotask(() {
       if (ref.mounted) {
-        ref.read(userCacheProvider.notifier).requestLinked([sender]);
+        ref.read(userCacheProvider.notifier).requestLinked(senders);
       }
     });
   }
@@ -42,9 +46,13 @@ extension _ChannelQuietAgents on ChannelsNotifier {
   /// Drops held unread events that are quiet now: a conversation was named
   /// after they arrived, or their sender turned out to be an agent. Only
   /// named channels are checked. The list position they already earned
-  /// stays.
+  /// stays. A held event whose sender isn't known yet asks for its profile,
+  /// as on arrival, so a conversation named after its messages arrived
+  /// resolves them too. Each sender is asked for once per community and
+  /// identity ([QuietAgentMessages.unknownSender]).
   void _requiet(QuietAgentMessages quiet) {
     final removed = <String>{};
+    final unknown = <String>{};
     final channelTypes = {
       for (final channel in state.asData?.value ?? const <Channel>[])
         channel.id: channel.channelType,
@@ -58,12 +66,20 @@ extension _ChannelQuietAgents on ChannelsNotifier {
         // A backlog marker carries no event: it stands in for older unread
         // messages, not for its own.
         final event = observed.recapEvent;
-        if (event == null ||
-            !quiet.isQuiet(
-              event,
-              channelType: channelType,
-              channelId: channelId,
-            )) {
+        if (event == null) return false;
+        if (!quiet.isQuiet(
+          event,
+          channelType: channelType,
+          channelId: channelId,
+        )) {
+          if (quiet.unknownSender(
+                event,
+                channelType: channelType,
+                channelId: channelId,
+              )
+              case final sender?) {
+            unknown.add(sender);
+          }
           return false;
         }
         removed.add(id);
@@ -83,6 +99,7 @@ extension _ChannelQuietAgents on ChannelsNotifier {
             .reduce(max);
       }
     }
+    if (unknown.isNotEmpty) _requestProfiles(unknown.toList());
     if (removed.isEmpty) return;
     pruneHomeFeedTargets(_lifecycleRef, removed);
     state = state.whenData((channels) => List<Channel>.of(channels));

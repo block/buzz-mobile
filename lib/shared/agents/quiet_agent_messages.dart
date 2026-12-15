@@ -11,14 +11,20 @@ import 'is_quiet_agent_message.dart';
 
 final _hex64 = RegExp(r'^[0-9a-f]{64}$');
 
-/// Messages found quiet in conversations extensions named, kept per
-/// community and identity so a message stays quiet after its conversation
-/// leaves every list. Bounded, oldest first out.
+/// What the classifier remembers for the active community and identity.
 class _QuietMemo {
-  static const _limit = 10000;
-  final quiet = <String>{};
+  _QuietMemo(this.quiet);
 
-  /// Senders whose profile was asked for so their agent status is known.
+  static const _limit = 10000;
+
+  /// Messages found quiet in conversations extensions named, so a message
+  /// stays quiet after its conversation leaves every list. Shared with the
+  /// earlier memos for this community and identity (see [_quietIdsProvider]).
+  /// Bounded, oldest first out.
+  final Set<String> quiet;
+
+  /// Senders whose profile was asked for so their agent status is known,
+  /// since this community and identity became active.
   final asked = <String>{};
 
   void remember(String id) {
@@ -27,25 +33,53 @@ class _QuietMemo {
   }
 }
 
+/// Quiet message ids by community and identity, kept until the app quits so
+/// switching away and back keeps them quiet. One set per community and
+/// identity used this run, each bounded by [_QuietMemo._limit].
+final _quietIdsProvider = Provider<Map<String, Set<String>>>((ref) => {});
+
 final _quietMemoProvider = Provider<_QuietMemo>((ref) {
-  ref.watch(relayConfigProvider);
-  return _QuietMemo();
+  final relay = ref.watch(relayConfigProvider.select((c) => c.baseUrl));
+  final me = ref.watch(myPubkeyProvider);
+  return _QuietMemo(
+    ref.read(_quietIdsProvider).putIfAbsent('$relay $me', () => <String>{}),
+  );
 });
 
-/// The verified owner of each cached profile that carries an owner
-/// attestation, so the classifier rebuilds only when one changes.
+/// The verified owner of each cached profile whose owner attestation has
+/// been checked, so the classifier rebuilds only when one changes.
+///
+/// The classifier never checks an attestation itself: that is elliptic-curve
+/// work, so unchecked ones go to [VerifiedOwnersNotifier], which checks them
+/// off the UI isolate, and their senders count as people until it finishes.
 @immutable
 class _ProfileOwners {
-  const _ProfileOwners(this.owners);
+  const _ProfileOwners(this.owners, [this.unchecked = const []]);
 
   final Map<String, String> owners;
 
-  static _ProfileOwners of(Map<String, UserProfile> cache) => _ProfileOwners({
-    for (final MapEntry(:key, :value) in cache.entries)
-      if (value.ownerEvidence case final evidence?)
-        if (verifiedEvidenceOwner(evidence, key) case final owner?)
-          key: owner.toLowerCase(),
-  });
+  /// Signed profiles not checked yet. Not part of equality: the provider
+  /// queues them each time it builds.
+  final List<NostrEvent> unchecked;
+
+  /// One pass over the user cache, with no cryptography.
+  static _ProfileOwners of(Map<String, UserProfile> cache) {
+    final owners = <String, String>{};
+    final unchecked = <NostrEvent>[];
+    for (final MapEntry(:key, :value) in cache.entries) {
+      final evidence = value.ownerEvidence;
+      if (evidence == null) continue;
+      switch (checkedEvidenceOwner(evidence, key)) {
+        case null:
+          unchecked.add(evidence);
+        case (owner: final owner?):
+          owners[key] = owner.toLowerCase();
+        case (owner: null):
+          break;
+      }
+    }
+    return _ProfileOwners(owners, unchecked);
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -64,9 +98,9 @@ class _ProfileOwners {
 /// profile carries a verified owner attestation. A message signed by a
 /// person with one `relayed-from` tag naming an agent that person verifiably
 /// owns is that agent's, but only inside a named conversation. Anyone else,
-/// including a sender whose profile hasn't loaded, is a person. Agents'
-/// mentions of the viewer stay quiet too. A message found quiet stays quiet
-/// for this community and identity until the app quits.
+/// including a sender whose profile hasn't loaded or been checked yet, is a
+/// person. Agents' mentions of the viewer stay quiet too. A message found
+/// quiet stays quiet for this community and identity until the app quits.
 ///
 /// Direct messages are never quiet for an agent, even in a named channel:
 /// callers pass the channel's type, and a DM, or a channel whose type isn't
@@ -174,8 +208,13 @@ final quietAgentMessagesProvider = Provider<QuietAgentMessages>((ref) {
           in (ref.watch(agentOwnersProvider).asData?.value ?? const {}).entries)
         key.toLowerCase(): value.toLowerCase(),
     },
-    profileOwners: ref
-        .watch(userCacheProvider.select(_ProfileOwners.of))
-        .owners,
+    profileOwners: ref.watch(_profileOwnersProvider).owners,
   );
+});
+
+final _profileOwnersProvider = Provider<_ProfileOwners>((ref) {
+  ref.watch(verifiedOwnersProvider);
+  final owners = _ProfileOwners.of(ref.watch(userCacheProvider));
+  ref.read(verifiedOwnersProvider.notifier).verify(owners.unchecked);
+  return owners;
 });

@@ -2,7 +2,9 @@ import 'dart:convert';
 
 import 'package:buzz/shared/extensions/extension_registry.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
+import 'package:buzz/shared/crypto/nip_oa.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:flutter/foundation.dart';
@@ -151,6 +153,30 @@ void main() {
     await app.quit();
   });
 
+  testWidgets('naming a conversation after an unknown sender\'s messages '
+      'arrived loads its profile and quiets them', (tester) async {
+    final owner = nostr.Keys.generate();
+    final newcomer = nostr.Keys.generate();
+    final extension = _QuietExtension();
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: _overrides(extension),
+      beforeLaunch: (app) =>
+          app.relay.seed([_profile(app, newcomer, 'Newcomer', owner: owner)]),
+    );
+    final posts = _Posts(app);
+    await app.openTab('Messages');
+    posts.by(newcomer, _general, 'hello from a new agent');
+    await app.settle();
+    expect(app.badges, {'general': 'Unread'});
+
+    extension.name([const QuietAgentConversation.channel(_general)]);
+    await app.settle();
+    expect(app.badges, isEmpty, reason: 'its profile shows it is an agent');
+    await app.quit();
+  });
+
   testWidgets('an agent\'s direct message always counts, even when an '
       'extension names its channel', (tester) async {
     final scout = nostr.Keys.generate();
@@ -231,9 +257,13 @@ void main() {
 
 List<Override> _overrides(BuzzExtension extension) => [
   buzzExtensionsProvider.overrideWithValue([extension]),
-  // Keep profile parsing real, but off the isolate fake async can't run.
+  // Keep profile parsing and owner checks real, but off the isolate fake
+  // async can't run.
   profileEventBatchParserProvider.overrideWithValue(
     (events) async => events.map(parseProfileEvent).toList(),
+  ),
+  ownerEvidenceVerifierProvider.overrideWithValue(
+    (evidence) async => evidence.map(verifiedProfileOaOwnerPubkey).toList(),
   ),
 ];
 
