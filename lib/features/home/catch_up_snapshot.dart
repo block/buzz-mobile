@@ -12,8 +12,15 @@ class _HomeSnapshot {
 final _homeSnapshotProvider = Provider<_HomeSnapshot?>((ref) {
   final scope = ref.watch(homeFeedSnapshotScopeProvider);
   if (scope == null) return null;
-  scope.storage.load(scope.token).ignore();
-  return _HomeSnapshot(scope.storage, scope.token);
+  final snapshot = _HomeSnapshot(scope.storage, scope.token);
+  // Home first shown after this run caught up, from another tab, has live
+  // results to show, even mid-reconnect, so it skips the saved feed.
+  if (ref.read(unreadHistorySettledOnceProvider)) {
+    snapshot.handedOff = true;
+  } else {
+    scope.storage.load(scope.token).ignore();
+  }
+  return snapshot;
 });
 
 final _homeSnapshotWriteProvider = Provider<VoidCallback?>((ref) {
@@ -59,8 +66,13 @@ void useHomeFeedSnapshotWriter(WidgetRef ref, {required bool visible}) {
 void useHomeFeedSnapshotCheckpoint(WidgetRef ref) {
   useEffect(() {
     // A one-time read includes messages that arrived on another tab without
-    // keeping Home's feed providers subscribed there.
-    void checkpoint() => ref.read(_homeSnapshotWriteProvider)?.call();
+    // keeping Home's feed providers subscribed there. Before Home first
+    // shows, its feed hasn't loaded, and reading it would start that work.
+    void checkpoint() {
+      if (!ref.exists(_homeSnapshotWriteProvider)) return;
+      ref.read(_homeSnapshotWriteProvider)?.call();
+    }
+
     final lifecycle = AppLifecycleListener(
       onInactive: checkpoint,
       onHide: checkpoint,

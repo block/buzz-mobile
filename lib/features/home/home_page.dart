@@ -27,6 +27,7 @@ import '../../shared/community/community_membership_provider.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/shortcuts/keyboard_shortcuts.dart';
 import '../../shared/community/community_icon_provider.dart';
+import '../../shared/home/saved_tab.dart';
 import '../../shared/community/community_avatar.dart';
 import '../../shared/extensions/extension_destination_button.dart';
 import '../../shared/extensions/extension_destination_strip.dart';
@@ -136,7 +137,8 @@ class HomePage extends HookConsumerWidget {
 
     final communitySurfaceProgress = useState(0.0);
     final voiceScope = ref.watch(meSyncProvider);
-    final selectedTab = useState(
+    final selectedTab = _useSelectedTab(
+      ref,
       !ios && strip != null && !wide ? MobileTab.messages : MobileTab.home,
     );
     final revealMessagesOnOpen = useRef(false);
@@ -724,10 +726,12 @@ class HomePage extends HookConsumerWidget {
           ? 1
           : 0,
       children: [
-        // Messages pauses while Activity or Agents takes the workspace, as it
-        // did under their pages.
+        // Messages pauses under Activity or Agents once Home or Messages has
+        // shown. A launch on those still loads it, for New chat and switches.
         TickerMode(
-          enabled: !activitySelected && !agentsSelected,
+          enabled:
+              (!activitySelected && !agentsSelected) ||
+              !visited.any({MobileTab.messages, MobileTab.home}.contains),
           child: PauseWhenCovered(
             enabled: true,
             // Hidden, it also holds the keyboard insets it last had.
@@ -742,7 +746,9 @@ class HomePage extends HookConsumerWidget {
             ),
           ),
         ),
-        if (!ios && strip != null && !wide)
+        // Like Activity and Agents, Home builds its feed once first shown.
+        if ((!ios && strip != null && !wide) ||
+            !visited.contains(MobileTab.home))
           const SizedBox.shrink()
         else
           // A cover pauses each tab only while it shows, so the hidden one's

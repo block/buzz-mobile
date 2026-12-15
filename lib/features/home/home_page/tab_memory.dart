@@ -19,3 +19,30 @@ _useTabMemory(MobileTab current) {
   );
   return (visited: visited, reselections: reselections);
 }
+
+/// The selected tab, starting on the one chosen last time the app ran, or
+/// [fallback] when none was saved or the saved tab no longer exists. It is
+/// saved as the app leaves the foreground, the step before the OS can end it,
+/// rather than on every tap.
+ValueNotifier<MobileTab> _useSelectedTab(WidgetRef ref, MobileTab fallback) {
+  final prefs = ref.read(savedPrefsProvider);
+  final saved = useMemoized(
+    () => MobileTab.values.asNameMap()[prefs.getString(savedTabKey)],
+  );
+  final selected = useState(saved ?? fallback);
+  useEffect(() {
+    // Preferences update in memory at once, so a failed disk write only
+    // means the next launch may open another tab.
+    void save() {
+      final tab = selected.value.name;
+      if (prefs.getString(savedTabKey) == tab) return;
+      unawaited(
+        prefs.setString(savedTabKey, tab).catchError((Object _) => false),
+      );
+    }
+
+    final lifecycle = AppLifecycleListener(onInactive: save, onHide: save);
+    return lifecycle.dispose;
+  }, [selected]);
+  return selected;
+}
