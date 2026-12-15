@@ -389,6 +389,49 @@ void main() {
     expect(cache2.containsKey(unseen), isFalse);
   });
 
+  test('a background name seen after a snapshot write is saved by the next '
+      'one', () async {
+    final key = 'c' * 64;
+    final storage = ProfileSnapshotStorage(prefs);
+    final me = pubkeyFromNsec(_nsec)!;
+    final launch1 = cacheScope(
+      _ProfileSession([
+        Future.value([_profile('v1', 1, 'Alice')]),
+      ]),
+    );
+    final cache1 = launch1.read(userCacheProvider.notifier);
+    await cache1.preload(const [_alice]);
+    expect(
+      await cache1.admit([
+        NostrEvent(
+          id: 'p-c',
+          pubkey: key,
+          createdAt: 1,
+          kind: 0,
+          tags: const [],
+          content: jsonEncode({'name': 'Later'}),
+          sig: 'sig',
+        ),
+      ]),
+      isTrue,
+    );
+    // The pending write runs while nobody has seen the name, so it is left
+    // out.
+    for (var i = 0; i < 100 && storage.read(me, _relay).isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(storage.read(me, _relay).map((p) => p.profile.pubkey), [_alice]);
+
+    // Seeing it schedules another write, which leaving the scope flushes.
+    cache1.trackSeen([key]);
+    launch1.dispose();
+    await pumpEventQueue();
+    expect(
+      storage.read(me, _relay).map((p) => p.profile.pubkey),
+      unorderedEquals([_alice, key]),
+    );
+  });
+
   test('snapshot scopes are per identity and relay, and bounded', () async {
     final storage = ProfileSnapshotStorage(prefs);
     final huge = _parsed('huge', 3, 'x' * maxProfileSnapshotEntryBytes);

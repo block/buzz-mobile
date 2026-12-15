@@ -167,6 +167,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   @override
   set state(Map<String, UserProfile> value) {
     super.state = _latest = value;
+    _scheduleSnapshot();
+  }
+
+  /// Writes the snapshot after [_snapshotWriteDelay], coalesced.
+  void _scheduleSnapshot() {
     if (_snapshotWriter == null) return;
     _snapshotTimer ??= Timer(_snapshotWriteDelay, () {
       _snapshotTimer = null;
@@ -458,7 +463,14 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// Anyone whose name is needed may also have a NIP-FI verified name.
   void _trackVerified(Iterable<String> pubkeys) {
     final keys = [for (final pubkey in pubkeys) pubkey.toLowerCase()];
-    _untracked.removeAll(keys);
+    var seenCached = false;
+    for (final key in keys) {
+      if (_untracked.remove(key) && _latest.containsKey(key)) {
+        seenCached = true;
+      }
+    }
+    // A cached name someone now sees can be saved for the next launch.
+    if (seenCached) _scheduleSnapshot();
     ref.read(verifiedProfilesProvider.notifier).track(keys);
   }
 
