@@ -77,9 +77,12 @@ void _activityTopLevelHeaderJourneys(
       findsOneWidget,
       reason: 'rows under the header are covered',
     );
-    // From iOS 26 UIKit draws the soft scroll edge instead.
+    // From iOS 26 UIKit draws the soft scroll edge instead, even when the
+    // report carries an unusable zero-height row (Duo), which keeps the
+    // measured layout.
+    final chipsTop = tester.getTopLeft(filters).dy;
     IosNavigationMetrics.update(tester.element(find.byType(ActivityPage)), {
-      'compactHeight': 44.0,
+      'compactHeight': 0.0,
       'systemScrollEdge': true,
     });
     await tester.pump();
@@ -88,6 +91,7 @@ void _activityTopLevelHeaderJourneys(
       findsNothing,
       reason: 'UIKit supplies the scrolled backdrop',
     );
+    expect(tester.getTopLeft(filters).dy, chipsTop);
 
     // The chips still work from there, down to a status message that
     // doesn't scroll: the title is back and the chips sit under it again.
