@@ -819,6 +819,43 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('with the app\'s automatic retry, the timer still sends '
+        'neither read after the forum-post read is refused access', (
+      tester,
+    ) async {
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+
+      session.forumPostsError = RelayClosedException(
+        RelayCall.history,
+        'restricted: not a channel member',
+      );
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      // The app's retry policy repeats the refused read on its own, with a
+      // growing wait, and then gives up. Timer ticks fall inside that time.
+      for (var second = 0; second < 60; second++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await _settle(tester);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+      expect(session.messageQueries, hasLength(2));
+      final readsWhenSettled = session.forumPostReads;
+
+      for (var tick = 0; tick < 2; tick++) {
+        await tester.pump(const Duration(seconds: 15));
+        await _settle(tester);
+      }
+      expect(session.forumPostReads, readsWhenSettled);
+      expect(session.messageQueries, hasLength(2));
+      expect(find.text('Failed to load posts'), findsOneWidget);
+      await _unmount(tester);
+    });
+
     testWidgets('stops reading desktop and agent posts on the timer after a '
         'relay deadline, until the forum is reopened or Retry', (tester) async {
       final deadline = RelayQueryException(503, '{"error":"query timed out"}');
