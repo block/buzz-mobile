@@ -78,13 +78,8 @@ final _listedDmChannel = Channel(
 );
 
 class _ListedChannelsNotifier extends ChannelsNotifier {
-  _ListedChannelsNotifier([Channel? channel])
-    : channel = channel ?? _listedChannel;
-
-  final Channel channel;
-
   @override
-  Future<List<Channel>> build() async => [channel];
+  Future<List<Channel>> build() async => [_listedChannel];
 }
 
 class _FakeReadStateNotifier extends ReadStateNotifier {
@@ -199,7 +194,7 @@ Future<void> _pumpSheet(
   bool nativePresentation = false,
   String? currentPubkey = 'self',
   bool listChannel = false,
-  Channel? listedAs,
+  Channel? openedAhead,
 }) async {
   Future<void>? presentation;
   await tester.pumpWidget(
@@ -217,9 +212,7 @@ Future<void> _pumpSheet(
         // tests opt in by passing a stub service.
         reminderServiceProvider.overrideWithValue(reminderService),
         if (listChannel)
-          channelsProvider.overrideWith(
-            () => _ListedChannelsNotifier(listedAs),
-          ),
+          channelsProvider.overrideWith(_ListedChannelsNotifier.new),
       ],
       child: MaterialApp(
         theme: AppTheme.light(),
@@ -229,20 +222,29 @@ Future<void> _pumpSheet(
               // The channel page keeps the channel list alive.
               if (listChannel) ref.watch(channelsProvider);
               return TextButton(
-                onPressed: () => presentation = showMessageActions(
-                  context: context,
-                  ref: ref,
-                  message: message,
-                  channelId: _channelId,
-                  canManageMessage: canManageMessage,
-                  anchorRect: anchorRect,
-                  captureAnchorSnapshot: nativePresentation
-                      ? _testMessageSnapshot
-                      : null,
-                  allMessages: allMessages,
-                  currentPubkey: currentPubkey,
-                  isMember: true,
-                ),
+                onPressed: () {
+                  // Known only as opened ahead of the list, so the real
+                  // notifier (and the viewer's own threads it loads) runs.
+                  if (openedAhead != null) {
+                    ref
+                        .read(channelsProvider.notifier)
+                        .rememberOpened(openedAhead);
+                  }
+                  presentation = showMessageActions(
+                    context: context,
+                    ref: ref,
+                    message: message,
+                    channelId: _channelId,
+                    canManageMessage: canManageMessage,
+                    anchorRect: anchorRect,
+                    captureAnchorSnapshot: nativePresentation
+                        ? _testMessageSnapshot
+                        : null,
+                    allMessages: allMessages,
+                    currentPubkey: currentPubkey,
+                    isMember: true,
+                  );
+                },
                 child: const Text('open'),
               );
             },

@@ -1023,8 +1023,7 @@ void main() {
               ? _message(id: threadIdRootDash9, pubkey: 'self')
               : _message(rootId: threadIdRootDash9, pubkey: 'self'),
           prefs: await SharedPreferences.getInstance(),
-          listChannel: true,
-          listedAs: channel,
+          openedAhead: channel,
         );
 
         expect(find.text('Follow thread'), findsOneWidget);
