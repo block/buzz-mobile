@@ -17,8 +17,8 @@ void main() {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     var version = 0;
     // An admin changes the member list; the relay replaces the roster and
-    // sends the reader a notice naming the channel.
-    void membership({required bool withMe}) {
+    // sends the reader a notice naming the channel, unless [notify] is false.
+    void membership({required bool withMe, bool notify = true}) {
       relay.stored.removeWhere(
         (e) => e.kind == 39002 && e.getTagValue('d') == _secret,
       );
@@ -32,6 +32,7 @@ void main() {
           ],
         ),
       ]);
+      if (!notify) return;
       relay.deliver(
         relay.sign(
           kind: withMe
@@ -116,10 +117,56 @@ void main() {
     await app.settle(const Duration(seconds: 1));
     app.expectSees(['is typing']);
 
+    // Removed again, and added back before typing and huddle state run out
+    // of retries, but the add notice arrives late: both have recovered on
+    // their own, and a teammate's typing shows. The notice reloads the
+    // refused messages and leaves both subscriptions as they are.
+    // Typing is live-only, so nothing replays it to a new subscription.
+    relay.stored.removeWhere((e) => e.kind == EventKind.typingIndicator);
+    var readmitAgain = relay.refuseReqs(
+      inSecret,
+      'restricted: not a channel member',
+    );
+    relay.closeLive(inSecret, 'restricted: channel access revoked');
+    membership(withMe: false);
+    await app.settle();
+    app.expectSees(['Failed to load messages']);
+    readmitAgain();
+    membership(withMe: true, notify: false);
+    await app.settle(const Duration(seconds: 10));
+    expect(follows(typingReq) && follows(huddleReq), isTrue);
+    relay.deliver(
+      relay.sign(
+        kind: EventKind.typingIndicator,
+        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        tags: [
+          ['h', _secret],
+        ],
+      ),
+    );
+    relay.stored.removeWhere((e) => e.kind == EventKind.typingIndicator);
+    await app.settle(const Duration(milliseconds: 1100));
+    app.expectSees(['Failed to load messages']);
+    final typingRecovered = reqsFor(typingReq);
+    final huddleRecovered = reqsFor(huddleReq);
+    relay.deliver(
+      relay.sign(
+        kind: EventKind.memberAddedNotification,
+        tags: [
+          ['p', relay.pubkey],
+          ['h', _secret],
+        ],
+      ),
+    );
+    await app.settle(const Duration(seconds: 1));
+    app.expectSees(['plans for the offsite', 'is typing']);
+    expect(reqsFor(typingReq), typingRecovered, reason: 'typing after notice');
+    expect(reqsFor(huddleReq), huddleRecovered, reason: 'huddle after notice');
+
     // Removed again, and the chat is left. Being added back while away asks
     // for nothing; once typing has detached, reopening the chat reads it and
     // subscribes afresh.
-    final readmitAgain = relay.refuseReqs(
+    readmitAgain = relay.refuseReqs(
       inSecret,
       'restricted: not a channel member',
     );
