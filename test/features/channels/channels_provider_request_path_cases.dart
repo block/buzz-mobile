@@ -475,6 +475,42 @@ void _requestPathCases() {
     expect(channel.lastMessageAt?.millisecondsSinceEpoch, now * 1000);
     expect(recent().first, _channelA);
   });
+
+  // A snapshot whose date cannot be read fails the read it belongs to, and
+  // nothing else: an error left unobserved would fail this test from
+  // outside the read. The later read failing first must not hide that.
+  for (final failMetadata in [false, true]) {
+    test('a snapshot dated out of range fails the read once, when the later '
+        'read ${failMetadata ? 'fails' : 'succeeds'}', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, 'me')],
+        metadata: [_meta(id: _channelA, name: 'General')],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      final notifier = container.read(channelsProvider.notifier);
+      final before = await container.read(channelsProvider.future);
+      session.memberships = [
+        _membership(_channelA, 'me', createdAt: 8640000000001),
+      ];
+      if (failMetadata) {
+        session
+          ..pauseNextMemberMetadataQuery()
+          ..failClaimedMemberMetadataQuery = true;
+      }
+      final failed = expectLater(
+        notifier.fetchFresh(),
+        throwsA(failMetadata ? isA<Exception>() : isA<RangeError>()),
+      );
+      if (failMetadata) {
+        await session.nextMemberMetadataQueryStarted;
+        session.resumePausedMemberMetadataQuery();
+      }
+      await failed;
+      await _settle();
+      expect(container.read(channelsProvider).requireValue, same(before));
+    });
+  }
 }
 
 NostrEvent _requestProfile(
