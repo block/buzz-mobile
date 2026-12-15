@@ -157,8 +157,7 @@ abstract final class NostrFilters {
   /// When building the post list, drop events with a reply parent on
   /// either path.
   ///
-  /// Only the HTTP endpoint applies the `top_level` extension, so send a
-  /// [topLevel] filter through `queryRelay`.
+  /// A WebSocket query ignores `top_level`.
   static NostrFilter forumMessages(
     String channelId, {
     int limit = 50,

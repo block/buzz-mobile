@@ -194,13 +194,15 @@ class ForumPostsResponse {
   }) =>
       ForumPostsResponse.newest(events.map(ForumPost.fromEvent), limit: limit);
 
-  /// Build the newest [limit] posts from [candidates], which may come from
-  /// more than one request.
+  /// Build the newest [limit] posts from [candidates]: one [ForumPost] per
+  /// event of the post kinds (45001, 9 and 40002), replies included, in any
+  /// order, from one request or several.
   ///
   /// A candidate with a reply parent is a reply, never a post, whatever its
-  /// kind. A candidate that appears twice is one post. Posts are sorted
-  /// newest-first, and posts created in the same second by ascending id,
-  /// which is the relay's order (NIP-CW: `created_at DESC, id ASC`).
+  /// kind. A candidate that appears twice is one post. The posts of every
+  /// request are merged into one list sorted newest-first, and posts created
+  /// in the same second by ascending id, which is the relay's order (NIP-CW:
+  /// `created_at DESC, id ASC`).
   factory ForumPostsResponse.newest(
     Iterable<ForumPost> candidates, {
     required int limit,

@@ -48,8 +48,9 @@ class ForumPostsView extends HookConsumerWidget {
     final providerContainer = ProviderScope.containerOf(context, listen: false);
     final forumDelivery = ForumEventDelivery.capture(providerContainer);
 
-    // The desktop and agent read runs one at a time: an HTTP timeout
-    // followed by the WebSocket request can outlast the refresh interval.
+    // The timer, pull to refresh and Retry start a desktop and agent read
+    // only when none is in flight: an HTTP timeout followed by the WebSocket
+    // request can outlast the refresh interval.
     void reloadMessages() {
       if (!ref.read(messagesProvider).isLoading) {
         ref.invalidate(messagesProvider);
@@ -101,8 +102,8 @@ class ForumPostsView extends HookConsumerWidget {
     // nothing of it is shown. The refusal outlasts later failures of the
     // read: the posts from before it must not return until a read succeeds.
     final accessDenied = messagesAsync.value?.accessDenied ?? false;
-    // A first read, or a retry of a failed one. Reading loaded messages
-    // again shows nothing, like the forum-post read.
+    // A first read, or a retry of a failed one. A read that follows a
+    // successful one shows no loading indicator, like the forum-post read.
     final messagesLoading =
         messagesAsync.isLoading &&
         (messagesAsync.hasError || !messagesAsync.hasValue);
@@ -307,8 +308,8 @@ class _LoadFailed extends StatelessWidget {
   );
 }
 
-/// The state of the desktop and agent read, shown above the posts that did
-/// load: in flight when [onRetry] is null, failed otherwise.
+/// The loading or failure row of the desktop and agent read, shown above
+/// the posts that did load: loading when [onRetry] is null, failed otherwise.
 class _MessagesNotice extends StatelessWidget {
   const _MessagesNotice({required this.onRetry});
 

@@ -31,9 +31,10 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
 /// among them.
 ///
 /// This read has its own state, so the forum posts show without waiting for
-/// it, and its failure shows beside them. A failure is not retried
-/// automatically: one attempt can be two requests, the list reads again on
-/// its timer, and the failure offers Retry.
+/// it, and its failure shows beside them.
+/// Riverpod retry is disabled because one load can make two requests.
+/// The visible list polls every 15 seconds, with a pause after the
+/// relay reports a query deadline. The user can also tap Retry.
 ///
 /// A refusal of access to the channel is this read's answer
 /// ([ForumMessages.accessDenied]), not its error. A provider keeps its last
@@ -76,9 +77,12 @@ class ForumMessages {
   final bool accessDenied;
 }
 
-/// The posts the forum list shows: the newest [_postListLimit] top-level
-/// events across [forumPostsProvider] and [forumMessagesProvider], from
-/// whichever of the two has answered.
+/// The newest [_postListLimit] posts across [forumPostsProvider] and
+/// [forumMessagesProvider], merged from whichever of the two has answered.
+///
+/// The forum list shows less than this at two times: nothing until the
+/// forum-post read has answered, and nothing while access to the channel is
+/// refused ([ForumMessages.accessDenied]).
 final forumPostListProvider = Provider.family<List<ForumPost>, String>((
   ref,
   channelId,
@@ -98,16 +102,21 @@ final forumPostListProvider = Provider.family<List<ForumPost>, String>((
 /// that applies `top_level`. Its answer can still include direct replies
 /// that authors also shared to the channel, and those count toward the limit.
 ///
-/// Any failure of that query other than the two below starts one WebSocket
-/// request for the same kinds without `top_level`: an HTTP error status
-/// (404 from a relay with no such endpoint included), a timeout or a lost
-/// connection. That request returns replies at any depth, so newer replies
-/// can fill its limit and keep an older post out of the result.
+/// What follows a failed query depends on how it failed:
 ///
-/// Two failures are rethrown with no second request: a relay statement
-/// deadline ([isRelayDeadlineError]), which would repeat the same slow work,
-/// and a refusal of access to the channel ([isRelayChannelAccessDenied]),
-/// which must not become an ordinary failure on the other transport.
+/// - The client times out waiting for the HTTP answer, the connection is
+///   lost, or the relay answers with an error status (404 from a relay with
+///   no such endpoint included): one WebSocket request for the same kinds
+///   without `top_level` follows. That request can return replies at any
+///   depth, so newer replies can fill its limit and keep an older post out
+///   of the result.
+/// - The relay reports that it stopped the query at its deadline
+///   ([isRelayDeadlineError]): the failure is rethrown with no second
+///   request, which would repeat the same slow work.
+/// - The relay refuses access to the channel
+///   ([isRelayChannelAccessDenied]): the refusal is rethrown with no second
+///   request, so it never becomes an ordinary failure on the other
+///   transport.
 Future<List<NostrEvent>> _fetchForumMessages(
   RelaySessionNotifier session,
   String channelId,
