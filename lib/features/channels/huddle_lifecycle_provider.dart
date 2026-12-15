@@ -28,6 +28,10 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
       ref.listen(channelAccessProvider(channelId), (_, _) {
         refused ? ref.invalidateSelf() : accessConfirmed = true;
       });
+      // Whether the live REQ is admitted now. A discovery error before then
+      // would arm a retry that a refusal cannot cancel, so it is dropped:
+      // admission reads history again.
+      var admitted = false;
       var reading = false;
       var readAgain = false;
       void Function()? stop;
@@ -108,7 +112,7 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
           final succeeded = history.nonNulls;
           if (succeeded.isNotEmpty) merge(succeeded.expand((batch) => batch));
           final error = discoveryError;
-          if (error != null && !disposed && events.isEmpty) {
+          if (error != null && admitted && events.isEmpty) {
             stream.addError(error, discoveryStack);
           }
         } while (!disposed && readAgain);
@@ -117,7 +121,6 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
 
       unawaited(() async {
         try {
-          var readySeen = false;
           final unsubscribe = await session.subscribeWithStatus(
             NostrFilter(
               kinds: const [48100, 48101, 48102, 48103],
@@ -129,10 +132,8 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
             (event) => merge([event]),
             resumeSince: false,
             onStatusChanged: (status) {
-              if (status == RelaySubscriptionStatus.ready) {
-                readySeen = true;
-                unawaited(reconcile());
-              }
+              admitted = status == RelaySubscriptionStatus.ready;
+              if (admitted) unawaited(reconcile());
             },
             onClosed: (message) {
               if (disposed) return;
@@ -151,7 +152,7 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
             return;
           }
           stop = unsubscribe;
-          if (!readySeen) await reconcile();
+          if (!admitted) await reconcile();
         } catch (error, stack) {
           if (!disposed) stream.addError(error, stack);
         }

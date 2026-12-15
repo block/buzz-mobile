@@ -130,12 +130,7 @@ extension _ChannelListChanges on ChannelsNotifier {
   /// reads it again, as Retry would; a refusal still in force shows again.
   void _recheckRefusedChannel(String? channelId) {
     if (channelId == null) return;
-    // Typing and huddle state wait for this; a chat nobody shows reads
-    // nothing until it is shown.
-    final access = channelAccessProvider(channelId);
-    if (_lifecycleRef.exists(access)) {
-      _lifecycleRef.read(access.notifier).confirm();
-    }
+    _confirmAccess([channelId]);
     // A chat the reader left stays cached, and reading it would rebuild it
     // and subscribe again. It reads afresh when it is opened.
     final session = _lifecycleRef.read(relaySessionProvider.notifier);
@@ -144,6 +139,18 @@ extension _ChannelListChanges on ChannelsNotifier {
     if (_lifecycleRef.exists(messages) &&
         _lifecycleRef.read(messages.notifier).isAccessDenied) {
       _lifecycleRef.invalidate(messages);
+    }
+  }
+
+  /// Confirms access to channels the relay says the reader may read, for
+  /// the typing and huddle state that waits for it. A chat nobody shows
+  /// reads nothing until it is shown.
+  void _confirmAccess(Iterable<String> channelIds) {
+    for (final channelId in channelIds) {
+      final access = channelAccessProvider(channelId);
+      if (_lifecycleRef.exists(access)) {
+        _lifecycleRef.read(access.notifier).confirm();
+      }
     }
   }
 

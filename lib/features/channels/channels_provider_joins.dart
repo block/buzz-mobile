@@ -83,6 +83,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     if (listed.containsAll(_confirmedJoins) &&
         listed.containsAll(previouslyJoined)) {
       _confirmedJoins.clear();
+      _confirmAccess(listed);
       return memberships;
     }
     // A stale replica can omit a recent join or recovery. Only a writer read
@@ -107,6 +108,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         await _fenced(fence, Future.wait(purges));
       }
     }
+    _confirmAccess(confirmed);
     return fromWriter;
   }
 }

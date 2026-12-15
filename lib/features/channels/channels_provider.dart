@@ -1007,26 +1007,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }
   }
 
-  /// Reads the list again, keeping existing state on transient failure.
-  Future<void> _readListInBackground() async {
-    try {
-      final sessionState = ref.read(relaySessionProvider);
-      final channels = await _fetch(
-        subscribeLive: sessionState.status == SessionStatus.connected,
-        fetchLastMessage: false,
-        fetchDirectory: false,
-      );
-      state = AsyncData(channels);
-    } on StaleChannelRefresh {
-      return;
-    } catch (error) {
-      debugPrint('[ChannelsNotifier] background list read failed: $error');
-      // The list may have changed since the last good read, so count this one
-      // as unread to have it retried.
-      _channelListChanges++;
-    }
-  }
-
   /// Fetches current memberships for decisions that cannot use cached data.
   ///
   /// Unlike background refresh, failures (including disconnection or a retired

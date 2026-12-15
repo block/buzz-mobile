@@ -16,9 +16,12 @@ void main() {
     final relay = app.relay;
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     var version = 0;
-    // An admin changes the member list; the relay re-signs the roster and
+    // An admin changes the member list; the relay replaces the roster and
     // sends the reader a notice naming the channel.
     void membership({required bool withMe}) {
+      relay.stored.removeWhere(
+        (e) => e.kind == 39002 && e.getTagValue('d') == _secret,
+      );
       relay.seed([
         relay.sign(
           kind: 39002,
@@ -130,14 +133,13 @@ void main() {
     // afterwards, read or failed, keeps the refusal: nothing asks again
     // until being added back revives it.
     bool huddleLive(Map<String, dynamic> f) => huddleReq(f) && f['limit'] == 0;
-    final held = relay.holdReq();
+    bool discovery(Map<String, dynamic> f) =>
+        hasKind(f, EventKind.huddleStarted) && f['limit'] == 200;
+    var held = relay.holdReq();
     relay.closeLive(huddleReq, 'restricted: channel access revoked');
     await app.settle();
     relay.refuseReq(huddleLive, 'restricted: not a channel member');
-    relay.refuseReq(
-      (f) => hasKind(f, EventKind.huddleStarted) && f['limit'] == 200,
-      'error: relay busy',
-    );
+    relay.refuseReq(discovery, 'error: relay busy');
     final huddleRefused = reqsFor(huddleLive);
     held.complete();
     await app.settle(const Duration(seconds: 10));
@@ -146,6 +148,33 @@ void main() {
     membership(withMe: true);
     await app.settle();
     expect(follows(huddleReq), isTrue, reason: 'huddle after late history');
+
+    // The other order: discovery fails while the live REQ still waits, and
+    // the REQ is refused after. The failed read schedules no retry of its
+    // own, so the refusal stands.
+    held = relay.holdReq();
+    relay.closeLive(huddleReq, 'restricted: channel access revoked');
+    final huddleWaiting = reqsFor(huddleLive) + 1;
+    while (reqsFor(huddleLive) < huddleWaiting) {
+      await app.settle(const Duration(milliseconds: 100));
+    }
+    relay.holdReq().complete();
+    final discoveries = reqsFor(discovery);
+    relay.refuseReq(discovery, 'error: relay busy');
+    await app.settle(const Duration(seconds: 1));
+    expect(reqsFor(discovery), discoveries + 1);
+    relay.refuseReq(huddleLive, 'restricted: not a channel member');
+    held.complete();
+    await app.settle(const Duration(seconds: 10));
+    expect(
+      reqsFor(huddleLive),
+      huddleWaiting,
+      reason: 'discovery failed first',
+    );
+    expect(follows(huddleReq), isFalse);
+    membership(withMe: true);
+    await app.settle();
+    expect(follows(huddleReq), isTrue, reason: 'huddle after failed discovery');
 
     // Removed again, and the add notice is lost: the notice stream drops
     // for a moment and reopens with nothing replayed. Retry reads the chat
@@ -217,6 +246,76 @@ void main() {
     expect(reqsFor(typingReq), typingIdle, reason: 'offscreen typing REQs');
     await app.tapText('secret');
     expect(follows(typingReq) && follows(huddleReq), isTrue);
+
+    // Removed while messages and notices are both in backoff, and added
+    // back before either reopens. Messages resume with no refusal to
+    // retry, and the add notice is not replayed; the list read their
+    // reopening schedules shows the membership and restores the rest.
+    bool backingOff(Map<String, dynamic> f) =>
+        notices(f) || (hasKind(f, EventKind.streamMessage) && !typingReq(f));
+    relay.closeLive(backingOff, 'error: relay busy');
+    final reopen = relay.refuseReqs(backingOff, 'error: relay busy');
+    await app.settle(const Duration(seconds: 1));
+    reopen();
+    expect(follows(backingOff), isFalse);
+    final typingStaggered = reqsFor(typingReq);
+    final huddleStaggered = reqsFor(huddleReq);
+    readmitAgain = relay.refuseReqs(
+      inSecret,
+      'restricted: not a channel member',
+    );
+    relay.closeLive(inSecret, 'restricted: channel access revoked');
+    membership(withMe: false);
+    await app.settle(const Duration(milliseconds: 1500));
+    expect(follows(backingOff), isFalse);
+    expect(reqsFor(typingReq) - typingStaggered, 1);
+    expect(reqsFor(huddleReq) - huddleStaggered, 1);
+    readmitAgain();
+    membership(withMe: true);
+    await app.settle(const Duration(seconds: 10));
+    app.teammatePosts(_secret, 'posted after the backoff');
+    await app.settle();
+    app.expectSees(['posted after the backoff']);
+    expect(
+      follows(typingReq) && follows(huddleReq),
+      isTrue,
+      reason: 'typing and huddle after a missed notice',
+    );
+
+    // The same with only notices in backoff: the chat's replacement read
+    // waits, and succeeds once the reader is back, so it never saw a
+    // refusal. The list read still restores typing and huddle state.
+    relay.closeLive(notices, 'error: relay busy');
+    final reopenNotices = relay.refuseReqs(notices, 'error: relay busy');
+    await app.settle(const Duration(seconds: 1));
+    reopenNotices();
+    final typingReplaced = reqsFor(typingReq);
+    final huddleReplaced = reqsFor(huddleReq);
+    final messagesHeld = relay.holdReq();
+    final historyHeld = relay.holdQuery();
+    readmitAgain = relay.refuseReqs(
+      (f) => typingReq(f) || huddleReq(f),
+      'restricted: not a channel member',
+    );
+    relay.closeLive(inSecret, 'restricted: channel access revoked');
+    membership(withMe: false);
+    await app.settle(const Duration(milliseconds: 100));
+    relay.holdReq().complete();
+    await app.settle(const Duration(milliseconds: 1400));
+    expect(reqsFor(typingReq) - typingReplaced, 1);
+    expect(reqsFor(huddleReq) - huddleReplaced, 1);
+    readmitAgain();
+    membership(withMe: true);
+    app.teammatePosts(_secret, 'in the replacement read', offline: true);
+    messagesHeld.complete();
+    historyHeld.complete();
+    await app.settle(const Duration(seconds: 10));
+    app.expectSees(['in the replacement read']);
+    expect(
+      follows(typingReq) && follows(huddleReq),
+      isTrue,
+      reason: 'typing and huddle after a replacement read',
+    );
     await app.quit();
   });
 }
