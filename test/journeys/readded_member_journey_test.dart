@@ -168,6 +168,27 @@ void main() {
       reason: 'typing and huddle after Retry',
     );
 
+    // Removed, the chat is left, and the reader is added back while away,
+    // before typing detaches. Nothing is asked offscreen, and reopening
+    // within those 30 seconds restores typing on the same connection.
+    readmitAgain = relay.refuseReqs(
+      inSecret,
+      'restricted: not a channel member',
+    );
+    relay.closeLive(inSecret, 'restricted: channel access revoked');
+    membership(withMe: false);
+    await app.settle();
+    await app.back();
+    final sockets = relay.sockets.length;
+    final typingAway = reqsFor(typingReq);
+    readmitAgain();
+    membership(withMe: true);
+    await app.settle(const Duration(seconds: 10));
+    expect(reqsFor(typingReq), typingAway, reason: 'typing REQs while away');
+    await app.tapText('secret');
+    expect(follows(typingReq) && follows(huddleReq), isTrue);
+    expect(relay.sockets.length, sockets, reason: 'no reconnect');
+
     // Removed once more, then the chat is left. Its refused typing state
     // stays cached, and a reconnect marks it stale. Being added back while
     // the chat is closed asks for nothing until it is opened again.
