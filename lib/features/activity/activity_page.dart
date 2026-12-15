@@ -424,7 +424,14 @@ class ActivityPage extends HookConsumerWidget {
       // Deep-link to the represented message: oldest unread in the group,
       // falling back to the latest event.
       final target = item.deepLinkTarget(
-        (event) => isInboxEventRead(event, markerOf: markerOf),
+        (event) =>
+            !(event.isAnsweredMention &&
+                hasUnreadOverride(
+                  event,
+                  localState.unreadBaselines,
+                  (id) => readState.contexts[id],
+                )) &&
+            isInboxEventRead(event, markerOf: markerOf),
       );
       final thread = threadReferenceOf(target.tags);
       // A reply also sent to the channel opens in its thread when the row is

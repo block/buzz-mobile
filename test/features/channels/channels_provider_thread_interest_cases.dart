@@ -266,7 +266,7 @@ void _threadInterestCases() {
     expect(jsonDecode(prefs.getString(answers)!), contains(hexId('d', 8)));
     void replyTo(int i, int at) => session.emit(
       NostrEvent(
-        id: hexId('f', i + at),
+        id: hexId('f', i),
         pubkey: self,
         createdAt: at,
         kind: 9,
@@ -292,7 +292,9 @@ void _threadInterestCases() {
             .revisionOf(id);
     final unrelated = revision(_channelB);
     final before = revision(_channelA);
-    replyTo(961, now - 700);
+    for (var i = 1000; i < 2000; i++) {
+      replyTo(i, now - 700);
+    }
     await _settle();
     expect(store.writesByKey['flutter.$answers'], 3);
     expect(revision(_channelA), before);
@@ -301,6 +303,11 @@ void _threadInterestCases() {
     expect(revision(_channelB), unrelated);
     expect(notifier.hasRepliedToMessage(replyRoots.first, self), isFalse);
     expect(notifier.hasRepliedToMessage(hexId('d', 962), self), isTrue);
+    // The next oldest answer is one second newer than the evicted one.
+    replyTo(963, now - 599);
+    await _settle();
+    expect(notifier.hasRepliedToMessage(hexId('d', 963), self), isFalse);
+    expect(notifier.hasRepliedToMessage(replyRoots[1], self), isTrue);
     expect(jsonDecode(prefs.getString(answers)!) as Map, hasLength(1000));
   });
 }

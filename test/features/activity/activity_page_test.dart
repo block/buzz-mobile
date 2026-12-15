@@ -14,6 +14,8 @@ import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:buzz/features/activity/activity_page.dart';
+import 'package:buzz/features/activity/inbox_item.dart';
+import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
@@ -1468,6 +1470,46 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
     }
+
+    // Reopen both DM threads, then read only the newer one elsewhere.
+    FeedItem answered(String id, int at) => FeedItem(
+      id: id,
+      kind: 9,
+      pubkey: testMention.pubkey,
+      content: 'DM $id',
+      createdAt: at,
+      channelId: dmChannel.id,
+      channelName: 'dm',
+      tags: const [],
+      category: 'mention',
+    ).asAnsweredMention();
+    final older = answered(threadIdRoot1, now - 120);
+    final newer = answered(threadIdThreadDashRoot, now - 60);
+    await tester.pumpWidget(
+      await buildTestable(
+        channels: [dmChannel],
+        readContexts: {'dm1': now - 30, threadContextKey(newer.id): now},
+        overrides: [
+          inboxItemsProvider.overrideWithValue(
+            buildInboxItems([newer, older], isDmChannel: (_) => true),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    ProviderScope.containerOf(tester.element(find.byType(ActivityPage)))
+        .read(inboxLocalStateProvider.notifier)
+        .markUnread([older.id, newer.id], baseline: now - 30);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('inbox-row-${newer.id}')));
+    await tester.pumpAndSettle();
+    final page = tester.widget<ChannelDetailPage>(
+      find.byType(ChannelDetailPage),
+    );
+    expect(page.initialThreadRootId, older.id);
+    expect(page.initialMessageId, older.id);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
   });
 
   testWidgets('thread filter matches grouped thread replies', (tester) async {

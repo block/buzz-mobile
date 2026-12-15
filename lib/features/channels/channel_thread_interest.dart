@@ -6,6 +6,18 @@ class _ThreadInterest {
   String? scope;
   String? pubkey;
   final answeredAt = <String, int>{};
+  ({String key, int at})? oldestAnswer;
+
+  void considerOldest(String key, int at) {
+    final oldest = oldestAnswer;
+    if (oldest == null || at < oldest.at) oldestAnswer = (key: key, at: at);
+  }
+
+  void recordAnswer(String key, int at) {
+    answeredAt[key] = at;
+    considerOldest(key, at);
+  }
+
   bool participatedChanged = false;
   bool authoredChanged = false;
   bool answersChanged = false;
@@ -35,6 +47,7 @@ extension ChannelThreadInterest on ChannelsNotifier {
     interest.scope = scope;
     interest.pubkey = pubkey;
     interest.answeredAt.clear();
+    interest.oldestAnswer = null;
     interest.participatedChanged = false;
     interest.authoredChanged = false;
     interest.answersChanged = false;
@@ -54,7 +67,7 @@ extension ChannelThreadInterest on ChannelsNotifier {
       if (decoded is Map<String, dynamic>) {
         for (final entry in decoded.entries.take(_maxAnsweredMessages)) {
           if (entry.value case final int at) {
-            interest.answeredAt[entry.key] = at;
+            interest.recordAnswer(entry.key, at);
           }
         }
       }
@@ -78,11 +91,12 @@ extension ChannelThreadInterest on ChannelsNotifier {
     final answers = interest.answeredAt;
     if (answers.containsKey(parent)) return joined;
     if (answers.length >= _maxAnsweredMessages) {
-      final oldest = answers.entries.reduce(
-        (a, b) => a.value <= b.value ? a : b,
-      );
-      if (event.createdAt <= oldest.value) return joined;
+      // Cold starts replay old replies. Only an eviction needs a new minimum.
+      final oldest = interest.oldestAnswer!;
+      if (event.createdAt <= oldest.at) return joined;
       answers.remove(oldest.key);
+      interest.oldestAnswer = null;
+      answers.forEach(interest.considerOldest);
       // The saved map contains only ids and times. Only a channel retaining
       // that message can have cached unread state for the evicted answer.
       for (final channel in _observedUnreadEventsByChannel.entries) {
@@ -91,7 +105,7 @@ extension ChannelThreadInterest on ChannelsNotifier {
         }
       }
     }
-    answers[parent] = event.createdAt;
+    interest.recordAnswer(parent, event.createdAt);
     interest.answersChanged = true;
     final channelId = event.channelId;
     if (channelId != null) {
