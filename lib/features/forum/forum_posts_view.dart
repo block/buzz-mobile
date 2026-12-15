@@ -60,10 +60,9 @@ class ForumPostsView extends HookConsumerWidget {
     }
 
     // Recovers a list hidden by a failed load or a refusal of access, from
-    // Retry or on reopening the forum: reads both kinds of post again. A
-    // relay can refuse the forum-post read and answer the desktop and agent
-    // read with no posts, so that answer is not kept once access may be
-    // back.
+    // Retry or on reopening the forum: reloads both post sources. A relay
+    // can refuse the forum-post read and give the desktop and agent read no
+    // posts, so that empty result is not kept once access may be back.
     void recoverHiddenList() {
       ref.invalidate(postsProvider);
       reloadMessages();

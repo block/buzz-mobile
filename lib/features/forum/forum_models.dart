@@ -173,8 +173,8 @@ class ForumPostsResponse {
   final List<ForumPost> posts;
   final int? nextCursor;
 
-  /// Whether the relay refused access to the channel. Nothing of the forum
-  /// is shown while this is the last answer.
+  /// Whether the relay refused access to the channel. The forum view hides
+  /// the post list while this refusal is the latest result.
   final bool accessDenied;
 
   const ForumPostsResponse({required this.posts, this.nextCursor})
