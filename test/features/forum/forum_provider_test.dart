@@ -1,0 +1,402 @@
+import 'package:buzz/features/forum/forum_models.dart';
+import 'package:buzz/features/forum/forum_provider.dart';
+import 'package:buzz/shared/relay/relay.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+
+const _forum = 'forum-1';
+const _otherForum = 'forum-2';
+
+const _desktopMessage = 9;
+const _agentMessage = 40002;
+const _forumPost = 45001;
+const _forumComment = 45003;
+const _windowBounds = 39006;
+
+/// A valid event id, so a reply's `e` tag naming it is read as its parent.
+String _id(int n) => n.toRadixString(16).padLeft(64, '0');
+
+NostrEvent _event(
+  int n, {
+  required int kind,
+  required int createdAt,
+  String forum = _forum,
+  int? replyTo,
+}) => NostrEvent(
+  id: _id(n),
+  pubkey: 'author',
+  createdAt: createdAt,
+  kind: kind,
+  tags: [
+    ['h', forum],
+    if (replyTo != null) ['e', _id(replyTo), '', 'reply'],
+  ],
+  content: 'event $n',
+  sig: '',
+);
+
+/// Fifty replies to event 1, every one newer than the posts in these tests.
+/// They alternate between the desktop and agent kinds.
+List<NostrEvent> _fiftyNewerReplies() => [
+  for (var i = 0; i < 50; i++)
+    _event(
+      1000 + i,
+      kind: i.isEven ? _desktopMessage : _agentMessage,
+      createdAt: 5000 + i,
+      replyTo: 1,
+    ),
+];
+
+/// A relay holding [stored], answering as the Buzz relay does on its two
+/// transports: a WebSocket REQ ignores `top_level`, and the HTTP bridge
+/// applies it and appends an event describing the page.
+class _FakeRelaySession extends RelaySessionNotifier {
+  _FakeRelaySession(this.stored, {this.bridge, this.messageHistoryError});
+
+  final List<NostrEvent> stored;
+
+  /// Answers a bridge query in place of the default answer.
+  final List<NostrEvent> Function(NostrFilter filter)? bridge;
+
+  /// What a WebSocket read of the desktop and agent kinds fails with.
+  final Object? messageHistoryError;
+
+  final bridgeFilters = <NostrFilter>[];
+  final historyFilters = <NostrFilter>[];
+
+  @override
+  SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    final filter = filters.single;
+    bridgeFilters.add(filter);
+    final answer = bridge;
+    if (answer != null) return answer(filter);
+    if (filter.extensions['top_level'] != true) return _matching(filter);
+    return [
+      ..._matching(filter, topLevelOnly: true),
+      _event(9999, kind: _windowBounds, createdAt: 9999),
+    ];
+  }
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    historyFilters.add(filter);
+    final error = messageHistoryError;
+    if (error != null && filter.kinds.contains(_desktopMessage)) throw error;
+    return _matching(filter);
+  }
+
+  /// The newest [NostrFilter.limit] stored events [filter] matches.
+  List<NostrEvent> _matching(NostrFilter filter, {bool topLevelOnly = false}) {
+    final matches = stored.where((event) {
+      final hasEveryTag = filter.tags.entries.every(
+        (wanted) => event.tags.any(
+          (tag) => '#${tag[0]}' == wanted.key && wanted.value.contains(tag[1]),
+        ),
+      );
+      return filter.kinds.contains(event.kind) &&
+          (filter.ids?.contains(event.id) ?? true) &&
+          hasEveryTag &&
+          !(topLevelOnly && event.threadReference.parentId != null);
+    }).toList()..sort(_newestFirst);
+    return matches.take(filter.limit).toList();
+  }
+}
+
+/// The relay's order: newest first, then ascending id.
+int _newestFirst(NostrEvent a, NostrEvent b) => a.createdAt != b.createdAt
+    ? b.createdAt.compareTo(a.createdAt)
+    : a.id.compareTo(b.id);
+
+ProviderContainer _container(_FakeRelaySession session) {
+  final container = ProviderContainer(
+    // A failed read stays failed, so a test can read the error.
+    retry: (_, _) => null,
+    overrides: [relaySessionProvider.overrideWith(() => session)],
+  );
+  addTearDown(container.dispose);
+  return container;
+}
+
+/// The ids of the posts the forum list shows, top to bottom.
+Future<List<String>> _postIds(_FakeRelaySession session) async {
+  final response = await _container(
+    session,
+  ).read(forumPostsProvider(_forum).future);
+  return [for (final post in response.posts) post.eventId];
+}
+
+Never _bridgeFails(NostrFilter _) =>
+    throw RelayQueryException(500, '{"error":"internal server error"}');
+
+void main() {
+  group('forum post list', () {
+    test(
+      'shows desktop, agent and mobile posts together, newest first',
+      () async {
+        final session = _FakeRelaySession([
+          _event(1, kind: _desktopMessage, createdAt: 100),
+          _event(2, kind: _forumPost, createdAt: 200),
+          _event(3, kind: _agentMessage, createdAt: 300),
+        ]);
+
+        expect(await _postIds(session), [_id(3), _id(2), _id(1)]);
+
+        // One read of each group, and the desktop and agent read asks the
+        // bridge for top-level messages with no other extension.
+        expect(
+          [for (final filter in session.historyFilters) filter.toJson()],
+          [
+            {
+              'kinds': [_forumPost],
+              'limit': 50,
+              '#h': [_forum],
+            },
+          ],
+        );
+        expect(
+          [for (final filter in session.bridgeFilters) filter.toJson()],
+          [
+            {
+              'kinds': [_desktopMessage, _agentMessage],
+              'limit': 50,
+              '#h': [_forum],
+              'top_level': true,
+            },
+          ],
+        );
+        expect(session.bridgeFilters.single.extensions, {'top_level': true});
+      },
+    );
+
+    test('shows a desktop post that is older than fifty replies', () async {
+      final session = _FakeRelaySession([
+        _event(1, kind: _forumPost, createdAt: 100),
+        _event(2, kind: _desktopMessage, createdAt: 200),
+        ..._fiftyNewerReplies(),
+      ]);
+
+      expect(await _postIds(session), [_id(2), _id(1)]);
+    });
+
+    test(
+      'shows only top-level messages of this forum from the bridge',
+      () async {
+        final session = _FakeRelaySession(
+          [_event(1, kind: _forumPost, createdAt: 100)],
+          bridge: (_) => [
+            _event(2, kind: _agentMessage, createdAt: 200),
+            _event(3, kind: _windowBounds, createdAt: 300),
+            _event(
+              4,
+              kind: _desktopMessage,
+              createdAt: 400,
+              forum: _otherForum,
+            ),
+            _event(5, kind: _desktopMessage, createdAt: 500, replyTo: 1),
+            _event(6, kind: _forumComment, createdAt: 600),
+          ],
+        );
+
+        expect(await _postIds(session), [_id(2), _id(1)]);
+      },
+    );
+
+    test('falls back to a WebSocket read, where newer replies can hide an '
+        'older post but never show as posts', () async {
+      final session = _FakeRelaySession([
+        _event(1, kind: _forumPost, createdAt: 100),
+        _event(2, kind: _desktopMessage, createdAt: 200),
+        ..._fiftyNewerReplies(),
+        _event(3, kind: _agentMessage, createdAt: 6000),
+      ], bridge: _bridgeFails);
+
+      // The newest fifty messages are post 3 and forty-nine replies, so the
+      // read never reaches post 2.
+      expect(await _postIds(session), [_id(3), _id(1)]);
+      expect(
+        [for (final filter in session.historyFilters) filter.toJson()],
+        [
+          {
+            'kinds': [_forumPost],
+            'limit': 50,
+            '#h': [_forum],
+          },
+          {
+            'kinds': [_desktopMessage, _agentMessage],
+            'limit': 50,
+            '#h': [_forum],
+          },
+        ],
+      );
+    });
+
+    test(
+      'shows the mobile posts when fifty replies fill the fallback',
+      () async {
+        final session = _FakeRelaySession([
+          _event(1, kind: _forumPost, createdAt: 100),
+          _event(2, kind: _desktopMessage, createdAt: 200),
+          ..._fiftyNewerReplies(),
+        ], bridge: _bridgeFails);
+
+        expect(await _postIds(session), [_id(1)]);
+      },
+    );
+
+    test('does not repeat a bridge deadline over the WebSocket', () async {
+      final session = _FakeRelaySession(
+        [
+          _event(1, kind: _forumPost, createdAt: 100),
+          _event(2, kind: _desktopMessage, createdAt: 200),
+        ],
+        bridge: (_) =>
+            throw RelayQueryException(503, '{"error":"query timed out"}'),
+      );
+
+      expect(await _postIds(session), [_id(1)]);
+      expect(session.historyFilters.single.kinds, [_forumPost]);
+    });
+
+    test(
+      'shows the mobile posts when the bridge and the fallback fail',
+      () async {
+        final session = _FakeRelaySession(
+          [
+            _event(1, kind: _forumPost, createdAt: 100),
+            _event(2, kind: _desktopMessage, createdAt: 200),
+          ],
+          bridge: _bridgeFails,
+          messageHistoryError: RelayClosedException(
+            RelayCall.history,
+            'error: could not connect to the database',
+          ),
+        );
+
+        expect(await _postIds(session), [_id(1)]);
+        expect(session.historyFilters, hasLength(2));
+      },
+    );
+
+    test('fails when the desktop and agent read is refused access', () async {
+      final refusals = <String, _FakeRelaySession>{
+        'by the bridge': _FakeRelaySession(
+          [_event(1, kind: _forumPost, createdAt: 100)],
+          bridge: (_) => throw RelayQueryException(
+            403,
+            '{"error":"restricted: not a channel member"}',
+          ),
+        ),
+        'by the fallback': _FakeRelaySession(
+          [_event(1, kind: _forumPost, createdAt: 100)],
+          bridge: _bridgeFails,
+          messageHistoryError: RelayClosedException(
+            RelayCall.history,
+            'restricted: not a channel member',
+          ),
+        ),
+      };
+
+      for (final MapEntry(key: refusedBy, value: session) in refusals.entries) {
+        await expectLater(
+          _container(session).read(forumPostsProvider(_forum).future),
+          throwsA(predicate(isRelayChannelAccessDenied)),
+          reason: refusedBy,
+        );
+      }
+      // A refusal is not retried on the other transport.
+      expect(refusals['by the bridge']!.historyFilters, hasLength(1));
+    });
+
+    test('keeps the newest fifty posts of both reads, with posts of one '
+        'second in id order', () async {
+      final session = _FakeRelaySession([
+        // Forty mobile and forty desktop posts, alternating in time.
+        for (var i = 0; i < 40; i++) ...[
+          _event(100 + i, kind: _forumPost, createdAt: 1000 + 2 * i),
+          _event(200 + i, kind: _desktopMessage, createdAt: 1001 + 2 * i),
+        ],
+        // Three newer posts created in the same second.
+        _event(303, kind: _agentMessage, createdAt: 9000),
+        _event(301, kind: _forumPost, createdAt: 9000),
+        _event(302, kind: _desktopMessage, createdAt: 9000),
+      ]);
+
+      final expected = [
+        _id(301),
+        _id(302),
+        _id(303),
+        // The newest forty-seven of the alternating posts.
+        for (var i = 39; i >= 17; i--) ...[_id(200 + i), _id(100 + i)],
+        _id(200 + 16),
+      ];
+      expect(expected, hasLength(50));
+      expect(await _postIds(session), expected);
+    });
+
+    test('shows a post once when a read returns it twice', () async {
+      final session = _FakeRelaySession(
+        [_event(1, kind: _forumPost, createdAt: 100)],
+        bridge: (_) => [
+          _event(2, kind: _desktopMessage, createdAt: 200),
+          _event(2, kind: _desktopMessage, createdAt: 200),
+        ],
+      );
+
+      expect(await _postIds(session), [_id(2), _id(1)]);
+    });
+  });
+
+  group('forum thread', () {
+    Future<ForumThreadResponse> readThread(_FakeRelaySession session) =>
+        _container(session).read(
+          forumThreadProvider((channelId: _forum, eventId: _id(1))).future,
+        );
+
+    test('shows agent, desktop and forum replies oldest first', () async {
+      final session = _FakeRelaySession([
+        _event(1, kind: _forumPost, createdAt: 100),
+        _event(2, kind: _forumComment, createdAt: 400, replyTo: 1),
+        _event(3, kind: _agentMessage, createdAt: 300, replyTo: 1),
+        _event(4, kind: _desktopMessage, createdAt: 200, replyTo: 1),
+      ]);
+
+      final thread = await readThread(session);
+
+      expect(thread.post.eventId, _id(1));
+      expect(
+        [for (final reply in thread.replies) reply.eventId],
+        [_id(4), _id(3), _id(2)],
+      );
+      // The reply read keeps its default limit.
+      expect(session.historyFilters.last.toJson(), {
+        'kinds': [_desktopMessage, _agentMessage, _forumComment],
+        'limit': 100,
+        '#e': [_id(1)],
+        '#h': [_forum],
+      });
+    });
+
+    test('opens a thread whose root is a desktop or agent message', () async {
+      for (final rootKind in [_desktopMessage, _agentMessage]) {
+        final session = _FakeRelaySession([
+          _event(1, kind: rootKind, createdAt: 100),
+          _event(2, kind: _forumComment, createdAt: 200, replyTo: 1),
+        ]);
+
+        final thread = await readThread(session);
+
+        expect(thread.post.kind, rootKind);
+        expect([for (final reply in thread.replies) reply.eventId], [_id(2)]);
+      }
+    });
+  });
+}
