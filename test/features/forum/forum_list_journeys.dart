@@ -756,6 +756,56 @@ void _forumListJourneys() {
       await _unmount(tester);
     });
 
+    testWidgets('after another account signs in, a desktop and agent read '
+        'that is refused access after a newer read failed does not bring '
+        'back the earlier account\'s posts', (tester) async {
+      final desktopPost = _listEvent(
+        'Desktop post',
+        kind: _desktopMessage,
+        createdAt: 300,
+      );
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.complete([desktopPost]);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+
+      // The new account's first desktop and agent read gets no answer yet.
+      _switchAccount(tester);
+      await _settle(tester);
+      final olderRead = session.messageQueries.last;
+
+      // A newer read starts, as it does after a post is deleted, and fails.
+      ProviderScope.containerOf(
+        tester.element(find.byType(ForumPostsView)),
+      ).invalidate(forumMessagesProvider(_channelId));
+      await _settle(tester);
+      expect(session.messageQueries, hasLength(3));
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+      expect(find.text(messagesFailed), findsOneWidget);
+
+      // The older read is now refused. Its answer is not used: when the
+      // timer read fails too, the earlier account's desktop post is still
+      // left out.
+      olderRead.completeError(
+        RelayQueryException(
+          403,
+          '{"error":"restricted: not a channel member"}',
+        ),
+      );
+      await _settle(tester);
+      await _elapse(tester, seconds: 15);
+      expect(session.messageQueries, hasLength(4));
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+      expect(find.text(messagesFailed), findsOneWidget);
+      await _unmount(tester);
+    });
+
     testWidgets('after another account signs in and is refused the '
         'forum-post read, keeps that refusal through a later failed read', (
       tester,
