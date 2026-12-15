@@ -130,17 +130,11 @@ extension _ChannelListChanges on ChannelsNotifier {
   /// reads it again, as Retry would; a refusal still in force shows again.
   void _recheckRefusedChannel(String? channelId) {
     if (channelId == null) return;
-    // Typing and huddle state are read only while something listens, so
-    // invalidating them reads nothing until then.
-    final typing = channelTypingProvider(channelId);
-    if (_lifecycleRef.exists(typing) &&
-        _lifecycleRef.read(typing.notifier).isAccessDenied) {
-      _lifecycleRef.invalidate(typing);
-    }
-    final huddle = huddleLifecycleProvider(channelId);
-    if (_lifecycleRef.exists(huddle) &&
-        isHuddleLifecycleRefused(_lifecycleRef.read(huddle).error)) {
-      _lifecycleRef.invalidate(huddle);
+    // Typing and huddle state wait for this; a chat nobody shows reads
+    // nothing until it is shown.
+    final access = channelAccessProvider(channelId);
+    if (_lifecycleRef.exists(access)) {
+      _lifecycleRef.read(access.notifier).confirm();
     }
     // A chat the reader left stays cached, and reading it would rebuild it
     // and subscribe again. It reads afresh when it is opened.

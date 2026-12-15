@@ -16,13 +16,11 @@ import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
+import 'channel_access_provider.dart';
 import 'channel_messages_provider.dart' show channelMessagesProvider;
 import 'channel_management_provider.dart'
     show ChannelMember, channelDetailsProvider;
 import 'channel_mutes/channel_mutes_provider.dart';
-import 'channel_typing_provider.dart' show channelTypingProvider;
-import 'huddle_lifecycle_provider.dart'
-    show huddleLifecycleProvider, isHuddleLifecycleRefused;
 import 'huddle_channel_filter.dart';
 import 'saved_channel_page.dart';
 import '../../shared/read_state/read_state_provider.dart';

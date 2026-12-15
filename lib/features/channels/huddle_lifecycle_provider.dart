@@ -3,11 +3,12 @@ import 'dart:async';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
+import 'channel_access_provider.dart';
 
 /// One live subscription per visible parent, with independent discovery and
 /// participation history budgets. Live-only events survive history recovery.
-/// A membership refusal is not retried: being added back rebuilds it (see
-/// `_recheckRefusedChannel`).
+/// A membership refusal is not retried: it stands until access to the
+/// channel is confirmed (see [channelAccessProvider]).
 final huddleLifecycleProvider = StreamProvider.autoDispose
     .family<List<NostrEvent>, String>(retry: _huddleLifecycleRetry, (
       ref,
@@ -21,6 +22,14 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
       final stream = StreamController<List<NostrEvent>>();
       final events = <String, NostrEvent>{};
       var disposed = false;
+      // Whether the live REQ was refused because the reader is not a member.
+      // Kept apart from the stream, since history that returns afterwards
+      // replaces its error.
+      var refused = false;
+      var accessConfirmed = false;
+      ref.listen(channelAccessProvider(channelId), (_, _) {
+        refused ? ref.invalidateSelf() : accessConfirmed = true;
+      });
       var reading = false;
       var readAgain = false;
       void Function()? stop;
@@ -125,11 +134,15 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
               }
             },
             onClosed: (message) {
-              if (!disposed) {
-                stream.addError(
-                  RelayClosedException(RelayCall.subscribe, message),
-                );
+              if (disposed) return;
+              if (isRelayNotChannelMember(message) && accessConfirmed) {
+                ref.invalidateSelf();
+                return;
               }
+              refused = isRelayNotChannelMember(message);
+              stream.addError(
+                RelayClosedException(RelayCall.subscribe, message),
+              );
             },
           );
           if (disposed) {
@@ -146,10 +159,6 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
     });
 
 Duration? _huddleLifecycleRetry(int retryCount, Object error) =>
-    isHuddleLifecycleRefused(error)
+    error is RelayClosedException && isRelayNotChannelMember(error.message)
     ? null
     : relayProviderRetry(retryCount, error);
-
-/// Whether [error] is the relay refusing a reader who is not a member.
-bool isHuddleLifecycleRefused(Object? error) =>
-    error is RelayClosedException && isRelayNotChannelMember(error.message);

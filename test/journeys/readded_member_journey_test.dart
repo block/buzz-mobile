@@ -124,6 +124,71 @@ void main() {
     );
     await app.settle(const Duration(seconds: 1));
     app.expectSees(['is typing']);
+
+    // The huddle's replacement live REQ can be refused after its readiness
+    // wait, once its history reads have started. History that succeeds
+    // afterwards keeps the refusal, so being added back still revives it.
+    bool huddleLive(Map<String, dynamic> f) => huddleReq(f) && f['limit'] == 0;
+    final held = relay.holdReq();
+    relay.closeLive(huddleReq, 'restricted: channel access revoked');
+    await app.settle();
+    relay.refuseReq(huddleLive, 'restricted: not a channel member');
+    held.complete();
+    await app.settle();
+    expect(follows(huddleReq), isFalse);
+    membership(withMe: true);
+    await app.settle();
+    expect(follows(huddleReq), isTrue, reason: 'huddle after late history');
+
+    // Removed again, and the add notice is lost: the notice stream drops
+    // for a moment and reopens with nothing replayed. Retry reads the chat
+    // afresh, and that read brings typing and huddle state back too.
+    bool notices(Map<String, dynamic> f) =>
+        (f['kinds'] as List).contains(EventKind.memberAddedNotification);
+    var readmitAgain = relay.refuseReqs(
+      inSecret,
+      'restricted: not a channel member',
+    );
+    relay.closeLive(inSecret, 'restricted: channel access revoked');
+    membership(withMe: false);
+    await app.settle();
+    app.expectSees(['Failed to load messages']);
+    expect(follows(typingReq) || follows(huddleReq), isFalse);
+    relay.closeLive(notices, 'error: relay busy');
+    readmitAgain();
+    membership(withMe: true);
+    await app.settle();
+    expect(follows(notices), isTrue);
+    app.expectSees(['Failed to load messages']);
+    await app.tapText('Retry');
+    expect(app.sees('Failed to load messages'), isFalse);
+    expect(
+      follows(typingReq) && follows(huddleReq),
+      isTrue,
+      reason: 'typing and huddle after Retry',
+    );
+
+    // Removed once more, then the chat is left. Its refused typing state
+    // stays cached, and a reconnect marks it stale. Being added back while
+    // the chat is closed asks for nothing until it is opened again.
+    readmitAgain = relay.refuseReqs(
+      inSecret,
+      'restricted: not a channel member',
+    );
+    relay.closeLive(inSecret, 'restricted: channel access revoked');
+    membership(withMe: false);
+    await app.settle();
+    await app.back();
+    await app.settle(const Duration(seconds: 35));
+    relay.drop();
+    await app.settle(const Duration(seconds: 10));
+    final typingIdle = reqsFor(typingReq);
+    readmitAgain();
+    membership(withMe: true);
+    await app.settle(const Duration(seconds: 10));
+    expect(reqsFor(typingReq), typingIdle, reason: 'offscreen typing REQs');
+    await app.tapText('secret');
+    expect(follows(typingReq) && follows(huddleReq), isTrue);
     await app.quit();
   });
 }

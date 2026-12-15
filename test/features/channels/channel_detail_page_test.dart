@@ -360,7 +360,7 @@ Widget _buildTestable({
   /// does not back there.
   _FakeMessagesNotifier? channelMessagesNotifier,
   _FakeTypingNotifier? typingNotifier,
-  _FakeTypingNotifier? huddleTypingNotifier,
+  ChannelTypingNotifier? huddleTypingNotifier,
   String? canvasContent,
   List<Override> extraOverrides = const [],
   ChannelStarsNotifier Function()? pinsNotifier,
@@ -12574,6 +12574,65 @@ void main() {
         find.byKey(const ValueKey('huddle-avatar-image-agent')),
         findsOneWidget,
       );
+    });
+
+    testWidgets('a first join restores typing the relay refused before '
+        'admission', (tester) async {
+      // The call page opens before join and watches the backing channel,
+      // which a first-time joiner may not read yet. Admission adds them
+      // without a member-added notice.
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final admission = Completer<void>();
+      final relay = _BackingTypingRelaySession();
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _huddleMsg(
+              id: 'first-join',
+              kind: EventKind.huddleStarted,
+              pubkey: 'self',
+              createdAt: now,
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(pubkey: 'agent', displayName: 'Pollen'),
+            'self': UserProfile(pubkey: 'self', displayName: 'Self'),
+          },
+          loadChannelBotPubkeys: () async => const {'agent'},
+          huddleTypingNotifier: ChannelTypingNotifier(_huddleChannelId),
+          relaySessionNotifier: relay,
+          relayConfigNotifier: _HuddleRelayConfigNotifier(),
+          huddleCurrentPubkey: 'self',
+          huddleMediaFactory: _HuddleTestMedia.new,
+          huddleTransportFactory: (_) => _HuddleTestTransport(
+            connectGate: admission.future,
+            peers: const {
+              1: HuddlePeer(pubkey: 'self', peerIndex: 1, epoch: 0),
+              2: HuddlePeer(pubkey: 'agent', peerIndex: 2, epoch: 0),
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      expect(relay.typingRequests, 1, reason: 'a refusal is not retried');
+
+      relay.admitted = true;
+      admission.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(relay.typingRequests, 2);
+      relay.emitTyping(pubkey: 'agent');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        find.bySemanticsLabel('Pollen, preparing a response'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('huddle-leave')));
+      await tester.pumpAndSettle();
     });
 
     testWidgets(
@@ -27130,6 +27189,47 @@ class _IdentityUpdateRelaySession extends RelaySessionNotifier {
   void connect() {
     state = const SessionState(status: SessionStatus.connected);
   }
+}
+
+/// Refuses typing on the Huddle backing channel until [admitted], as the
+/// relay refuses a reader who is not yet a member.
+class _BackingTypingRelaySession extends _IdentityUpdateRelaySession {
+  bool admitted = false;
+  int typingRequests = 0;
+  void Function(NostrEvent)? _typing;
+
+  @override
+  Future<void Function()> subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+  }) async {
+    if (!filter.kinds.contains(EventKind.typingIndicator) ||
+        filter.tags['#h']?.contains(_huddleChannelId) != true) {
+      return super.subscribe(filter, onEvent, onClosed: onClosed);
+    }
+    typingRequests++;
+    if (!admitted) {
+      onClosed?.call('restricted: not a channel member');
+      return () {};
+    }
+    _typing = onEvent;
+    return () => _typing = null;
+  }
+
+  void emitTyping({required String pubkey}) => _typing?.call(
+    NostrEvent(
+      id: 'typing-$pubkey',
+      pubkey: pubkey,
+      createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      kind: EventKind.typingIndicator,
+      tags: [
+        ['h', _huddleChannelId],
+      ],
+      content: '',
+      sig: 'sig',
+    ),
+  );
 }
 
 class _ProfileSubscriptionRelaySession extends RelaySessionNotifier {
