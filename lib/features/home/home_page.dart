@@ -60,6 +60,7 @@ import '../profile/profile_provider.dart';
 import '../activity/activity_page.dart';
 import '../activity/inbox_item.dart' show InboxFilter;
 import '../channels/channels_page.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import '../search/search_page.dart';
 import 'catch_up_feed.dart';
 import 'catch_up_page.dart';
@@ -126,23 +127,12 @@ class HomePage extends HookConsumerWidget {
     final communityId = ref.watch(
       activeCommunityProvider.select((value) => value.value?.id),
     );
-    final conversations = useMemoized(ConversationPaneController.new, [
-      communityId,
-    ]);
-    useEffect(() => conversations.dispose, [conversations]);
-    useListenable(conversations);
-    // Activity's own conversation, beside its list or over it. Like
-    // Messages', it stays open while another tab is shown.
-    final activityConversations = useMemoized(ConversationPaneController.new, [
-      communityId,
-    ]);
-    useEffect(() => activityConversations.dispose, [activityConversations]);
-    useListenable(activityConversations);
-    final searchConversations = useMemoized(ConversationPaneController.new, [
-      communityId,
-    ]);
-    useEffect(() => searchConversations.dispose, [searchConversations]);
-    useListenable(searchConversations);
+    final retiring = _useCommunityHandoff(ref);
+    final paneKeys = [communityId, retiring.value];
+    final conversations = _useConversationPane(paneKeys);
+    // Activity keeps its own conversation while another tab is shown.
+    final activityConversations = _useConversationPane(paneKeys);
+    final searchConversations = _useConversationPane(paneKeys);
     final strip = FoldGeometry.of(context).strip;
     final wide = usesConversationPanes(context, strip: strip);
     final sidebarWidth =
@@ -438,6 +428,7 @@ class HomePage extends HookConsumerWidget {
     // Every open in a pane. Messages' chat shows only on Messages when the
     // current tab hides it, so the open switches there first.
     openInLater.value = (pane, id, reopen) {
+      if (retiring.value) return false;
       final reveal =
           pane == conversations &&
           (revealMessagesOnOpen.value ||
@@ -672,11 +663,12 @@ class HomePage extends HookConsumerWidget {
       semanticLabel: 'Search',
       onPressed: openSearch,
     );
-    Widget newMessageButton() => defaultTargetPlatform == TargetPlatform.iOS
+    Widget newMessageButton(ValueChanged<bool> onMenuVisibilityChanged) => ios
         ? IosMessageCreateButton(
             key: const ValueKey('home-bottom-new'),
             actions: creationActions,
             icon: 'compose',
+            onMenuVisibilityChanged: onMenuVisibilityChanged,
             dividerBefore: const {3},
             accessibilityLabel: 'New message',
             width: mobileTabBarHeight,
@@ -1002,12 +994,13 @@ class HomePage extends HookConsumerWidget {
                   child: OverflowBox(
                     minWidth: fullWidthHome ? window.width : null,
                     maxWidth: fullWidthHome ? window.width : null,
-                    child: homeFeed,
+                    child: retiring.value ? null : homeFeed,
                   ),
                 ),
               ),
             // Activity keeps its own pane at every width, kept across resizes.
-            if (prepared.value || visited.contains(MobileTab.activity))
+            if (!retiring.value &&
+                (prepared.value || visited.contains(MobileTab.activity)))
               _HiddenTab(
                 hidden: !activitySelected,
                 // Its chat and sheets get a Messages chat's room, the list the bar's.
@@ -1084,7 +1077,7 @@ class HomePage extends HookConsumerWidget {
           )
         else
           const SizedBox.shrink(),
-        if (searchSelected)
+        if (!retiring.value && searchSelected)
           MediaQueryOverride(
             transform: overviewTabMedia,
             child: AdaptiveConversationDestination(
@@ -1100,51 +1093,30 @@ class HomePage extends HookConsumerWidget {
           const SizedBox.shrink(),
       ],
     );
-    Widget navigationBar(
-      BuildContext gateContext,
-      Axis axis, {
-      bool stretch = false,
-    }) => MessagesNavigationBar(
+    Widget navigationBar(Axis axis) => MessagesNavigationBar(
       axis: axis,
-      stretch: stretch,
+      stretch: axis == Axis.horizontal,
       selectedTab: currentTab,
       activityUnread: hasUnreadInbox,
       activityDestination: activitySegment.value,
       showSearch: phoneNavigation,
       selectTab: trySelectTab,
     );
-    // The tabs stretch beside New, on phones and on tablets' list pane.
-    Widget tabBarWithNew(BuildContext gateContext) => Padding(
+    // Center the tabs and New as a group, including any visible extensions.
+    Widget tabBarWithNew() => Padding(
       padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
       child: LayoutBuilder(
-        builder: (_, constraints) => Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Flexible(
-              // UIKit stops stretching the three-item capsule at 274 pt.
-              // Center it with Compose so spare width stays outside the pair.
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: ios && phoneNavigation ? 274 : double.infinity,
-                ),
-                child: navigationBar(
-                  gateContext,
-                  Axis.horizontal,
-                  stretch: true,
-                ),
-              ),
-            ),
-            ExtensionDestinationStrip(
-              destinations: extensionDestinations
-                  .take(_barExtensionRoom(constraints.maxWidth))
-                  .toList(),
-              size: mobileTabBarHeight,
-              floating: true,
-              canOpen: mayCover,
-            ),
-            const SizedBox(width: Grid.xs),
-            newMessageButton(),
-          ],
+        builder: (_, constraints) => _BottomTabRow(
+          tabs: navigationBar(Axis.horizontal),
+          extensions: ExtensionDestinationStrip(
+            destinations: extensionDestinations
+                .take(_barExtensionRoom(constraints.maxWidth))
+                .toList(),
+            size: mobileTabBarHeight,
+            floating: true,
+            canOpen: mayCover,
+          ),
+          newButton: newMessageButton,
         ),
       ),
     );
@@ -1218,7 +1190,7 @@ class HomePage extends HookConsumerWidget {
                           searchButton(),
                         ],
                         const Spacer(),
-                        navigationBar(railContext, Axis.vertical),
+                        navigationBar(Axis.vertical),
                       ],
                     ),
                   ),
@@ -1247,11 +1219,11 @@ class HomePage extends HookConsumerWidget {
                         ? const SizedBox.shrink()
                         : _HiddenUnderKeyboard(
                             child: _NativeControlsGate(
-                              builder: (gateContext, nativeControlsVisible) =>
+                              builder: (_, nativeControlsVisible) =>
                                   (defaultTargetPlatform !=
                                           TargetPlatform.iOS ||
                                       nativeControlsVisible)
-                                  ? tabBarWithNew(gateContext)
+                                  ? tabBarWithNew()
                                   : const SizedBox.shrink(),
                             ),
                           ),
@@ -1399,11 +1371,11 @@ class HomePage extends HookConsumerWidget {
                                 // Only iOS hides its native controls under a
                                 // covering route; Android's New menu opens
                                 // from this button.
-                                builder: (gateContext, nativeControlsVisible) =>
+                                builder: (_, nativeControlsVisible) =>
                                     defaultTargetPlatform !=
                                             TargetPlatform.iOS ||
                                         nativeControlsVisible
-                                    ? tabBarWithNew(gateContext)
+                                    ? tabBarWithNew()
                                     : const SizedBox.shrink(),
                               ),
                             ),
