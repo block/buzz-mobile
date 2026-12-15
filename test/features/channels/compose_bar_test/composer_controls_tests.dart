@@ -1217,10 +1217,20 @@ void iosControlsTests() {
       ),
     );
     final surface = find.byKey(const ValueKey('composer-concentric-surface'));
+    // Match the centered tab bar and New button, including on narrow phones.
+    for (final (width, margin) in [
+      (420.0, 25.0),
+      (390.0, 20.0),
+      (320.0, 20.0),
+    ]) {
+      tester.view.physicalSize = Size(width, 700);
+      await tester.pumpAndSettle();
+      final bounds = tester.getRect(surface);
+      expect(bounds.left, margin);
+      expect(bounds.right, width - margin);
+    }
     final closedBounds = tester.getRect(surface);
     expect(closedBounds.height, 44);
-    expect(closedBounds.left, 36);
-    expect(closedBounds.right, 320 - 36);
     expect(tester.widget<ConcentricSheetSurface>(surface).fixedRadius, isTrue);
     await _tapComposerControl(tester, 'Attachments');
     await tester.pumpAndSettle();

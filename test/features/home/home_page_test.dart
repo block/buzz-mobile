@@ -3927,6 +3927,32 @@ void main() {
             .map((a) => a.label),
         ['New chat', 'New channel', 'New DM', 'New workspace'],
       );
+      final newButton = find.byKey(const ValueKey('home-bottom-new'));
+      final anchor = tester.getRect(newButton);
+      final tabs = find.byType(MessagesNavigationBar);
+      final tabBounds = tester.getRect(tabs);
+      for (final open in [true, false]) {
+        tester
+            .widget<IosMessageCreateButton>(newButton)
+            .onMenuVisibilityChanged!(open);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(newButton), anchor);
+        expect(tabs.hitTestable(), open ? findsNothing : findsOneWidget);
+        expect(
+          tester.getRect(tabs).width,
+          open ? lessThan(tabBounds.width) : tabBounds.width,
+        );
+        expect(
+          tester
+              .widget<AnimatedOpacity>(
+                find
+                    .ancestor(of: tabs, matching: find.byType(AnimatedOpacity))
+                    .first,
+              )
+              .opacity,
+          open ? 0 : 1,
+        );
+      }
       // Search sits in the header, as on every tab, not in the list.
       expect(find.text('Search...'), findsNothing);
       // Filter and Search share one native glass pill.
