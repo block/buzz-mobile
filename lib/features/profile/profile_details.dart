@@ -6,11 +6,14 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:timezone/data/latest.dart' as zones;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../shared/profile/user_cache_provider.dart';
+import '../../shared/animated_avatar.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 import 'package:flutter/services.dart';
@@ -37,8 +40,14 @@ typedef ProfileField = ({String label, String value});
 
 typedef ProfileLead = ({String name, String? avatarUrl, String? pubkey});
 
+String? profilePortraitUrl(String? buzz, String? directory) {
+  if (buzz != null && buzz.trim().isNotEmpty) return buzz;
+  return directory == null || directory.trim().isEmpty ? null : directory;
+}
+
 class ProfileDetails {
   const ProfileDetails({
+    this.directoryAvatarUrl,
     this.talkToMeAbout,
     this.personal = const [],
     this.team = const [],
@@ -55,6 +64,7 @@ class ProfileDetails {
       return this;
     }
     return ProfileDetails(
+      directoryAvatarUrl: directoryAvatarUrl,
       talkToMeAbout: talkToMeAbout,
       personal: personal,
       team: team,
@@ -67,6 +77,7 @@ class ProfileDetails {
     );
   }
 
+  final String? directoryAvatarUrl;
   final String? talkToMeAbout;
   final List<ProfileField> personal;
   final List<ProfileField> team;
@@ -344,9 +355,8 @@ class ProfileDetailsCards extends StatelessWidget {
                       label: 'Led by',
                       value: lead.name,
                       portrait: ClipOval(
-                        child: AvatarImageContent(
-                          imageUrl: lead.avatarUrl,
-                          preferThumbnail: true,
+                        child: _TeamPortrait(
+                          person: lead,
                           fallback: Center(
                             child: Text(lead.name.characters.first),
                           ),

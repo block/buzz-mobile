@@ -44,9 +44,8 @@ class _TeamStrip extends StatelessWidget {
                           ClipOval(
                             child: SizedBox.square(
                               dimension: teamPortraitSize,
-                              child: AvatarImageContent(
-                                imageUrl: person.avatarUrl,
-                                preferThumbnail: true,
+                              child: _TeamPortrait(
+                                person: person,
                                 fallback: const Icon(BuzzIcons.user),
                               ),
                             ),
@@ -73,6 +72,28 @@ class _TeamStrip extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _TeamPortrait extends ConsumerWidget {
+  const _TeamPortrait({required this.person, required this.fallback});
+
+  final ProfileLead person;
+  final Widget fallback;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final pubkey = person.pubkey?.toLowerCase();
+    final profile = pubkey == null || pubkey.isEmpty
+        ? null
+        : ref.watch(userCacheProvider.select((profiles) => profiles[pubkey])) ??
+              ref.read(userCacheProvider.notifier).get(pubkey);
+    final url = profilePortraitUrl(profile?.avatarUrl, person.avatarUrl);
+    return AvatarImageContent(
+      imageUrl: parseAnimatedAvatarUrl(url)?.posterUrl ?? url,
+      preferThumbnail: true,
+      fallback: fallback,
     );
   }
 }

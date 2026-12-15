@@ -144,6 +144,54 @@ void main() {
     expect(links, hasLength(1), reason: nodes.map((n) => n.label).join('|'));
   });
 
+  testWidgets(
+    'profile and team portraits prefer Buzz and follow photo changes',
+    (tester) async {
+      const buzz = 'data:image/svg+xml,%3Csvg%20id%3D%22buzz%22/%3E';
+      const directory = 'data:image/svg+xml,%3Csvg%20id%3D%22directory%22/%3E';
+      final cache = _UserCache({
+        scout: UserProfile(pubkey: scout, timeZone: 'Europe/London'),
+        other: UserProfile(pubkey: other, avatarUrl: buzz),
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [userCacheProvider.overrideWith(() => cache)],
+          child: MaterialApp(
+            theme: AppTheme.light().copyWith(platform: TargetPlatform.iOS),
+            home: Scaffold(
+              body: UserProfileSheet(
+                pubkey: scout,
+                details: ProfileDetails(
+                  directoryAvatarUrl: directory,
+                  lead: (name: 'Lead', pubkey: other, avatarUrl: directory),
+                  teammates: const [
+                    (name: 'Peer', pubkey: null, avatarUrl: directory),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final cards = find.byType(ProfileDetailsCards);
+      Iterable<String?> photos() => tester
+          .widgetList<AvatarImageContent>(
+            find.descendant(
+              of: cards,
+              matching: find.byType(AvatarImageContent),
+            ),
+          )
+          .map((avatar) => avatar.imageUrl);
+      expect(tester.widget<ProfileDetailsCards>(cards).avatarUrl, directory);
+      expect(photos(), [buzz, directory]);
+      cache.replace(UserProfile(pubkey: scout, avatarUrl: buzz));
+      cache.replace(UserProfile(pubkey: other, avatarUrl: '  '));
+      await tester.pump();
+      expect(tester.widget<ProfileDetailsCards>(cards).avatarUrl, buzz);
+      expect(photos(), [directory, directory]);
+    },
+  );
+
   testWidgets('a member can share and withdraw their time zone', (
     tester,
   ) async {

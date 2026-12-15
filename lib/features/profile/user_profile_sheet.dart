@@ -291,7 +291,10 @@ class UserProfileSheet extends HookConsumerWidget {
     final titleName = agentPresentation
         ? displayName
         : verified?.fullName ?? displayName;
-    final avatarUrl = profile?.avatarUrl ?? initialAvatarUrl;
+    final avatarUrl = profilePortraitUrl(
+      profile?.avatarUrl,
+      profilePortraitUrl(initialAvatarUrl, effectiveDetails.directoryAvatarUrl),
+    );
     final nip05 = profile?.nip05Handle?.trim();
     final initial =
         profile?.initial ??
