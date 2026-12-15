@@ -640,6 +640,34 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('keeps the desktop and agent posts that loaded beside the '
+        'error when a later read of them fails', (tester) async {
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.complete([
+        _listEvent('Desktop post', kind: _desktopMessage, createdAt: 300),
+        _listEvent('Agent post', kind: _agentMessage, createdAt: 100),
+      ]);
+      await _settle(tester);
+
+      // The next read on the timer fails.
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+
+      expect(session.messageQueries, hasLength(2));
+      expect(_shownPosts(tester), [
+        'Desktop post',
+        'Mobile post',
+        'Agent post',
+      ]);
+      expect(find.text(messagesFailed), findsOneWidget);
+      expect(retryMessages, findsOneWidget);
+      await _unmount(tester);
+    });
+
     testWidgets('keeps the posts hidden after the desktop and agent read is '
         'refused access, until a read succeeds', (tester) async {
       final desktopPost = _listEvent(
