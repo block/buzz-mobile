@@ -520,8 +520,8 @@ void main() {
     expect(session.requests, 2);
   });
 
-  test('an unknown declaration the relay keeps omitting is asked once per '
-      'reopen, never in a loop', () async {
+  test('an unknown declaration the relay keeps omitting is retried at most '
+      'twice, never in a loop', () async {
     final me = pubkeyFromNsec(_nsec)!;
     final person = NostrEvent.fromJson(
       signNostrEvent(
@@ -546,16 +546,24 @@ void main() {
     final session = _ProfileSession([]);
     final launch = cacheScope(session);
     final cache = launch.read(userCacheProvider.notifier);
-    for (var reopen = 1; reopen <= 3; reopen++) {
+    // The first lookup and two retries, then no more this scope, however
+    // often a caller preloads (a call page rebuilding at speaker cadence).
+    for (var reopen = 1; reopen <= 6; reopen++) {
       await cache.preload([person.pubkey]);
       for (var i = 0; i < 5; i++) {
         cache.get(person.pubkey);
       }
-      await _until(() => session.requests == reopen);
+      final expected = reopen < 3 ? reopen : 3;
+      await _until(() => session.requests == expected);
       await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(session.requests, reopen);
+      expect(session.requests, expected);
       expect(cache.state[person.pubkey]?.declaresAgent, isNull);
     }
+    for (var i = 0; i < 40; i++) {
+      unawaited(cache.preload([person.pubkey]));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(session.requests, 3);
   });
 
   test('snapshot scopes are per identity and relay, and bounded', () async {

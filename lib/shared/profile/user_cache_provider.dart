@@ -41,6 +41,13 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// a relay that keeps omitting them is never asked in a loop.
   final Set<String> _unknownUnanswered = {};
 
+  /// Retries each key in [_unknownUnanswered] has had this scope. A caller
+  /// that preloads on every rebuild could otherwise re-ask after each empty
+  /// answer, so after [_maxUnknownRetries] the key keeps its fallback until
+  /// the next scope.
+  final Map<String, int> _unknownRetries = {};
+  static const _maxUnknownRetries = 2;
+
   /// Lookups whose batch query is on the wire.
   final Set<String> _inFlight = {};
 
@@ -79,6 +86,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _profileEventOrders.clear();
     _unrevalidated.clear();
     _unknownUnanswered.clear();
+    _unknownRetries.clear();
     _inFlight.clear();
     _absentSince.clear();
     _linkedUnanswered.clear();
@@ -282,7 +290,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     // caller wait on the network.
     for (final pk in normalized.where(_unknownUnanswered.contains).toList()) {
       _unknownUnanswered.remove(pk);
-      if (state[pk]?.declaresAgent == null) _unrevalidated.add(pk);
+      if (state[pk]?.declaresAgent != null) continue;
+      final retries = _unknownRetries[pk] ?? 0;
+      if (retries >= _maxUnknownRetries) continue;
+      _unknownRetries[pk] = retries + 1;
+      _unrevalidated.add(pk);
     }
     normalized.where(_unrevalidated.contains).forEach(_scheduleFetch);
     if (uncached.isEmpty && !alreadyPending) {
