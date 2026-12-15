@@ -1,4 +1,5 @@
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
+import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
@@ -14,6 +15,7 @@ import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:buzz/features/activity/activity_page.dart';
+import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
@@ -37,9 +39,11 @@ import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
+import 'package:buzz/shared/widgets/avatar_shape.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
@@ -51,6 +55,13 @@ import '../../helpers/top_level_header_expectations.dart';
 
 part 'activity_page_test/tabs_journey.dart';
 part 'activity_page_test/top_level_header_journey.dart';
+
+Finder _unreadRow(String id) => find.ancestor(
+  of: find.byKey(ValueKey('inbox-row-$id')),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is InboxReadSwipe && !widget.isRead,
+  ),
+);
 
 void main() {
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -156,6 +167,8 @@ void main() {
     UserCacheNotifier Function()? userCache,
     TextDirection textDirection = TextDirection.ltr,
     bool tab = false,
+    Widget? segments,
+    ValueNotifier<InboxFilter>? typeFilter,
   }) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -199,6 +212,8 @@ void main() {
                 tabReselection: tabReselection,
                 // As a top-level tab, Activity gets the shared header.
                 showClose: !tab,
+                segmentControl: segments,
+                typeFilter: typeFilter,
                 leading: tab
                     ? const SizedBox.square(
                         key: ValueKey('tab-leading'),
@@ -456,11 +471,24 @@ void main() {
     tester.view.physicalSize = const Size(320, 180);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    final type = ValueNotifier(InboxFilter.all);
+    final sender = ValueNotifier('Anyone');
+    addTearDown(type.dispose);
+    addTearDown(sender.dispose);
     final tabReselection = ValueNotifier(0);
     addTearDown(tabReselection.dispose);
     await tester.pumpWidget(
       await buildTestable(
         tabReselection: tabReselection,
+        tab: true,
+        typeFilter: type,
+        segments: Builder(
+          builder: (context) => GestureDetector(
+            onTap: () => showActivityFilters(context, type, sender),
+            child: const SizedBox(height: 32, child: Text('Segments')),
+          ),
+        ),
+        mediaPadding: const EdgeInsets.only(top: 20),
         drafts: [
           for (var i = 0; i < 12; i++)
             ComposeDraft(
@@ -507,6 +535,16 @@ void main() {
     );
     expect(scrollable.position.maxScrollExtent, greaterThan(0));
     scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('activity-filters')).hitTestable(),
+      findsNothing,
+    );
+    expect(find.text('Segments').hitTestable(), findsNothing);
+    expect(
+      find.byKey(const ValueKey('tab-leading')).hitTestable(),
+      findsNothing,
+    );
     tabReselection.value++;
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 130));
@@ -517,14 +555,22 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(scrollable.position.pixels, scrollable.position.minScrollExtent);
+
+    expect(find.text('Segments').hitTestable(), findsOneWidget);
     // Drafts and Reminders are separate lists, so each opens at its top
     // instead of at the last list's offset.
     tester.view.physicalSize = const Size(320, 360);
     await tester.pumpAndSettle();
-    expect(position().maxScrollExtent, greaterThan(0));
-    position().jumpTo(position().maxScrollExtent);
-    await tester.pump();
-    await _chooseActivityType(tester, 'Drafts');
+    await tester.tap(find.text('Segments'));
+    await tester.pumpAndSettle();
+    final drafts = find.byKey(const ValueKey('activity-choice-Drafts'));
+    await tester.ensureVisible(drafts);
+    await tester.pumpAndSettle();
+    await tester.tap(drafts);
+    await tester.pumpAndSettle();
+    Navigator.of(tester.element(drafts)).pop();
+    await tester.pumpAndSettle();
+
     expect(find.text('Draft 0'), findsOneWidget);
     expect(position().maxScrollExtent, greaterThan(0));
     expect(position().pixels, position().minScrollExtent);
@@ -601,16 +647,37 @@ void main() {
     expect(material.surfaceTintColor, Colors.transparent);
     expect(material.clipBehavior, Clip.antiAlias);
 
-    final items = tester.widgetList<CheckedPopupMenuItem<String>>(
-      find.byType(CheckedPopupMenuItem<String>),
+    final rows = find.descendant(
+      of: surface,
+      matching: find.byType(AppMenuRow),
     );
-    expect(items, hasLength(3));
-    expect(items.singleWhere((item) => item.checked).value, 'Anyone');
+    expect(rows, findsNWidgets(3));
+    final current = rows.evaluate().singleWhere(
+      (e) => (e.widget as AppMenuRow).selected,
+    );
+    expect((current.widget as AppMenuRow).label, 'Anyone');
+    final check = find.descendant(
+      of: surface,
+      matching: find.byIcon(BuzzIcons.check),
+    );
+    expect(check, findsOneWidget);
     expect(
-      items.every((item) => item.height >= Grid.xl),
-      isTrue,
-      reason: 'Activity filter choices must keep 48dp touch targets.',
+      tester.getTopRight(check).dx,
+      closeTo(tester.getTopRight(surface).dx - appMenuInset - Grid.twelve, 1),
     );
+    for (final row in rows.evaluate()) {
+      expect(
+        tester.getSize(find.byWidget(row.widget)).height,
+        greaterThanOrEqualTo(Grid.xl),
+      );
+      final ink = tester.widget<Ink>(
+        find.descendant(
+          of: find.byWidget(row.widget),
+          matching: find.byType(Ink),
+        ),
+      );
+      expect((ink.decoration as BoxDecoration).color, isNull);
+    }
 
     await tester.tap(
       find.descendant(of: surface, matching: find.text('Anyone')),
@@ -626,28 +693,29 @@ void main() {
 
     // Sender names resolved from the user cache.
     expect(find.text('Alice'), findsOneWidget);
-    expect(find.text('alice@example.com'), findsOneWidget);
+    expect(find.text('alice@example.com'), findsNothing);
     expect(find.text('Bob'), findsOneWidget);
     expect(find.text('Scout'), findsOneWidget);
 
-    // Contextual labels + channel chips.
-    expect(find.text('Mentioned in'), findsOneWidget);
-    expect(find.text('Thread in'), findsOneWidget);
     expect(
-      find.text('#general'),
-      findsNWidgets(2),
-    ); // mention and agent activity
-    expect(find.text('#engineering'), findsOneWidget);
-
-    // Context labels and channel pills share the compact Activity style.
-    final contextLabel = tester.widget<Text>(find.text('Mentioned in'));
-    final channelLabel = tester.widgetList<Text>(find.text('#general')).first;
-    expect(contextLabel.style?.fontSize, activityContextTextStyle.fontSize);
-    expect(contextLabel.style?.fontWeight, activityContextTextStyle.fontWeight);
-    expect(contextLabel.style?.height, activityContextTextStyle.height);
-    expect(channelLabel.style?.fontSize, activityContextTextStyle.fontSize);
-    expect(channelLabel.style?.fontWeight, activityContextTextStyle.fontWeight);
-    expect(channelLabel.style?.height, activityContextTextStyle.height);
+      find.byKey(const ValueKey('activity-section-Unread')),
+      findsOneWidget,
+    );
+    final chip = find.byKey(const ValueKey('activity-destination-m1'));
+    final destination = find.descendant(
+      of: chip,
+      matching: find.text('general'),
+    );
+    expect(destination, findsOneWidget);
+    expect(find.text('engineering'), findsOneWidget);
+    expect(find.byIcon(BuzzIcons.atSign), findsOneWidget);
+    expect(find.byIcon(BuzzIcons.messagesSquare), findsNothing);
+    expect(
+      tester
+          .getTopRight(find.byKey(const ValueKey('activity-timestamp-m1')))
+          .dx,
+      greaterThan(tester.getTopRight(find.text('Alice')).dx),
+    );
 
     // Message previews.
     expect(find.textContaining('Hey check this out'), findsOneWidget);
@@ -656,26 +724,63 @@ void main() {
     // Activity rows use their conversation-oriented scale.
     final senderText = tester.widget<Text>(find.text('Alice'));
     final theme = Theme.of(tester.element(find.text('Alice')));
-    expect(senderText.style?.fontSize, activityUsernameTextStyle.fontSize);
-    expect(senderText.style?.fontWeight, activityUsernameTextStyle.fontWeight);
-    expect(senderText.style?.height, activityUsernameTextStyle.height);
-    expect(senderText.style?.color, theme.colorScheme.onSurface);
-    final usernameText = tester.widget<Text>(
-      find.byKey(const ValueKey('activity-username-m1')),
+    final time = find.byKey(const ValueKey('activity-timestamp-m1'));
+    expect(tester.getCenter(chip).dy, closeTo(tester.getCenter(time).dy, 1));
+    expect(
+      tester.getTopLeft(time).dx - tester.getTopRight(chip).dx,
+      greaterThanOrEqualTo(12),
+    );
+    expect(tester.widget<Text>(destination).overflow, TextOverflow.ellipsis);
+    expect(
+      tester.widget<Text>(destination).style?.color,
+      theme.colorScheme.onSurfaceVariant,
+    );
+    expect(
+      senderText.style,
+      chatBodyTextStyle.copyWith(
+        color: theme.colorScheme.onSurface,
+        fontWeight: FontWeight.w500,
+      ),
     );
     final timestampText = tester.widget<Text>(
       find.byKey(const ValueKey('activity-timestamp-m1')),
     );
-    expect(usernameText.style?.fontSize, messageMetadataTextStyle.fontSize);
-    expect(usernameText.style?.fontWeight, FontWeight.w400);
-    expect(usernameText.style?.height, messageMetadataTextStyle.height);
     expect(timestampText.style?.fontSize, activityTimestampTextStyle.fontSize);
     expect(timestampText.style?.fontWeight, FontWeight.w400);
     expect(
       timestampText.style?.fontSize,
-      lessThan(usernameText.style!.fontSize!),
+      lessThan(senderText.style!.fontSize!),
     );
 
+    for (final id in ['m1', 'a1', 'ag1']) {
+      final badge = find.byKey(ValueKey('activity-badge-$id'));
+      expect(tester.getSize(badge), const Size.square(24));
+      final decoration =
+          tester.widget<Container>(badge).decoration! as ShapeDecoration;
+      expect(decoration.color, theme.colorScheme.surfaceContainerHighest);
+      if (id == 'a1') {
+        final spool = find.descendant(
+          of: badge,
+          matching: find.byType(SvgPicture),
+        );
+        expect(tester.getSize(spool), const Size.square(16));
+        final svg = tester.widget<SvgPicture>(spool);
+        expect(
+          (svg.bytesLoader as SvgAssetLoader).assetName,
+          'ios/Runner/Assets.xcassets/thread-spool.imageset/icon.svg',
+        );
+        expect(
+          svg.colorFilter,
+          ColorFilter.mode(theme.colorScheme.onSurface, BlendMode.srcIn),
+        );
+        continue;
+      }
+      final icon = tester.widget<Icon>(
+        find.descendant(of: badge, matching: find.byType(Icon)),
+      );
+      expect(icon.size, 16);
+      expect(icon.color, theme.colorScheme.onSurface);
+    }
     final avatars = tester.widgetList<AvatarImage>(find.byType(AvatarImage));
     expect(avatars, isNotEmpty);
     expect(
@@ -690,13 +795,12 @@ void main() {
     expect(
       previews.every(
         (preview) =>
-            preview.baseStyle?.fontSize == activityPreviewTextStyle.fontSize &&
-            preview.baseStyle?.fontWeight ==
-                activityPreviewTextStyle.fontWeight &&
-            preview.baseStyle?.height == activityPreviewTextStyle.height &&
-            preview.baseStyle?.letterSpacing ==
-                activityPreviewTextStyle.letterSpacing &&
-            preview.baseStyle?.color == theme.colorScheme.onSurface,
+            preview.maxLines == 2 &&
+            preview.plainReferences &&
+            preview.baseStyle ==
+                chatBodyTextStyle.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
       ),
       isTrue,
     );
@@ -799,6 +903,25 @@ void main() {
     );
     expect(agentAvatar.isAgent, isTrue);
     expect(humanAvatar.isAgent, isFalse);
+    for (final (id, isAgent) in [('a1', true), ('m1', false)]) {
+      final badge = find.byKey(ValueKey('activity-badge-$id'));
+      final fill =
+          tester.widget<Container>(badge).decoration! as ShapeDecoration;
+      final gap =
+          tester
+                  .widget<DecoratedBox>(
+                    find
+                        .ancestor(
+                          of: badge,
+                          matching: find.byType(DecoratedBox),
+                        )
+                        .first,
+                  )
+                  .decoration
+              as ShapeDecoration;
+      expect(fill.shape, avatarShape(isAgent: isAgent));
+      expect(gap.shape, fill.shape);
+    }
   });
 
   testWidgets('multiple top-level messages in one DM render one row', (
@@ -896,18 +1019,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('inbox-unread-dot-dm-r2')),
-      findsOneWidget,
-    );
+    expect(_unreadRow('dm-r2'), findsOneWidget);
 
     await tester.drag(
       find.byKey(const ValueKey('inbox-row-dm-r2')),
-      const Offset(500, 0),
+      const Offset(-500, 0),
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('inbox-unread-dot-dm-r2')), findsNothing);
+    expect(_unreadRow('dm-r2'), findsNothing);
   });
 
   testWidgets(
@@ -1106,19 +1226,13 @@ void main() {
       await _chooseActivityType(tester, 'Threads');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-dm-reply')),
-        const Offset(500, 0),
+        const Offset(-500, 0),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('inbox-unread-dot-dm-reply')),
-        findsNothing,
-      );
+      expect(_unreadRow('dm-reply'), findsNothing);
 
       await _chooseActivityType(tester, 'All');
-      expect(
-        find.byKey(const ValueKey('inbox-unread-dot-dm-reply')),
-        findsOneWidget,
-      );
+      expect(_unreadRow('dm-reply'), findsOneWidget);
     },
   );
 
@@ -1166,13 +1280,13 @@ void main() {
       await chooseSender('People');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-p1')),
-        const Offset(500, 0),
+        const Offset(-500, 0),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('inbox-unread-dot-p1')), findsNothing);
+      expect(_unreadRow('p1'), findsNothing);
 
       await chooseSender('Anyone');
-      expect(find.byKey(const ValueKey('inbox-unread-dot-p1')), findsOneWidget);
+      expect(_unreadRow('p1'), findsOneWidget);
       int? threadMarker() => ProviderScope.containerOf(
         tester.element(find.byType(ActivityPage)),
       ).read(readStateProvider).contexts[threadContextKey(threadIdRoot1)];
@@ -1182,13 +1296,13 @@ void main() {
       await chooseSender('Agents');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-g1')),
-        const Offset(500, 0),
+        const Offset(-500, 0),
       );
       await tester.pumpAndSettle();
       // With the agent reply read too, the synced marker covers both.
       expect(threadMarker(), now - 200);
       await chooseSender('Anyone');
-      expect(find.byKey(const ValueKey('inbox-unread-dot-p1')), findsNothing);
+      expect(_unreadRow('p1'), findsNothing);
     },
   );
 
@@ -1236,7 +1350,9 @@ void main() {
     expect(cache.preloaded, contains('owned_agent_pk'));
   });
 
-  testWidgets('unread rows show a dot; read rows do not', (tester) async {
+  testWidgets('Unread heading precedes unread rows and read rows follow', (
+    tester,
+  ) async {
     await tester.pumpWidget(
       await buildTestable(
         // ch1 fully read; ch2 (thread) unread.
@@ -1245,9 +1361,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsNothing);
-    expect(find.byKey(const ValueKey('inbox-unread-dot-ag1')), findsNothing);
-    expect(find.byKey(const ValueKey('inbox-unread-dot-a1')), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('inbox-row-a1'))).dy,
+      lessThan(
+        tester.getTopLeft(find.byKey(const ValueKey('inbox-row-ag1'))).dy,
+      ),
+    );
+    expect(_unreadRow('m1'), findsNothing);
+    expect(_unreadRow('ag1'), findsNothing);
+    expect(_unreadRow('a1'), findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.text('Unread')).dy,
+      lessThanOrEqualTo(tester.getTopLeft(_unreadRow('a1')).dy),
+    );
   });
 
   testWidgets(
@@ -1311,7 +1437,49 @@ void main() {
     expect(find.text('Due now'), findsOneWidget);
   });
 
-  testWidgets('an idle inbox row turns its time into Yesterday at midnight', (
+  testWidgets('older read activity groups by weekday, last week and month', (
+    tester,
+  ) async {
+    final day = DateTime(2026, 12, 15, 12);
+    await withClock(Clock.fixed(day), () async {
+      await tester.binding.setSurfaceSize(const Size(420, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        await buildTestable(
+          readContexts: {'ch1': day.millisecondsSinceEpoch ~/ 1000},
+          feed: HomeFeedResponse(
+            mentions: [
+              for (final age in [4, 8, 10, 30])
+                FeedItem(
+                  id: 'm$age',
+                  kind: 9,
+                  pubkey: testMention.pubkey,
+                  content: 'Update $age',
+                  createdAt:
+                      day
+                          .subtract(Duration(days: age))
+                          .millisecondsSinceEpoch ~/
+                      1000,
+                  channelId: 'ch1',
+                  channelName: 'general',
+                  tags: const [],
+                  category: 'mention',
+                ),
+            ],
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final title in ['Friday', 'Last week', 'November']) {
+        expect(find.byKey(ValueKey('activity-section-$title')), findsOneWidget);
+      }
+    });
+  });
+
+  testWidgets('read activity moves from Today to Yesterday at midnight', (
     tester,
   ) async {
     // A fixed local evening, so the run never starts just after midnight.
@@ -1324,6 +1492,7 @@ void main() {
       final now = clock.now();
       await tester.pumpWidget(
         await buildTestable(
+          readContexts: {'ch1': now.millisecondsSinceEpoch ~/ 1000},
           feed: HomeFeedResponse(
             mentions: [
               FeedItem(
@@ -1348,12 +1517,20 @@ void main() {
       String timestamp() => tester
           .widget<Text>(find.byKey(const ValueKey('activity-timestamp-m1')))
           .data!;
-      expect(timestamp(), isNot('Yesterday'));
+      final originalTime = timestamp();
+      expect(
+        find.byKey(const ValueKey('activity-section-Today')),
+        findsOneWidget,
+      );
 
       final midnight = DateTime(now.year, now.month, now.day + 1);
       await tester.pump(midnight.difference(clock.now()));
       await tester.pump();
-      expect(timestamp(), 'Yesterday');
+      expect(timestamp(), originalTime);
+      expect(
+        find.byKey(const ValueKey('activity-section-Yesterday')),
+        findsOneWidget,
+      );
     });
   });
 
@@ -1481,19 +1658,22 @@ void main() {
     expect(find.textContaining('Hey check this out'), findsNothing);
   });
 
-  testWidgets('unread-only toggle hides read rows', (tester) async {
+  testWidgets('Unread section keeps read history visible without a chip', (
+    tester,
+  ) async {
     await tester.pumpWidget(await buildTestable(readContexts: {'ch1': now}));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('activity-options-menu')), findsNothing);
     expect(find.text('Mark all as read'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('activity-unread-filter')));
-    await tester.pumpAndSettle();
-
-    // Only the unread thread row remains.
+    expect(find.byKey(const ValueKey('activity-unread-filter')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('activity-section-Unread')),
+      findsOneWidget,
+    );
     expect(find.textContaining('Deployed the fix'), findsOneWidget);
-    expect(find.textContaining('Hey check this out'), findsNothing);
-    expect(find.textContaining('Job completed successfully'), findsNothing);
+    expect(find.textContaining('Hey check this out'), findsOneWidget);
+    expect(find.textContaining('Job completed successfully'), findsOneWidget);
   });
 
   testWidgets('long-press mark unread reopens a read row', (tester) async {
@@ -1504,7 +1684,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsNothing);
+    expect(_unreadRow('m1'), findsNothing);
 
     await tester.longPress(find.byKey(const ValueKey('inbox-row-m1')));
     await tester.pumpAndSettle();
@@ -1516,7 +1696,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsOneWidget);
+    expect(_unreadRow('m1'), findsOneWidget);
   });
 
   testWidgets('reading one row keeps another row\'s mark unread in the same '
@@ -1543,11 +1723,11 @@ void main() {
     // Two top-level rows in ch1, both already read through the channel.
     await rowAction('m1', 'Mark unread');
     await rowAction('ag1', 'Mark unread');
-    expect(find.byKey(const ValueKey('inbox-unread-dot-ag1')), findsOneWidget);
+    expect(_unreadRow('ag1'), findsOneWidget);
 
     await rowAction('m1', 'Mark as read');
-    expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsNothing);
-    expect(find.byKey(const ValueKey('inbox-unread-dot-ag1')), findsOneWidget);
+    expect(_unreadRow('m1'), findsNothing);
+    expect(_unreadRow('ag1'), findsOneWidget);
   });
 
   testWidgets('long-press follows a thread and sets a reminder', (
@@ -1810,160 +1990,9 @@ void main() {
     expect(find.text('Remind me'), findsNothing);
   });
 
-  testWidgets('swiping an inbox row reveals and runs its row actions', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      await buildTestable(
-        readContexts: {'ch1': now, 'ch2': now, 'thread:$threadIdRoot1': now},
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    final row = find.byKey(const ValueKey('inbox-row-m1'));
-    final originalLeft = tester.getTopLeft(row).dx;
-    await tester.drag(row, const Offset(200, 0));
-    await tester.pumpAndSettle();
-
-    expect(tester.getTopLeft(row).dx, greaterThan(originalLeft));
-    expect(find.byKey(const ValueKey('inbox-swipe-read-m1')), findsOneWidget);
-    expect(find.byKey(const ValueKey('inbox-swipe-open-m1')), findsNothing);
-    expect(
-      find.byKey(const ValueKey('inbox-swipe-background-m1')),
-      findsOneWidget,
-    );
-    expect(
-      tester
-          .getSize(find.byKey(const ValueKey('inbox-swipe-background-m1')))
-          .height,
-      tester.getSize(row).height,
-    );
-    final markUnreadAction = find.byKey(const ValueKey('inbox-swipe-read-m1'));
-    final markUnreadMaterial = tester.widget<Material>(
-      find.descendant(of: markUnreadAction, matching: find.byType(Material)),
-    );
-    expect(markUnreadMaterial.color, tester.element(row).colors.primary);
-    expect(markUnreadMaterial.borderRadius, BorderRadius.circular(Radii.full));
-
-    await tester.tap(find.byKey(const ValueKey('inbox-swipe-read-m1')));
-    await tester.pumpAndSettle();
-
-    expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsOneWidget);
-
-    await tester.drag(row, const Offset(200, 0));
-    await tester.pumpAndSettle();
-    final markReadAction = find.byKey(const ValueKey('inbox-swipe-read-m1'));
-    final markReadMaterial = tester.widget<Material>(
-      find.descendant(of: markReadAction, matching: find.byType(Material)),
-    );
-    expect(markReadMaterial.color, tester.element(row).appColors.success);
-    expect(markReadMaterial.color, isNot(markUnreadMaterial.color));
-  });
-
-  testWidgets(
-    'swipe action is icon-only and ticks when open and at the commit point',
-    (tester) async {
-      final hapticCalls = <MethodCall>[];
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-            if (call.method == 'HapticFeedback.vibrate') {
-              hapticCalls.add(call);
-            }
-            return null;
-          });
-      addTearDown(
-        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(SystemChannels.platform, null),
-      );
-
-      await tester.pumpWidget(
-        await buildTestable(
-          readContexts: {'ch1': now, 'ch2': now, 'thread:$threadIdRoot1': now},
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      final row = find.byKey(const ValueKey('inbox-row-m1'));
-      final gesture = await tester.startGesture(tester.getCenter(row));
-      for (var step = 1; step <= 7; step++) {
-        await gesture.moveBy(
-          const Offset(10, 0),
-          timeStamp: Duration(milliseconds: step * 50),
-        );
-        await tester.pump();
-      }
-
-      final action = find.byKey(const ValueKey('inbox-swipe-read-m1'));
-      expect(action, findsOneWidget);
-      expect(
-        find.descendant(of: action, matching: find.byIcon(BuzzIcons.mail)),
-        findsOneWidget,
-      );
-      expect(find.text('Mark unread'), findsNothing);
-      expect(hapticCalls, isEmpty);
-
-      for (var step = 8; step <= 9; step++) {
-        await gesture.moveBy(
-          const Offset(10, 0),
-          timeStamp: Duration(milliseconds: step * 50),
-        );
-        await tester.pump();
-      }
-      expect(find.text('Mark unread'), findsNothing);
-      expect(
-        find.descendant(
-          of: action,
-          matching: find.bySemanticsLabel('Mark unread'),
-        ),
-        findsOneWidget,
-      );
-      expect(hapticCalls, hasLength(1));
-      expect(hapticCalls.single.arguments, 'HapticFeedbackType.selectionClick');
-
-      await gesture.moveBy(
-        const Offset(-20, 0),
-        timeStamp: const Duration(milliseconds: 650),
-      );
-      await tester.pump();
-      await gesture.moveBy(
-        const Offset(20, 0),
-        timeStamp: const Duration(milliseconds: 600),
-      );
-      await tester.pump();
-      expect(hapticCalls, hasLength(1));
-
-      // Crossing the commit point ticks each time, out and back.
-      final commitAt = tester.getSize(row).width * .58;
-      final reveal =
-          Grid.gutter -
-          (Grid.xl - Grid.inventoryIconSize) / 2 +
-          tester.getSize(action).width +
-          Grid.half;
-      final pastCommit = commitAt - reveal + 10;
-      var at = 700;
-      for (final (dx, ticks) in [
-        (pastCommit, 2),
-        (-20.0, 3),
-        (20.0, 4),
-        (-20.0, 5),
-      ]) {
-        await gesture.moveBy(
-          Offset(dx, 0),
-          timeStamp: Duration(milliseconds: at += 50),
-        );
-        await tester.pump();
-        expect(hapticCalls, hasLength(ticks));
-      }
-
-      await gesture.up(timeStamp: Duration(milliseconds: at + 500));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsNothing);
-    },
-  );
-
   for (final direction in TextDirection.values) {
     testWidgets(
-      'the swipe icon lines up with the row avatar (${direction.name})',
+      'Activity shares the Summary ring and snaps back on a short swipe (${direction.name})',
       (tester) async {
         await tester.pumpWidget(
           await buildTestable(
@@ -1977,21 +2006,37 @@ void main() {
         );
         await tester.pumpAndSettle();
         final row = find.byKey(const ValueKey('inbox-row-m1'));
-        final avatar = tester.getRect(
-          find.descendant(of: row, matching: find.byType(AvatarImage)).first,
+        final origin = tester.getCenter(row);
+        final sign = direction == TextDirection.ltr ? -1.0 : 1.0;
+        final drag = await tester.startGesture(origin);
+        await drag.moveBy(Offset(50 * sign, 0));
+        await drag.moveBy(Offset(120 * sign, 0));
+        await tester.pump();
+        expect((tester.getCenter(row).dx - origin.dx) * sign, greaterThan(0));
+        final action = find.byKey(const ValueKey('inbox-swipe-background-m1'));
+        expect(
+          find.descendant(of: action, matching: find.text('Mark unread')),
+          findsOneWidget,
         );
-        final toTrailing = direction == TextDirection.ltr ? 1.0 : -1.0;
-        await tester.drag(row, Offset(60 * toTrailing, 0));
+        expect(
+          find.descendant(of: action, matching: find.byType(Material)),
+          findsNothing,
+        );
+        final ring = find.descendant(
+          of: action,
+          matching: find.byType(CircularProgressIndicator),
+        );
+        expect(
+          tester.widget<CircularProgressIndicator>(ring).value,
+          inExclusiveRange(0, 1),
+        );
+        await drag.up();
         await tester.pumpAndSettle();
-        final icon = tester.getRect(
-          find.descendant(
-            of: find.byKey(const ValueKey('inbox-swipe-read-m1')),
-            matching: find.byType(Icon),
-          ),
-        );
-        direction == TextDirection.ltr
-            ? expect(icon.left, closeTo(avatar.left, .01))
-            : expect(icon.right, closeTo(avatar.right, .01));
+        expect(tester.getCenter(row), origin);
+        if (ring.evaluate().isNotEmpty) {
+          expect(tester.widget<CircularProgressIndicator>(ring).value, 0);
+        }
+        expect(_unreadRow('m1'), findsNothing);
       },
     );
   }
@@ -2007,10 +2052,10 @@ void main() {
     await tester.pumpAndSettle();
 
     final row = find.byKey(const ValueKey('inbox-row-m1'));
-    await tester.drag(row, const Offset(500, 0));
+    await tester.drag(row, const Offset(-500, 0));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsOneWidget);
+    expect(_unreadRow('m1'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('inbox-swipe-background-m1')),
       findsNothing,
@@ -2113,11 +2158,7 @@ void main() {
         }
 
         final row = find.byKey(ValueKey('inbox-row-${scenario.row}'));
-        await tester.drag(row, const Offset(200, 0));
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(ValueKey('inbox-swipe-read-${scenario.row}')),
-        );
+        await tester.drag(row, const Offset(-500, 0));
         await tester.pumpAndSettle();
 
         final contexts = ProviderScope.containerOf(
@@ -2129,10 +2170,7 @@ void main() {
           contexts[threadContextKey(threadIdRoot1)],
           scenario.thread ? ordinary.createdAt : isNull,
         );
-        expect(
-          find.byKey(const ValueKey('inbox-unread-dot-m-old')),
-          findsOneWidget,
-        );
+        expect(_unreadRow('m-old'), findsOneWidget);
       });
     }
 

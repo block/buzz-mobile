@@ -19,6 +19,7 @@ import '../../shared/relay/relay.dart';
 import '../activity/activity_provider.dart';
 import '../../shared/activity/feed_item.dart';
 import '../activity/inbox_item.dart';
+import '../channels/unread_badge/unread_badge_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 import '../activity/inbox_read_state.dart';
 import '../channels/channel.dart';
@@ -27,7 +28,10 @@ import '../../shared/relay/thread_reference.dart';
 import '../channels/channels_provider.dart';
 import '../channels/unread_badge/observed_unread_event.dart';
 
+import '../../shared/auth/auth.dart';
+
 part 'catch_up_snapshot.dart';
+part 'attention.dart';
 
 /// One recap and the message read markers it covers.
 typedef CatchUpEntry = ({

@@ -20,11 +20,14 @@ double nativeGlassChipWidth(
   BuildContext context,
   String label, {
   bool menu = false,
+  TextStyle? labelStyle,
 }) =>
     (TextPainter(
       text: TextSpan(
         text: label,
-        style: filterChipTextStyle.copyWith(fontWeight: FontWeight.w600),
+        style:
+            labelStyle ??
+            filterChipTextStyle.copyWith(fontWeight: FontWeight.w600),
       ),
       textScaler: MediaQuery.textScalerOf(context),
       textDirection: Directionality.of(context),
@@ -39,6 +42,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
     required this.actions,
     this.label,
     this.labelFontSize,
+    this.labelFontWeight = FontWeight.w600,
     this.avatarUrl,
     this.avatarInitial,
     this.dividerBefore = const {},
@@ -72,6 +76,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
   final Map<int, String> sectionTitles;
   final String? label;
   final double? labelFontSize;
+  final FontWeight labelFontWeight;
   final String? avatarUrl, avatarInitial;
   final String icon;
   final double? iconSize;
@@ -180,6 +185,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
       'imageBytes': ?avatar,
       'label': ?label,
       'labelFontSize': ?labelFontSize,
+      'labelFontWeight': labelFontWeight.value,
       'showIconWithLabel': showIconWithLabel,
       'accessibilityLabel': accessibilityLabel,
       'menu': menu,
@@ -227,6 +233,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
         iconSize,
         label,
         labelFontSize,
+        labelFontWeight,
         accessibilityLabel,
         enabled,
         selectedIndex,

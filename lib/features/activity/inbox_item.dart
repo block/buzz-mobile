@@ -135,6 +135,12 @@ class InboxItem {
   // a newer plain reply; the row shows the reply, so it must not say
   // "Mentioned in". [InboxItem.categories] still drives filtering.
   final category = item.item.category;
+  if (category == 'solo') {
+    return (
+      text: channelName == null ? 'Solo update' : 'Solo update in',
+      channelLabel: channelName,
+    );
+  }
   if (category == 'mention') {
     return (
       text: channelName != null ? 'Mentioned in' : 'Mentioned',

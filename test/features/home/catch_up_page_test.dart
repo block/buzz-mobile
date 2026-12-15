@@ -13,7 +13,6 @@ import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_provider.dart';
-import 'package:buzz/features/forum/forum_posts_view.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:buzz/features/home/home_page.dart';
@@ -28,6 +27,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
+import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/shared/widgets/message_author_meta.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
@@ -233,6 +233,10 @@ Future<void> _openHome(
           channelMessagesProvider(
             'mobile',
           ).overrideWith(() => _LoadedTimeline('mobile', timeline)),
+        authProvider.overrideWithBuild(
+          (ref, notifier) async =>
+              const AuthState(status: AuthStatus.authenticated),
+        ),
         myPubkeyProvider.overrideWithValue(viewer),
         if (relayUrl != null)
           relayConfigProvider.overrideWithBuild(
@@ -327,6 +331,24 @@ Future<void> _openHome(
   if (settle) await tester.pumpAndSettle();
 }
 
+Future<void> _scrollToCard(WidgetTester tester, String section) async {
+  final feed = ProviderScope.containerOf(
+    tester.element(find.byType(CatchUpPage)),
+    listen: false,
+  ).read(catchUpFeedProvider);
+  final card = find.byKey(
+    ValueKey(feed.firstWhere((entry) => entry.section == section).id),
+  );
+  if (card.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(
+      card,
+      280,
+      scrollable: find.byType(Scrollable).first,
+    );
+  }
+  await Scrollable.ensureVisible(tester.element(card), alignment: .12);
+}
+
 void main() {
   _reviewRegressionTests();
   _wesRegressionTests();
@@ -373,9 +395,13 @@ void main() {
         settle: false,
       );
       await tester.pump();
-      expect(find.text('2 DMs'), findsNothing);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+      );
+      expect(scope.read(attentionBadgeProvider), isNull);
+      expect(find.byKey(const ValueKey('source:DM')), findsNothing);
       expect(find.text('Update in DM'), findsNothing);
-      expect(find.byType(SkeletonShimmer), findsNWidgets(3));
+      expect(find.byType(SkeletonShimmer), findsNWidgets(2));
       expect(
         find.byKey(const ValueKey('Collecting your updates')),
         findsOneWidget,
@@ -387,8 +413,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('Hey'), findsNothing);
-      expect(find.textContaining('You have '), findsNothing);
-      final loader = find.byType(SkeletonShimmer).at(1);
+      expect(find.text('You have'), findsNothing);
+      final loader = find.byType(SkeletonShimmer).first;
       final origin = tester.getTopLeft(loader);
       ready.value = true;
       await tester.pump();
@@ -400,16 +426,19 @@ void main() {
       await tester.pump(); // First tick after the ready layout.
       await tester.pump(const Duration(milliseconds: 120));
       expect(find.byType(SkeletonShimmer), findsWidgets);
-      expect(find.text('2 DMs'), findsOneWidget);
+      expect(find.byKey(const ValueKey('source:DM')), findsOneWidget);
       final cards = tester.widget<SliverFadeTransition>(
         find.byType(SliverFadeTransition).first,
       );
       expect(cards.opacity.value, inExclusiveRange(0, 1));
       await tester.pumpAndSettle();
       expect(find.byType(SkeletonShimmer), findsNothing);
-      expect(find.textContaining('Hey'), findsOneWidget);
-      expect(find.textContaining('You have '), findsOneWidget);
-      expect(find.text('2 DMs'), findsOneWidget);
+      expect(find.textContaining('Hey'), findsNothing);
+      expect(find.text('You have'), findsOneWidget);
+      expect(find.byKey(const ValueKey('source:DM')), findsOneWidget);
+      expect(scope.read(attentionBadgeProvider), 5);
+      expect(scope.read(attentionGroupsProvider), hasLength(5));
+      expect(find.text('5 updates.'), findsOneWidget);
       final top = find.byKey(const ValueKey('source:DM'));
       final thread = find.byKey(const ValueKey('dm-thread:DM:$root'));
       for (final card in [top, thread]) {
@@ -441,10 +470,10 @@ void main() {
         findsOneWidget,
       );
       expect(
-        tester.getBottomLeft(avatar).dy,
-        lessThan(tester.getTopLeft(heading).dy),
+        tester.getBottomLeft(heading).dy,
+        lessThan(tester.getTopLeft(avatar).dy),
       );
-      expect(tester.widget<Text>(heading).style?.fontSize, 32);
+      expect(tester.widget<Text>(heading).style?.fontSize, 16);
       final earlier = find.descendant(
         of: top,
         matching: find.text('Earlier DM message'),
@@ -503,7 +532,7 @@ void main() {
       ),
     );
     await tester.pumpWidget(home(visible: true));
-    expect(find.text('Hey'), findsOneWidget);
+    expect(find.text('You have'), findsNothing);
     final art = find.image(
       const AssetImage('assets/images/inbox-meditation.webp'),
     );
@@ -644,7 +673,7 @@ void main() {
       );
 
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Hey'), findsNothing);
+      expect(find.text('You have'), findsNothing);
       expect(find.byType(Divider), findsNothing);
       expect(find.byType(FlappingBee), findsNothing);
       await tester.pump(const Duration(seconds: 3));
@@ -656,9 +685,9 @@ void main() {
       ready.value = true;
       await tester.pump();
 
-      expect(find.text('You have 4 updates.'), findsNothing);
+      expect(find.text('4 updates.'), findsNothing);
       await tester.pump();
-      expect(find.text('You have 4 updates.'), findsOneWidget);
+      expect(find.text('4 updates.'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 120));
       expect(
         find.byKey(const ValueKey('Checking your mentions')),
@@ -667,7 +696,7 @@ void main() {
       final reveal = tester.widget<FadeTransition>(
         find
             .ancestor(
-              of: find.text('Hey'),
+              of: find.text('You have'),
               matching: find.byType(FadeTransition),
             )
             .first,
@@ -678,7 +707,7 @@ void main() {
         find.byKey(const ValueKey('Checking your mentions')),
         findsNothing,
       );
-      expect(find.text('Hey'), findsOneWidget);
+      expect(find.text('You have'), findsOneWidget);
       expect(find.byType(FlappingBee), findsNothing);
 
       ready.value = false;
@@ -711,7 +740,7 @@ void main() {
       final dy = tester.widget<FractionalTranslation>(incoming).translation.dy;
       expect(dy, next == 13 ? greaterThan(0) : lessThan(0));
       await tester.pumpAndSettle();
-      expect(find.text('You have $next updates.'), findsOneWidget);
+      expect(find.text('$next updates.'), findsOneWidget);
     }
   });
 
@@ -795,7 +824,10 @@ void main() {
     final pill = tester.widget<MessageMentionPill>(
       find.byType(MessageMentionPill),
     );
-    expect(find.text('Honey mentioned you'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text('Honey mentioned you')).style?.fontSize,
+      16,
+    );
     expect(
       find.descendant(of: card, matching: find.byType(Card)),
       findsOneWidget,
@@ -829,14 +861,49 @@ void main() {
   });
 
   testWidgets(
+    'Summary scrolls its toolbar and segments out and back together',
+    (tester) async {
+      await _openHome(
+        tester,
+        page: const CatchUpPage(
+          headerActions: [Icon(Icons.search)],
+          segmentControl: SizedBox(
+            height: 64,
+            child: Center(child: Text('Segments')),
+          ),
+        ),
+      );
+      final search = find.byIcon(Icons.search);
+      final segments = find.text('Segments');
+      final controller = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      final start = tester.getTopLeft(search);
+      final segmentStart = tester.getTopLeft(segments);
+      controller.jumpTo(24);
+      await tester.pump();
+      expect(tester.getTopLeft(search).dy, start.dy - 24);
+      expect(tester.getTopLeft(segments).dy, segmentStart.dy - 24);
+      controller.jumpTo(200);
+      await tester.pump();
+      expect(search.hitTestable(), findsNothing);
+      expect(segments.hitTestable(), findsNothing);
+      controller.jumpTo(0);
+      await tester.pump();
+      expect(tester.getTopLeft(search), start);
+      expect(tester.getTopLeft(segments), segmentStart);
+    },
+  );
+
+  testWidgets(
     'cards scroll over the greeting beneath the untitled navigation bar',
     (tester) async {
       await _openHome(tester);
-      final intro = find.text('You have 3 updates.');
+      final intro = find.text('3 updates.');
       final card = find.byKey(const ValueKey('mention'));
       final viewport = find.byType(CustomScrollView);
       final top = tester.getTopLeft(viewport).dy;
-      expect(top, lessThan(tester.getTopLeft(find.text('Hey')).dy));
+      expect(top, lessThan(tester.getTopLeft(find.text('You have')).dy));
       final introTop = tester.getTopLeft(intro).dy;
       final cardTop = tester.getTopLeft(card).dy;
       final controller = tester.widget<CustomScrollView>(viewport).controller!;
@@ -849,15 +916,16 @@ void main() {
       expect(tester.widget<Opacity>(fade).opacity, closeTo(.76, .001));
       expect(tester.getTopLeft(intro).dy, closeTo(introTop, 2));
       expect(tester.getTopLeft(card).dy, cardTop - 48);
-      controller.jumpTo(200);
+      // The shorter greeting can leave the viewport before the full fade.
+      controller.jumpTo(100);
       await tester.pump();
-      expect(tester.widget<Opacity>(fade).opacity, 0);
+      expect(tester.widget<Opacity>(fade).opacity, .5);
       final scale = find
           .descendant(of: fade, matching: find.byType(Transform))
           .first;
       expect(
         tester.widget<Transform>(scale).transform.entry(0, 0),
-        closeTo(.9, .001),
+        closeTo(.95, .001),
       );
       controller.jumpTo(cardTop - top);
       await tester.pump();
@@ -887,7 +955,7 @@ void main() {
       final count = ValueNotifier(entries.length);
       await tester.pumpWidget(const SizedBox());
       await _openHome(tester, liveFeed: feed, liveCount: count);
-      final greeting = find.text('Hey');
+      final greeting = find.text('You have');
       final initial = tester.getTopLeft(greeting);
       final controller = tester
           .widget<CustomScrollView>(find.byType(CustomScrollView))
@@ -901,7 +969,7 @@ void main() {
       count.value = 0;
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 160));
-      expect(find.text('You have 1 update.'), findsOneWidget);
+      expect(find.text('1 update.'), findsOneWidget);
       final titleFade = tester.widget<FadeTransition>(
         find
             .ancestor(
@@ -925,10 +993,7 @@ void main() {
       count.value = 1;
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(greeting), initial);
-      final summary = find.ancestor(
-        of: find.byIcon(Icons.chevron_right).first,
-        matching: find.byType(TextButton),
-      );
+      final summary = find.text('1 update.');
       expect(
         tester.getBottomLeft(summary).dy,
         lessThanOrEqualTo(
@@ -942,7 +1007,7 @@ void main() {
     'a repeat launch waits for current history before revealing a lower count',
     (tester) async {
       await _openHome(tester, viewer: root, includeDm: true);
-      expect(find.text('2 DMs'), findsOneWidget);
+      expect(find.byKey(const ValueKey('source:DM')), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
       await tester.pumpWidget(const SizedBox());
       final ready = ValueNotifier(false);
@@ -957,11 +1022,11 @@ void main() {
         settle: false,
       );
       await tester.pump();
-      expect(find.text('2 DMs'), findsNothing);
+      expect(find.byKey(const ValueKey('source:DM')), findsNothing);
       expect(find.byType(SkeletonShimmer), findsWidgets);
       ready.value = true;
       await tester.pumpAndSettle();
-      expect(find.text('2 DMs'), findsNothing);
+      expect(find.byKey(const ValueKey('source:DM')), findsNothing);
       expect(find.text('You’re all caught up.'), findsOneWidget);
     },
   );
@@ -1020,7 +1085,7 @@ void main() {
       expect(fileFor(relay).existsSync(), isFalse);
       readiness.value = true;
       await tester.pumpAndSettle();
-      expect(find.text('You have 3 updates.'), findsOneWidget);
+      expect(find.text('3 updates.'), findsOneWidget);
       final container = ProviderScope.containerOf(
         tester.element(find.byType(CatchUpPage)),
       );
@@ -1091,7 +1156,7 @@ void main() {
     await openSaved(a);
     expect(find.text('First community mention'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
-    expect(find.text('You have 3 updates.'), findsOneWidget);
+    expect(find.text('3 updates.'), findsOneWidget);
     await tester.pump(const Duration(seconds: 4));
     expect(
       find.text('Showing saved updates. They may be out of date.'),
@@ -1501,7 +1566,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('First community mention'), findsNothing);
     expect(find.text('Keep the wide shot.'), findsOneWidget);
-    expect(find.text('You have 2 updates.'), findsOneWidget);
+    expect(find.text('2 updates.'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
     expect(auxLoads, isEmpty);
     final scroll = tester.state<ScrollableState>(find.byType(Scrollable).first);
@@ -1532,7 +1597,7 @@ void main() {
     readiness.value = true;
     await tester.pumpAndSettle();
     expect(find.text('Keep the wide shot.'), findsNothing);
-    expect(find.text('You have 1 update.'), findsOneWidget);
+    expect(find.text('1 update.'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
     expect(tester.state(find.byType(Scrollable).first), same(scroll));
     expect(auxLoads.map((target) => target.messageId), ['Walkthrough prep']);
@@ -1546,7 +1611,7 @@ void main() {
     readiness.value = false;
     await openSaved(b);
     expect(find.text('You’re all caught up.'), findsNothing);
-    expect(find.text('You have 0 updates.'), findsNothing);
+    expect(find.text('0 updates.'), findsNothing);
     await tester.pump(const Duration(seconds: 4));
     expect(find.text(staleNotice), findsNothing);
     expect(find.text(incompleteCopy), findsNothing);
@@ -1595,7 +1660,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('DM received during partial sync'), findsOneWidget);
     expect(find.text(incompleteCopy), findsOneWidget);
-    expect(find.textContaining('You have '), findsNothing);
+    expect(find.text('You have'), findsNothing);
     expect(fileFor(a).readAsStringSync(), diskBeforePartial);
 
     liveRelay.setStatus(SessionStatus.reconnecting);
@@ -1711,6 +1776,23 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(CatchUpPage)),
     );
+    final groups = container.read(attentionGroupsProvider)!;
+    expect(groups, hasLength(3));
+    final solo = groups.singleWhere(
+      (group) => group.first.channelId == 'Walkthrough prep',
+    );
+    expect(
+      inboxTypeLabel(
+        buildInboxItems(solo).single,
+        channelName: solo.single.channelName,
+        isDm: false,
+        senderLabel: 'Scout',
+      ),
+      (text: 'Solo update in', channelLabel: 'Walkthrough prep'),
+    );
+    expect(container.read(attentionDotProvider), isTrue);
+    expect(container.read(catchUpCountProvider), 3);
+    expect(container.read(attentionBadgeProvider), 3);
     expect(
       container.read(catchUpFeedProvider).map((entry) => entry.section),
       unorderedEquals(['Mentions', 'Solo', 'Thread replies']),
@@ -1724,14 +1806,10 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final pane = ConversationPaneController();
     await _openHome(tester, pane: pane);
-    expect(find.text('You have 3 updates.'), findsOneWidget);
-    final summaryPositions = [
-      '1 mention',
-      '1 Solo update',
-      '1 thread reply',
-    ].map((label) => tester.getTopLeft(find.text(label)).dy).toList();
-    expect(summaryPositions, orderedEquals(summaryPositions.toList()..sort()));
-    await tester.tap(find.text('1 Solo update'));
+    expect(find.text('3 updates.'), findsOneWidget);
+    expect(find.text('1 mention'), findsNothing);
+    expect(find.text('1 Solo update'), findsNothing);
+    await _scrollToCard(tester, 'Solo');
     await tester.pumpAndSettle();
     final swipe = find.byKey(const ValueKey('source:Walkthrough prep'));
     final card = find.descendant(of: swipe, matching: find.byType(Card));
@@ -1760,7 +1838,7 @@ void main() {
         .widget<CircularProgressIndicator>(indicator)
         .value!;
     expect(initialProgress, inExclusiveRange(0, 1));
-    final indicatorX = tester.getCenter(indicator).dx;
+
     final partial = tester.getRect(card);
     await drag.moveBy(const Offset(-90, 0));
     await tester.pump();
@@ -1769,8 +1847,9 @@ void main() {
       tester.widget<CircularProgressIndicator>(indicator).value!,
       greaterThan(initialProgress),
     );
-    expect(tester.getCenter(indicator).dx, closeTo(indicatorX, .01));
+
     expect(tester.getSize(indicator), const Size.square(44));
+    expect(find.text('Mark read'), findsOneWidget);
     await drag.moveBy(const Offset(-260, 0));
     await tester.pump();
     expect(tester.widget<CircularProgressIndicator>(indicator).value, 1);
@@ -1782,6 +1861,8 @@ void main() {
           .effectiveTimestamp(activityContextKey('Walkthrough prep')),
       100,
     );
+    expect(reads.read(attentionBadgeProvider), 2);
+    expect(reads.read(attentionGroupsProvider), hasLength(2));
     expect(pane.selectedId, isNull);
     expect(find.text('Update in mobile'), findsNothing);
     expect(find.text('Update in Walkthrough prep'), findsNothing);
@@ -1799,38 +1880,48 @@ void main() {
     ('Update in DM', 'DM', 'DM', null),
     ('Here is my reply', 'dm-reply', 'DM', root),
   ]) {
-    testWidgets('Reply opens the conversation at $id with composer focus', (
-      tester,
-    ) async {
-      final pane = ConversationPaneController();
-      await _openHome(
-        tester,
-        pane: pane,
-        includeDm: channel == 'DM',
-        viewer: channel == 'DM' ? root : 'reader',
+    for (final phone in [false, if (thread == null) true]) {
+      testWidgets(
+        '${phone ? "Card tap" : "Reply"} opens the conversation at $id with composer focus',
+        (tester) async {
+          if (phone) {
+            tester.view.devicePixelRatio = 1;
+            tester.view.physicalSize = const Size(390, 844);
+            addTearDown(tester.view.reset);
+          }
+          final pane = ConversationPaneController();
+          await _openHome(
+            tester,
+            pane: pane,
+            includeDm: channel == 'DM',
+            viewer: channel == 'DM' ? root : 'reader',
+          );
+          final card = find.ancestor(
+            of: find.text(message),
+            matching: find.byType(Card),
+          );
+          final reply = phone
+              ? find.text(message)
+              : find.descendant(of: card, matching: find.text('Reply'));
+          await tester.scrollUntilVisible(
+            reply,
+            260,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await Scrollable.ensureVisible(tester.element(reply), alignment: .5);
+          await tester.pumpAndSettle();
+          await tester.tap(reply);
+          await tester.pumpAndSettle();
+          final page =
+              pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+                  as ChannelDetailPage;
+          expect(page.initialMessageId, id);
+          expect(page.initialThreadRootId, thread);
+          expect(page.channel.id, channel);
+          expect(page.focusComposer, isTrue);
+        },
       );
-      final card = find.ancestor(
-        of: find.text(message),
-        matching: find.byType(Card),
-      );
-      final reply = find.descendant(of: card, matching: find.text('Reply'));
-      await tester.scrollUntilVisible(
-        reply,
-        260,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await Scrollable.ensureVisible(tester.element(reply), alignment: .5);
-      await tester.pumpAndSettle();
-      await tester.tap(reply);
-      await tester.pumpAndSettle();
-      final page =
-          pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
-              as ChannelDetailPage;
-      expect(page.initialMessageId, id);
-      expect(page.initialThreadRootId, thread);
-      expect(page.channel.id, channel);
-      expect(page.focusComposer, isTrue);
-    });
+    }
   }
 
   for (final forum in [false, true]) {
@@ -1865,14 +1956,8 @@ void main() {
         );
         await Scrollable.ensureVisible(tester.element(message), alignment: .5);
         await tester.pumpAndSettle();
-        final target = forum
-            ? find.descendant(
-                of: find.ancestor(of: message, matching: find.byType(Card)),
-                matching: find.text('Reply'),
-              )
-            : message;
-        await tester.ensureVisible(target);
-        await tester.tap(target);
+        expect(find.text('Reply'), findsNothing);
+        await tester.tap(message);
         await tester.pumpAndSettle();
         expect(
           find.byType(forum ? ForumThreadPage : ThreadDetailPage),
@@ -1931,7 +2016,7 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
-  testWidgets('a plain Home forum reply tap opens the forum', (tester) async {
+  testWidgets('Tapping a phone Summary forum card reads it', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
     addTearDown(tester.view.reset);
@@ -1945,30 +2030,6 @@ void main() {
     await Scrollable.ensureVisible(tester.element(message), alignment: .5);
     await tester.pumpAndSettle();
     await tester.tap(message);
-    await tester.pumpAndSettle();
-    expect(find.byType(ForumThreadPage), findsNothing);
-    expect(find.byType(ForumPostsView), findsOneWidget);
-  });
-
-  testWidgets('Reply on a Home forum card reads it', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 844);
-    addTearDown(tester.view.reset);
-    await _openHome(tester, forum: true);
-    final message = find.text('Keep the wide shot.');
-    await tester.scrollUntilVisible(
-      message,
-      260,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
-    await tester.pumpAndSettle();
-    final reply = find.descendant(
-      of: find.ancestor(of: message, matching: find.byType(Card)),
-      matching: find.text('Reply'),
-    );
-    await tester.ensureVisible(reply);
-    await tester.tap(reply);
     await tester.pumpAndSettle();
     final thread = find.byType(ForumThreadPage);
     expect(thread, findsOneWidget);
@@ -2356,7 +2417,7 @@ void main() {
         find.descendant(of: home, matching: find.byType(Scaffold)).first,
       );
       expect(scaffold.backgroundColor, theme.colorScheme.surface);
-      await tester.tap(find.text('1 thread reply'));
+      await _scrollToCard(tester, 'Thread replies');
       await tester.pumpAndSettle();
       final cards = tester.widgetList<Card>(
         find.descendant(of: home, matching: find.byType(Card)),
@@ -2717,7 +2778,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(500, 1200));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await _openHome(tester, viewer: viewer);
-      await tester.tap(find.text('1 thread reply'));
+      await _scrollToCard(tester, 'Thread replies');
       await tester.pumpAndSettle();
       final card = find.ancestor(
         of: find.text('Keep the wide shot.'),
@@ -2811,7 +2872,7 @@ void main() {
           ),
         ]),
       );
-      await tester.tap(find.text('1 thread reply'));
+      await _scrollToCard(tester, 'Thread replies');
       await tester.pumpAndSettle();
       final opener = find.text(body.trim());
       expect(opener, findsOneWidget);
@@ -2930,20 +2991,27 @@ void main() {
     });
   }
 
-  testWidgets('Home shows summary links and cards without an options button', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(500, 1200));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+  testWidgets('Home shows only the total above the cards', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(500, 1200);
+    addTearDown(tester.view.reset);
     final pane = ConversationPaneController();
     await _openHome(tester, pane: pane);
     expect(find.text('Honey · #mobile'), findsNothing);
-    expect(find.text('Reply'), findsWidgets);
+    expect(find.text('Reply'), findsNothing);
     final count = find.text('1 thread reply');
-    final total = find.text('You have 3 updates.');
-    expect(tester.widget<Text>(count).style?.fontSize, 16);
-    expect(tester.getTopLeft(count).dx, tester.getTopLeft(total).dx);
-    await tester.tap(count);
+    final total = find.text('3 updates.');
+    final prefix = find.text('You have');
+    final colors = Theme.of(tester.element(total)).colorScheme;
+    expect(tester.widget<Text>(prefix).style?.color, colors.onSurfaceVariant);
+    expect(tester.widget<Text>(total).style?.color, colors.onSurface);
+    expect(
+      tester.getBottomLeft(prefix).dy,
+      lessThanOrEqualTo(tester.getTopLeft(total).dy),
+    );
+    expect(count, findsNothing);
+    expect(find.byIcon(Icons.chevron_right), findsNothing);
+    await _scrollToCard(tester, 'Thread replies');
     await tester.pumpAndSettle();
     expect(find.text('Keep the wide shot.').hitTestable(), findsOneWidget);
     expect(find.byType(AndroidExpandingMenuButton), findsNothing);
@@ -2974,7 +3042,7 @@ void main() {
         ),
       ]),
     );
-    await tester.tap(find.text('1 thread reply'));
+    await _scrollToCard(tester, 'Thread replies');
     await tester.pumpAndSettle();
     final card = find.ancestor(
       of: find.text('Keep the wide shot.'),
@@ -3042,7 +3110,7 @@ void main() {
             ),
           ]),
         );
-        await tester.tap(find.text('1 thread reply'));
+        await _scrollToCard(tester, 'Thread replies');
         await tester.pumpAndSettle();
         expect(find.text('Loading original message…'), findsOneWidget);
         final cache = channelThreadSummariesProvider((

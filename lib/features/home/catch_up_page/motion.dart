@@ -89,7 +89,6 @@ class _UpdateHeadline extends HookWidget {
           return Text.rich(
             TextSpan(
               children: [
-                const TextSpan(text: 'You have '),
                 WidgetSpan(
                   alignment: PlaceholderAlignment.baseline,
                   baseline: TextBaseline.alphabetic,
@@ -361,30 +360,6 @@ class _LoadingTransition extends StatelessWidget {
 }
 
 const _feedRevealDuration = Duration(milliseconds: 420);
-
-class _FeedEntrance extends StatelessWidget {
-  const _FeedEntrance({required super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) return child;
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: _feedRevealDuration,
-      curve: Curves.easeOutCubic,
-      child: child,
-      builder: (context, progress, child) => Opacity(
-        opacity: progress,
-        child: Transform.translate(
-          offset: Offset(0, 10 * (1 - progress)),
-          child: Transform.scale(scale: .9 + .1 * progress, child: child),
-        ),
-      ),
-    );
-  }
-}
 
 class _IntroSize extends StatelessWidget {
   const _IntroSize({required this.animate, required this.child});

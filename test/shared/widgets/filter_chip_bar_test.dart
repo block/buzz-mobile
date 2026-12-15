@@ -1,9 +1,58 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 
 void main() {
+  testWidgets('Android workspace menu checks the current choice on the right', (
+    tester,
+  ) async {
+    var picked = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: FilterChipBar<int>(
+            selected: 0,
+            onSelected: (_) {},
+            items: [
+              FilterChipItem(
+                id: 0,
+                label: 'Workspace',
+                menuCheckedIndex: 1,
+                menu: [
+                  (
+                    label: 'Design',
+                    onPressed: () {
+                      picked = true;
+                    },
+                  ),
+                  (label: 'Mobile', onPressed: () {}),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Workspace'));
+    await tester.pumpAndSettle();
+    final check = find.byIcon(BuzzIcons.check);
+    expect(check, findsOneWidget);
+    final row = find.ancestor(of: check, matching: find.byType(AppMenuRow));
+    expect(tester.widget<AppMenuRow>(row).label, 'Mobile');
+    expect(tester.getSize(row).width, 240 - 2 * appMenuInset);
+    expect(
+      tester.getTopRight(check).dx,
+      tester.getTopRight(row).dx - Grid.twelve,
+    );
+    await tester.tap(find.text('Design'));
+    await tester.pumpAndSettle();
+    expect(picked, isTrue);
+  });
+
   testWidgets('selected chip resolves the accent (scheme.primary) as fill', (
     tester,
   ) async {
