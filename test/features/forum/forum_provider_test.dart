@@ -67,6 +67,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
   /// What a WebSocket read of the desktop and agent kinds fails with.
   final Object? messageHistoryError;
 
+  /// What each read waits for before it answers, when set.
+  Completer<void>? held;
+
   final bridgeFilters = <NostrFilter>[];
   final historyFilters = <NostrFilter>[];
 
@@ -80,6 +83,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
   }) async {
     final filter = filters.single;
     bridgeFilters.add(filter);
+    await held?.future;
     final answer = bridge;
     if (answer != null) return answer(filter);
     if (filter.extensions['top_level'] != true) return _matching(filter);
@@ -95,6 +99,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     historyFilters.add(filter);
+    await held?.future;
     final error = messageHistoryError;
     if (error != null && filter.kinds.contains(_desktopMessage)) throw error;
     return _matching(filter);
@@ -559,6 +564,37 @@ void main() {
       );
 
       expect(await _postIds(session), [_id(2), _id(1)]);
+    });
+
+    test('keeps the same merged list while both reads run again, and '
+        'merges again when they have new results', () async {
+      final session = _FakeRelaySession([
+        _event(1, kind: _forumPost, createdAt: 100),
+        _event(2, kind: _desktopMessage, createdAt: 200),
+      ]);
+      final container = _container(session);
+      final list = container.listen(forumPostListProvider(_forum), (_, _) {});
+      await container.read(forumPostsProvider(_forum).future);
+      await container.read(forumMessagesProvider(_forum).future);
+      final loaded = list.read();
+      expect([for (final post in loaded) post.eventId], [_id(2), _id(1)]);
+
+      // Both reads start again and get no answer yet.
+      final held = session.held = Completer<void>();
+      container
+        ..invalidate(forumPostsProvider(_forum))
+        ..invalidate(forumMessagesProvider(_forum));
+      expect(container.read(forumPostsProvider(_forum)).isLoading, isTrue);
+      expect(container.read(forumMessagesProvider(_forum)).isLoading, isTrue);
+      expect(session.historyFilters, hasLength(2));
+      expect(session.bridgeFilters, hasLength(2));
+      expect(list.read(), same(loaded));
+
+      held.complete();
+      await container.read(forumPostsProvider(_forum).future);
+      await container.read(forumMessagesProvider(_forum).future);
+      expect(list.read(), isNot(same(loaded)));
+      expect([for (final post in list.read()) post.eventId], [_id(2), _id(1)]);
     });
   });
 
