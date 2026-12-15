@@ -287,6 +287,9 @@ class _ForumListSession extends RelaySessionNotifier {
   /// What the forum-post read fails with, when set.
   Object? forumPostsError;
 
+  /// What the forum-post read waits for before it finishes, when set.
+  Completer<void>? forumPostsHeld;
+
   /// The desktop and agent queries the list sent, oldest first.
   final messageQueries = <Completer<List<NostrEvent>>>[];
 
@@ -338,6 +341,7 @@ class _ForumListSession extends RelaySessionNotifier {
   }) async {
     if (filter.kinds.contains(EventKind.forumPost)) {
       forumPostReads++;
+      await forumPostsHeld?.future;
       if (forumPostsError case final error?) throw error;
       return forumPosts;
     }
@@ -805,38 +809,39 @@ void main() {
       expect(_shownPosts(tester), isEmpty);
       expect(find.text('Failed to load posts'), findsOneWidget);
 
-      // Retry reads both again, and the forum-post read times out. The
-      // retry policy repeats a timed-out read on its own and then gives up.
-      // The refusal is kept through that: the posts stay hidden, and the
-      // timer still sends neither read. A timer that ran would send the
-      // desktop and agent query on every tick.
+      // Retry reads both again, and the forum-post read times out. With the
+      // refusal standing that is one request: the failure is back at once,
+      // and neither read is sent again through the time the retry policy
+      // would repeat a failed read, or by the timer.
       session.forumPostsError = RelayTimeoutException(
         RelayCall.history,
         'Relay history request timed out',
       );
+      final forumPostsHeld = session.forumPostsHeld = Completer<void>();
       await tester.tap(find.byKey(const ValueKey('load-error-retry')));
       await _settle(tester);
-      expect(session.forumPostReads, 4);
-      expect(session.messageQueries, hasLength(4));
       session.messageQueries.last.complete(const []);
-      await _elapse(tester, seconds: 20);
-      // Still repeating the read: loading, with nothing of the forum shown.
-      expect(_shownPosts(tester), isEmpty);
+      await _settle(tester);
+      // The list shows loading while the refused read is pending.
+      expect(find.byType(BuzzLoadingIndicator), findsOneWidget);
       expect(find.text('Failed to load posts'), findsNothing);
-      await _elapse(tester, seconds: 70);
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-      expect(session.messageQueries, hasLength(4));
-      final readsWhenRetriesEnded = session.forumPostReads;
-      await _elapse(tester, seconds: 30);
-      expect(session.forumPostReads, readsWhenRetriesEnded);
-      expect(session.messageQueries, hasLength(4));
+      forumPostsHeld.complete();
+      session.forumPostsHeld = null;
+      await _settle(tester);
+      for (var checked = 0; checked < 3; checked++) {
+        expect(session.forumPostReads, 4);
+        expect(session.messageQueries, hasLength(4));
+        expect(_shownPosts(tester), isEmpty);
+        expect(find.text('Failed to load posts'), findsOneWidget);
+        expect(find.byKey(const ValueKey('load-error-retry')), findsOneWidget);
+        await _elapse(tester, seconds: 30);
+      }
 
       // With access back, Retry reads both again and shows the posts.
       session.forumPostsError = null;
       await tester.tap(find.byKey(const ValueKey('load-error-retry')));
       await _settle(tester);
-      expect(session.forumPostReads, readsWhenRetriesEnded + 1);
+      expect(session.forumPostReads, 5);
       expect(session.messageQueries, hasLength(5));
       session.messageQueries.last.complete([desktopPost]);
       await _settle(tester);
@@ -844,9 +849,21 @@ void main() {
 
       // The timer reads both again.
       await _elapse(tester, seconds: 15);
-      expect(session.forumPostReads, greaterThan(readsWhenRetriesEnded + 1));
+      expect(session.forumPostReads, greaterThan(5));
       expect(session.messageQueries.length, greaterThan(5));
       session.messageQueries.last.complete([desktopPost]);
+
+      // With no refusal standing, a timeout is an ordinary failure again:
+      // the forum-post read is repeated.
+      session.forumPostsError = RelayTimeoutException(
+        RelayCall.history,
+        'Relay history request timed out',
+      );
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete([desktopPost]);
+      final readsAfterTimeout = session.forumPostReads;
+      await _elapse(tester, seconds: 10);
+      expect(session.forumPostReads, greaterThan(readsAfterTimeout));
       await _unmount(tester);
     });
 

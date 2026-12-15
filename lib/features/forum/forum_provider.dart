@@ -16,28 +16,50 @@ const _postListLimit = 50;
 /// [forumMessagesProvider]; [forumPostListProvider] merges the two.
 /// Invalidate to refresh (e.g. after creating a new post).
 ///
-/// A refusal of access to the channel is this read's answer
+/// A refusal of access to the channel is this read's result
 /// ([ForumPostsResponse.accessDenied]), not its error, as it is for
-/// [forumMessagesProvider]. An answer is not retried automatically, and a
-/// provider keeps its last answer through later errors, so the refusal
-/// replaces what an earlier read found and stays until a read succeeds.
+/// [forumMessagesProvider]. A result is not retried automatically, and the
+/// refusal replaces what an earlier read found.
+///
+/// The refusal stands until a read succeeds. While it stands, a read that
+/// fails for another reason gives the refusal again instead of an error, so
+/// each read started to recover makes one request. A failure with no
+/// refusal standing is an error, which the app's retry policy handles.
 final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
   ref,
   channelId,
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
+  final reads = ref.watch(_forumReadsProvider(channelId));
   final List<NostrEvent> events;
   try {
     events = await session.fetchHistory(
       NostrFilters.forumPosts(channelId, limit: _postListLimit),
     );
   } catch (error) {
-    if (!isRelayChannelAccessDenied(error)) rethrow;
-    debugPrint('[forumPostsProvider] access refused for $channelId: $error');
+    final refused = isRelayChannelAccessDenied(error);
+    if (!refused && !reads.postsRefused) rethrow;
+    debugPrint(
+      '[forumPostsProvider] access ${refused ? 'refused' : 'still refused'} '
+      'for $channelId: $error',
+    );
+    reads.postsRefused = true;
     return const ForumPostsResponse.accessDenied();
   }
+  reads.postsRefused = false;
   return ForumPostsResponse.fromEvents(events, limit: _postListLimit);
 });
+
+/// What the forum-post read of one forum remembers between reads.
+final _forumReadsProvider = Provider.family<_ForumReads, String>(
+  (ref, channelId) => _ForumReads(),
+);
+
+class _ForumReads {
+  /// Whether the forum-post read was refused access to the channel and has
+  /// not succeeded since.
+  bool postsRefused = false;
+}
 
 /// Fetches the desktop (kind:9) and agent (kind:40002) messages of forum
 /// [channelId] that may be posts. [forumPostListProvider] drops the replies
@@ -49,9 +71,9 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
 /// The visible list polls every 15 seconds, with a pause after the
 /// relay reports a query deadline. The user can also tap Retry.
 ///
-/// A refusal of access to the channel is this read's answer
+/// A refusal of access to the channel is this read's result
 /// ([ForumMessages.accessDenied]), not its error. A provider keeps its last
-/// answer through later errors, so the refusal replaces what an earlier read
+/// result through later errors, so the refusal replaces what an earlier read
 /// found and stays until a read succeeds. The list does not poll while
 /// access is refused; Retry and reopening the forum read again.
 final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
@@ -68,7 +90,7 @@ final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
     return const ForumMessages.accessDenied();
   }
   // The HTTP endpoint appends an event describing the page it served, so the
-  // answer is checked against what was asked for.
+  // events are checked against what was asked for.
   return ForumMessages([
     for (final event in events)
       if (NostrFilters.forumMessageKinds.contains(event.kind) &&
@@ -77,7 +99,7 @@ final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
   ]);
 }, retry: (_, _) => null);
 
-/// The answer to the desktop and agent read of a forum.
+/// The result of the desktop and agent read of a forum.
 class ForumMessages {
   const ForumMessages(this.events) : accessDenied = false;
 
@@ -86,17 +108,17 @@ class ForumMessages {
 
   final List<NostrEvent> events;
 
-  /// Whether the relay refused access to the channel. Nothing of the forum
-  /// is shown while this is the last answer.
+  /// Whether the relay refused access to the channel. The forum view hides
+  /// the post list while this refusal is the latest result.
   final bool accessDenied;
 }
 
 /// The newest [_postListLimit] posts across [forumPostsProvider] and
-/// [forumMessagesProvider], merged from whichever of the two has answered.
+/// [forumMessagesProvider], merged from whichever of the two has a result.
 ///
-/// The forum list shows less than this at two times: nothing until the
-/// forum-post read has answered, and nothing while either read's last
-/// answer is a refusal of access to the channel.
+/// The forum view hides this list until the forum-post read has a result,
+/// and while the latest result of either read is a refusal of access to
+/// the channel.
 final forumPostListProvider = Provider.family<List<ForumPost>, String>((
   ref,
   channelId,
