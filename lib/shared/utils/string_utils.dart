@@ -90,9 +90,16 @@ const npubCacheLimit = 8192;
 @visibleForTesting
 int get npubCacheSize => _npubs.length;
 
+/// How many keys have been bech32 encoded, counting each cache miss.
+/// [npubCacheSize] stops growing once the cache is full; this does not.
+@visibleForTesting
+int get npubEncodings => _npubEncodings;
+var _npubEncodings = 0;
+
 String _encodeNpub(String hexPubkey) {
   final cached = _npubs[hexPubkey];
   if (cached != null) return cached;
+  _npubEncodings++;
   final npub = nostr.Nip19.encode(
     prefix: nostr.Nip19Prefix.npub,
     data: hexPubkey,

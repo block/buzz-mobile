@@ -261,6 +261,27 @@ void main() {
             outside: [outsider, _key('7')],
           ),
           (
+            reason: 'names written nearly like a compact npub',
+            profiles: [
+              named(quinn, '${shortPubkey(unnamed)}\u3000'),
+              named(twin, shortPubkey(other).toUpperCase()),
+              named(_key('8'), shortPubkey(unnamed).replaceFirst('…', '...')),
+              named(outsider, shortPubkey(other).replaceFirst('…', '‥')),
+            ],
+            members: [unnamed, other, quinn, twin, _key('8'), _logan],
+            outside: [outsider],
+          ),
+          (
+            reason: 'two members given the same compact-looking name',
+            profiles: [
+              named(quinn, shortPubkey(_key('9'))),
+              named(twin, shortPubkey(_key('9'))),
+              named(outsider, shortPubkey(_key('9'))),
+            ],
+            members: [unnamed, quinn, twin, _logan],
+            outside: [outsider, _key('9')],
+          ),
+          (
             reason: 'unnamed members whose compact npubs read the same',
             profiles: [],
             members: [...pair, near, unnamed, _logan],
@@ -333,6 +354,65 @@ void main() {
     // first three digits: the 16 keys d000… to d00f…, among them itself.
     expect(names.labelFor(key(3)), shortPubkey(key(3)));
     expect(npubCacheSize, before + 1 + 16);
+  });
+
+  test('a name with an ellipsis encodes no member’s npub', () {
+    // Only a name of the compact npub's exact shape is compared with the
+    // unnamed members; any other name with an ellipsis is a plain name.
+    String key(int i) => '${(0x7000 + i).toRadixString(16)}${'2' * 60}';
+    final member = _key('3');
+    final outsider = _key('e');
+    final roster = [for (var i = 0; i < 300; i++) key(i), member, _logan];
+    final sources = IdentityNameSources(
+      viewer: _logan,
+      profiles: {
+        ..._sources().profiles,
+        member: UserProfile(pubkey: member, displayName: 'Wait… what'),
+        outsider: UserProfile(pubkey: outsider, displayName: 'Soon…'),
+      },
+    );
+    final names = sources.scope(roster);
+    final before = npubCacheSize;
+
+    final memberLabel = names.labelFor(member);
+    final outsiderLabel = names.labelFor(outsider);
+    expect(npubCacheSize, before);
+
+    expect(memberLabel, _whole(sources, roster)[member]!.name);
+    expect(
+      outsiderLabel,
+      _whole(sources, [...roster, outsider])[outsider]!.name,
+    );
+  });
+
+  test('a name shaped like a compact npub is compared with its own bucket', () {
+    // A compact npub carries its key's first three hex digits, so a name of
+    // that shape is compared with the unnamed members starting with those
+    // digits, not with the named key's own.
+    String key(String digits, int i) =>
+        '$digits${i.toRadixString(16)}${'3' * 60}';
+    final target = 'f1a${'9' * 61}';
+    final member = _key('4');
+    final roster = [
+      for (var i = 0; i < 16; i++) key('f1a', i),
+      for (var i = 0; i < 16; i++) key('f2b', i),
+      member,
+      _logan,
+    ];
+    final sources = IdentityNameSources(
+      viewer: _logan,
+      profiles: {
+        ..._sources().profiles,
+        member: UserProfile(pubkey: member, displayName: shortPubkey(target)),
+      },
+    );
+    final names = sources.scope(roster);
+    final before = npubCacheSize;
+
+    final label = names.labelFor(member);
+    // The 16 keys f1a0… to f1af…, and none of f2b0… to f2bf….
+    expect(npubCacheSize, before + 16);
+    expect(label, _whole(sources, roster)[member]!.name);
   });
 
   test('profiles outside the context do not create collisions', () {

@@ -127,7 +127,12 @@ class IdentityNames {
   final Map<String, _Known> _known = {};
   final Map<String, NamingIdentity> _facts = {};
   final Map<String, ResolvedIdentityName> _alone = {};
-  late final Map<String, ResolvedIdentityName> _members = _resolve(_candidates);
+  bool _resolved = false;
+  late final Map<String, ResolvedIdentityName> _members = () {
+    _resolved = true;
+    return _resolve(_candidates);
+  }();
+  final Map<String, Map<String, int>> _compact = {};
 
   IdentityNames._(
     this._sources,
@@ -181,14 +186,20 @@ class IdentityNames {
   NamingIdentity _factFor(String key) =>
       _facts[key] ??= _knownFor(key).identity(key);
 
+  /// Resolves every member at once, for a view about to label all of them
+  /// (the mention picker): each later member lookup then reads the result
+  /// instead of checking that member alone first.
+  void resolveAll() => _members;
+
   /// The resolved label and qualifier for [pubkey], or null for an invalid key.
   ResolvedIdentityName? resolve(String pubkey) {
     final key = pubkey.toLowerCase();
     if (_candidates.contains(key)) {
       // A row that asks for one member (a mention in a card) need not
       // resolve the whole context, which costs a pass over every member and
-      // a compact npub for each one that has no name.
-      return _alone[key] ??= _member(key);
+      // a compact npub for each one that has no name. Once the context is
+      // resolved anyway, its result is the answer.
+      return _resolved ? _members[key] : _alone[key] ??= _member(key);
     }
     return _outside.putIfAbsent(key, () {
       if (!isHexPubkey(key)) return null;
@@ -214,13 +225,14 @@ class IdentityNames {
   /// members' labels as they are. Null when the context has to be resolved.
   ResolvedIdentityName? _unshared(String key) {
     final named = _knownFor(key).name;
-    final name = named == null ? shortPubkey(key) : trimIdentityName(named);
+    final name = named == null ? _factFor(key).name : trimIdentityName(named);
     if (name.contains('\u2019s ') ||
         name.endsWith(' (agent)') ||
         name.contains(' \u00b7 ')) {
       return null;
     }
     final index = _memberIndex;
+    final own = _candidates.contains(key) ? 1 : 0;
     final bool shared;
     if (named == null) {
       // Only its own compact npub: a member named exactly that, or another
@@ -229,22 +241,32 @@ class IdentityNames {
       // hex digits can read the same.
       shared =
           index.named.containsKey(name) ||
-          (index.unnamed[key.substring(0, 3)] ?? const []).any(
-            (other) => other != key && shortPubkey(other) == name,
-          );
-    } else if (_readsAsCompactNpub(name)) {
-      // A name written like a compact npub is compared with every unnamed
-      // member's.
-      shared = _candidates.any(
-        (other) =>
-            other != key && trimIdentityName(_factFor(other).name) == name,
-      );
+          (_compactIn(key.substring(0, 3))[name] ?? 0) > own;
     } else {
-      final own = _candidates.contains(key) ? 1 : 0;
-      shared = (index.named[name] ?? 0) > own;
+      // A name written exactly like a compact npub is also compared with the
+      // unnamed members whose compact npub could read the same: those whose
+      // key starts with the hex digits the name encodes, whatever the named
+      // key's own digits.
+      final digits = _compactNpubDigits(name);
+      shared =
+          (index.named[name] ?? 0) > own ||
+          (digits != null && _compactIn(digits).containsKey(name));
     }
     return shared ? null : ResolvedIdentityName(name, null);
   }
+
+  /// How many unnamed members carry each compact npub among those whose key
+  /// starts with the three hex [digits]. Counted once per context, through
+  /// [_factFor], so each key is encoded at most once even when the shared
+  /// npub cache is full.
+  Map<String, int> _compactIn(String digits) => _compact[digits] ??= () {
+    final counts = <String, int>{};
+    for (final key in _memberIndex.unnamed[digits] ?? const <String>[]) {
+      final name = _factFor(key).name;
+      counts[name] = (counts[name] ?? 0) + 1;
+    }
+    return counts;
+  }();
 
   /// The context's members by what [_unshared] compares: how many carry each
   /// given name, and the unnamed ones by their key's first three hex digits.
@@ -337,9 +359,26 @@ class _Known {
   );
 }
 
-/// Whether [name] could be the compact npub [shortPubkey] gives a key,
-/// which always holds an ellipsis.
-bool _readsAsCompactNpub(String name) => name.contains('\u2026');
+/// The first three hex digits of every key whose compact npub could be
+/// [name], or null when [name] is not shaped like one. [shortPubkey] gives a
+/// valid key `npub1`, three bech32 characters carrying the key's first 15
+/// bits, an ellipsis and four more characters.
+String? _compactNpubDigits(String name) {
+  if (name.length != 13 ||
+      !name.startsWith('npub1') ||
+      name.codeUnitAt(8) != 0x2026) {
+    return null;
+  }
+  var bits = 0;
+  for (var i = 5; i < 8; i++) {
+    final value = _bech32.indexOf(name[i]);
+    if (value < 0) return null;
+    bits = bits << 5 | value;
+  }
+  return (bits >> 3).toRadixString(16).padLeft(3, '0');
+}
+
+const _bech32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
 
 String? _nonBlank(String? value) {
   if (value == null) return null;
