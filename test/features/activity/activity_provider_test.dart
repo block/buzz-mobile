@@ -664,7 +664,7 @@ void main() {
         feed.mentions.map((item) => item.id),
         isNot(contains('older-person')),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await pumpEventQueue();
       expect(session.queries.length, reads, reason: 'no page past them');
     });
   }
@@ -736,6 +736,56 @@ void main() {
       expect(feed.mentions, hasLength(49), reason: 'round $round');
       expect(feed.mentions.first.id, 'new-$round-9');
     }
+  });
+
+  test('a source whose page fails keeps what its window loaded, and older '
+      'rows only past it', () async {
+    final session = _RecordingSessionNotifier();
+    String id(int i) => 'm-${i.toString().padLeft(2, '0')}';
+    // 51 mentions; the newest 50 show.
+    for (var i = 0; i < 51; i++) {
+      session.seed(_mentionEvent(id(i), 100 + i));
+    }
+    final container = _quietContainer(session, 'a' * 64, const []);
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await pumpEventQueue();
+    expect(inbox.read(), hasLength(50));
+    expect(inbox.read().map((item) => item.id), isNot(contains(id(0))));
+
+    // Two shown mentions are deleted and an agents-only mention arrives, so
+    // the window now reaches the oldest mention and pages, and the page fails.
+    session._history.removeWhere(
+      (event) => event.id == id(30) || event.id == id(40),
+    );
+    session.seed(
+      NostrEvent(
+        id: 'agents-only',
+        pubkey: 'agent_pk',
+        createdAt: 200,
+        kind: 9,
+        tags: const [
+          ['p', 'me_pk'],
+          ['h', 'channel-1'],
+          ['audience', 'agents'],
+        ],
+        content: 'progress',
+        sig: '',
+      ),
+    );
+    session.failPages = true;
+    await container.read(activityProvider.notifier).refresh();
+    await pumpEventQueue();
+
+    final feed = container.read(activityProvider).requireValue;
+    expect(feed.complete, isFalse);
+    final ids = feed.mentions.map((item) => item.id).toList();
+    expect(ids, hasLength(49));
+    expect(ids, contains(id(0)));
+    expect(ids, isNot(contains(id(30))));
+    expect(ids, isNot(contains(id(40))));
   });
 
   test('an approval that arrives while the first read pages past quiet '
@@ -813,6 +863,97 @@ void main() {
         );
       },
     );
+  });
+
+  test('a feed read before the scope changed asks for no profiles through '
+      'the new one', () async {
+    final person = 'b' * 64;
+    final session = _RecordingSessionNotifier();
+    for (var i = 0; i < 49; i++) {
+      session.seed(
+        NostrEvent(
+          id: 'person-${i.toString().padLeft(2, '0')}',
+          pubkey: person,
+          createdAt: 1_700_000_000 + i,
+          kind: 9,
+          tags: const [
+            ['p', 'me_pk'],
+            ['h', 'one'],
+          ],
+          content: 'hello',
+          sig: '',
+        ),
+      );
+    }
+    // One agents-only mention keeps the window short, so the read pages.
+    session.seed(
+      NostrEvent(
+        id: 'agents-only',
+        pubkey: 'agent_pk',
+        createdAt: 1_700_000_100,
+        kind: 9,
+        tags: const [
+          ['p', 'me_pk'],
+          ['h', 'one'],
+          ['audience', 'agents'],
+        ],
+        content: 'progress',
+        sig: '',
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier([
+            Channel(
+              id: 'one',
+              name: 'one',
+              channelType: 'stream',
+              visibility: 'open',
+              description: '',
+              createdBy: 'x',
+              createdAt: DateTime(2025),
+              memberCount: 2,
+              isMember: true,
+            ),
+          ]),
+        ),
+        quietAgentScopesProvider.overrideWith(_QuietScopes.new),
+        knownAgentPubkeysProvider.overrideWithValue(const {}),
+        userCacheProvider.overrideWith(_LinkedLookups.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    final lookups =
+        container.read(userCacheProvider.notifier) as _LinkedLookups;
+    await container.read(channelsProvider.future);
+    (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
+      QuietAgentScopes.of(const [QuietAgentConversation.channel('one')]),
+    );
+    container.read(quietAgentMessagesProvider);
+    final page = session.pageGate = Completer<void>();
+    final sub = container.listen(activityProvider, (_, _) {});
+    addTearDown(sub.close);
+    await pumpEventQueue();
+    expect(session.queries.last.single.until, isNotNull);
+
+    // The scope is rebuilt while the page is on the relay, and the new read
+    // is held; the old read then finishes with its first batch's senders.
+    session.batchGate = Completer<void>();
+    container.invalidate(activityProvider);
+    await pumpEventQueue();
+    session.pageGate = null;
+    page.complete();
+    await pumpEventQueue();
+    expect(lookups.requested, isEmpty);
+
+    session.batchGate!.complete();
+    await container.read(activityProvider.future);
+    await pumpEventQueue();
+    expect(lookups.requested, [person]);
   });
 
   for (final fails in [true, false]) {

@@ -116,6 +116,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     void requiet() => _requestUnknownSenders(
       state.asData?.value,
       ref.read(quietAgentMessagesProvider),
+      generation,
     );
 
     ref.listen(quietAgentMessagesProvider, (_, _) => requiet());
@@ -679,7 +680,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       for (final index in {...fetched.failed, ...refill.failed})
         sourceCategories[index],
     };
-    _requestUnknownSenders(response, ref.read(quietAgentMessagesProvider));
+    _requestUnknownSenders(
+      response,
+      ref.read(quietAgentMessagesProvider),
+      generation,
+    );
     return response;
   }
 
@@ -692,31 +697,32 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   /// [next], with [shown]'s rows for each source that failed to load in
-  /// [next]: a failed source keeps its latest good rows, and one that loaded
-  /// is replaced, even when it is empty now. A failed source keeps no more
-  /// rows than the larger of its two reads showed, newest first, so failing
-  /// again and again never grows it. The result reports the read incomplete.
+  /// [next]: one that loaded is replaced, even when it is empty now. A failed
+  /// source keeps every row [next] loaded for it first, then only [shown]'s
+  /// rows older than those, to fill what its failed page would have read; a
+  /// row gone from the loaded part isn't brought back. It keeps no more rows
+  /// than the larger of its two reads showed, so failing again and again
+  /// never grows it. The result reports the read incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final failed = _failedCategories[next];
     if (next.complete || failed == null) return next;
-    final byId = {
-      for (final item in shown.all)
-        if (failed.contains(item.category)) item.id: item,
-      for (final item in next.all) item.id: item,
-    };
-    final items = byId.values.toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    int count(HomeFeedResponse feed, String category) =>
-        feed.all.where((item) => item.category == category).length;
+    final loadedIds = {for (final item in next.all) item.id};
+    List<FeedItem> rows(HomeFeedResponse feed, String category) => [
+      for (final item in feed.all)
+        if (item.category == category) item,
+    ]..sort(_feedOrder);
     List<FeedItem> of(String category) {
-      final rows = [
-        for (final item in items)
-          if (item.category == category) item,
-      ];
-      if (!failed.contains(category)) return rows;
-      return rows
-          .take(max(count(shown, category), count(next, category)))
-          .toList();
+      final loaded = rows(next, category);
+      if (!failed.contains(category)) return loaded;
+      final before = rows(shown, category);
+      final last = loaded.lastOrNull;
+      return [
+        ...loaded,
+        for (final item in before)
+          if (!loadedIds.contains(item.id) &&
+              (last == null || _feedOrder(item, last) > 0))
+            item,
+      ].take(max(before.length, loaded.length)).toList();
     }
 
     final kept = HomeFeedResponse(
@@ -730,6 +736,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return kept;
   }
 
+  /// Newest first, ties by ascending id, as the relay pages.
+  static int _feedOrder(FeedItem a, FeedItem b) {
+    final time = b.createdAt.compareTo(a.createdAt);
+    return time != 0 ? time : a.id.compareTo(b.id);
+  }
+
   /// Asks for the profiles that would say whether [feed]'s items in named
   /// conversations are agents': their senders, and the agents relayed
   /// messages name. Activity history skips channel catch-up for messages
@@ -737,11 +749,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// `relayed-from` tag names. Called when the feed is read and when the
   /// classifier changes, since a conversation may be named after the feed
   /// was read; [QuietAgentMessages.unknownSenders] returns each key once.
+  /// A feed read for an earlier scope (another account, community or relay)
+  /// asks for nothing, so its senders are never looked up through the new
+  /// one.
   void _requestUnknownSenders(
     HomeFeedResponse? feed,
     QuietAgentMessages quiet,
+    int generation,
   ) {
-    if (feed == null) return;
+    if (feed == null || generation != _subscriptionGeneration) return;
     final channelTypes = _channelTypes(ref.read(channelsProvider));
     final senders = <String>{
       for (final item in feed.all)
@@ -754,7 +770,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     };
     if (senders.isEmpty) return;
     scheduleMicrotask(() {
-      if (ref.mounted) {
+      if (ref.mounted && generation == _subscriptionGeneration) {
         requestSenderProfiles(ref, senders);
       }
     });
