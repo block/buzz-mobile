@@ -542,9 +542,12 @@ void main() {
       content: 'progress',
       sig: '',
     );
+    // The viewer's own mention fills the relay window but isn't an Activity
+    // item, so the window is full though only 49 mentions show.
     final session = _RecordingSessionNotifier()
-      ..seed(mention('older-person', person, 0));
-    for (var i = 1; i <= 50; i++) {
+      ..seed(mention('older-person', person, 0))
+      ..seed(mention('mine', 'me_pk', 50));
+    for (var i = 1; i < 50; i++) {
       session.seed(mention('agent-${i.toString().padLeft(2, '0')}', agent, i));
     }
     final container = ProviderContainer(
@@ -578,7 +581,7 @@ void main() {
 
     await container.read(channelsProvider.future);
     var feed = await container.read(activityProvider.future);
-    expect(feed.mentions, hasLength(50));
+    expect(feed.mentions, hasLength(49));
     expect(
       feed.mentions.map((item) => item.id),
       isNot(contains('older-person')),

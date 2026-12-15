@@ -52,13 +52,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     46012,
   ];
 
-  /// Each source's relay limit, by the category its items get.
-  static const _limits = {
-    'mention': 50,
-    'needs_action': 20,
-    'agent_activity': 20,
-    'activity': 30,
-  };
+  /// For each feed this notifier read, the ids of the events from sources
+  /// whose relay window came back full, so older matches may lie past them.
+  /// Taken before the feed drops the viewer's own messages and other
+  /// filtered items, which can leave a full window's category short.
+  final _fullWindowIds = Expando<Set<String>>();
 
   void Function()? _unsubscribeAddressed;
   final List<void Function()> _unsubscribeDms = [];
@@ -528,7 +526,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         tags: {
           '#p': [myPk],
         },
-        limit: _limits['mention']!,
+        limit: 50,
       ),
       // Workflow approvals addressed to me.
       NostrFilter(
@@ -536,7 +534,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         tags: {
           '#p': [myPk],
         },
-        limit: _limits['needs_action']!,
+        limit: 20,
       ),
       // Agent job lifecycle events addressed to me.
       NostrFilter(
@@ -544,15 +542,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         tags: {
           '#p': [myPk],
         },
-        limit: _limits['agent_activity']!,
+        limit: 20,
       ),
       // Recent DM traffic (filtered to other senders below).
       if (dmChannelIds.isNotEmpty)
-        NostrFilter(
-          kinds: const [9],
-          tags: {'#h': dmChannelIds},
-          limit: _limits['activity']!,
-        ),
+        NostrFilter(kinds: const [9], tags: {'#h': dmChannelIds}, limit: 30),
     ];
 
     // The HTTP bridge keeps each NIP-01 filter's independent limit while
@@ -639,7 +633,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final items = byId.values.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-    return HomeFeedResponse(
+    final response = HomeFeedResponse(
       mentions: [
         for (final i in items)
           if (i.category == 'mention') i,
@@ -658,27 +652,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ],
       complete: fetched.complete && refill.complete,
     );
+    _fullWindowIds[response] = refill.fullWindowIds;
+    return response;
   }
 
   /// Whether [quiet] makes an item of the current feed quiet in a source that
-  /// filled its window, so older items may be hidden past it. At most one
-  /// check per feed item.
+  /// filled its relay window, so older items may be hidden past it. At most
+  /// one check per feed item.
   bool _quietOpensFullWindow(QuietAgentMessages quiet) {
     final feed = state.asData?.value;
     if (feed == null) return false;
+    final full = _fullWindowIds[feed];
+    if (full == null || full.isEmpty) return false;
     final channelTypes = _channelTypes(ref.read(channelsProvider));
-    for (final (category, items) in [
-      ('mention', feed.mentions),
-      ('needs_action', feed.needsAction),
-      ('agent_activity', feed.agentActivity),
-      ('activity', feed.activity),
-    ]) {
-      if (items.length < _limits[category]!) continue;
-      if (items.any((item) => _isQuietItem(quiet, item, channelTypes))) {
-        return true;
-      }
-    }
-    return false;
+    return feed.all.any(
+      (item) =>
+          full.contains(item.id) && _isQuietItem(quiet, item, channelTypes),
+    );
   }
 
   /// Quiet agent messages still count against each filter's relay limit, so a
@@ -686,9 +676,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// own window from the batched result (the bridge concatenates every
   /// filter's newest `limit` matches), then pages past a window that lost
   /// items to the quiet filter, a few pages at most, refilling only up to the
-  /// original limit. Returns the non-quiet events found on those pages, and
-  /// whether every page read succeeded.
-  Future<({List<NostrEvent> events, bool complete})> _refillPastQuiet(
+  /// original limit. Returns the non-quiet events found on those pages,
+  /// whether every page read succeeded, and the ids of every event in the
+  /// windows of filters whose first window was full (see [_fullWindowIds]).
+  Future<({List<NostrEvent> events, bool complete, Set<String> fullWindowIds})>
+  _refillPastQuiet(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
     List<NostrEvent> fetched,
@@ -696,6 +688,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   ) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
+    final fullWindowIds = <String>{};
     var complete = true;
     for (final filter in filters) {
       final seen = <String>{};
@@ -715,6 +708,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       }
 
       var page = window(fetched);
+      final full = page.length >= filter.limit;
+      if (full) fullWindowIds.addAll(page.map((event) => event.id));
       var visible = page.where((e) => !quiet(e)).length;
       for (var i = 0; i < maxPages; i++) {
         if (page.length < filter.limit || visible >= filter.limit) break;
@@ -732,6 +727,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         ]);
         complete = complete && next.complete;
         page = window(next.events);
+        if (full) fullWindowIds.addAll(page.map((event) => event.id));
         final kept = page
             .where((e) => !quiet(e))
             .take(filter.limit - visible)
@@ -740,7 +736,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         visible += kept.length;
       }
     }
-    return (events: found, complete: complete);
+    return (events: found, complete: complete, fullWindowIds: fullWindowIds);
   }
 
   /// Newest first, ties by ascending id: the relay's history order.
