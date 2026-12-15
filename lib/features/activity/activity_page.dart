@@ -138,7 +138,7 @@ class ActivityPage extends HookConsumerWidget {
   final ValueNotifier<String>? senderFilter;
   final Widget? segmentControl;
   final bool showSegments;
-  final Provider<List<List<FeedItem>>?>? attentionGroups;
+  final Provider<List<AttentionGroup>?>? attentionGroups;
 
   /// Community and search controls for the top-level tab.
   final Widget? leading;
@@ -190,15 +190,16 @@ class ActivityPage extends HookConsumerWidget {
     int? markerOf(String contextId) => readState.effectiveTimestamp(contextId);
     final groups = attentionGroups == null ? null : ref.watch(attentionGroups!);
     final attentionRows = <InboxItem>{};
-    bool isDone(InboxItem item) => groups != null
-        ? !attentionRows.contains(item)
-        : isInboxItemDone(
-            item,
-            markerOf: markerOf,
-            rawMarkerOf: (contextId) => readState.contexts[contextId],
-            localUnreadOverrides: localState.unreadBaselines,
-            localDoneSet: localState.doneIds,
-          );
+    final soloMarks = <InboxItem, Map<String, int>>{};
+    bool isDone(InboxItem item) =>
+        !attentionRows.contains(item) &&
+        isInboxItemDone(
+          item,
+          markerOf: markerOf,
+          rawMarkerOf: (contextId) => readState.contexts[contextId],
+          localUnreadOverrides: localState.unreadBaselines,
+          localDoneSet: localState.doneIds,
+        );
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
@@ -225,7 +226,7 @@ class ActivityPage extends HookConsumerWidget {
       if (byThread || byMention)
         for (final group in [
           ...allItems.map((item) => item.groupItems),
-          ...?groups,
+          ...?groups?.map((group) => group.events),
         ])
           for (final event in group)
             if (event.category == 'mention') event.id,
@@ -253,10 +254,13 @@ class ActivityPage extends HookConsumerWidget {
     final covered = <String>{};
     if (groups != null) {
       for (final group in groups) {
-        covered.addAll(group.map((e) => e.id));
-        final events = group.where(matches).toList();
+        covered.addAll(group.events.map((e) => e.id));
+        covered.addAll(group.soloMarks.keys);
+        final events = group.events.where(matches).toList();
         if (events.isEmpty) continue;
-        attentionRows.add(buildInboxItems(events, isDmChannel: isDm).first);
+        final row = buildInboxItems(events, isDmChannel: isDm).first;
+        attentionRows.add(row);
+        if (group.soloMarks.isNotEmpty) soloMarks[row] = group.soloMarks;
       }
     }
     final candidates = buildInboxItems(
@@ -368,17 +372,15 @@ class ActivityPage extends HookConsumerWidget {
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // Only this row's own marks. A scope-wide clear belongs to catch-up
       // and to an explicit channel or thread mark read.
-      inbox.clearUnread(groupedInboxItemIds(item));
       if (attentionRows.contains(item)) {
-        for (final event in item.groupItems) {
-          notifier.markContextRead(
-            msgContextKey(event.id),
-            event.createdAt,
-            explicit: true,
-          );
-        }
+        final marks =
+            soloMarks[item] ??
+            {for (final event in item.groupItems) event.id: event.createdAt};
+        inbox.clearUnread(marks.keys);
+        notifier.markMessagesRead(marks);
         return;
       }
+      inbox.clearUnread(groupedInboxItemIds(item));
       final isDmRow = item.conversationId.startsWith('dm:');
       final partialChannelId = rowsArePartial ? item.item.channelId : null;
       if (partialChannelId != null) {
@@ -438,12 +440,19 @@ class ActivityPage extends HookConsumerWidget {
 
     void markItemUnread(InboxItem item) {
       final readState = ref.read(readStateProvider);
+      // Reconciliation compares the full conversation, even if a filter
+      // exposed only an older message. Reopen only the visible IDs.
+      final ids = groupedInboxItemIds(item).toSet();
+      final full = allItems.firstWhere(
+        (row) => row.groupItems.any((event) => ids.contains(event.id)),
+        orElse: () => item,
+      );
       ref
           .read(inboxLocalStateProvider.notifier)
           .markUnread(
-            groupedInboxItemIds(item),
+            ids,
             baseline: inboxItemReadAt(
-              item,
+              full,
               markerOf: (contextId) => readState.contexts[contextId],
             ),
             scope: scopeOf(item),

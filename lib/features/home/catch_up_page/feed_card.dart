@@ -192,7 +192,6 @@ class _FeedCard extends HookConsumerWidget {
             windowSize: MediaQuery.sizeOf(context),
           );
       final forumReply = item.channel.isForum && focusComposer;
-      if (forumReply) markRead(item);
       final phoneThread = phone && thread != null && !item.channel.isForum;
       final inCenteredRoute = duoRoute && !openOnStack;
       openConversation(
@@ -204,6 +203,7 @@ class _FeedCard extends HookConsumerWidget {
           threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
         ),
         selectionId: messageId,
+        onOpened: forumReply ? () => markRead(item) : null,
         // Phone and Duo navigation stack above Home, not in its pane.
         usePane: !(inCenteredRoute || openOnStack || compactThread),
         routeBuilder: inCenteredRoute

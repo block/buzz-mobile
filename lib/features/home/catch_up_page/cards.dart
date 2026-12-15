@@ -436,7 +436,7 @@ class _ChannelRecap extends StatelessWidget {
       children: [
         if (source != null || senderTitle != null) ...[
           Semantics(
-            header: true,
+            headingLevel: 3,
             container: true,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

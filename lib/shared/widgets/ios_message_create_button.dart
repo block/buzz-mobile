@@ -61,6 +61,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
     this.enabled = true,
     this.selectedIndex,
     this.selected = false,
+    this.tintsSelection = true,
     this.eagerGestures = true,
     this.consumeOutsideTap = false,
     this.deferMenuActions = true,
@@ -97,6 +98,9 @@ class IosMessageCreateButton extends HookConsumerWidget {
 
   /// Shows the control's selected fill, as a selected filter chip does.
   final bool selected;
+
+  /// Disable native tint when Flutter paints the selected background.
+  final bool tintsSelection;
 
   /// Capture gestures immediately; disable for rows inside a scroll view.
   final bool eagerGestures;
@@ -221,6 +225,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
               'foregroundColor': foreground,
               'enabled': enabled,
               'selected': selected,
+              'tintsSelection': tintsSelection,
             }),
           );
         }
@@ -246,6 +251,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
         brightness,
         foreground,
         selected,
+        tintsSelection,
       ],
     );
     return SizedBox(
@@ -286,6 +292,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
           'foregroundColor': foreground,
           'enabled': enabled,
           'selected': selected,
+          'tintsSelection': tintsSelection,
         },
         creationParamsCodec: const StandardMessageCodec(),
         onPlatformViewCreated: (id) =>

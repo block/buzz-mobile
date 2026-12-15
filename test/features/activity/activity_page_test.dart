@@ -1,3 +1,5 @@
+import 'package:buzz/features/activity/inbox_local_state_provider.dart';
+import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
 import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
@@ -168,6 +170,7 @@ void main() {
     List<Override> overrides = const [],
     UserCacheNotifier Function()? userCache,
     TextDirection textDirection = TextDirection.ltr,
+    Provider<List<AttentionGroup>?>? groups,
     bool tab = false,
     Widget? segments,
     ValueNotifier<InboxFilter>? typeFilter,
@@ -214,6 +217,7 @@ void main() {
                 tabReselection: tabReselection,
                 // As a top-level tab, Activity gets the shared header.
                 showClose: !tab,
+                attentionGroups: groups,
                 segmentControl: segments,
                 typeFilter: typeFilter,
                 leading: tab
@@ -1785,6 +1789,98 @@ void main() {
     expect(find.textContaining('Job completed successfully'), findsOneWidget);
   });
 
+  testWidgets('Solo coverage stays separate from unread agent activity', (
+    tester,
+  ) async {
+    final groups = Provider<List<AttentionGroup>?>(
+      (ref) => [
+        (
+          events: [testMention],
+          soloMarks: {'m1': testMention.createdAt, 'older': now - 400},
+        ),
+      ],
+    );
+    await tester.pumpWidget(await buildTestable(groups: groups));
+    await tester.pumpAndSettle();
+    Future<void> action(String id, String label) async {
+      await tester.longPress(find.byKey(ValueKey('inbox-row-$id')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text(label),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    expect(_unreadRow('ag1'), findsOneWidget);
+    await action('m1', 'Mark as read');
+    final reads = ProviderScope.containerOf(
+      tester.element(find.byType(ActivityPage)),
+    ).read(readStateProvider).contexts;
+    expect(reads['msg:m1'], testMention.createdAt);
+    expect(reads['msg:older'], now - 400);
+    expect(reads['ch1'], isNull);
+    await action('ag1', 'Mark as read');
+    expect(_unreadRow('ag1'), findsNothing);
+    await action('ag1', 'Mark unread');
+    expect(_unreadRow('ag1'), findsOneWidget);
+  });
+
+  testWidgets('filtered older mention keeps the full thread baseline', (
+    tester,
+  ) async {
+    final mention = FeedItem(
+      id: 'older',
+      kind: 9,
+      pubkey: testMention.pubkey,
+      content: 'Older mention',
+      createdAt: now - 4000,
+      channelId: 'ch2',
+      channelName: 'engineering',
+      tags: testThreadReply.tags,
+      category: 'mention',
+    );
+    final filter = ValueNotifier(InboxFilter.mention);
+    addTearDown(filter.dispose);
+    await tester.pumpWidget(
+      await buildTestable(
+        typeFilter: filter,
+        groups: Provider<List<AttentionGroup>?>((_) => []),
+        feed: HomeFeedResponse(
+          mentions: [mention],
+          activity: [testThreadReply],
+          needsAction: [],
+          agentActivity: [],
+        ),
+        readContexts: {
+          'msg:older': mention.createdAt,
+          'msg:a1': testThreadReply.createdAt,
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(ActivityPage)),
+    );
+    final subscription = scope.listen(inboxUnreadProvider, (_, _) {});
+    await tester.longPress(find.byKey(const ValueKey('inbox-row-older')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Mark unread'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(scope.read(inboxLocalStateProvider).unreadBaselines, {
+      'older': testThreadReply.createdAt,
+    });
+    expect(_unreadRow('older'), findsOneWidget);
+    subscription.close();
+  });
+
   testWidgets('long-press mark unread reopens a read row', (tester) async {
     await tester.pumpWidget(
       await buildTestable(
@@ -2365,6 +2461,13 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     contexts: Map.unmodifiable(_contexts),
     version: 1,
   );
+
+  @override
+  void markMessagesRead(Map<String, int> messages) {
+    for (final mark in messages.entries) {
+      markContextRead('msg:${mark.key}', mark.value, explicit: true);
+    }
+  }
 
   @override
   void markContextRead(

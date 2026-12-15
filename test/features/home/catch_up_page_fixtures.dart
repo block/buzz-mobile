@@ -339,6 +339,13 @@ class _Reads extends ReadStateNotifier {
   void apply(ReadStateState next) => state = next;
 
   @override
+  void markMessagesRead(Map<String, int> messages) {
+    for (final mark in messages.entries) {
+      markContextRead('msg:${mark.key}', mark.value, explicit: true);
+    }
+  }
+
+  @override
   void markContextRead(
     String contextId,
     int unixTimestamp, {

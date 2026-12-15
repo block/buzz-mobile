@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show DragStartBehavior;
+import '../../shared/widgets/inbox_read_swipe.dart';
 
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_transcription_control.dart';
@@ -189,8 +190,11 @@ class HomePage extends HookConsumerWidget {
           openInLater.value(conversations, id, reopen);
       activityConversations.onOpen = (id, reopen) =>
           openInLater.value(activityConversations, id, reopen);
-      return () => conversations.onOpen = activityConversations.onOpen = null;
-    }, [conversations, activityConversations]);
+      searchConversations.onOpen = (id, reopen) =>
+          openInLater.value(searchConversations, id, reopen);
+      return () => conversations.onOpen = activityConversations.onOpen =
+          searchConversations.onOpen = null;
+    }, [conversations, activityConversations, searchConversations]);
     // Rotating the open Duo into the rail moves a chat opened over Home to
     // Messages, where landscape opens it, instead of hiding it behind Home.
     final revealsMessages = revealMessagesOnOpen.value;
@@ -217,7 +221,8 @@ class HomePage extends HookConsumerWidget {
     final phoneNavigation = strip == null && !wide;
     final showProfile = ios && phoneNavigation;
     final searchSelected =
-        phoneNavigation && selectedTab.value == MobileTab.search;
+        selectedTab.value == MobileTab.search &&
+        (phoneNavigation || searchConversations.selectedId != null);
     final overviewSelected =
         homeSelected || activitySelected || agentsSelected || searchSelected;
     // Activity and Agents keep their own conversations, so they take the
@@ -275,7 +280,7 @@ class HomePage extends HookConsumerWidget {
     useListenable(newWorkspace);
     useListenable(newChannel);
     useListenable(newDm);
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final reducedMotion = reduceMotionOf(context);
     // The latest gate, for callbacks a memoized page keeps.
     final gate = useRef<bool Function(_Intent)>((_) => true);
     bool mayDisturb(_Intent intent) => gate.value(intent);
@@ -346,6 +351,11 @@ class HomePage extends HookConsumerWidget {
     final activityChatOpen =
         activitySelected && activityConversations.selectedId != null;
     final activityChatShown = activityChatOpen && !wide;
+    final activePane = searchSelected
+        ? searchConversations
+        : activitySelected
+        ? activityConversations
+        : conversations;
     // Whether choosing [tab] hides Messages' conversation: Activity and Agents
     // take the whole workspace, and Home covers a chat opened in Messages
     // unless it sits beside it.
@@ -360,6 +370,7 @@ class HomePage extends HookConsumerWidget {
       intent,
       messages: conversations,
       activity: activityConversations,
+      search: searchConversations,
       currentTab: currentTab,
       hidesMessagesChat: (tab) => messagesChatShown && hidesMessagesChat(tab),
     );
@@ -408,10 +419,13 @@ class HomePage extends HookConsumerWidget {
         return true;
       }
       if (!mayDisturb(_LeaveFor(tab))) return false;
-      if (searchSelected &&
-          searchConversations.selectedId != null &&
-          !searchConversations.popCompactConversation()) {
-        return false;
+      if (searchSelected && searchConversations.selectedId != null) {
+        if (wide) {
+          // The shared guard above has checked the expanded conversation.
+          searchConversations.clear();
+        } else if (!searchConversations.popCompactConversation()) {
+          return false;
+        }
       }
       if (tab == MobileTab.home || tab == MobileTab.activity) {
         if (activitySegment.value != tab) {
@@ -436,7 +450,8 @@ class HomePage extends HookConsumerWidget {
               currentTab == MobileTab.agents ||
               searchSelected);
       // A chat still opening after Activity was left goes nowhere.
-      if (pane == activityConversations && currentTab != MobileTab.activity) {
+      if ((pane == activityConversations && !activitySelected) ||
+          (pane == searchConversations && !searchSelected)) {
         return false;
       }
       if (!mayDisturb(_Show(pane, id, replace: reopen))) return false;
@@ -735,7 +750,13 @@ class HomePage extends HookConsumerWidget {
     Widget segmentControl() => Padding(
       padding: EdgeInsets.only(
         top: usesPinnedInboxToolbar(context)
-            ? phoneFilterTopGap + (topLevelFilterRowHeight(context) - 48) / 2
+            ? phoneFilterTopGap +
+                  math.max(
+                    0.0,
+                    (topLevelFilterRowHeight(context) -
+                            FilterChipBar.slidingFilterHeight(context)) /
+                        2,
+                  )
             : Grid.half,
       ),
       child: DecoratedBox(
@@ -1099,7 +1120,7 @@ class HomePage extends HookConsumerWidget {
       selectedTab: currentTab,
       activityUnread: hasUnreadInbox,
       activityDestination: activitySegment.value,
-      showSearch: phoneNavigation,
+      showSearch: phoneNavigation || searchSelected,
       selectTab: trySelectTab,
     );
     // Center the tabs and New as a group, including any visible extensions.
@@ -1211,11 +1232,9 @@ class HomePage extends HookConsumerWidget {
                   // The bar stays with a chat and its threads, and steps aside
                   // for a sheet, viewer or other page opened over them.
                   child: ValueListenableBuilder(
-                    valueListenable: activitySelected
-                        ? activityConversations.detailCovered
-                        : conversations.detailCovered,
+                    valueListenable: activePane.detailCovered,
                     builder: (_, detailCovered, _) =>
-                        detailCovered && (chatShown || activityChatShown)
+                        detailCovered && activePane.selectedId != null && !wide
                         ? const SizedBox.shrink()
                         : _HiddenUnderKeyboard(
                             child: _NativeControlsGate(

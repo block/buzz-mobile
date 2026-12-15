@@ -147,16 +147,21 @@ class InboxReadSwipe extends HookWidget {
             : child,
       ),
     );
-    if (!android) return swipe;
-    // Give the feed a chance to claim diagonal drags at its normal scroll slop.
-    // Leaf overrides keep keyboard frames from rebuilding every card.
-    return MediaQueryOverride(
-      transform: (media) => media.copyWith(
-        gestureSettings: DeviceGestureSettings(
-          touchSlop: 2 * (gestures.touchSlop ?? kTouchSlop),
-        ),
-      ),
-      child: swipe,
-    );
+    return inboxGestureSlop(context, swipe);
   }
+}
+
+/// Match the pager and row thresholds so the inner read swipe wins a slow
+/// horizontal drag. Vertical scrolling keeps its normal Android touch slop.
+Widget inboxGestureSlop(BuildContext context, Widget child) {
+  if (defaultTargetPlatform != TargetPlatform.android) return child;
+  final gestures = MediaQuery.gestureSettingsOf(context);
+  return MediaQueryOverride(
+    transform: (media) => media.copyWith(
+      gestureSettings: DeviceGestureSettings(
+        touchSlop: 2 * (gestures.touchSlop ?? kTouchSlop),
+      ),
+    ),
+    child: child,
+  );
 }

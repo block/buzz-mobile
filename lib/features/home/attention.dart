@@ -24,7 +24,7 @@ final attentionDotProvider = Provider<bool>((ref) {
 
 /// Keep the same conversation boundaries as Summary, including separate
 /// DM threads and one latest preview per Solo chat.
-final attentionGroupsProvider = Provider<List<List<FeedItem>>?>((ref) {
+final attentionGroupsProvider = Provider<List<AttentionGroup>?>((ref) {
   if (!ref.watch(catchUpCountReadyProvider) &&
       ref.watch(homeCachedFeedProvider) == null) {
     return null;
@@ -36,40 +36,47 @@ final attentionGroupsProvider = Provider<List<List<FeedItem>>?>((ref) {
   };
   return [
     for (final entry in entries)
-      [
-        for (final event in {
-          entry.messageId: FeedItem(
-            id: entry.messageId,
-            kind: entry.messageKind,
-            pubkey: entry.author,
-            content: entry.message,
-            createdAt: entry.at,
-            channelId: entry.channel.id,
-            channelName: entry.channel.name,
-            tags: entry.tags,
-            category: switch (entry.section) {
-              'Solo' => 'solo',
-              'Mentions' => 'mention',
-              _ => 'activity',
+      (
+        soloMarks: entry.section == 'Solo'
+            ? entry.marks
+            : const <String, int>{},
+        events: [
+          for (final event in {
+            entry.messageId: FeedItem(
+              id: entry.messageId,
+              kind: entry.messageKind,
+              pubkey: entry.author,
+              content: entry.message,
+              createdAt: entry.at,
+              channelId: entry.channel.id,
+              channelName: entry.channel.name,
+              tags: entry.tags,
+              category: switch (entry.section) {
+                'Solo' => 'solo',
+                'Mentions' => 'mention',
+                _ => 'activity',
+              },
+            ),
+            if (entry.section != 'Solo') ...{
+              for (final e in entry.channelMessages)
+                e.id: FeedItem(
+                  id: e.id,
+                  kind: e.kind,
+                  pubkey: e.pubkey,
+                  content: e.content,
+                  createdAt: e.createdAt,
+                  channelId: entry.channel.id,
+                  channelName: entry.channel.name,
+                  tags: e.tags,
+                  category: entry.mentionIds.contains(e.id)
+                      ? 'mention'
+                      : 'activity',
+                ),
+              for (final id in entry.marks.keys) id: ?original[id],
             },
-          ),
-          if (entry.section != 'Solo') ...{
-            for (final e in entry.channelMessages)
-              e.id: FeedItem(
-                id: e.id,
-                kind: e.kind,
-                pubkey: e.pubkey,
-                content: e.content,
-                createdAt: e.createdAt,
-                channelId: entry.channel.id,
-                channelName: entry.channel.name,
-                tags: e.tags,
-                category: 'activity',
-              ),
-            for (final id in entry.marks.keys) id: ?original[id],
-          },
-        }.values)
-          event,
-      ],
+          }.values)
+            event,
+        ],
+      ),
   ];
 });

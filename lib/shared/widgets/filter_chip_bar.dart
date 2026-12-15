@@ -362,6 +362,8 @@ class FilterChipBar<T> extends StatelessWidget {
                           fillWidth: true,
                           deferMenuActions: false,
                           foregroundColor: color,
+                          selected: _isSelected(item),
+                          tintsSelection: false,
                           selectedIndex: item.menuCheckedIndex,
                           actions: [
                             for (final choice in item.menu!)

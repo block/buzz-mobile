@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:buzz/shared/theme/theme.dart';
@@ -6,6 +7,40 @@ import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 
 void main() {
+  testWidgets('sliding Project menu exposes selection without native tint', (
+    tester,
+  ) async {
+    for (final active in [false, true, false]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: FilterChipBar<int>(
+              sliding: true,
+              selected: active ? 1 : 0,
+              onSelected: (_) {},
+              items: [
+                const FilterChipItem(id: 0, label: 'All'),
+                FilterChipItem(
+                  id: 1,
+                  label: 'Project',
+                  menuCheckedIndex: 0,
+                  menu: [(label: 'Mobile', onPressed: () {})],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final button = tester.widget<IosMessageCreateButton>(
+        find.byType(IosMessageCreateButton),
+      );
+      expect(button.selected, active);
+      expect(button.tintsSelection, isFalse);
+      expect(button.selectedIndex, 0);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('Android workspace menu checks the current choice on the right', (
     tester,
   ) async {

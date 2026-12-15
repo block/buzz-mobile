@@ -275,6 +275,20 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     if (explicit) clearCovered(scope: contextId);
   }
 
+  /// Read precisely the messages represented by one grouped Inbox action.
+  void markMessagesRead(Map<String, int> messages) {
+    final manager = _currentManager;
+    if (manager == null) return;
+    final before = _forcedUnreadContexts.length;
+    for (final id in messages.keys) {
+      _forcedUnreadContexts.remove(msgContextKey(id));
+    }
+    if (!manager.markMessagesRead(messages) &&
+        before != _forcedUnreadContexts.length) {
+      _refreshForcedState();
+    }
+  }
+
   /// Ends the device-local marks a read covers, whether or not a frontier
   /// moved (NIP-RS Clearing): [displayed] messages, and for a catch-up or
   /// explicit read [scope], a channel's top-level messages or a

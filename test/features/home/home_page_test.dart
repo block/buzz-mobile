@@ -3131,6 +3131,65 @@ void main() {
     });
   }
 
+  testWidgets(
+    'Search protects work from Compose, modal taps and resizing',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(402, 874);
+      addTearDown(tester.view.reset);
+      await pumpMessages(tester, await buildHome());
+      final bar = find.byType(MessagesNavigationBar);
+      tester.widget<MessagesNavigationBar>(bar).selectTab(MobileTab.search);
+      await tester.pumpAndSettle();
+      final pane = ConversationPaneScope.maybeOf(
+        tester.element(find.byType(SearchPage)),
+      )!;
+      final working = openWorkingChat(tester, pane, staged: () => false);
+      await tester.pumpAndSettle();
+      working.record(true);
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        tester
+            .widget<IosMessageCreateButton>(
+              find.byKey(const ValueKey('home-bottom-new')),
+            )
+            .actions
+            .firstWhere((a) => a.label == 'New DM')
+            .onPressed!();
+        await tester.pumpAndSettle();
+        expect(find.text(voiceNoteNotice), findsOneWidget);
+        expect(working.recording(), isTrue);
+        expect(
+          Navigator.of(tester.element(find.byType(HomePage))).canPop(),
+          isFalse,
+        );
+      } else {
+        showModalBottomSheet<void>(
+          context: working.context(),
+          builder: (_) => const Text('Chat actions'),
+        );
+        await tester.pumpAndSettle();
+        expect(pane.detailCovered.value, isTrue);
+        expect(bar.hitTestable(), findsNothing);
+        Navigator.of(tester.element(find.text('Chat actions'))).pop();
+        await tester.pumpAndSettle();
+        expect(bar.hitTestable(), findsOneWidget);
+      }
+      tester.view.physicalSize = const Size(1024, 768);
+      await tester.pumpAndSettle();
+      expect(working.mounts(), 1);
+      expect(working.recording(), isTrue);
+      expect(find.text('Conversation'), findsOneWidget);
+      working.record(false);
+      tester.widget<MessagesNavigationBar>(bar).selectTab(MobileTab.messages);
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchPage), findsNothing);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
   testWidgets('quick actions ask before covering a recording chat', (
     tester,
   ) async {
@@ -4000,136 +4059,185 @@ void main() {
     expect(find.text('All Activity'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  testWidgets('Summary card owns left swipes while the header still pages', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(420, 912);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final CatchUpEntry item = (
-      id: 'summary-swipe',
-      channel: Channel(
-        id: 'channel',
-        name: 'General',
-        description: '',
-        createdBy: 'owner',
-        createdAt: DateTime(2026),
-        memberCount: 1,
-        visibility: 'open',
-        channelType: 'stream',
-        isMember: true,
-      ),
-      messageId: 'm',
-      messageKind: 9,
-      threadId: null,
-      replyHeadId: 'm',
-      replyRootId: 'm',
-      section: 'Mentions',
-      source: 'General',
-      title: 'General',
-      channelMessages: const [],
-      message: 'Swipe this card',
-      tags: const [],
-      author: 'f' * 64,
-      kind: 'Mentions',
-      at: 1700000000,
-      marks: const {},
-      mentionIds: const {'m'},
+  void checkToolbarOrder(WidgetTester tester, Finder content) {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return;
+    SemanticsNode container(Finder child) => tester.getSemantics(
+      find
+          .ancestor(
+            of: child,
+            matching: find.byWidgetPredicate(
+              (w) => w is Semantics && w.properties.sortKey is OrdinalSortKey,
+            ),
+          )
+          .first,
     );
-    await tester.pumpWidget(
-      await buildHome(
-        overrides: [
-          catchUpFeedProvider.overrideWithValue([item]),
-          catchUpCountProvider.overrideWithValue(1),
-          catchUpCountReadyProvider.overrideWithValue(true),
-        ],
-      ),
+    final toolbar = container(
+      find.byKey(const ValueKey('inbox-toolbar-overlay')),
     );
-    await tester.pumpAndSettle();
-    final card = find
-        .descendant(
-          of: find.byKey(const ValueKey('summary-swipe')),
-          matching: find.byType(Card),
-        )
-        .first;
-    final start = tester.getCenter(card);
-    final drag = await tester.startGesture(start);
-    await drag.moveBy(const Offset(-30, 0));
-    await drag.moveBy(const Offset(-120, 0));
-    await tester.pump();
-    expect(tester.getCenter(card).dx, lessThan(start.dx - 80));
-    expect(tester.getTopLeft(find.byType(CatchUpPage)).dx, 0);
-    await drag.cancel();
-    await tester.pumpAndSettle();
-    await tester.dragFrom(
-      tester.getCenter(find.text('All Activity')),
-      const Offset(-270, 0),
+    final body = container(content);
+    expect(toolbar.parent, same(body.parent));
+    final order = toolbar.parent!.debugListChildrenInOrder(
+      DebugSemanticsDumpOrder.traversalOrder,
     );
-    await tester.pumpAndSettle();
-    expect(find.byType(ActivityPage), findsOneWidget);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+    expect(order.indexOf(toolbar), lessThan(order.indexOf(body)));
+  }
 
-  testWidgets('Activity row owns horizontal drags while titles switch tabs', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(420, 912);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(await buildHome());
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('All Activity'));
-    await tester.pumpAndSettle();
-    ProviderScope.containerOf(
-      tester.element(find.byType(HomePage)),
-    ).read(activityProvider.notifier).state = AsyncData(
-      HomeFeedResponse(
-        mentions: [
-          FeedItem(
-            id: 'swipe',
-            kind: 9,
-            pubkey: 'f' * 64,
-            content: 'Swipe this row',
-            createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-            channelId: 'channel',
-            channelName: 'General',
-            tags: const [],
-            category: 'mention',
+  testWidgets(
+    'Summary card owns left swipes while the header still pages',
+    (tester) async {
+      tester.view.physicalSize = const Size(420, 912);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final CatchUpEntry item = (
+        id: 'summary-swipe',
+        channel: Channel(
+          id: 'channel',
+          name: 'General',
+          description: '',
+          createdBy: 'owner',
+          createdAt: DateTime(2026),
+          memberCount: 1,
+          visibility: 'open',
+          channelType: 'stream',
+          isMember: true,
+        ),
+        messageId: 'm',
+        messageKind: 9,
+        threadId: null,
+        replyHeadId: 'm',
+        replyRootId: 'm',
+        section: 'Mentions',
+        source: 'General',
+        title: 'General',
+        channelMessages: const [],
+        message: 'Swipe this card',
+        tags: const [],
+        author: 'f' * 64,
+        kind: 'Mentions',
+        at: 1700000000,
+        marks: const {},
+        mentionIds: const {'m'},
+      );
+      await tester.pumpWidget(
+        await buildHome(
+          overrides: [
+            catchUpFeedProvider.overrideWithValue([item]),
+            catchUpCountProvider.overrideWithValue(1),
+            catchUpCountReadyProvider.overrideWithValue(true),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = find
+          .descendant(
+            of: find.byKey(const ValueKey('summary-swipe')),
+            matching: find.byType(Card),
+          )
+          .first;
+      checkToolbarOrder(tester, card);
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.headingLevel == 3,
           ),
-        ],
-        needsAction: const [],
-        activity: const [],
-        agentActivity: const [],
-      ),
-    );
-    await tester.pumpAndSettle();
-    final heading = find.byWidgetPredicate(
-      (w) =>
-          w.key is ValueKey<String> &&
-          (w.key as ValueKey<String>).value.startsWith('activity-section-'),
-    );
-    expect(
-      tester.getTopLeft(heading.first).dy - tester.getBottomLeft(inboxTabs).dy,
-      30,
-    );
-    final row = find.byKey(const ValueKey('inbox-row-swipe'));
-    final drag = await tester.startGesture(tester.getCenter(row));
-    await drag.moveBy(const Offset(-30, 0));
-    await drag.moveBy(const Offset(-120, 0));
-    await tester.pump();
-    expect(
-      find.byKey(const ValueKey('inbox-swipe-background-swipe')),
-      findsOneWidget,
-    );
-    expect(tester.getTopLeft(find.byType(ActivityPage)).dx, 0);
-    await drag.cancel();
-    await tester.pumpAndSettle();
-    await tester.dragFrom(
-      tester.getCenter(find.text('Summary')),
-      const Offset(275, 0),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byType(CatchUpPage), findsOneWidget);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+        ),
+        findsOneWidget,
+      );
+      final start = tester.getCenter(card);
+      final drag = await tester.startGesture(start);
+      for (int i = 0; i < 6; i++) {
+        await drag.moveBy(const Offset(-5, 0));
+      }
+      await drag.moveBy(const Offset(-120, 0));
+      await tester.pump();
+      expect(tester.getCenter(card).dx, lessThan(start.dx - 80));
+      expect(tester.getTopLeft(find.byType(CatchUpPage)).dx, 0);
+      await drag.cancel();
+      await tester.pumpAndSettle();
+      await tester.dragFrom(
+        tester.getCenter(find.text('All Activity')),
+        const Offset(-270, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ActivityPage), findsOneWidget);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  testWidgets(
+    'Activity row owns horizontal drags while titles switch tabs',
+    (tester) async {
+      tester.view.physicalSize = const Size(420, 912);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(await buildHome());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('All Activity'));
+      await tester.pumpAndSettle();
+      ProviderScope.containerOf(
+        tester.element(find.byType(HomePage)),
+      ).read(activityProvider.notifier).state = AsyncData(
+        HomeFeedResponse(
+          mentions: [
+            FeedItem(
+              id: 'swipe',
+              kind: 9,
+              pubkey: 'f' * 64,
+              content: 'Swipe this row',
+              createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              channelId: 'channel',
+              channelName: 'General',
+              tags: const [],
+              category: 'mention',
+            ),
+          ],
+          needsAction: const [],
+          activity: const [],
+          agentActivity: const [],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final heading = find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            (w.key as ValueKey<String>).value.startsWith('activity-section-'),
+      );
+      expect(
+        tester.getTopLeft(heading.first).dy -
+            tester.getBottomLeft(inboxTabs).dy,
+        defaultTargetPlatform == TargetPlatform.iOS ? 30 : 12,
+      );
+      final row = find.byKey(const ValueKey('inbox-row-swipe'));
+      checkToolbarOrder(tester, row);
+      final drag = await tester.startGesture(tester.getCenter(row));
+      for (int i = 0; i < 6; i++) {
+        await drag.moveBy(const Offset(-5, 0));
+      }
+      await drag.moveBy(const Offset(-120, 0));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('inbox-swipe-background-swipe')),
+        findsOneWidget,
+      );
+      expect(tester.getTopLeft(find.byType(ActivityPage)).dx, 0);
+      await drag.cancel();
+      await tester.pumpAndSettle();
+      await tester.dragFrom(
+        tester.getCenter(find.text('Summary')),
+        const Offset(275, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(CatchUpPage), findsOneWidget);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
 
   testWidgets('short Inbox drags finish and taps reverse a moving page', (
     tester,
@@ -4162,6 +4270,11 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Inbox taps ease out in both directions', (tester) async {
+    await tester.runAsync(
+      () => (FontLoader(
+        'Inter',
+      )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+    );
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -4642,6 +4755,15 @@ void main() {
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(reduceMotion: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All Activity'));
+    await tester.pump();
+    expect(tester.getTopLeft(find.byType(ActivityPage)).dx, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
     await pumpMessages(tester, await buildHome());
     await tester.pumpAndSettle();
     final tabs = find.byType(MessagesNavigationBar);
@@ -4684,6 +4806,39 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     debugDefaultTargetPlatformOverride = null;
   });
+  testWidgets('Inbox tabs scroll at accessibility text sizes', (tester) async {
+    await tester.runAsync(
+      () => (FontLoader(
+        'Inter',
+      )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+    );
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      await buildHome(textScaler: TextScaler.linear(3.12)),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSize(inboxTabs).height, greaterThan(48));
+    for (final label in ['All Activity', 'Summary']) {
+      final tab = find.text(label);
+      await Scrollable.ensureVisible(tester.element(tab), alignment: .5);
+      await tester.pumpAndSettle();
+      final text = tester.renderObject<RenderParagraph>(tab);
+      expect(text.didExceedMaxLines, isFalse);
+      expect(tester.getRect(tab).left, greaterThanOrEqualTo(Grid.gutter - 1));
+      expect(
+        tester.getRect(tab).right,
+        lessThanOrEqualTo(375 - Grid.gutter + 1),
+      );
+      await tester.tap(tab);
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(label == 'Summary' ? CatchUpPage : ActivityPage),
+        findsOneWidget,
+      );
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }
 
 Widget _buildSettingsPage(BuildContext context) =>

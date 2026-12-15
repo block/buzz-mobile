@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show OrdinalSortKey;
 
 import 'package:flutter_hooks/flutter_hooks.dart';
 import '../theme/theme.dart';
@@ -57,12 +58,22 @@ class ActivityScrollScaffold extends HookWidget {
                 ? Stack(
                     fit: StackFit.expand,
                     children: [
-                      body,
-                      _FixedDuringSwipe(
-                        child: Stack(
-                          key: const ValueKey('inbox-toolbar-overlay'),
-                          clipBehavior: Clip.none,
-                          children: [toolbar],
+                      Semantics(
+                        container: true,
+                        explicitChildNodes: true,
+                        sortKey: const OrdinalSortKey(1),
+                        child: body,
+                      ),
+                      Semantics(
+                        container: true,
+                        explicitChildNodes: true,
+                        sortKey: const OrdinalSortKey(0),
+                        child: _FixedDuringSwipe(
+                          child: Stack(
+                            key: const ValueKey('inbox-toolbar-overlay'),
+                            clipBehavior: Clip.none,
+                            children: [toolbar],
+                          ),
                         ),
                       ),
                     ],

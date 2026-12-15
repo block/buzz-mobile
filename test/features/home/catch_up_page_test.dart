@@ -350,6 +350,69 @@ Future<void> _scrollToCard(WidgetTester tester, String section) async {
 }
 
 void main() {
+  testWidgets('badge skips hidden DM presentation after a profile update', (
+    tester,
+  ) async {
+    await _openHome(
+      tester,
+      includeDm: true,
+      page: Consumer(
+        builder: (context, ref, _) =>
+            Text('Badge ${ref.watch(attentionBadgeProvider)}'),
+      ),
+    );
+    final scope = ProviderScope.containerOf(
+      tester.element(find.text('Badge 5')),
+    );
+    expect(scope.exists(catchUpFeedProvider), isFalse);
+    scope.invalidate(userCacheProvider);
+    await tester.pumpAndSettle();
+    expect(find.text('Badge 5'), findsOneWidget);
+    expect(scope.exists(catchUpFeedProvider), isFalse);
+  });
+
+  testWidgets('cached reply stays a mention without a live copy', (
+    tester,
+  ) async {
+    await _openHome(
+      tester,
+      inbox: buildInboxItems([
+        FeedItem(
+          id: 'reply',
+          kind: 9,
+          pubkey: author,
+          content: 'Mentioned in a reply',
+          createdAt: 100,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['e', root, '', 'reply'],
+          ],
+          category: 'mention',
+        ),
+      ]),
+    );
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(CatchUpPage)),
+    );
+    final reply = scope
+        .read(catchUpFeedProvider)
+        .firstWhere((e) => e.messageId == 'reply');
+    final cached = ProviderContainer(
+      overrides: [
+        homeCachedFeedProvider.overrideWithValue([reply]),
+        catchUpCountReadyProvider.overrideWithValue(false),
+        inboxItemsProvider.overrideWithValue([]),
+      ],
+    );
+    addTearDown(cached.dispose);
+    expect(reply.channelMessages, isNotEmpty);
+    expect(
+      cached.read(attentionGroupsProvider)!.single.events.single.category,
+      'mention',
+    );
+  });
+
   _reviewRegressionTests();
   _wesRegressionTests();
   _threadLoopTests();
@@ -1019,6 +1082,7 @@ void main() {
         existingPrefs: prefs,
         liveReady: ready,
         liveFeed: ValueNotifier(const []),
+        liveCount: ValueNotifier(0),
         settle: false,
       );
       await tester.pump();
@@ -1778,9 +1842,11 @@ void main() {
     );
     final groups = container.read(attentionGroupsProvider)!;
     expect(groups, hasLength(3));
-    final solo = groups.singleWhere(
-      (group) => group.first.channelId == 'Walkthrough prep',
-    );
+    final solo = groups
+        .singleWhere(
+          (group) => group.events.first.channelId == 'Walkthrough prep',
+        )
+        .events;
     expect(
       inboxTypeLabel(
         buildInboxItems(solo).single,
@@ -2015,6 +2081,33 @@ void main() {
       expect(tester.testTextInput.isVisible, isFalse);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
+
+  testWidgets('Summary forum mention stays unread until the pane accepts it', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final pane = ConversationPaneController()..onOpen = (_, _) => false;
+    await _openHome(tester, forum: true, pane: pane);
+    final message = find.text('Which frame?');
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(message);
+    await tester.pumpAndSettle();
+    expect(pane.selectedId, isNull);
+    expect(message, findsOneWidget);
+    pane.onOpen = (_, _) => true;
+    await tester.tap(message);
+    await tester.pumpAndSettle();
+    expect(pane.selectedId, isNotNull);
+    expect(find.text('Which frame?'), findsNothing);
+  });
 
   testWidgets('Tapping a phone Summary forum card reads it', (tester) async {
     tester.view.devicePixelRatio = 1;

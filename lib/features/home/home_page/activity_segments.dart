@@ -1,6 +1,6 @@
 part of '../home_page.dart';
 
-class _ActivitySegments extends StatelessWidget {
+class _ActivitySegments extends HookWidget {
   const _ActivitySegments({required this.progress, required this.onChanged});
   final Animation<double> progress;
   final ValueChanged<MobileTab> onChanged;
@@ -24,6 +24,30 @@ class _ActivitySegments extends StatelessWidget {
           textScaler: MediaQuery.textScalerOf(context),
         )..layout()).width,
     ];
+    final height = FilterChipBar.slidingFilterHeight(context);
+    final scroll = useScrollController(keepScrollOffset: false);
+    // Both feeds host a copy of the strip. Keep the selected label visible
+    // even when the other feed was the one scrolled to reach it.
+    useEffect(() {
+      void revealSelected() {
+        if (!scroll.hasClients) return;
+        final limit = scroll.position.maxScrollExtent;
+        if (limit <= 0) return;
+        final target = progress.value == 1 ? limit : 0.0;
+        if (scroll.offset != target) scroll.jumpTo(target);
+      }
+
+      void settled(AnimationStatus status) {
+        if (status == AnimationStatus.completed ||
+            status == AnimationStatus.dismissed) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => revealSelected());
+        }
+      }
+
+      settled(progress.status);
+      progress.addStatusListener(settled);
+      return () => progress.removeStatusListener(settled);
+    }, [progress, height]);
     return LayoutBuilder(
       key: const ValueKey('inbox-tabs'),
       builder: (context, bounds) => AnimatedBuilder(
@@ -32,9 +56,8 @@ class _ActivitySegments extends StatelessWidget {
           final t = progress.value;
           const gap = Grid.sm;
           const arrow = Grid.twelve + Grid.half;
-          final available = math.max(0.0, bounds.maxWidth - gap);
-          final summary = math.min(widths.first, available / 2);
-          final activity = math.min(widths.last + arrow, available - summary);
+          final summary = widths.first;
+          final activity = widths.last + arrow;
           final width = summary * (1 - t) + activity * t;
           Widget tab(int index, MobileTab target) {
             final amount = index == 0 ? 1 - t : t;
@@ -50,11 +73,10 @@ class _ActivitySegments extends StatelessWidget {
               child: Semantics(
                 selected: amount > .5,
                 button: true,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
+                child: InkWell(
                   onTap: () => onChanged(target),
                   child: SizedBox(
-                    height: 48,
+                    height: height,
                     child: Padding(
                       padding: EdgeInsetsDirectional.only(
                         start: index == 1 ? gap / 2 : 0,
@@ -93,7 +115,7 @@ class _ActivitySegments extends StatelessWidget {
             );
           }
 
-          return Stack(
+          final strip = Stack(
             children: [
               Row(
                 children: [tab(0, MobileTab.home), tab(1, MobileTab.activity)],
@@ -111,6 +133,13 @@ class _ActivitySegments extends StatelessWidget {
                 ),
               ),
             ],
+          );
+          final contentWidth = summary + gap + activity;
+          if (contentWidth <= bounds.maxWidth) return strip;
+          return SingleChildScrollView(
+            controller: scroll,
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(width: contentWidth, child: strip),
           );
         },
       ),
@@ -139,66 +168,73 @@ class _InboxPager extends StatelessWidget {
       final sign = Directionality.of(context) == TextDirection.ltr ? 1.0 : -1.0;
       // Let row and card read actions win
       // horizontal drags before the pager handles unclaimed space.
-      return GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        dragStartBehavior: DragStartBehavior.down,
-        excludeFromSemantics: true,
-        onHorizontalDragStart: enabled
-            ? (_) {
-                progress.stop();
-                prepare();
-              }
-            : null,
-        onHorizontalDragUpdate: enabled
-            ? (details) {
-                progress.value -= sign * details.delta.dx / bounds.maxWidth;
-              }
-            : null,
-        onHorizontalDragCancel: enabled
-            ? () {
-                if (!progress.isAnimating &&
-                    progress.value != (activity ? 1 : 0)) {
-                  select(activity);
+      final gestures = MediaQuery.gestureSettingsOf(context);
+      return inboxGestureSlop(
+        context,
+        GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          dragStartBehavior: DragStartBehavior.down,
+          excludeFromSemantics: true,
+          onHorizontalDragStart: enabled
+              ? (_) {
+                  progress.stop();
+                  prepare();
                 }
-              }
-            : null,
-        onHorizontalDragEnd: enabled
-            ? (details) {
-                final velocity = sign * details.velocity.pixelsPerSecond.dx;
-                final threshold = math.min(.25, 64 / bounds.maxWidth);
-                final crossed = activity
-                    ? progress.value <= 1 - threshold
-                    : progress.value >= threshold;
-                select(
-                  velocity.abs() > 400 ? velocity < 0 : crossed != activity,
-                );
-              }
-            : null,
-        child: ClipRect(
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              for (int i = 0; i < 2; i++)
-                AnimatedBuilder(
-                  animation: progress,
-                  child: InboxPageOffset(
-                    progress: progress,
-                    index: i,
-                    child: children[i],
-                  ),
-                  builder: (context, child) {
-                    final dx = i - progress.value;
-                    return Offstage(
-                      offstage: dx.abs() >= 1,
-                      // Keep the visible tab labels tappable during a slide.
-                      child: FractionalTranslation(
-                        translation: Offset(sign * dx, 0),
-                        child: ClipRect(child: child),
+              : null,
+          onHorizontalDragUpdate: enabled
+              ? (details) {
+                  progress.value -= sign * details.delta.dx / bounds.maxWidth;
+                }
+              : null,
+          onHorizontalDragCancel: enabled
+              ? () {
+                  if (!progress.isAnimating &&
+                      progress.value != (activity ? 1 : 0)) {
+                    select(activity);
+                  }
+                }
+              : null,
+          onHorizontalDragEnd: enabled
+              ? (details) {
+                  final velocity = sign * details.velocity.pixelsPerSecond.dx;
+                  final threshold = math.min(.25, 64 / bounds.maxWidth);
+                  final crossed = activity
+                      ? progress.value <= 1 - threshold
+                      : progress.value >= threshold;
+                  select(
+                    velocity.abs() > 400 ? velocity < 0 : crossed != activity,
+                  );
+                }
+              : null,
+          child: MediaQueryOverride(
+            transform: (media) => media.copyWith(gestureSettings: gestures),
+            child: ClipRect(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  for (int i = 0; i < 2; i++)
+                    AnimatedBuilder(
+                      animation: progress,
+                      child: InboxPageOffset(
+                        progress: progress,
+                        index: i,
+                        child: children[i],
                       ),
-                    );
-                  },
-                ),
-            ],
+                      builder: (context, child) {
+                        final dx = i - progress.value;
+                        return Offstage(
+                          offstage: dx.abs() >= 1,
+                          // Keep the visible tab labels tappable during a slide.
+                          child: FractionalTranslation(
+                            translation: Offset(sign * dx, 0),
+                            child: ClipRect(child: child),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
       );

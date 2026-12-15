@@ -544,7 +544,13 @@ final catchUpCountReadyProvider = Provider<bool>((ref) {
 
 final catchUpCountProvider = Provider<int?>((ref) {
   if (ref.watch(myPubkeyProvider) == null) return null;
-  return ref.watch(homeVisibleFeedProvider.select((entries) => entries.length));
+  final cached = ref.watch(homeCachedFeedProvider);
+  if (cached != null) return cached.length;
+  return ref.watch(
+    _catchUpGroupsProvider.select(
+      (groups) => groups.entries.length + groups.dms.length,
+    ),
+  );
 });
 
 final _homeInboxProvider = Provider(
@@ -564,12 +570,15 @@ final _unreadWindowsProvider = Provider((ref) {
   return <String, ({int revision, _UnreadWindow window})>{};
 });
 
-/// Solo and DM recaps and addressed activity for the active identity.
-final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
+typedef _DmGroup = ({Channel channel, String? root, List<NostrEvent> messages});
+
+/// Count conversation groups without subscribing the app badge to profiles.
+final _catchUpGroupsProvider = Provider((ref) {
+  final dms = <_DmGroup>[];
   final channels = ref.watch(channelsProvider).asData?.value ?? [];
   final reads = ref.watch(readStateProvider);
   final legacy = ref.watch(meGroupsProvider).asData?.value.channels ?? [];
-  if (!reads.isReady) return [];
+  if (!reads.isReady) return (entries: <CatchUpEntry>[], dms: dms);
   final result = <CatchUpEntry>[];
   final observed = ref
       .read(channelsProvider.notifier)
@@ -612,7 +621,9 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
         ? observed.revisionOf(c.id)
         : null;
     final cached = windows[c.id];
-    if (revision != null && cached?.revision == revision) return cached!.window;
+    if (revision != null && cached?.revision == revision) {
+      return cached!.window;
+    }
     final events = <NostrEvent>[];
     for (final record
         in observed[c.id]?.values ?? const <ObservedUnreadEvent>[]) {
@@ -636,7 +647,9 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       events: events,
       marks: {for (final e in events) e.id: e.createdAt},
     );
-    if (revision != null) windows[c.id] = (revision: revision, window: window);
+    if (revision != null) {
+      windows[c.id] = (revision: revision, window: window);
+    }
     return window;
   }
 
@@ -651,39 +664,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
         (groups[threadReferenceOf(e.tags).rootId] ??= []).add(e);
       }
       for (final group in groups.entries) {
-        final sorted = group.value
-          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-        final latest = sorted.last;
-        final peer = resolveDmChannelDisplayLabel(
-          c,
-          currentPubkey: viewer,
-          names: ref.watch(identityNameSourcesProvider),
-        );
-        final source =
-            'DM with ${isGenericDmChannelName(peer) ? ref.watch(identityNameSourcesProvider).scope([latest.pubkey]).labelFor(latest.pubkey) : peer}';
-        result.add((
-          id: group.key == null
-              ? 'source:${c.id}'
-              : 'dm-thread:${c.id}:${group.key}',
-          channel: c,
-          messageId: latest.id,
-          messageKind: latest.kind,
-          replyHeadId: latest.parentEventId ?? latest.id,
-          replyRootId: threadReferenceOf(latest.tags).rootId ?? latest.id,
-          threadId: latest.parentEventId,
-          section: 'DMs',
-          source: source,
-          title: source,
-          channelMessages: sorted,
-          message: latest.content,
-          tags: latest.tags,
-          author: latest.pubkey,
-          kind: 'Source',
-          at: latest.createdAt,
-          // Recipient tags on DMs address the conversation's participants.
-          mentionIds: const <String>{},
-          marks: {for (final e in sorted) e.id: e.createdAt},
-        ));
+        dms.add((channel: c, root: group.key, messages: group.value));
       }
       continue;
     }
@@ -717,6 +698,49 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
         .watch(_unreadConversationActivityProvider)
         .where((item) => !item.channel.isDm),
   );
+  return (entries: result, dms: dms);
+});
+
+final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
+  final groups = ref.watch(_catchUpGroupsProvider);
+  final result = [...groups.entries];
+  final viewer = ref.watch(myPubkeyProvider);
+  for (final group in groups.dms) {
+    final c = group.channel;
+    final sorted = [...group.messages]
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final latest = sorted.last;
+    final peer = resolveDmChannelDisplayLabel(
+      c,
+      currentPubkey: viewer,
+      names: ref.watch(identityNameSourcesProvider),
+    );
+    final source =
+        'DM with ${isGenericDmChannelName(peer) ? ref.watch(identityNameSourcesProvider).scope([latest.pubkey]).labelFor(latest.pubkey) : peer}';
+    result.add((
+      id: group.root == null
+          ? 'source:${c.id}'
+          : 'dm-thread:${c.id}:${group.root}',
+      channel: c,
+      messageId: latest.id,
+      messageKind: latest.kind,
+      replyHeadId: latest.parentEventId ?? latest.id,
+      replyRootId: threadReferenceOf(latest.tags).rootId ?? latest.id,
+      threadId: latest.parentEventId,
+      section: 'DMs',
+      source: source,
+      title: source,
+      channelMessages: sorted,
+      message: latest.content,
+      tags: latest.tags,
+      author: latest.pubkey,
+      kind: 'Source',
+      at: latest.createdAt,
+      // Recipient tags on DMs address the conversation's participants.
+      mentionIds: const <String>{},
+      marks: {for (final e in sorted) e.id: e.createdAt},
+    ));
+  }
   result.sort(_compareHomeCards);
   return result;
 });
