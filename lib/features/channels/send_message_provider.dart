@@ -440,10 +440,14 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
         ref.read(channelMembersProvider(channelId).future),
     readUserCache: () => ref.read(userCacheProvider),
     // Only the directory already held: a cold notification reply must not
-    // start a directory read that main never makes there.
-    readKnownAgentPubkeys: () => ref.exists(knownAgentPubkeysProvider)
-        ? ref.read(knownAgentPubkeysProvider)
-        : const {},
+    // start a directory read that main never makes there. Agents a
+    // conversation resolved directly count too, so a 1:1 agent outside the
+    // latest-100 directory still wakes.
+    readKnownAgentPubkeys: () => {
+      if (ref.exists(knownAgentPubkeysProvider))
+        ...ref.read(knownAgentPubkeysProvider),
+      ...ref.read(resolvedAgentPubkeysProvider),
+    },
     addLocalMessage: (channelId, event) {
       if (timeline) {
         ref.read(messages(channelId).notifier).addLocalMessage(event);

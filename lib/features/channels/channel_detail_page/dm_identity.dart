@@ -47,6 +47,7 @@ Future<void Function()> _subscribeToDmIdentityUpdates(
       }
     } else if (event.kind == 10100) {
       agentPubkeys.add(event.pubkey.toLowerCase());
+      ref.read(resolvedAgentPubkeysProvider.notifier).add(event.pubkey);
       publishAgentPubkeys();
       ref.invalidate(agentDirectoryProvider);
       ref.invalidate(agentOwnersProvider);

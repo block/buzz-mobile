@@ -139,6 +139,29 @@ List<AgentDirectoryEntry> _heldAgentDirectory(Ref ref) =>
     ref.watch(_agentDirectoryMemoProvider).agents ??
     const [];
 
+/// Agents identified one at a time, such as a DM partner whose own kind
+/// 10100 a conversation looked up directly, which can fall outside the
+/// latest-100 directory. Only positive evidence is added, and it lasts for the
+/// relay scope, so a send reads it without waiting on the network.
+final resolvedAgentPubkeysProvider =
+    NotifierProvider<ResolvedAgentPubkeys, Set<String>>(
+      ResolvedAgentPubkeys.new,
+    );
+
+class ResolvedAgentPubkeys extends Notifier<Set<String>> {
+  @override
+  Set<String> build() {
+    ref.watch(relayConfigProvider);
+    return const {};
+  }
+
+  void add(String pubkey) {
+    final key = pubkey.toLowerCase();
+    if (state.contains(key)) return;
+    state = Set.unmodifiable({...state, key});
+  }
+}
+
 /// Pubkeys currently known to represent agents across the active relay.
 ///
 /// Message surfaces that do not own channel membership can use this shared

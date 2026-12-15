@@ -78,8 +78,19 @@ final class TextOutboxDelivery {
         // live send's rule. A saved one is republished exactly as signed:
         // its own tags are the recipients, and passing no partners keeps the
         // sender from deciding them again.
+        // The saved recipients hold the 1:1 partner tag decided at queue
+        // time; it is kept, so a restart before the directory loads doesn't
+        // drop a known agent's wake.
         final recipients = saved == null
-            ? draft.mentions ?? draft.recipients
+            ? draft.mentions == null
+                  ? draft.recipients
+                  : [
+                      ...draft.mentions!,
+                      for (final pubkey in draft.recipients)
+                        if (draft.dmPartners?.contains(pubkey) == true &&
+                            !draft.mentions!.contains(pubkey))
+                          pubkey,
+                    ]
             : readMentionTags(saved.tags).mentions;
         await sender.call(
           channelId: draft.channelId,

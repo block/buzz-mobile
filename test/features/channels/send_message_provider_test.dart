@@ -671,6 +671,48 @@ void main() {
     await result;
   });
 
+  test('a 1:1 agent the DM resolved directly, outside the latest-100 '
+      'directory and with a plain profile, is tagged on a live send', () async {
+    final session = _PendingPublishRelaySession();
+    final signingKey = nostr.Keys.generate().nsec;
+    final sender = nostr.Keys(
+      nostr.Nip19.decode(payload: signingKey).data,
+    ).public;
+    final agent = 'd' * 64;
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(() => _Config(signingKey)),
+        relaySessionProvider.overrideWith(() => session),
+        channelMembersProvider.overrideWith(
+          (ref, _) async => [_member(sender), _member(agent)],
+        ),
+        // No owner and no declaration: only the DM's direct lookup knows.
+        userCacheProvider.overrideWith(
+          () =>
+              _Cache({agent: UserProfile(pubkey: agent, declaresAgent: false)}),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    // The DM page found the agent's own kind 10100.
+    container.read(resolvedAgentPubkeysProvider.notifier).add(agent);
+
+    final result = container.read(sendMessageProvider)(
+      channelId: _channelId,
+      content: 'hello',
+      channel: _dmChannel([sender, agent]),
+    );
+    await session.published;
+
+    expect(session.event.tags.where((tag) => tag.first == 'p').toList(), [
+      ['p', agent],
+    ]);
+    expect(container.exists(knownAgentPubkeysProvider), isFalse);
+
+    session.accept();
+    await result;
+  });
+
   test('cancels delivery after the active community changes', () async {
     final container = ProviderContainer();
     addTearDown(container.dispose);

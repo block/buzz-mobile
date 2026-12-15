@@ -468,6 +468,28 @@ void main() {
     expect(await store.list(_scope), isEmpty);
   });
 
+  test('a 1:1 agent known when queued keeps its tag when signed after a '
+      'restart, before the directory loads, from a plain profile', () async {
+    final agent = await queueAgentDm();
+    reopen();
+
+    // Restored without its owner or declaration, and no directory held.
+    final relay = _Relay();
+    expect(
+      await delivery(
+        relay,
+        profiles: {agent: UserProfile(pubkey: agent, declaresAgent: false)},
+      ).drain(_scope, () => true),
+      isFalse,
+    );
+    expect(
+      relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+      [
+        ['p', agent],
+      ],
+    );
+  });
+
   test('a queued DM with a known person, as in a muted DM, signs without '
       'tagging them', () async {
     final human = 'b' * 64;
