@@ -198,8 +198,14 @@ final forumPostListProvider = Provider.family<List<ForumPost>, String>((
   ref,
   channelId,
 ) {
-  final forumPosts = ref.watch(forumPostsStateProvider(channelId)).value?.posts;
-  final messages = ref.watch(forumMessagesStateProvider(channelId)).value;
+  // Only the results are watched, so a read that starts or fails with the
+  // same result does not merge the posts again.
+  final forumPosts = ref
+      .watch(forumPostsStateProvider(channelId).select((state) => state.value))
+      ?.posts;
+  final messages = ref.watch(
+    forumMessagesStateProvider(channelId).select((state) => state.value),
+  );
   return ForumPostsResponse.newest([
     ...?forumPosts,
     ...?messages?.events.map(ForumPost.fromEvent),
