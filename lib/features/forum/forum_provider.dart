@@ -39,7 +39,8 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
 /// A refusal of access to the channel is this read's answer
 /// ([ForumMessages.accessDenied]), not its error. A provider keeps its last
 /// answer through later errors, so the refusal replaces what an earlier read
-/// found and stays until a read succeeds.
+/// found and stays until a read succeeds. The list does not poll while
+/// access is refused; Retry and reopening the forum read again.
 final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
   ref,
   channelId,

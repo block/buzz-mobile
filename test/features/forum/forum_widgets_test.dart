@@ -668,8 +668,10 @@ void main() {
       await _unmount(tester);
     });
 
-    testWidgets('keeps the posts hidden after the desktop and agent read is '
-        'refused access, until a read succeeds', (tester) async {
+    testWidgets('after the desktop and agent read is refused access, hides '
+        'the posts and stops the timer until reopening or Retry succeeds', (
+      tester,
+    ) async {
       final desktopPost = _listEvent(
         'Desktop post',
         kind: _desktopMessage,
@@ -695,10 +697,21 @@ void main() {
       expect(_shownPosts(tester), isEmpty);
       expect(find.text('Failed to load posts'), findsOneWidget);
 
-      // Retry reads both again. The posts from before the refusal stay
-      // hidden while it is pending, and when it fails for another reason.
+      // The timer sends neither read after a refusal.
+      for (var tick = 0; tick < 2; tick++) {
+        await tester.pump(const Duration(seconds: 15));
+        await _settle(tester);
+      }
+      expect(session.forumPostReads, 2);
+      expect(session.messageQueries, hasLength(2));
+      expect(find.text('Failed to load posts'), findsOneWidget);
+
+      // Reopening the forum reads both again. The posts from before the
+      // refusal stay hidden while that is pending, and when it fails for
+      // another reason.
       session.fallbackError = readFailed;
-      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
+      await tester.pumpWidget(_buildForumList(session, open: false));
+      await tester.pumpWidget(_buildForumList(session));
       await _settle(tester);
       expect(session.forumPostReads, 3);
       expect(session.messageQueries, hasLength(3));
@@ -709,17 +722,19 @@ void main() {
       expect(find.text('Failed to load posts'), findsOneWidget);
       expect(find.text(messagesFailed), findsNothing);
 
-      // A read that succeeds shows the posts again.
+      // Retry reads both again, and a read that succeeds shows the posts.
       await tester.tap(find.byKey(const ValueKey('load-error-retry')));
       await _settle(tester);
+      expect(session.forumPostReads, 4);
+      expect(session.messageQueries, hasLength(4));
       session.messageQueries.last.complete([desktopPost]);
       await _settle(tester);
       expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
       await _unmount(tester);
     });
 
-    testWidgets('keeps the posts hidden after the forum-post read is refused '
-        'access, until it succeeds', (tester) async {
+    testWidgets('after the forum-post read is refused access, hides the '
+        'posts and stops the timer until Retry succeeds', (tester) async {
       final session = _ForumListSession(forumPosts: [mobilePost]);
       // No automatic retry, so each failure of the forum-post read settles.
       await tester.pumpWidget(_buildForumList(session, retry: _noRetry));
@@ -735,7 +750,18 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 15));
       await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
       expect(_shownPosts(tester), isEmpty);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+
+      // The timer sends neither read after a refusal.
+      for (var tick = 0; tick < 2; tick++) {
+        await tester.pump(const Duration(seconds: 15));
+        await _settle(tester);
+      }
+      expect(session.forumPostReads, 2);
+      expect(session.messageQueries, hasLength(2));
       expect(find.text('Failed to load posts'), findsOneWidget);
 
       // Another kind of failure does not bring the posts back.

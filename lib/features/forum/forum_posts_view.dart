@@ -69,13 +69,31 @@ class ForumPostsView extends HookConsumerWidget {
       }
     }
 
+    // Whether either read was refused access to the channel, and the
+    // refused read has not succeeded since.
+    bool accessRefused() {
+      final posts = ref.read(postsProvider);
+      final postsRefused =
+          posts.hasError && isRelayChannelAccessDenied(posts.error!);
+      final messagesRefused =
+          ref.read(messagesProvider).value?.accessDenied ?? false;
+      return postsRefused || messagesRefused;
+    }
+
     final paneShown = ConversationPaneScope.isShownOf(context);
     // Periodic refresh (every 15s, matching desktop). A settled deadline
-    // pauses polling of the read it settled on; reopening the forum is the
-    // explicit retry.
+    // pauses polling of the read it settled on, and a refusal of access
+    // pauses polling of both reads; reopening the forum is the explicit
+    // retry.
     useEffect(() {
       // A conversation hidden behind another tab doesn't poll.
       if (!paneShown) return null;
+      // Reopening a forum that was refused access asks again.
+      if (accessRefused()) {
+        Future.microtask(() {
+          if (context.mounted) reloadHiddenList();
+        });
+      }
       // Only a deadline already settled when this surface mounts is a
       // reopen; a first load that fails after mounting is not retried.
       // Hooks run effects during build, so defer the invalidation past it.
@@ -90,6 +108,9 @@ class ForumPostsView extends HookConsumerWidget {
         });
       }
       final timer = Stream.periodic(const Duration(seconds: 15)).listen((_) {
+        // Asking again cannot end a refusal, so the timer sends neither
+        // read. Retry and reopening the forum still do.
+        if (accessRefused()) return;
         if (!isSettledRelayDeadline(ref.read(postsProvider))) {
           ref.invalidate(postsProvider);
         }
