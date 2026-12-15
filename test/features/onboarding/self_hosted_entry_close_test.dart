@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:buzz/shared/widgets/onboarding_loading_page.dart';
 import 'package:buzz/features/onboarding/self_hosted_entry_sheet.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -43,6 +45,18 @@ class _Auth extends AuthNotifier {
     bool Function()? shouldContinue,
     bool activate = true,
   }) async {}
+}
+
+class _HeldAuth extends _Auth {
+  _HeldAuth(this.admission);
+  final Completer<void> admission;
+
+  @override
+  Future<void> authenticateWithCommunity(
+    Community community, {
+    bool Function()? shouldContinue,
+    bool activate = true,
+  }) => admission.future;
 }
 
 void main() {
@@ -106,4 +120,54 @@ void main() {
     // while the page underneath is being revealed.
     expect(bars, hasLength(formBars));
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets(
+    'a join finishing under a dialog closes the entry, not the dialog',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final admission = Completer<void>();
+      late BuildContext root;
+      bool? joined;
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            selfHostedEntryProvider.overrideWithValue(_Entry()),
+            authProvider.overrideWith(() => _HeldAuth(admission)),
+          ],
+          child: Builder(
+            builder: (context) {
+              root = context;
+              return TextButton(
+                onPressed: () async => joined = await showSelfHostedEntry(
+                  context,
+                  relay: 'wss://example.com',
+                  name: 'Example',
+                ),
+                child: const Text('Open join'),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open join'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Create an identity and join').hitTestable());
+      await tester.pump();
+      // A deep link's warning lands on the root navigator while admission runs.
+      unawaited(
+        showDialog<void>(
+          context: root,
+          builder: (_) =>
+              const AlertDialog(title: Text('Community unavailable')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      admission.complete();
+      await tester.pumpAndSettle();
+      expect(joined, isTrue);
+      expect(find.byType(SelfHostedEntrySheet), findsNothing);
+      expect(find.text('Community unavailable'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 }

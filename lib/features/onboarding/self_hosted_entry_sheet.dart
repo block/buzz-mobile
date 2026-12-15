@@ -211,7 +211,14 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
         }
         if (close && current() && context.mounted) {
           closed = true;
-          Navigator.of(context).pop(true);
+          final route = ModalRoute.of(context);
+          if (route == null || route.isCurrent) {
+            Navigator.of(context).pop(true);
+          } else {
+            // Another route (a deep link's dialog) covers this one: close
+            // this route, not the one on top.
+            Navigator.of(context).removeRoute(route, true);
+          }
         }
       } catch (failure, stackTrace) {
         if (current()) {
