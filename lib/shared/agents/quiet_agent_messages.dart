@@ -35,8 +35,9 @@ class _QuietMemo {
   }
 }
 
-/// Quiet message ids by community and identity, kept until the app quits so
-/// switching away and back keeps them quiet. One set per community and
+/// Quiet message ids by community and identity, kept until the app quits
+/// (the newest [_QuietMemo._limit] of each) so switching away and back
+/// keeps them quiet. One set per community and
 /// identity used this run, each bounded by [_QuietMemo._limit].
 final _quietIdsProvider = Provider<Map<String, Set<String>>>((ref) => {});
 
@@ -105,7 +106,8 @@ class _ProfileOwners {
 /// checks the attestation alone, so it doesn't count here. Anyone else,
 /// including a sender whose profile hasn't loaded or been checked yet, is a
 /// person. Agents' mentions of the viewer stay quiet too. A message found
-/// quiet stays quiet for this community and identity until the app quits.
+/// quiet stays quiet for this community and identity until the app quits,
+/// while it is among the newest 10,000 found quiet there.
 ///
 /// Direct messages are never quiet for an agent, even in a named channel:
 /// callers pass the channel's type, and a DM, or a channel whose type isn't
