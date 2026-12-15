@@ -7,9 +7,20 @@ extension ChannelThreadFollowState on ChannelsNotifier {
   /// True for an explicit follow, or, without an explicit unfollow, a thread
   /// the viewer started or replied in: the same threads whose replies count
   /// as the viewer's (see [shouldNotifyForEvent]).
-  bool followsThread(String rootId) {
+  ///
+  /// In an unmuted DM every reply reaches Activity whatever the follow
+  /// state, so only an explicit follow counts there; otherwise Unfollow
+  /// would be offered for a choice that changes nothing.
+  bool followsThread(String rootId, {required String? channelId}) {
     final follows = ref.read(threadFollowsProvider);
     if (follows.unfollowedRootIds.contains(rootId)) return false;
+    if (channelId != null &&
+        (channelById(channelId)?.isDm ?? false) &&
+        !mutedChannelIdsOf(
+          ref.read(channelMutesProvider),
+        ).contains(channelId)) {
+      return follows.followedRootIds.contains(rootId);
+    }
     return isInViewerThread(
       rootId,
       participatedRootIds: _participatedRootIds,

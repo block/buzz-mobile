@@ -169,12 +169,14 @@ Future<void> showMessageActions({
                     // Section cards supply the other half of the 16pt gap.
                     const SizedBox(height: Grid.xxs),
                     // Triage: come back to this message later.
+                    // A Solo chat starts no threads, so it has none to follow.
                     SheetActionSection(
                       children: [
-                        _FollowThreadTile(
-                          message: message,
-                          channelId: channelId,
-                        ),
+                        if (ref.read(channelStartsThreadsProvider(channelId)))
+                          _FollowThreadTile(
+                            message: message,
+                            channelId: channelId,
+                          ),
                       ],
                     ),
                     SheetActionSection(
@@ -696,7 +698,9 @@ class _FollowThreadTile extends ConsumerWidget {
     // Follow acts on the effective thread root: the root for replies, the
     // message itself for potential thread heads (matches desktop).
     final rootId = message.rootId ?? message.id;
-    final following = ref.read(channelsProvider.notifier).followsThread(rootId);
+    final following = ref
+        .read(channelsProvider.notifier)
+        .followsThread(rootId, channelId: channelId);
 
     return ListTile(
       leading: AppListRowIcon(

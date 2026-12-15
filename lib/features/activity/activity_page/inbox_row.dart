@@ -270,7 +270,12 @@ class _InboxRow extends HookConsumerWidget {
     final followRootId = _followRootId;
     final following =
         followRootId != null &&
-        ref.read(channelsProvider.notifier).followsThread(followRootId);
+        ref
+            .read(channelsProvider.notifier)
+            .followsThread(
+              followRootId,
+              channelId: channel?.id ?? item.item.channelId,
+            );
     final reminderChannelId = item.item.channelId;
     final canRemind =
         reminderChannelId != null && ref.read(reminderServiceProvider) != null;

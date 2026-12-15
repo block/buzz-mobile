@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
@@ -49,6 +50,32 @@ void main() {
       expect(session.membershipRequests, 0);
     },
   );
+
+  test('offline restart knows the threads this identity replied in', () async {
+    final root = 'a' * 64;
+    final otherRoot = 'b' * 64;
+    SharedPreferences.setMockInitialValues({
+      'buzz-thread-participation.v1:me': jsonEncode([root]),
+      'buzz-thread-participation.v1:other': jsonEncode([otherRoot]),
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final storage = ChannelListSnapshotStorage(prefs);
+    await storage.write(
+      storage.capture('me', 'https://a.example'),
+      ChannelListSnapshot(
+        channels: [_channel('alpha').toJson()],
+        hiddenDmIds: {},
+      ),
+    );
+    final session = _SnapshotSession([], connected: false);
+    final container = _container(prefs, session);
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    expect(notifier.followsThread(root, channelId: 'alpha'), isTrue);
+    expect(notifier.followsThread(otherRoot, channelId: 'alpha'), isFalse);
+    expect(session.membershipRequests, 0);
+  });
 
   test('fresh read retries a failed initial list', () async {
     SharedPreferences.setMockInitialValues({});

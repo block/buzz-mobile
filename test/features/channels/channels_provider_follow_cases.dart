@@ -69,7 +69,7 @@ void _threadFollowCases() {
         'unfollow it', () async {
       final (container, session, follows) = await start();
       final notifier = container.read(channelsProvider.notifier);
-      expect(notifier.followsThread(root), isFalse);
+      expect(notifier.followsThread(root, channelId: _channelA), isFalse);
 
       session.emit(
         NostrEvent(
@@ -87,13 +87,48 @@ void _threadFollowCases() {
         ),
       );
       await _settle();
-      expect(notifier.followsThread(root), isTrue);
+      expect(notifier.followsThread(root, channelId: _channelA), isTrue);
 
       follows.choose(unfollowed: {root});
-      expect(notifier.followsThread(root), isFalse);
+      expect(notifier.followsThread(root, channelId: _channelA), isFalse);
 
       follows.choose(followed: {'e' * 64});
-      expect(notifier.followsThread('e' * 64), isTrue);
+      expect(notifier.followsThread('e' * 64, channelId: _channelA), isTrue);
+    });
+
+    test('in an unmuted DM only an explicit follow counts, since every '
+        'reply reaches Activity there anyway', () async {
+      final mutes = _TestMutes();
+      final (container, session, follows) = await start(
+        channelType: 'dm',
+        mutes: mutes,
+      );
+      final notifier = container.read(channelsProvider.notifier);
+      session.emit(
+        NostrEvent(
+          id: 'own-reply',
+          pubkey: 'me',
+          createdAt: base + 60,
+          kind: 9,
+          tags: [
+            ['h', _channelA],
+            ['e', root, '', 'root'],
+            ['e', root, '', 'reply'],
+          ],
+          content: 'mine',
+          sig: 'sig',
+        ),
+      );
+      await _settle();
+      expect(notifier.followsThread(root, channelId: _channelA), isFalse);
+
+      mutes.mute(_channelA);
+      await _settle();
+      expect(notifier.followsThread(root, channelId: _channelA), isTrue);
+
+      mutes.unmute();
+      follows.choose(followed: {root});
+      expect(notifier.followsThread(root, channelId: _channelA), isTrue);
     });
 
     test('an already-counted reply stops counting once its thread is '

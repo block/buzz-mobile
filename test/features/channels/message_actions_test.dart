@@ -984,6 +984,36 @@ void main() {
       expect(find.text('Mark read'), findsNothing);
     });
 
+    testWidgets('a thread the viewer replied in offers Unfollow', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'buzz-thread-participation.v1:self': jsonEncode([threadIdRootDash9]),
+      });
+      await _pumpSheet(
+        tester,
+        message: _message(rootId: threadIdRootDash9),
+        prefs: await SharedPreferences.getInstance(),
+      );
+
+      expect(find.text('Unfollow thread'), findsOneWidget);
+      expect(find.text('Follow thread'), findsNothing);
+    });
+
+    testWidgets('a Solo chat offers no thread to follow', (tester) async {
+      await _pumpSheet(
+        tester,
+        message: _message(),
+        prefs: await _mockPrefs(),
+        listChannel: true,
+        listedSolo: true,
+      );
+
+      expect(find.text('Copy text'), findsOneWidget);
+      expect(find.text('Follow thread'), findsNothing);
+      expect(find.text('Unfollow thread'), findsNothing);
+    });
+
     testWidgets('Follow thread toggles the effective root id', (tester) async {
       final prefs = await _mockPrefs();
       await _pumpSheet(
