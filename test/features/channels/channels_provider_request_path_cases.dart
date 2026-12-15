@@ -149,55 +149,196 @@ void _requestPathCases() {
     },
   );
 
-  test(
-    'latest discovered roster owns Huddle filtering and member counts',
-    () async {
-      final session = _FakeRelaySession(
-        memberships: [
-          _membership(
-            _channelA,
-            'me',
-            additionalPubkey: 'alice',
-            createdAt: 2,
-            eventId: 'new-a',
-          ),
-          _membership(
-            _channelB,
-            'me',
-            ownerPubkey: 'me',
-            createdAt: 2,
-            eventId: 'new-b',
-          ),
-          _membership(_channelA, 'me', eventId: 'old-a'),
-          _membership(
-            _channelB,
-            'me',
-            ownerPubkey: 'imposter',
-            eventId: 'old-b',
-          ),
-        ],
-        metadata: [
-          _meta(id: _channelA, name: 'General'),
-          _meta(id: _channelB, name: 'Huddle', visibility: 'private'),
-        ],
-        huddleStarts: [
-          _huddleStart(pubkey: 'me', parent: _channelA, backing: _channelB),
-        ],
-      );
+  // The rosters are parsed a slice at a time while the list's other reads
+  // are in flight, and the list is still published once, whole.
+  test('latest discovered roster owns Huddle filtering, member counts and '
+      'the roster cache, parsed in one go or in slices', () async {
+    final configuredSlice = debugRosterSlice;
+    final configuredPause = debugRosterPause;
+    addTearDown(() {
+      debugRosterSlice = configuredSlice;
+      debugRosterPause = configuredPause;
+    });
+    const dm = _channelD;
+    NostrEvent roster(
+      String channel,
+      List<List<String>> tags, {
+      int createdAt = 2,
+      String? id,
+    }) => NostrEvent(
+      id: id ?? 'roster-$channel',
+      pubkey: 'relay',
+      createdAt: createdAt,
+      kind: 39002,
+      tags: [
+        ['d', channel],
+        ...tags,
+      ],
+      content: '',
+      sig: 'sig',
+    );
+    _FakeRelaySession newSession() => _FakeRelaySession(
+      memberships: [
+        // A key in two cases is one member. Tags that name no member, or
+        // are not member tags, count for nothing.
+        roster(_channelA, const [
+          ['p', 'me', '', 'owner'],
+          ['p', 'alice'],
+          ['x', 'not-a-member'],
+          ['p', 'ALICE', 'wss://relay.example'],
+          ['p'],
+          ['p', 'helper', '', 'bot'],
+        ], id: 'new-a'),
+        _membership(
+          _channelB,
+          'me',
+          ownerPubkey: 'me',
+          createdAt: 2,
+          eventId: 'new-b',
+        ),
+        _membership(_channelA, 'me', eventId: 'old-a'),
+        _membership(_channelB, 'me', ownerPubkey: 'imposter', eventId: 'old-b'),
+        roster(dm, const [
+          ['p', 'me'],
+          ['p', 'bob'],
+        ], createdAt: 3),
+      ],
+      metadata: [
+        _meta(id: _channelA, name: 'General'),
+        _meta(id: _channelB, name: 'Huddle', visibility: 'private'),
+        _meta(id: dm, name: 'DM', channelType: 'dm', visibility: 'private'),
+      ],
+      huddleStarts: [
+        _huddleStart(pubkey: 'me', parent: _channelA, backing: _channelB),
+      ],
+    );
+    // What a list read leaves: the published lists, and each roster.
+    Future<({List<String> published, Map<String, List<String>> rosters})>
+    outcome(_FakeRelaySession session, {bool Function()? during}) async {
       final container = _buildContainer(session: session);
       addTearDown(container.dispose);
-      final channels = await container.read(channelsProvider.future);
-      expect(channels.single.id, _channelA);
-      expect(channels.single.memberCount, 2);
-      expect(
-        container
-            .read(channelsProvider.notifier)
-            .cachedMembersForChannel(_channelA)
-            .map((member) => member.pubkey),
-        ['me', 'alice'],
+      final published = <String>[];
+      container.listen(channelsProvider, (_, next) {
+        if (next.asData?.value case final channels?) {
+          published.add(
+            jsonEncode([for (final channel in channels) channel.toJson()]),
+          );
+        }
+      });
+      // Nothing of a read shows while its rosters are being parsed.
+      bool nothingShown() =>
+          published.isEmpty &&
+          container
+              .read(channelsProvider.notifier)
+              .cachedMembersForChannel(_channelA)
+              .isEmpty;
+      if (during != null) {
+        debugRosterPause = () async {
+          expect(nothingShown(), isTrue);
+          expect(during(), isTrue);
+          await Future<void>.delayed(Duration.zero);
+          expect(nothingShown(), isTrue);
+        };
+      }
+      await container.read(channelsProvider.future);
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      return (
+        published: published,
+        rosters: {
+          for (final channel in [_channelA, _channelB, dm])
+            channel: [
+              for (final member in notifier.cachedMembersForChannel(channel))
+                '${member.pubkey} ${member.role} '
+                    '${member.joinedAt.millisecondsSinceEpoch} '
+                    '${member.joinedAt.isUtc}',
+            ],
+        },
       );
-    },
-  );
+    }
+
+    final whole = await outcome(newSession());
+    expect(whole.published, hasLength(1));
+    final channels = (jsonDecode(whole.published.single) as List)
+        .cast<Map<String, dynamic>>();
+    expect(
+      [for (final channel in channels) channel['id']],
+      [_channelA, dm],
+      reason: 'the Huddle room its newest roster owns is not listed',
+    );
+    expect([for (final channel in channels) channel['member_count']], [3, 2]);
+    expect(whole.rosters, {
+      _channelA: [
+        'me owner 2000 true',
+        'alice member 2000 true',
+        'ALICE member 2000 true',
+        'helper bot 2000 true',
+      ],
+      _channelB: ['me owner 2000 true'],
+      dm: ['me member 3000 true', 'bob member 3000 true'],
+    });
+
+    // The three rosters kept hold twelve tags. A slice of one tag pauses
+    // before every tag but the first.
+    for (final slice in [1, 4]) {
+      debugRosterSlice = slice;
+      var pauses = 0;
+      final sliced = await outcome(
+        newSession(),
+        during: () {
+          pauses++;
+          return true;
+        },
+      );
+      debugRosterPause = configuredPause;
+      expect(pauses, slice == 1 ? 11 : 2, reason: 'slice of $slice');
+      expect(sliced.published, whole.published, reason: 'slice of $slice');
+      expect(sliced.rosters, whole.rosters, reason: 'slice of $slice');
+    }
+
+    // A read retired while its rosters are being parsed installs nothing
+    // and parses no further.
+    debugRosterSlice = configuredSlice;
+    final session = newSession();
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    debugRosterSlice = 1;
+    final held = Completer<void>();
+    final release = Completer<void>();
+    var pauses = 0;
+    debugRosterPause = () {
+      pauses++;
+      // The older read's first pause is held. The newer read's pass.
+      if (held.isCompleted) return Future<void>.delayed(Duration.zero);
+      held.complete();
+      return release.future;
+    };
+    final older = notifier.refresh();
+    await held.future;
+    session.memberships = [
+      roster(_channelC, const [
+        ['p', 'me'],
+        ['p', 'carol'],
+      ]),
+    ];
+    session.metadata = [_meta(id: _channelC, name: 'Later')];
+    await notifier.refresh();
+    expect(pauses, 3, reason: 'the newer read pauses before two of its tags');
+    release.complete();
+    await older;
+    await _settle();
+    expect(pauses, 3, reason: 'a retired read went on parsing its rosters');
+    expect(container.read(channelsProvider).requireValue.map((c) => c.id), [
+      _channelC,
+    ], reason: 'a retired read installed its own channel list');
+    expect(notifier.cachedMembersForChannel(_channelA), isEmpty);
+    expect(notifier.cachedMembersForChannel(_channelC).map((m) => m.pubkey), [
+      'me',
+      'carol',
+    ]);
+  });
 }
 
 NostrEvent _requestProfile(

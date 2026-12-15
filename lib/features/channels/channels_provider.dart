@@ -412,6 +412,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
     // Step 1: find the channels I'm a member of via kind:39002.
     final memberships = await _readMemberships(fence, session, myPk);
+    // Parsed in slices while the reads below are in flight.
+    final rostersRequest = _readRosters(memberships, () => !fence.isNewest);
     final memberChannelIds = memberships
         .map((e) => e.getTagValue('d'))
         .whereType<String>()
@@ -537,9 +539,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ]);
       return (await displayNamesRequest, await latestEventsRequest);
     }());
+    final rosters = await _fenced(fence, rostersRequest);
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
-    _cacheMemberSnapshots(memberships, replaceAll: true);
+    _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
     _hasAuthoritativeMemberships = true;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
     // then incomplete, so it stays counted as unread and is retried.
@@ -562,11 +565,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       channels.add(channel);
     }
 
-    // Use the membership snapshots already fetched above for both Huddle
-    // linkage validation and member-count hydration.
-    final memberCounts = _memberCountsByChannelId(memberships);
     for (var i = 0; i < channels.length; i++) {
-      final count = memberCounts[channels[i].id];
+      final count = rosters.memberCounts[channels[i].id];
       if (count != null) {
         channels[i] = channels[i].copyWith(memberCount: count);
       }
