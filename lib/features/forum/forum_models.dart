@@ -173,7 +173,18 @@ class ForumPostsResponse {
   final List<ForumPost> posts;
   final int? nextCursor;
 
-  const ForumPostsResponse({required this.posts, this.nextCursor});
+  /// Whether the relay refused access to the channel. Nothing of the forum
+  /// is shown while this is the last answer.
+  final bool accessDenied;
+
+  const ForumPostsResponse({required this.posts, this.nextCursor})
+    : accessDenied = false;
+
+  /// The relay refused access to the channel.
+  const ForumPostsResponse.accessDenied()
+    : posts = const [],
+      nextCursor = null,
+      accessDenied = true;
 
   factory ForumPostsResponse.fromJson(Map<String, dynamic> json) {
     final messages = json['messages'] as List<dynamic>? ?? const [];

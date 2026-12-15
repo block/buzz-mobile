@@ -59,38 +59,34 @@ class ForumPostsView extends HookConsumerWidget {
       }
     }
 
-    // Retry for a list that is not shown, and reopening a forum that was
-    // refused access: reads both kinds of post again. A relay can refuse
-    // the forum-post read and answer the desktop and agent read with no
-    // posts, so that answer is not kept once access may be back.
-    void reloadHiddenList() {
+    // Recovers a list hidden by a failed load or a refusal of access, from
+    // Retry or on reopening the forum: reads both kinds of post again. A
+    // relay can refuse the forum-post read and answer the desktop and agent
+    // read with no posts, so that answer is not kept once access may be
+    // back.
+    void recoverHiddenList() {
       ref.invalidate(postsProvider);
       reloadMessages();
     }
 
-    // Whether either read was refused access to the channel, and the
-    // refused read has not succeeded since.
-    bool accessRefused() {
-      final posts = ref.read(postsProvider);
-      final postsRefused =
-          posts.hasError && isRelayChannelAccessDenied(posts.error!);
-      final messagesRefused =
-          ref.read(messagesProvider).value?.accessDenied ?? false;
-      return postsRefused || messagesRefused;
-    }
+    // Whether either read was refused access to the channel. Each read
+    // keeps its refusal, through later failures, until that read succeeds.
+    bool accessRefused() =>
+        (ref.read(postsProvider).value?.accessDenied ?? false) ||
+        (ref.read(messagesProvider).value?.accessDenied ?? false);
 
     final paneShown = ConversationPaneScope.isShownOf(context);
     // Periodic refresh (every 15s, matching desktop). A settled deadline
-    // pauses polling of the read it settled on, and a refusal of access
-    // pauses polling of both reads; reopening the forum is the explicit
-    // retry.
+    // pauses polling of the read it settled on. A refusal of access is for
+    // the whole channel, so it pauses polling of both reads. The Retry
+    // button and reopening the forum are the explicit retries.
     useEffect(() {
       // A conversation hidden behind another tab doesn't poll.
       if (!paneShown) return null;
-      // Reopening a forum that was refused access asks again.
+      // Reopening a forum that was refused access reads both again.
       if (accessRefused()) {
         Future.microtask(() {
-          if (context.mounted) reloadHiddenList();
+          if (context.mounted) recoverHiddenList();
         });
       }
       // Only a deadline already settled when this surface mounts is a
@@ -107,8 +103,6 @@ class ForumPostsView extends HookConsumerWidget {
         });
       }
       final timer = Stream.periodic(const Duration(seconds: 15)).listen((_) {
-        // Asking again cannot end a refusal, so the timer sends neither
-        // read. Retry and reopening the forum still do.
         if (accessRefused()) return;
         if (!isSettledRelayDeadline(ref.read(postsProvider))) {
           ref.invalidate(postsProvider);
@@ -120,9 +114,14 @@ class ForumPostsView extends HookConsumerWidget {
       return timer.cancel;
     }, [channel.id, paneShown]);
 
-    // Keep the list hidden until the desktop and agent read succeeds after
-    // an access refusal. A later loading or error state keeps the refusal.
-    final accessDenied = messagesAsync.value?.accessDenied ?? false;
+    // After an access refusal, keep the list hidden until the read that
+    // was refused succeeds. A later loading or error state keeps the refusal.
+    final postsDenied = postsAsync.value?.accessDenied ?? false;
+    final messagesDenied = messagesAsync.value?.accessDenied ?? false;
+    final accessDenied = postsDenied || messagesDenied;
+    final deniedReadLoading =
+        (postsDenied && postsAsync.isLoading) ||
+        (messagesDenied && messagesAsync.isLoading);
     // A first read, or a retry of a failed one. A read that follows a
     // successful one shows no loading indicator, like the forum-post read.
     final messagesLoading =
@@ -164,12 +163,12 @@ class ForumPostsView extends HookConsumerWidget {
                   )
                 : null,
             body: accessDenied
-                ? messagesAsync.isLoading
+                ? deniedReadLoading
                       ? _Loading(topInset: topInset)
                       : _LoadFailed(
                           topInset: topInset,
                           message: 'Failed to load posts',
-                          onRetry: reloadHiddenList,
+                          onRetry: recoverHiddenList,
                         )
                 : postsAsync.when(
                     // A retry from an error shows loading, not the stale error and its Retry.
@@ -178,7 +177,7 @@ class ForumPostsView extends HookConsumerWidget {
                     error: (e, _) => _LoadFailed(
                       topInset: topInset,
                       message: 'Failed to load posts',
-                      onRetry: reloadHiddenList,
+                      onRetry: recoverHiddenList,
                     ),
                     data: (_) {
                       if (posts.isEmpty) {

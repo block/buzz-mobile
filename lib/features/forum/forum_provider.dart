@@ -15,14 +15,27 @@ const _postListLimit = 50;
 /// The forum list shows these together with the desktop and agent posts of
 /// [forumMessagesProvider]; [forumPostListProvider] merges the two.
 /// Invalidate to refresh (e.g. after creating a new post).
+///
+/// A refusal of access to the channel is this read's answer
+/// ([ForumPostsResponse.accessDenied]), not its error, as it is for
+/// [forumMessagesProvider]. An answer is not retried automatically, and a
+/// provider keeps its last answer through later errors, so the refusal
+/// replaces what an earlier read found and stays until a read succeeds.
 final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
   ref,
   channelId,
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
-  final events = await session.fetchHistory(
-    NostrFilters.forumPosts(channelId, limit: _postListLimit),
-  );
+  final List<NostrEvent> events;
+  try {
+    events = await session.fetchHistory(
+      NostrFilters.forumPosts(channelId, limit: _postListLimit),
+    );
+  } catch (error) {
+    if (!isRelayChannelAccessDenied(error)) rethrow;
+    debugPrint('[forumPostsProvider] access refused for $channelId: $error');
+    return const ForumPostsResponse.accessDenied();
+  }
   return ForumPostsResponse.fromEvents(events, limit: _postListLimit);
 });
 
@@ -82,8 +95,8 @@ class ForumMessages {
 /// [forumMessagesProvider], merged from whichever of the two has answered.
 ///
 /// The forum list shows less than this at two times: nothing until the
-/// forum-post read has answered, and nothing while access to the channel is
-/// refused ([ForumMessages.accessDenied]).
+/// forum-post read has answered, and nothing while either read's last
+/// answer is a refusal of access to the channel.
 final forumPostListProvider = Provider.family<List<ForumPost>, String>((
   ref,
   channelId,

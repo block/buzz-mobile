@@ -397,6 +397,15 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
 }
 
+/// Lets [seconds] pass one second at a time, so the screen follows each
+/// timer before the next one fires.
+Future<void> _elapse(WidgetTester tester, {required int seconds}) async {
+  for (var second = 0; second < seconds; second++) {
+    await tester.pump(const Duration(seconds: 1));
+  }
+  await _settle(tester);
+}
+
 /// Unmounts the list once the live subscriptions its post cards opened have
 /// stopped waiting for the relay to confirm them.
 Future<void> _unmount(WidgetTester tester) async {
@@ -748,18 +757,16 @@ void main() {
     });
 
     testWidgets('after the forum-post read is refused access, hides the '
-        'posts and stops the timer until reopening or Retry succeeds', (
-      tester,
-    ) async {
+        'posts and reads again only on reopening or Retry, until a Retry '
+        'succeeds', (tester) async {
       final desktopPost = _listEvent(
         'Desktop post',
         kind: _desktopMessage,
         createdAt: 300,
       );
       final session = _ForumListSession(forumPosts: [mobilePost]);
-      // No automatic retry, so each failure of the forum-post read settles.
-      Widget list({bool open = true}) =>
-          _buildForumList(session, open: open, retry: _noRetry);
+      // The app's own retry policy for failed reads applies throughout.
+      Widget list({bool open = true}) => _buildForumList(session, open: open);
       await tester.pumpWidget(list());
       await _settle(tester);
       session.messageQueries.last.complete([desktopPost]);
@@ -779,13 +786,12 @@ void main() {
       expect(_shownPosts(tester), isEmpty);
       expect(find.text('Failed to load posts'), findsOneWidget);
 
-      // The timer sends neither read after a refusal.
-      for (var tick = 0; tick < 2; tick++) {
-        await tester.pump(const Duration(seconds: 15));
-        await _settle(tester);
-      }
+      // Nothing reads again on its own: not the retry policy, which repeats
+      // an ordinary failure for most of a minute, and not the timer.
+      await _elapse(tester, seconds: 90);
       expect(session.forumPostReads, 2);
       expect(session.messageQueries, hasLength(2));
+      expect(_shownPosts(tester), isEmpty);
       expect(find.text('Failed to load posts'), findsOneWidget);
 
       // Reopening the forum reads both again, and is refused again.
@@ -797,62 +803,50 @@ void main() {
       expect(session.forumPostReads, 3);
       expect(session.messageQueries, hasLength(3));
       expect(_shownPosts(tester), isEmpty);
+      expect(find.text('Failed to load posts'), findsOneWidget);
 
-      // Another kind of failure does not bring the posts back.
-      session.forumPostsError = Exception('reset');
+      // Retry reads both again, and the forum-post read times out. The
+      // retry policy repeats a timed-out read on its own and then gives up.
+      // The refusal is kept through that: the posts stay hidden, and the
+      // timer still sends neither read. A timer that ran would send the
+      // desktop and agent query on every tick.
+      session.forumPostsError = RelayTimeoutException(
+        RelayCall.history,
+        'Relay history request timed out',
+      );
       await tester.tap(find.byKey(const ValueKey('load-error-retry')));
       await _settle(tester);
+      expect(session.forumPostReads, 4);
+      expect(session.messageQueries, hasLength(4));
       session.messageQueries.last.complete(const []);
-      await _settle(tester);
+      await _elapse(tester, seconds: 20);
+      // Still repeating the read: loading, with nothing of the forum shown.
+      expect(_shownPosts(tester), isEmpty);
+      expect(find.text('Failed to load posts'), findsNothing);
+      await _elapse(tester, seconds: 70);
       expect(_shownPosts(tester), isEmpty);
       expect(find.text('Failed to load posts'), findsOneWidget);
+      expect(session.messageQueries, hasLength(4));
+      final readsWhenRetriesEnded = session.forumPostReads;
+      await _elapse(tester, seconds: 30);
+      expect(session.forumPostReads, readsWhenRetriesEnded);
+      expect(session.messageQueries, hasLength(4));
 
       // With access back, Retry reads both again and shows the posts.
       session.forumPostsError = null;
       await tester.tap(find.byKey(const ValueKey('load-error-retry')));
       await _settle(tester);
-      expect(session.forumPostReads, 5);
+      expect(session.forumPostReads, readsWhenRetriesEnded + 1);
       expect(session.messageQueries, hasLength(5));
       session.messageQueries.last.complete([desktopPost]);
       await _settle(tester);
       expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-      await _unmount(tester);
-    });
 
-    testWidgets('with the app\'s automatic retry, the timer still sends '
-        'neither read after the forum-post read is refused access', (
-      tester,
-    ) async {
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-
-      session.forumPostsError = RelayClosedException(
-        RelayCall.history,
-        'restricted: not a channel member',
-      );
-      await tester.pump(const Duration(seconds: 15));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      // The app's retry policy repeats the refused read on its own, with a
-      // growing wait, and then gives up. Timer ticks fall inside that time.
-      for (var second = 0; second < 60; second++) {
-        await tester.pump(const Duration(seconds: 1));
-      }
-      await _settle(tester);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-      expect(session.messageQueries, hasLength(2));
-      final readsWhenSettled = session.forumPostReads;
-
-      for (var tick = 0; tick < 2; tick++) {
-        await tester.pump(const Duration(seconds: 15));
-        await _settle(tester);
-      }
-      expect(session.forumPostReads, readsWhenSettled);
-      expect(session.messageQueries, hasLength(2));
-      expect(find.text('Failed to load posts'), findsOneWidget);
+      // The timer reads both again.
+      await _elapse(tester, seconds: 15);
+      expect(session.forumPostReads, greaterThan(readsWhenRetriesEnded + 1));
+      expect(session.messageQueries.length, greaterThan(5));
+      session.messageQueries.last.complete([desktopPost]);
       await _unmount(tester);
     });
 
