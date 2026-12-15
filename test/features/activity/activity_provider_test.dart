@@ -34,6 +34,10 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   _subscriptions = [];
   Completer<void>? mentionFetchGate;
 
+  /// Holds each first-page [queryRelay] batch (no `until`), not the pages
+  /// read past it.
+  Completer<void>? batchGate;
+
   /// Every batch [queryRelay] was asked for, in order.
   final List<List<NostrFilter>> queries = [];
 
@@ -98,6 +102,10 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     queryFilterCounts.add(filters.length);
     queries.add(filters);
+    final batch = batchGate;
+    if (batch != null && filters.every((filter) => filter.until == null)) {
+      await batch.future;
+    }
     if (failHistory) throw StateError('relay unavailable');
     if (failDmHistory && filters.any((f) => f.tags.containsKey('#h'))) {
       throw StateError('DM read failed');
@@ -644,6 +652,107 @@ void main() {
       await pumpEventQueue();
       expect(session.queries.length, reads);
       expect(await container.read(activityProvider.future), same(feed));
+    });
+  }
+
+  // Each naming lands while a read's first batch is on the relay. Two are
+  // caught by the read itself; a third reaches the read cap and is caught
+  // once the feed is published.
+  for (final namings in [2, 3]) {
+    test('$namings namings across the first reads still page past every '
+        'quiet mention', () async {
+      final agent = 'a' * 64;
+      final person = 'b' * 64;
+      final ids = ['one', 'two', 'three'].take(namings).toList();
+      NostrEvent mention(String id, String author, String channel, int at) =>
+          NostrEvent(
+            id: id,
+            pubkey: author,
+            createdAt: 1_700_000_000 + at,
+            kind: 9,
+            tags: [
+              const ['p', 'me_pk'],
+              ['h', channel],
+            ],
+            content: 'progress',
+            sig: '',
+          );
+      // 40 older person mentions behind 50 agent mentions spread over the
+      // channels.
+      final session = _RecordingSessionNotifier();
+      for (var i = 0; i < 40; i++) {
+        session.seed(
+          mention('person-${i.toString().padLeft(2, '0')}', person, 'one', i),
+        );
+      }
+      for (var i = 0; i < 50; i++) {
+        session.seed(
+          mention(
+            'agent-${i.toString().padLeft(2, '0')}',
+            agent,
+            ids[i % namings],
+            100 + i,
+          ),
+        );
+      }
+      Channel channel(String id) => Channel(
+        id: id,
+        name: id,
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'x',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier([for (final id in ids) channel(id)]),
+          ),
+          quietAgentScopesProvider.overrideWith(_QuietScopes.new),
+          knownAgentPubkeysProvider.overrideWithValue({agent}),
+          userCacheProvider.overrideWith(_NoProfiles.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      void name(Iterable<String> channels) {
+        (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
+          QuietAgentScopes.of([
+            for (final id in channels) QuietAgentConversation.channel(id),
+          ]),
+        );
+        container.read(quietAgentMessagesProvider);
+      }
+
+      await container.read(channelsProvider.future);
+      var gate = session.batchGate = Completer<void>();
+      final inbox = container.listen(inboxItemsProvider, (_, _) {});
+      addTearDown(inbox.close);
+      await pumpEventQueue();
+      for (var k = 1; k <= namings; k++) {
+        name(ids.take(k));
+        final next = k < namings ? Completer<void>() : null;
+        session.batchGate = next;
+        gate.complete();
+        if (next == null) break;
+        await pumpEventQueue();
+        gate = next;
+      }
+
+      var feed = await container.read(activityProvider.future);
+      if (namings == 3) {
+        await pumpEventQueue();
+        feed = await container.read(activityProvider.future);
+      }
+      expect(feed.mentions, hasLength(40));
+      expect(feed.mentions.every((item) => item.pubkey == person), isTrue);
+      expect(feed.complete, isTrue);
+      expect(inbox.read(), hasLength(40));
     });
   }
 

@@ -124,6 +124,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
     ref.listen(quietAgentMessagesProvider, (_, _) => requiet());
     ref.listen(channelsProvider.select(_channelTypesKey), (_, _) => requiet());
+    // A change after a read's last check found no published feed to check,
+    // so each feed is checked as it is published.
+    listenSelf((_, next) {
+      if (next is AsyncData<HomeFeedResponse>) {
+        _rereadIfLostToQuiet(generation);
+      }
+    });
 
     final response = await _read();
     if (sessionState.status == SessionStatus.connected &&
@@ -508,18 +515,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return ids.join(',');
   }
 
-  /// Reads the feed, and once more when messages turned quiet while it was
-  /// read and a full source lost items to them, so the second read pages
-  /// past them.
+  /// Reads the feed, and again while messages that turned quiet during a
+  /// read made a full source lose items it showed, so the next read pages
+  /// past them. Three reads at most; the published feed is checked again
+  /// ([_rereadIfLostToQuiet]).
   Future<HomeFeedResponse> _read() async {
-    final first = await _fetch();
-    final windows = _fullWindows[first];
-    if (!ref.mounted ||
-        windows == null ||
-        !_lostToQuiet(windows, _quietTest())) {
-      return first;
+    const maxReads = 3;
+    var feed = await _fetch();
+    for (var reads = 1; reads < maxReads; reads++) {
+      final windows = _fullWindows[feed];
+      if (!ref.mounted ||
+          windows == null ||
+          !_lostToQuiet(windows, _quietTest())) {
+        break;
+      }
+      feed = await _fetch();
     }
-    return _fetch();
+    return feed;
   }
 
   Future<HomeFeedResponse> _fetch() async {
