@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
 import 'package:buzz/features/forum/forum_posts_view.dart';
@@ -21,6 +22,7 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
+import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 part 'forum_reply_draft.dart';
@@ -117,9 +119,9 @@ Widget _buildPostsView({
       savedPrefsProvider.overrideWithValue(_testPrefs),
       if (session != null) ...session.overrides,
       forumPostsProvider(ch.id).overrideWith((ref) async => postsResponse),
+      forumMessagesProvider(ch.id).overrideWith((ref) async => const []),
       relayClientProvider.overrideWithValue(
         RelayClient(baseUrl: 'http://localhost:3000'),
-        forumMessagesProvider(ch.id).overrideWith((ref) async => const []),
       ),
     ],
     child: MaterialApp(
@@ -227,25 +229,156 @@ class _CountingForumSession extends RelaySessionNotifier {
   }
 }
 
-Widget _buildLiveForum(_CountingForumSession session, Widget child) =>
-    ProviderScope(
-      // Isolate the timers from Riverpod's own error retry.
-      retry: (_, _) => null,
-      overrides: [
-        relaySessionProvider.overrideWith(() => session),
-        userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(const {})),
-        knownAgentPubkeysProvider.overrideWithValue(const {}),
-        profileProvider.overrideWith(() => _FakeProfileNotifier()),
-        savedPrefsProvider.overrideWithValue(_testPrefs),
-        relayClientProvider.overrideWithValue(
-          RelayClient(baseUrl: 'http://localhost:3000'),
-        ),
-      ],
-      child: MaterialApp(
-        theme: AppTheme.light(),
-        home: Scaffold(body: child),
-      ),
+Widget _buildLiveForum(
+  RelaySessionNotifier session,
+  Widget child, {
+  // Isolate the timers from Riverpod's own error retry.
+  Duration? Function(int retryCount, Object error) retry = _noRetry,
+  List<Override> overrides = const [],
+}) => ProviderScope(
+  retry: retry,
+  overrides: [
+    ...overrides,
+    relaySessionProvider.overrideWith(() => session),
+    userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(const {})),
+    knownAgentPubkeysProvider.overrideWithValue(const {}),
+    profileProvider.overrideWith(() => _FakeProfileNotifier()),
+    savedPrefsProvider.overrideWithValue(_testPrefs),
+    relayClientProvider.overrideWithValue(
+      RelayClient(baseUrl: 'http://localhost:3000'),
+    ),
+  ],
+  child: MaterialApp(
+    theme: AppTheme.light(),
+    home: Scaffold(body: child),
+  ),
+);
+
+Duration? _noRetry(int retryCount, Object error) => null;
+
+const _desktopMessage = 9;
+const _agentMessage = 40002;
+
+NostrEvent _listEvent(
+  String content, {
+  required int kind,
+  required int createdAt,
+  String pubkey = 'alice',
+}) => NostrEvent(
+  id: 'id of $content',
+  pubkey: pubkey,
+  createdAt: createdAt,
+  kind: kind,
+  tags: const [
+    ['h', _channelId],
+  ],
+  content: content,
+  sig: '',
+);
+
+/// A relay whose forum-post read answers [forumPosts], and whose desktop and
+/// agent query waits for the test to answer it.
+class _ForumListSession extends RelaySessionNotifier {
+  _ForumListSession({this.forumPosts = const []});
+
+  final List<NostrEvent> forumPosts;
+
+  /// The desktop and agent queries the list sent, oldest first.
+  final messageQueries = <Completer<List<NostrEvent>>>[];
+
+  /// What the WebSocket read that follows a failed query fails with.
+  Object fallbackError = RelayClosedException(
+    RelayCall.history,
+    'error: could not connect to the database',
+  );
+
+  int forumPostReads = 0;
+  int fallbackReads = 0;
+
+  @override
+  SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    if (!filters.single.kinds.contains(_desktopMessage)) {
+      return Future.value(const []);
+    }
+    final query = Completer<List<NostrEvent>>();
+    messageQueries.add(query);
+    return query.future;
+  }
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (filter.kinds.contains(EventKind.forumPost)) {
+      forumPostReads++;
+      return forumPosts;
+    }
+    if (filter.kinds.contains(_desktopMessage)) {
+      fallbackReads++;
+      throw fallbackError;
+    }
+    return const [];
+  }
+}
+
+/// The relay's HTTP query endpoint failing in a way that starts the fallback.
+final _bridgeDown = RelayQueryException(
+  500,
+  '{"error":"internal server error"}',
+);
+
+class _AcceptsDeletes implements ChannelActions {
+  @override
+  Future<void> deleteMessage({
+    required String channelId,
+    required String eventId,
+  }) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The forum list over [session], with the app's provider retry policy.
+/// Building it with [open] false and then true leaves the forum and returns.
+Widget _buildForumList(_ForumListSession session, {bool open = true}) =>
+    _buildLiveForum(
+      session,
+      open
+          ? ForumPostsView(channel: _forumChannel, currentPubkey: 'self')
+          : const SizedBox(),
+      retry: relayProviderRetry,
+      overrides: [channelActionsProvider.overrideWithValue(_AcceptsDeletes())],
     );
+
+/// The posts the list shows, top to bottom.
+List<String> _shownPosts(WidgetTester tester) => [
+  for (final card in tester.widgetList<ForumPostCard>(
+    find.byType(ForumPostCard),
+  ))
+    card.post.content,
+];
+
+/// Lets answered reads, and reads that a tap or the timer started, reach the
+/// screen. The clock moves a tick because a read started outside a frame can
+/// wait for a zero-length timer.
+Future<void> _settle(WidgetTester tester) async {
+  await tester.pump(const Duration(milliseconds: 1));
+  await tester.pump();
+}
+
+/// Unmounts the list once the live subscriptions its post cards opened have
+/// stopped waiting for the relay to confirm them.
+Future<void> _unmount(WidgetTester tester) async {
+  await tester.pump(const Duration(seconds: 1));
+  await tester.pumpWidget(const SizedBox());
+}
 
 void main() {
   setUp(() async {
@@ -403,6 +536,217 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       });
     }
+  });
+
+  group('forum list with desktop and agent posts', () {
+    const messagesFailed = 'Couldn’t load desktop and agent posts';
+    final retryMessages = find.widgetWithText(TextButton, 'Retry');
+    final messagesLoading = find.byWidgetPredicate(
+      (widget) =>
+          widget is BuzzLoadingIndicator &&
+          widget.semanticLabel == 'Loading desktop and agent posts',
+    );
+    final mobilePost = _listEvent(
+      'Mobile post',
+      kind: EventKind.forumPost,
+      createdAt: 200,
+    );
+
+    testWidgets('shows mobile posts while the desktop and agent read is '
+        'pending, then its failure, then its posts after Retry', (
+      tester,
+    ) async {
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+
+      // The mobile post shows before the desktop and agent query answers.
+      expect(_shownPosts(tester), ['Mobile post']);
+      expect(messagesLoading, findsOneWidget);
+      expect(session.messageQueries, hasLength(1));
+
+      // The timer reads the forum posts again and leaves the pending query
+      // alone.
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(session.forumPostReads, 2);
+      expect(session.messageQueries, hasLength(1));
+
+      // The query fails, and so does the WebSocket read that follows it.
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(session.fallbackReads, 1);
+      expect(find.text(messagesFailed), findsOneWidget);
+      expect(messagesLoading, findsNothing);
+      expect(_shownPosts(tester), ['Mobile post']);
+      // The failure stays until Retry or the timer; it is not retried at once.
+      await tester.pump(const Duration(seconds: 1));
+      expect(session.messageQueries, hasLength(1));
+      expect(find.text(messagesFailed), findsOneWidget);
+
+      await tester.tap(retryMessages);
+      await _settle(tester);
+      expect(session.messageQueries, hasLength(2));
+      expect(find.text(messagesFailed), findsNothing);
+      expect(messagesLoading, findsOneWidget);
+
+      session.messageQueries.last.complete([
+        _listEvent('Agent post', kind: _agentMessage, createdAt: 100),
+        _listEvent('Desktop post', kind: _desktopMessage, createdAt: 300),
+      ]);
+      await _settle(tester);
+      expect(find.text(messagesFailed), findsNothing);
+      expect(messagesLoading, findsNothing);
+      expect(_shownPosts(tester), [
+        'Desktop post',
+        'Mobile post',
+        'Agent post',
+      ]);
+      await _unmount(tester);
+    });
+
+    testWidgets('shows the failure, not an empty forum, when there are no '
+        'mobile posts', (tester) async {
+      final session = _ForumListSession();
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+
+      // The forum is not empty until the desktop and agent read says so too.
+      expect(find.text('No posts yet'), findsNothing);
+
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(find.text(messagesFailed), findsOneWidget);
+      expect(find.text('No posts yet'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
+      await _settle(tester);
+      expect(session.messageQueries, hasLength(2));
+      // A read that finds no desktop or agent posts is not a failure.
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(find.text(messagesFailed), findsNothing);
+      expect(find.text('No posts yet'), findsOneWidget);
+      await _unmount(tester);
+    });
+
+    testWidgets('clears the posts when the desktop and agent read is '
+        'refused access to the channel', (tester) async {
+      final session = _ForumListSession(forumPosts: [mobilePost])
+        ..fallbackError = RelayClosedException(
+          RelayCall.history,
+          'restricted: not a channel member',
+        );
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+
+      expect(_shownPosts(tester), isEmpty);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+      expect(find.text(messagesFailed), findsNothing);
+
+      // Retry asks again, and an answer brings the posts back.
+      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
+      await _settle(tester);
+      expect(session.forumPostReads, 2);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+      await _unmount(tester);
+    });
+
+    testWidgets('stops reading desktop and agent posts on the timer after a '
+        'relay deadline, until the forum is reopened or Retry', (tester) async {
+      final deadline = RelayQueryException(503, '{"error":"query timed out"}');
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+
+      session.messageQueries.last.completeError(deadline);
+      await _settle(tester);
+      expect(find.text(messagesFailed), findsOneWidget);
+      expect(_shownPosts(tester), ['Mobile post']);
+
+      for (var tick = 0; tick < 2; tick++) {
+        await tester.pump(const Duration(seconds: 15));
+        await _settle(tester);
+      }
+      // The forum-post read is not paused by the other read's deadline.
+      expect(session.forumPostReads, 3);
+      expect(session.messageQueries, hasLength(1));
+      expect(session.fallbackReads, 0);
+
+      await tester.pumpWidget(_buildForumList(session, open: false));
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      expect(session.messageQueries, hasLength(2));
+
+      session.messageQueries.last.completeError(deadline);
+      await _settle(tester);
+      await tester.tap(retryMessages);
+      await _settle(tester);
+      expect(session.messageQueries, hasLength(3));
+      await _unmount(tester);
+    });
+
+    testWidgets('pull to refresh reads both kinds of post again', (
+      tester,
+    ) async {
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+
+      await tester.timedDrag(
+        find.byType(ListView),
+        const Offset(0, 320),
+        const Duration(milliseconds: 500),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await _settle(tester);
+      expect(session.forumPostReads, 2);
+      expect(session.messageQueries, hasLength(2));
+
+      session.messageQueries.last.complete([
+        _listEvent('Desktop post', kind: _desktopMessage, createdAt: 300),
+      ]);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+      await _unmount(tester);
+    });
+
+    testWidgets('reads the desktop and agent posts again after one is '
+        'deleted', (tester) async {
+      final session = _ForumListSession();
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.complete([
+        _listEvent(
+          'Desktop post',
+          kind: _desktopMessage,
+          createdAt: 100,
+          pubkey: 'self',
+        ),
+      ]);
+      await _settle(tester);
+
+      await tester.longPress(find.byType(ForumPostCard));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete post'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+
+      expect(session.messageQueries, hasLength(2));
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(find.text('No posts yet'), findsOneWidget);
+      await _unmount(tester);
+    });
   });
 
   group('ForumPostCard', () {
