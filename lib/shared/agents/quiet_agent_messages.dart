@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -216,6 +218,26 @@ final quietAgentMessagesProvider = Provider<QuietAgentMessages>((ref) {
     profileOwners: ref.watch(_profileOwnersProvider).owners,
   );
 });
+
+/// Asks for the profiles that say whether [keys] are agents (see
+/// [QuietAgentMessages.unknownSenders]). One the agent directory's owner
+/// read already fetched is admitted from there; the rest are looked up in
+/// the background, behind any lookup someone is waiting on.
+void requestSenderProfiles(Ref ref, Iterable<String> keys) {
+  final known = agentDirectoryProfiles(ref);
+  final cache = ref.read(userCacheProvider.notifier);
+  final fetched = <NostrEvent>[];
+  final rest = <String>[];
+  for (final key in keys) {
+    if (known[key] case final event?) {
+      fetched.add(event);
+    } else {
+      rest.add(key);
+    }
+  }
+  if (fetched.isNotEmpty) unawaited(cache.admit(fetched));
+  if (rest.isNotEmpty) cache.requestInBackground(rest);
+}
 
 final _profileOwnersProvider = Provider<_ProfileOwners>((ref) {
   ref.watch(verifiedOwnersProvider);

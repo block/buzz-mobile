@@ -457,6 +457,99 @@ void main() {
     expect(cache.state.keys, ['a']);
   });
 
+  test(
+    'a background lookup waits for the foreground and never delays it',
+    () async {
+      final foreground = Completer<List<NostrEvent>>();
+      final background = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [
+          foreground.future,
+          background.future,
+          Future.value([
+            _profileEvent(id: 'b', pubkey: 'b', createdAt: 1, name: 'B'),
+          ]),
+        ],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      final first = cache.preload(['a']);
+      await session.firstRequest.future;
+
+      // Asked while a preload is on the wire, it waits for it to end.
+      cache.requestInBackground(['x']);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(session.requestCount, 1);
+      foreground.complete([
+        _profileEvent(id: 'a', pubkey: 'a', createdAt: 1, name: 'A'),
+      ]);
+      expect(await first, isTrue);
+      await session.secondRequest.future;
+      expect(session.requestedFilter?.authors, ['x']);
+
+      // A preload while it is on the wire goes out at once and ends first.
+      expect(await cache.preload(['b']), isTrue);
+      expect(session.requestCount, 3);
+      expect(session.requestedFilter?.authors, ['b']);
+      expect(background.isCompleted, isFalse);
+      background.complete([
+        _profileEvent(id: 'x', pubkey: 'x', createdAt: 1, name: 'X'),
+      ]);
+      await pumpEventQueue();
+      expect(cache.state.keys, containsAll(['a', 'b', 'x']));
+    },
+  );
+
+  test('a preload takes over a background key, which is asked once', () async {
+    final foreground = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(results: [foreground.future]);
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    final first = cache.preload(['a']);
+    await session.firstRequest.future;
+    cache.requestInBackground(['x']);
+
+    // Someone now waits on x: it rides the next foreground batch.
+    final waited = cache.preload(['x']);
+    foreground.complete([
+      _profileEvent(id: 'a', pubkey: 'a', createdAt: 1, name: 'A'),
+    ]);
+    expect(await Future.wait([first, waited]), everyElement(isTrue));
+    expect(session.requestCount, 2);
+    expect(session.requestedFilter?.authors, ['x']);
+
+    // x has no profile, and the background asks nothing more for it.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 2);
+  });
+
+  test('admitted profiles are stored and never asked for', () async {
+    final session = _RecordingProfileSession();
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+
+    expect(
+      await cache.admit([
+        _profileEvent(id: 'x', pubkey: 'x', createdAt: 1, name: 'X'),
+      ]),
+      isTrue,
+    );
+    expect(cache.state['x']?.displayName, 'X');
+    cache.requestInBackground(['x']);
+    cache.requestLinked(['x']);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 0);
+  });
+
   test('a link joining a pending preload is retried after reconnect', () async {
     final firstBatch = Completer<List<NostrEvent>>();
     final liveRetry = Completer<List<NostrEvent>>();

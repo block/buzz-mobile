@@ -44,7 +44,7 @@ extension _ChannelQuietAgents on ChannelsNotifier {
   void _requestProfiles(List<String> senders) {
     scheduleMicrotask(() {
       if (ref.mounted) {
-        ref.read(userCacheProvider.notifier).requestLinked(senders);
+        requestSenderProfiles(ref, senders);
       }
     });
   }

@@ -59,6 +59,16 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   final Set<String> _retriedLive = {};
   static const _maxAbsent = 1000;
 
+  /// Linked keys asked for in the background ([requestInBackground]) that
+  /// no batch has answered yet. Their batches start only while no
+  /// foreground lookup is pending or on the wire, and run on their own
+  /// flight, so a lookup someone waits on never queues behind them.
+  final Set<String> _background = {};
+  final Set<String> _backgroundPending = {};
+  final Set<String> _backgroundInFlight = {};
+  bool _backgroundFlushing = false;
+  Timer? _backgroundTimer;
+
   /// Completes when the batch query on the wire has finished.
   Completer<bool>? _flightCompleter;
   void Function()? _snapshotWriter;
@@ -76,6 +86,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _linkedUnanswered.clear();
     _retryAfterFlight = false;
     _retriedLive.clear();
+    _background.clear();
+    _backgroundInFlight.clear();
     // A rebuild closes the subscription, so the next link opens a new one.
     _reconnects = null;
     ref.onDispose(() {
@@ -85,6 +97,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _batchTimer = null;
       _batchCompleter?.complete(false);
       _batchCompleter = null;
+      _backgroundPending.clear();
+      _backgroundTimer?.cancel();
+      _backgroundTimer = null;
       // Flush rather than drop: switching community must not lose the
       // profiles learned since the last write.
       if (_snapshotTimer?.isActive ?? false) _snapshotWriter?.call();
@@ -179,7 +194,17 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// gets its signed profile; a key the relay just said has no profile is
   /// not asked again for [_absentFor]; and a failed batch is retried once
   /// at once, and again when the relay reconnects. Coalesced with every other lookup.
-  void requestLinked(Iterable<String> pubkeys) {
+  void requestLinked(Iterable<String> pubkeys) =>
+      _requestLinked(pubkeys, background: false);
+
+  /// [requestLinked] for lookups nobody is waiting on: the keys are asked
+  /// for only while no other lookup is pending or on the wire, on a flight
+  /// of their own, and a later foreground lookup of one asks for it at once
+  /// instead of waiting.
+  void requestInBackground(Iterable<String> pubkeys) =>
+      _requestLinked(pubkeys, background: true);
+
+  void _requestLinked(Iterable<String> pubkeys, {required bool background}) {
     final keys = [
       for (final pubkey in pubkeys)
         if (needsLinkedLookup(pubkey)) pubkey.toLowerCase(),
@@ -191,19 +216,39 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     while (_linkedUnanswered.length > _maxAbsent) {
       _linkedUnanswered.remove(_linkedUnanswered.first);
     }
-    keys.forEach(_scheduleFetch);
+    if (background) _background.addAll(keys);
+    keys.forEach(_scheduleLinked);
     _reconnects ??= ref.listen(
       relaySessionProvider.select((session) => session.status),
       (previous, next) {
         if (next == SessionStatus.connected &&
             previous != SessionStatus.connected) {
-          _linkedUnanswered.forEach(_scheduleFetch);
-          if (_linkedUnanswered.any(_inFlight.contains)) {
+          _linkedUnanswered.forEach(_scheduleLinked);
+          if (_linkedUnanswered.any(
+            (key) =>
+                _inFlight.contains(key) || _backgroundInFlight.contains(key),
+          )) {
             _retryAfterFlight = true;
           }
         }
       },
     );
+  }
+
+  /// Stores profiles another reader fetched with the batch filter, checked
+  /// and admitted as a batch's are, and counts their keys as answered, so
+  /// they aren't downloaded again. Returns whether they were stored.
+  Future<bool> admit(List<NostrEvent> events) async {
+    if (events.isEmpty) return true;
+    final generation = _generation;
+    if (!await _verifyAndMerge(events, generation)) return false;
+    final keys = {for (final event in events) event.pubkey.toLowerCase()};
+    _unrevalidated.removeAll(keys);
+    _linkedUnanswered.removeAll(keys);
+    _retriedLive.removeAll(keys);
+    _background.removeAll(keys);
+    _backgroundPending.removeAll(keys);
+    return true;
   }
 
   /// Stores a profile that was fetched or updated outside the batch loader.
@@ -277,6 +322,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       return awaitsFlight ? flight.future : Future.value(true);
     }
     _pending.addAll(uncached);
+    _backgroundPending.removeAll(uncached);
+    _background.removeAll(uncached);
     final completer = _batchCompleter ??= Completer<bool>();
     _scheduleBatch();
     if (!awaitsFlight) return completer.future;
@@ -330,12 +377,20 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   void _trackVerified(Iterable<String> pubkeys) =>
       ref.read(verifiedProfilesProvider.notifier).track(pubkeys);
 
+  /// Schedules a linked key on the path it was asked for.
+  void _scheduleLinked(String pubkey) => _background.contains(pubkey)
+      ? _scheduleBackground(pubkey)
+      : _scheduleFetch(pubkey);
+
   void _scheduleFetch(String pubkey) {
     if (_isCached(pubkey) ||
         _pending.contains(pubkey) ||
         _inFlight.contains(pubkey)) {
       return;
     }
+    // Someone needs it now: it no longer waits for the foreground to idle.
+    _backgroundPending.remove(pubkey);
+    _background.remove(pubkey);
     _pending.add(pubkey);
     _batchCompleter ??= Completer<bool>();
     _scheduleBatch();
@@ -355,22 +410,107 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _inFlight.addAll(pubkeys);
     final generation = _generation;
     var succeeded = false;
-    var failed = false;
+    var result = (unanswered: pubkeys.toSet(), failed: false);
+    try {
+      result = await _fetchProfiles(
+        pubkeys,
+        generation,
+        onAnswered: () {
+          // All requested pages are ready.
+          succeeded = true;
+          completer.complete(true);
+        },
+      );
+    } finally {
+      if (_isCurrent(generation)) {
+        _inFlight.removeAll(pubkeys);
+        _afterFlight(result.unanswered, failed: result.failed);
+      }
+      if (!completer.isCompleted) completer.complete(succeeded);
+      if (identical(_flightCompleter, completer)) _flightCompleter = null;
+      _flushInFlight = false;
+      if (ref.mounted) {
+        if (_pending.isNotEmpty) {
+          _scheduleBatch();
+        } else {
+          _scheduleBackgroundBatch();
+        }
+      }
+    }
+  }
+
+  void _scheduleBackground(String pubkey) {
+    if (_isCached(pubkey) ||
+        _pending.contains(pubkey) ||
+        _inFlight.contains(pubkey) ||
+        _backgroundInFlight.contains(pubkey)) {
+      return;
+    }
+    _backgroundPending.add(pubkey);
+    _scheduleBackgroundBatch();
+  }
+
+  bool get _foregroundBusy =>
+      _flushInFlight || _pending.isNotEmpty || _batchTimer != null;
+
+  /// Starts a background batch once the foreground is idle; a foreground
+  /// flight that ends calls this again.
+  void _scheduleBackgroundBatch() {
+    if (_backgroundFlushing || _backgroundPending.isEmpty || _foregroundBusy) {
+      return;
+    }
+    _backgroundTimer ??= Timer(
+      const Duration(milliseconds: 50),
+      _flushBackground,
+    );
+  }
+
+  Future<void> _flushBackground() async {
+    _backgroundTimer = null;
+    if (!ref.mounted || _foregroundBusy || _backgroundFlushing) return;
+    final pubkeys = _backgroundPending.where((key) => !_isCached(key)).toList();
+    _backgroundPending.clear();
+    if (pubkeys.isEmpty) return;
+    _backgroundFlushing = true;
+    _backgroundInFlight.addAll(pubkeys);
+    final generation = _generation;
+    var result = (unanswered: pubkeys.toSet(), failed: false);
+    try {
+      result = await _fetchProfiles(pubkeys, generation);
+    } finally {
+      if (_isCurrent(generation)) {
+        _backgroundInFlight.removeAll(pubkeys);
+        _afterFlight(result.unanswered, failed: result.failed);
+      }
+      _backgroundFlushing = false;
+      if (ref.mounted) _scheduleBackgroundBatch();
+    }
+  }
+
+  /// Fetches [pubkeys] page by page and stores each page's answers. Calls
+  /// [onAnswered] once every page is stored. Returns the keys no page
+  /// answered, and whether the lookup failed in a way worth retrying.
+  Future<({Set<String> unanswered, bool failed})> _fetchProfiles(
+    List<String> pubkeys,
+    int generation, {
+    void Function()? onAnswered,
+  }) async {
     final unanswered = pubkeys.toSet();
     try {
       final session = ref.read(relaySessionProvider.notifier);
       var remaining = pubkeys.length;
       for (final batch in _profileQueryBatches(pubkeys)) {
-        if (!_isCurrent(generation)) return;
+        if (!_isCurrent(generation)) break;
         final events = await session.fetchHistory(
           NostrFilters.profilesBatch(batch),
         );
-        if (!_isCurrent(generation)) return;
-        if (!await _verifyAndMerge(events, generation)) return;
+        if (!_isCurrent(generation)) break;
+        if (!await _verifyAndMerge(events, generation)) break;
         // Confirmed by the relay, whether or not it still has a profile.
         _unrevalidated.removeAll(batch);
         _linkedUnanswered.removeAll(batch);
         _retriedLive.removeAll(batch);
+        _background.removeAll(batch);
         unanswered.removeAll(batch);
         final answered = DateTime.now();
         for (final pubkey in batch) {
@@ -384,45 +524,39 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           }
         }
         remaining -= batch.length;
-        if (remaining == 0) {
-          // All requested pages are ready.
-          succeeded = true;
-          completer.complete(true);
-        }
+        if (remaining == 0) onAnswered?.call();
       }
+      return (unanswered: unanswered, failed: false);
     } catch (error) {
       // Non-gating callers show pubkeys, or the restored profile, until a
       // later lookup answers. A refusal or server deadline would repeat.
-      failed =
-          error is! RelayClosedException ||
-          classifyRelayClosed(error.message) != RelayClosedClass.terminal;
-    } finally {
-      if (_isCurrent(generation)) {
-        _inFlight.removeAll(pubkeys);
-        if (_retryAfterFlight && ref.mounted) {
-          _retryAfterFlight = false;
-          _linkedUnanswered.forEach(_scheduleFetch);
-        }
-        // Nothing rebuilds to ask again while the relay stays connected, so
-        // the linked keys a failed flight left unanswered are asked once
-        // more; after that, only a reconnect retries them. A marker lasts
-        // as long as its key stays linked, which also bounds the markers.
-        if (failed &&
-            ref.mounted &&
-            ref.read(relaySessionProvider).status == SessionStatus.connected) {
-          for (final pubkey in unanswered) {
-            if (_linkedUnanswered.contains(pubkey) &&
-                _retriedLive.add(pubkey)) {
-              _scheduleFetch(pubkey);
-            }
-          }
-          _retriedLive.retainAll(_linkedUnanswered);
+      return (
+        unanswered: unanswered,
+        failed:
+            error is! RelayClosedException ||
+            classifyRelayClosed(error.message) != RelayClosedClass.terminal,
+      );
+    }
+  }
+
+  /// Retries after a flight: what a reconnect asked again during it, and
+  /// once more on a live connection the linked keys a failed flight left
+  /// [unanswered]; after that, only a reconnect retries them. A marker
+  /// lasts as long as its key stays linked, which also bounds the markers.
+  void _afterFlight(Set<String> unanswered, {required bool failed}) {
+    if (_retryAfterFlight && ref.mounted) {
+      _retryAfterFlight = false;
+      _linkedUnanswered.forEach(_scheduleLinked);
+    }
+    if (failed &&
+        ref.mounted &&
+        ref.read(relaySessionProvider).status == SessionStatus.connected) {
+      for (final pubkey in unanswered) {
+        if (_linkedUnanswered.contains(pubkey) && _retriedLive.add(pubkey)) {
+          _scheduleLinked(pubkey);
         }
       }
-      if (!completer.isCompleted) completer.complete(succeeded);
-      if (identical(_flightCompleter, completer)) _flightCompleter = null;
-      _flushInFlight = false;
-      if (ref.mounted && _pending.isNotEmpty) _scheduleBatch();
+      _retriedLive.retainAll(_linkedUnanswered);
     }
   }
 

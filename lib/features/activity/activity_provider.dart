@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/mentions/mention_tags.dart';
-import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
@@ -780,7 +779,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (senders.isEmpty) return;
     scheduleMicrotask(() {
       if (ref.mounted) {
-        ref.read(userCacheProvider.notifier).requestLinked(senders);
+        requestSenderProfiles(ref, senders);
       }
     });
   }

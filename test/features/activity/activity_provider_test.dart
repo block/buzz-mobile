@@ -2200,5 +2200,6 @@ class _LinkedLookups extends _NoProfiles {
   final requested = <String>[];
 
   @override
-  void requestLinked(Iterable<String> pubkeys) => requested.addAll(pubkeys);
+  void requestInBackground(Iterable<String> pubkeys) =>
+      requested.addAll(pubkeys);
 }
