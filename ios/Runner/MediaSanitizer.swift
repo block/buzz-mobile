@@ -207,3 +207,18 @@ enum MediaSanitizer {
       | UInt32(data[offset + 2]) << 8 | UInt32(data[offset + 3])
   }
 }
+
+/// Runs image conversions one at a time off the main thread and delivers each
+/// result on main. One queue keeps two large decodes from overlapping when a
+/// cancelled upload is still converting as the next one starts.
+final class ImageConversionQueue {
+  static let label = "xyz.block.buzz.image-conversion"
+  private let queue = DispatchQueue(label: ImageConversionQueue.label, qos: .userInitiated)
+
+  func run<Value>(_ work: @escaping () -> Value, completion: @escaping (Value) -> Void) {
+    queue.async {
+      let value = work()
+      DispatchQueue.main.async { completion(value) }
+    }
+  }
+}
