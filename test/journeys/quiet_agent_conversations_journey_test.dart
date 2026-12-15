@@ -1,19 +1,9 @@
-import 'dart:convert';
-
-import 'package:buzz/shared/extensions/extension_registry.dart';
-import 'package:buzz/shared/profile/profile_event_parser.dart';
-import 'package:buzz/shared/crypto/nip_oa.dart';
-import 'package:buzz/shared/profile/user_cache_provider.dart';
-import 'package:buzz/shared/profile/verified_profile_owner.dart';
-import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hooks_riverpod/misc.dart';
 import 'package:nostr/nostr.dart' as nostr;
-import 'package:pointycastle/digests/sha256.dart';
 
 import 'app_journey.dart';
+import 'quiet_agent_journey_support.dart';
 
 const _general = '11111111-1111-4111-8111-111111111111';
 const _launch = '22222222-2222-4222-8222-222222222222';
@@ -23,14 +13,14 @@ void main() {
   testWidgets('agents are quiet in a channel an extension names: no badge, '
       'no Activity, no recap, but their messages still show', (tester) async {
     final scout = nostr.Keys.generate();
-    final extension = _QuietExtension();
+    final extension = QuietTestExtension();
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general', _launch: 'launch'},
-      overrides: _overrides(extension),
-      beforeLaunch: (app) => app.relay.seed([_directoryEntry(app, scout)]),
+      overrides: quietAgentOverrides(extension),
+      beforeLaunch: (app) => app.relay.seed([agentDirectoryEntry(app, scout)]),
     );
-    final posts = _Posts(app);
+    final posts = AgentPosts(app);
     extension.name([const QuietAgentConversation.channel(_general)]);
     await app.settle();
 
@@ -64,19 +54,19 @@ void main() {
     final scout = nostr.Keys.generate();
     final tess = nostr.Keys.generate();
     final helper = nostr.Keys.generate();
-    final extension = _QuietExtension();
+    final extension = QuietTestExtension();
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general'},
-      overrides: _overrides(extension),
+      overrides: quietAgentOverrides(extension),
       // Helper isn't in the directory, and nothing loads its profile until
       // a message relayed from it arrives in the named thread.
       beforeLaunch: (app) => app.relay.seed([
-        _directoryEntry(app, scout),
-        _profile(app, helper, 'Helper', owner: tess),
+        agentDirectoryEntry(app, scout),
+        agentProfile(app, helper, 'Helper', owner: tess),
       ]),
     );
-    final posts = _Posts(app);
+    final posts = AgentPosts(app);
     await app.openTab('Messages');
     final root = app.teammatePosts(_general, 'tracking the release here');
     await app.settle();
@@ -118,15 +108,16 @@ void main() {
       'shows it is one, and quiet outlasts the scope', (tester) async {
     final owner = nostr.Keys.generate();
     final newcomer = nostr.Keys.generate();
-    final extension = _QuietExtension();
+    final extension = QuietTestExtension();
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general'},
-      overrides: _overrides(extension),
-      beforeLaunch: (app) =>
-          app.relay.seed([_profile(app, newcomer, 'Newcomer', owner: owner)]),
+      overrides: quietAgentOverrides(extension),
+      beforeLaunch: (app) => app.relay.seed([
+        agentProfile(app, newcomer, 'Newcomer', owner: owner),
+      ]),
     );
-    final posts = _Posts(app);
+    final posts = AgentPosts(app);
     await app.openTab('Messages');
     extension.name([const QuietAgentConversation.channel(_general)]);
     await app.settle();
@@ -158,15 +149,16 @@ void main() {
       'arrived loads its profile and quiets them', (tester) async {
     final owner = nostr.Keys.generate();
     final newcomer = nostr.Keys.generate();
-    final extension = _QuietExtension();
+    final extension = QuietTestExtension();
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general'},
-      overrides: _overrides(extension),
-      beforeLaunch: (app) =>
-          app.relay.seed([_profile(app, newcomer, 'Newcomer', owner: owner)]),
+      overrides: quietAgentOverrides(extension),
+      beforeLaunch: (app) => app.relay.seed([
+        agentProfile(app, newcomer, 'Newcomer', owner: owner),
+      ]),
     );
-    final posts = _Posts(app);
+    final posts = AgentPosts(app);
     await app.openTab('Messages');
     posts.by(newcomer, _general, 'hello from a new agent');
     await app.settle();
@@ -181,13 +173,13 @@ void main() {
   testWidgets('an agent\'s direct message always counts, even when an '
       'extension names its channel', (tester) async {
     final scout = nostr.Keys.generate();
-    final extension = _QuietExtension();
+    final extension = QuietTestExtension();
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general'},
-      overrides: _overrides(extension),
+      overrides: quietAgentOverrides(extension),
       beforeLaunch: (app) => app.relay.seed([
-        _directoryEntry(app, scout),
+        agentDirectoryEntry(app, scout),
         app.relay.sign(
           kind: 39002,
           tags: [
@@ -209,7 +201,7 @@ void main() {
         ),
       ]),
     );
-    final posts = _Posts(app);
+    final posts = AgentPosts(app);
     await app.openTab('Messages');
     extension.name(const [
       QuietAgentConversation.channel(_general),
@@ -230,14 +222,14 @@ void main() {
     tester,
   ) async {
     final scout = nostr.Keys.generate();
-    final extension = _QuietExtension();
+    final extension = QuietTestExtension();
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general'},
-      overrides: _overrides(extension),
-      beforeLaunch: (app) => app.relay.seed([_directoryEntry(app, scout)]),
+      overrides: quietAgentOverrides(extension),
+      beforeLaunch: (app) => app.relay.seed([agentDirectoryEntry(app, scout)]),
     );
-    final posts = _Posts(app);
+    final posts = AgentPosts(app);
     await app.openTab('Messages');
     final mine = extension.host!.identity!;
     extension.scopes.value = QuietAgentConversations(
@@ -254,114 +246,4 @@ void main() {
     expect(app.badges, {'general': 'Unread'});
     await app.quit();
   });
-}
-
-List<Override> _overrides(BuzzExtension extension) => [
-  buzzExtensionsProvider.overrideWithValue([extension]),
-  // Keep profile parsing and owner checks real, but off the isolate fake
-  // async can't run.
-  profileEventBatchParserProvider.overrideWithValue(
-    (events) async => events.map(parseProfileEvent).toList(),
-  ),
-  ownerEvidenceVerifierProvider.overrideWithValue(
-    (evidence) async => evidence.map(verifiedProfileOaOwnerPubkey).toList(),
-  ),
-];
-
-/// An extension that names quiet agent conversations when the test says so.
-final class _QuietExtension extends BuzzExtension {
-  ExtensionHost? host;
-  final scopes = ValueNotifier<QuietAgentConversations?>(null);
-
-  @override
-  String get id => 'test.quiet';
-
-  @override
-  List<ExtensionDestination> destinations(ExtensionHost host) => const [];
-
-  @override
-  ValueListenable<QuietAgentConversations?> quietAgentConversations(
-    ExtensionHost host,
-  ) {
-    this.host = host;
-    return scopes;
-  }
-
-  void name(List<QuietAgentConversation> conversations) {
-    scopes.value = QuietAgentConversations(
-      identity: host!.identity!,
-      conversations: conversations,
-    );
-  }
-}
-
-/// Messages from people and agents other than the app user, live.
-class _Posts {
-  _Posts(this.app);
-
-  final AppJourney app;
-  var _clock = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 1000;
-
-  NostrEvent by(
-    nostr.Keys author,
-    String channel,
-    String text, {
-    NostrEvent? replyTo,
-    bool mentionsMe = false,
-    String? relayedFrom,
-  }) {
-    final event = app.relay.sign(
-      kind: EventKind.streamMessage,
-      content: text,
-      createdAt: ++_clock,
-      author: author,
-      tags: [
-        ['h', channel],
-        if (mentionsMe) ['p', app.relay.pubkey],
-        if (replyTo != null) ...[
-          ['e', replyTo.id, '', 'root'],
-          ['e', replyTo.id, '', 'reply'],
-        ],
-        if (relayedFrom != null) ['relayed-from', relayedFrom],
-      ],
-    );
-    app.relay.deliver(event);
-    return event;
-  }
-}
-
-NostrEvent _directoryEntry(AppJourney app, nostr.Keys agent) => app.relay.sign(
-  kind: 10100,
-  content: jsonEncode({'name': 'Agent ${agent.public.substring(0, 6)}'}),
-  author: agent,
-  tags: const [],
-);
-
-NostrEvent _profile(
-  AppJourney app,
-  nostr.Keys agent,
-  String name, {
-  required nostr.Keys owner,
-}) => app.relay.sign(
-  kind: 0,
-  content: jsonEncode({'name': name}),
-  author: agent,
-  tags: [_authTag(owner, agent.public)],
-);
-
-/// A NIP-OA owner attestation: [owner] vouches for [agentPubkey].
-List<String> _authTag(nostr.Keys owner, String agentPubkey) {
-  final digest = SHA256Digest().process(
-    Uint8List.fromList(
-      utf8.encode('nostr:agent-auth:${agentPubkey.toLowerCase()}:'),
-    ),
-  );
-  final message = digest
-      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-      .join();
-  final signature = nostr.Schnorr.sign(
-    secretKey: owner.secret,
-    message: message,
-  );
-  return ['auth', owner.public, '', signature];
 }
