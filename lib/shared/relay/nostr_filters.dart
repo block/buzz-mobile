@@ -149,6 +149,31 @@ abstract final class NostrFilters {
     until: until,
   );
 
+  /// Desktop (kind:9) and agent (kind:40002) messages in a forum channel.
+  /// The top-level ones are forum posts, alongside kind:45001.
+  ///
+  /// These kinds are also used for replies, and a NIP-01 filter cannot ask
+  /// for events without a reply tag. [topLevel] adds the relay's `top_level`
+  /// extension, which only the HTTP bridge applies: send that filter through
+  /// `queryRelay`. A WebSocket REQ ignores the field and returns replies too,
+  /// and the bridge counts a reply that was also sent to the channel as
+  /// top-level, so a caller drops events that have a reply parent either way.
+  static NostrFilter forumMessagePosts(
+    String channelId, {
+    int limit = 50,
+    bool topLevel = false,
+  }) => NostrFilter(
+    kinds: forumMessagePostKinds,
+    tags: {
+      '#h': [channelId],
+    },
+    limit: limit,
+    extensions: {if (topLevel) 'top_level': true},
+  );
+
+  /// The kinds [forumMessagePosts] reads.
+  static const forumMessagePostKinds = [9, 40002];
+
   /// Replies in a forum thread (root event id + channel scope).
   static NostrFilter forumThread(String rootId, String channelId) =>
       NostrFilter(

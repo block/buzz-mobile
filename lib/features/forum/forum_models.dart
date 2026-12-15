@@ -44,7 +44,8 @@ class ForumPost {
     );
   }
 
-  /// Build a [ForumPost] from a raw Nostr event (kind:45001).
+  /// Build a [ForumPost] from a raw Nostr event: a forum post (kind:45001),
+  /// or a top-level desktop (kind:9) or agent (kind:40002) message.
   factory ForumPost.fromEvent(NostrEvent event) {
     return ForumPost(
       eventId: event.id,
@@ -184,11 +185,30 @@ class ForumPostsResponse {
     );
   }
 
-  /// Build from a list of kind:45001 events. Posts are sorted newest-first.
-  factory ForumPostsResponse.fromEvents(List<NostrEvent> events) {
-    final posts = events.map(ForumPost.fromEvent).toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    return ForumPostsResponse(posts: posts, nextCursor: null);
+  /// Build the newest [limit] posts from events of the post kinds, which may
+  /// come from more than one request.
+  ///
+  /// An event with a reply parent is a reply, never a post, whatever its
+  /// kind. An event that appears twice is one post. Posts are sorted
+  /// newest-first, and posts created in the same second by ascending id, the
+  /// order the relay pages in.
+  factory ForumPostsResponse.fromEvents(
+    List<NostrEvent> events, {
+    required int limit,
+  }) {
+    final topLevelById = {
+      for (final event in events)
+        if (event.threadReference.parentId == null) event.id: event,
+    };
+    final posts = topLevelById.values.map(ForumPost.fromEvent).toList()
+      ..sort((a, b) {
+        final newestFirst = b.createdAt.compareTo(a.createdAt);
+        return newestFirst != 0 ? newestFirst : a.eventId.compareTo(b.eventId);
+      });
+    return ForumPostsResponse(
+      posts: posts.take(limit).toList(),
+      nextCursor: null,
+    );
   }
 }
 

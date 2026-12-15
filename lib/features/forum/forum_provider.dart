@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
@@ -6,20 +7,95 @@ import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import 'forum_models.dart';
 
-/// Fetches forum posts (kind:45001) for a channel from the relay.
+/// Posts the forum list shows, and the most each of its reads asks for.
+const _postListLimit = 50;
+
+/// Fetches a channel's forum posts from the relay.
 ///
-/// Posts are top-level events tagged `#h:<channelId>`. Invalidate to refresh
+/// Posts are top-level events tagged `#h:<channelId>`: forum posts
+/// (kind:45001), and the desktop (kind:9) and agent (kind:40002) messages
+/// that [_fetchMessagePosts] reads at the same time. Invalidate to refresh
 /// (e.g. after creating a new post).
 final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
   ref,
   channelId,
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
-  final events = await session.fetchHistory(
-    NostrFilters.forumPosts(channelId, limit: 50),
-  );
-  return ForumPostsResponse.fromEvents(events);
+  // `eagerError`: a failed forum-post read fails the list at once, without
+  // waiting for the message read to finish.
+  final [forumPosts, messagePosts] = await Future.wait([
+    session.fetchHistory(
+      NostrFilters.forumPosts(channelId, limit: _postListLimit),
+    ),
+    _fetchMessagePosts(session, channelId),
+  ], eagerError: true);
+  return ForumPostsResponse.fromEvents([
+    ...forumPosts,
+    ...messagePosts,
+  ], limit: _postListLimit);
 });
+
+/// Reads the desktop and agent messages in forum [channelId] that may be
+/// posts. Building the list drops the replies among them.
+///
+/// These add to the forum-post read, so an ordinary failure returns no events
+/// instead of failing: the list then shows the forum posts alone. Only a
+/// refusal of access to the channel is rethrown, and fails the list as it
+/// does on the forum-post read.
+Future<List<NostrEvent>> _fetchMessagePosts(
+  RelaySessionNotifier session,
+  String channelId,
+) async {
+  try {
+    final events = await _fetchForumMessages(session, channelId);
+    // The bridge appends an event describing the page it served, so the
+    // answer is checked against what was asked for.
+    return [
+      for (final event in events)
+        if (NostrFilters.forumMessagePostKinds.contains(event.kind) &&
+            event.channelId == channelId)
+          event,
+    ];
+  } catch (error) {
+    if (isRelayChannelAccessDenied(error)) rethrow;
+    debugPrint(
+      '[forumPostsProvider] no desktop or agent posts for $channelId: $error',
+    );
+    return const [];
+  }
+}
+
+/// Asks the relay's HTTP bridge for top-level messages: it is the only
+/// transport that applies `top_level`. If the bridge fails, one WebSocket
+/// request reads messages of any depth instead, where the newest replies can
+/// fill the limit and keep an older post out of the result.
+Future<List<NostrEvent>> _fetchForumMessages(
+  RelaySessionNotifier session,
+  String channelId,
+) async {
+  try {
+    return await session.queryRelay([
+      NostrFilters.forumMessagePosts(
+        channelId,
+        limit: _postListLimit,
+        topLevel: true,
+      ),
+    ]);
+  } catch (error) {
+    // A deadline would repeat the same slow work on the other transport, and
+    // a second transport must not turn an access refusal into a quiet miss.
+    if (isRelayDeadlineError(error) || isRelayChannelAccessDenied(error)) {
+      rethrow;
+    }
+    debugPrint(
+      '[forumPostsProvider] top-level query unavailable for $channelId, '
+      'falling back to WS history: $error',
+    );
+  }
+  return session.fetchHistory(
+    NostrFilters.forumMessagePosts(channelId, limit: _postListLimit),
+  );
+}
 
 /// Fetches a forum thread (root post + replies) from the relay.
 final forumThreadProvider =
