@@ -220,20 +220,13 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }
 
   /// Notes the [keys] a background read answered, with a profile or that
-  /// there is none, whose verified names nothing tracks yet, bounded like
-  /// the absent answers.
+  /// there is none, whose verified names nothing tracks yet. A cached
+  /// profile keeps its mark as long as the cache keeps the profile; an
+  /// answer that there is none leaves with its absent mark, after which a
+  /// visible link looks the key up again and tracks it.
   void _noteUntracked(Iterable<String> keys) {
     final verified = ref.read(verifiedProfilesProvider.notifier);
-    for (final key in keys) {
-      if (verified.needsTracking(key)) {
-        _untracked
-          ..remove(key)
-          ..add(key);
-      }
-    }
-    while (_untracked.length > _maxAbsent) {
-      _untracked.remove(_untracked.first);
-    }
+    _untracked.addAll(keys.where(verified.needsTracking));
   }
 
   /// Whether a link someone sees to [pubkey] should call [requestLinked]:
@@ -622,7 +615,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
             ..remove(pubkey)
             ..[pubkey] = answered;
           if (_absentSince.length > _maxAbsent) {
-            _absentSince.remove(_absentSince.keys.first);
+            final evicted = _absentSince.keys.first;
+            _absentSince.remove(evicted);
+            if (!state.containsKey(evicted)) _untracked.remove(evicted);
           }
         }
         remaining -= batch.length;

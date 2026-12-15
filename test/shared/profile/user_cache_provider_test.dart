@@ -704,6 +704,34 @@ void main() {
     expect(cache.needsSeenTracking(loaded), isFalse);
   });
 
+  test('every name background reads cached stays marked for seen tracking, '
+      'past the bound on absent answers', () async {
+    String key(int i) => i.toRadixString(16).padLeft(64, '0');
+    final verified = _TrackedVerified();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(_RecordingProfileSession.new),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    for (var i = 0; i <= 1000; i++) {
+      expect(
+        await cache.admit([
+          _profileEvent(id: 'p$i', pubkey: key(i), createdAt: 1, name: 'N$i'),
+        ]),
+        isTrue,
+      );
+    }
+    expect(cache.state, hasLength(1001));
+    // The oldest is still cached, so seeing it tracks its verified name.
+    expect(cache.needsSeenTracking(key(0)), isTrue);
+    expect(cache.needsLinkedRequest(key(0)), isTrue);
+    cache.trackSeen([key(0)]);
+    expect(verified.tracked, [key(0)]);
+  });
+
   test('with no background read, a link to a cached profile tracks nothing '
       'more than main does', () {
     final key = 'd' * 64;
