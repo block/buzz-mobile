@@ -607,6 +607,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     );
     final mutedChannelIds = _mutedChannelIds();
     final quiet = _quietAgents;
+    final newestQuiet = <String, int>{};
     for (final event in events ?? const <NostrEvent>[]) {
       final channelId = event.channelId;
       if (channelId == null) continue;
@@ -622,10 +623,33 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         continue;
       }
       // Quiet messages never move a conversation up the list, as live.
-      if (_isQuiet(event, channel, quiet)) continue;
+      if (_isQuiet(event, channel, quiet)) {
+        final newest = newestQuiet[channelId];
+        if (newest == null || event.createdAt > newest) {
+          newestQuiet[channelId] = event.createdAt;
+        }
+        continue;
+      }
       final current = lastMessageMap[channelId];
       if (current == null || event.createdAt > current) {
         lastMessageMap[channelId] = event.createdAt;
+      }
+    }
+
+    // A window holding only quiet messages says nothing about the last
+    // message that counts: keep the time already known, or failing that
+    // date the conversation by its newest message, as before quiet messages
+    // were skipped here, so it never sorts lower than that.
+    if (newestQuiet.isNotEmpty) {
+      final known = {
+        for (final channel in state.value ?? const <Channel>[])
+          if (channel.lastMessageAt case final at?)
+            channel.id: at.millisecondsSinceEpoch ~/ 1000,
+      };
+      for (final MapEntry(key: channelId, value: newest)
+          in newestQuiet.entries) {
+        if (lastMessageMap.containsKey(channelId)) continue;
+        lastMessageMap[channelId] = known[channelId] ?? newest;
       }
     }
 
