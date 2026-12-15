@@ -53,9 +53,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     46012,
   ];
 
-  /// For each feed this notifier published, the events of each source whose
-  /// relay window was full, so it can tell when one lost items to quiet
-  /// messages.
+  /// For each feed this notifier published, the items each source whose
+  /// relay window was full showed, so it can tell when one lost items to
+  /// messages that turned quiet after the read.
   final _fullWindows = Expando<List<List<NostrEvent>>>();
 
   void Function()? _unsubscribeAddressed;
@@ -111,20 +111,21 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
     // Conversations named, agents found, or channel types learned after the
     // feed was read make some of its items quiet ([inboxItemsProvider] drops
-    // them). Nothing pages past them: a full source that lost items that way
-    // marks the feed incomplete ([_markLostToQuiet]).
+    // them). A full source that lost items that way may now hide older ones,
+    // so the feed is read again, and that read pages past them
+    // ([_rereadIfLostToQuiet]).
     void requiet() {
       _requestUnknownSenders(
         state.asData?.value,
         ref.read(quietAgentMessagesProvider),
       );
-      _markLostToQuiet(generation);
+      _rereadIfLostToQuiet(generation);
     }
 
     ref.listen(quietAgentMessagesProvider, (_, _) => requiet());
     ref.listen(channelsProvider.select(_channelTypesKey), (_, _) => requiet());
 
-    final response = await _fetch();
+    final response = await _read();
     if (sessionState.status == SessionStatus.connected &&
         generation == _subscriptionGeneration) {
       unawaited(_subscribeLive(generation));
@@ -446,7 +447,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       do {
         _refreshQueued = false;
         try {
-          final next = await _fetch();
+          final next = await _read();
           if (generation != _subscriptionGeneration) return;
           state = AsyncData(next);
         } catch (error) {
@@ -505,6 +506,20 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         if (channel.isDm && channel.isMember) channel.id,
     ]..sort();
     return ids.join(',');
+  }
+
+  /// Reads the feed, and once more when messages turned quiet while it was
+  /// read and a full source lost items to them, so the second read pages
+  /// past them.
+  Future<HomeFeedResponse> _read() async {
+    final first = await _fetch();
+    final windows = _fullWindows[first];
+    if (!ref.mounted ||
+        windows == null ||
+        !_lostToQuiet(windows, _quietTest())) {
+      return first;
+    }
+    return _fetch();
   }
 
   Future<HomeFeedResponse> _fetch() async {
@@ -567,17 +582,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // otherwise compete with channel and preference startup sync.
     // Quiet agent messages (`audience: agents`) are coordination between
     // agents and never become Activity items, even when they tag the reader.
-    // Agents' messages an extension made quiet are dropped too, with no
-    // paging past them; [inboxItemsProvider] applies the rule again as
-    // agents become known.
-    final fetched = await _queryWithWebSocketFallback(session, filters);
-    final refill = await _refillPastQuiet(session, filters, fetched.events);
+    // Agents' messages an extension made quiet are dropped and paged past
+    // the same way; [inboxItemsProvider] applies the rule again as agents
+    // become known.
     final quiet = _quietTest();
+    bool dropped(NostrEvent event) =>
+        isQuietAgentMessage(event.tags) || quiet(event);
+    final fetched = await _queryWithWebSocketFallback(session, filters);
+    final refill = await _refillPastQuiet(
+      session,
+      filters,
+      fetched.events,
+      dropped,
+    );
     final events = [
       for (final event in fetched.events)
-        if (!isQuietAgentMessage(event.tags) && !quiet(event)) event,
-      for (final event in refill.events)
-        if (!quiet(event)) event,
+        if (!dropped(event)) event,
+      ...refill.events,
     ];
 
     bool isFromOther(NostrEvent e) =>
@@ -656,10 +677,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         for (final i in items)
           if (i.category == 'agent_activity') i,
       ],
-      complete:
-          fetched.complete &&
-          refill.complete &&
-          !_lostToQuiet(refill.fullWindows, quiet),
+      complete: fetched.complete && refill.complete,
     );
     _fullWindows[response] = refill.fullWindows;
     _requestUnknownSenders(response, ref.read(quietAgentMessagesProvider));
@@ -674,36 +692,24 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         classifier.isQuiet(event, channelType: channelTypes[event.channelId]);
   }
 
-  /// Whether a full source window lost items to messages an extension made
-  /// quiet: older items behind it may be missing, so the feed isn't
-  /// complete. `audience: agents` messages are paged past by
-  /// [_refillPastQuiet] and don't count.
+  /// Whether a full source showed an item that is quiet now: older items
+  /// behind it may be missing until the feed is read again.
   static bool _lostToQuiet(
     List<List<NostrEvent>> fullWindows,
     bool Function(NostrEvent event) quiet,
-  ) => fullWindows.any(
-    (window) =>
-        window.any((event) => !isQuietAgentMessage(event.tags) && quiet(event)),
-  );
+  ) => fullWindows.any((window) => window.any(quiet));
 
-  /// Marks the published feed incomplete once one of its full sources has
-  /// lost items to messages that turned quiet after it was read. The next
-  /// read decides afresh.
-  void _markLostToQuiet(int generation) {
+  /// Reads the feed again when one of the published feed's full sources has
+  /// lost items to messages that turned quiet after it was read. The read
+  /// goes through the refresh queue, which coalesces a burst of changes into
+  /// one read, and pages past them.
+  void _rereadIfLostToQuiet(int generation) {
     if (!ref.mounted || generation != _subscriptionGeneration) return;
     final shown = state.asData?.value;
-    if (shown == null || !shown.complete) return;
+    if (shown == null) return;
     final windows = _fullWindows[shown];
     if (windows == null || !_lostToQuiet(windows, _quietTest())) return;
-    final incomplete = HomeFeedResponse(
-      mentions: shown.mentions,
-      needsAction: shown.needsAction,
-      activity: shown.activity,
-      agentActivity: shown.agentActivity,
-      complete: false,
-    );
-    _fullWindows[incomplete] = windows;
-    state = AsyncData(incomplete);
+    unawaited(_queueRefresh(generation));
   }
 
   /// Asks for the profiles that would say whether [feed]'s items in named
@@ -736,14 +742,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     });
   }
 
-  /// Quiet agent messages still count against each filter's relay limit, so a
+  /// Quiet messages still count against each filter's relay limit, so a
   /// window full of them can hide older items. For each filter, rebuilds its
   /// own window from the batched result (the bridge concatenates every
   /// filter's newest `limit` matches), then pages past a window that lost
-  /// items to the quiet filter, a few pages at most, refilling only up to the
-  /// original limit. Returns the non-quiet events found on those pages, and
-  /// whether every page read succeeded, and for each source whose first
-  /// window was full, the events it showed: that window and what refilled it.
+  /// items to [dropped], a few pages at most, refilling only up to the
+  /// original limit. Returns the events found on those pages that [dropped]
+  /// keeps, whether every page read succeeded, and for each source whose
+  /// first window was full, the items it showed: what that window kept and
+  /// what refilled it.
   Future<
     ({
       List<NostrEvent> events,
@@ -755,6 +762,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     RelaySessionNotifier session,
     List<NostrFilter> filters,
     List<NostrEvent> fetched,
+    bool Function(NostrEvent event) dropped,
   ) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
@@ -778,9 +786,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       }
 
       var page = window(fetched);
-      final shown = [...page];
+      final shown = [
+        for (final event in page)
+          if (!dropped(event)) event,
+      ];
       if (page.length >= filter.limit) fullWindows.add(shown);
-      var visible = page.where((e) => !isQuietAgentMessage(e.tags)).length;
+      var visible = shown.length;
       for (var i = 0; i < maxPages; i++) {
         if (page.length < filter.limit || visible >= filter.limit) break;
         // The relay's composite cursor, so events sharing the boundary
@@ -798,7 +809,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         complete = complete && next.complete;
         page = window(next.events);
         final kept = page
-            .where((e) => !isQuietAgentMessage(e.tags))
+            .where((e) => !dropped(e))
             .take(filter.limit - visible)
             .toList();
         found.addAll(kept);

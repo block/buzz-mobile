@@ -533,11 +533,16 @@ void main() {
   });
 
   // How the window's agent mentions turn quiet: the extension names the
-  // channel before the feed is read, after it, or the channel was named but
-  // only listed (its type known) after the read.
-  for (final when in ['named before', 'named after', 'listed after']) {
-    test('a full mention window that turns quiet, $when the read, marks the '
-        'feed incomplete and pages nothing', () async {
+  // channel before the feed is read, while it is read, after it, or the
+  // channel was named but only listed (its type known) after the read.
+  for (final when in [
+    'named before',
+    'named during',
+    'named after',
+    'listed after',
+  ]) {
+    test('a full mention window that turns quiet, $when the read, is paged '
+        'past to the end of history and stays complete', () async {
       final agent = 'a' * 64;
       final person = 'b' * 64;
       NostrEvent mention(String id, String author, int at) => NostrEvent(
@@ -588,50 +593,62 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
-      final inbox = container.listen(inboxItemsProvider, (_, _) {});
-      addTearDown(inbox.close);
-      void name() =>
+      void name(List<QuietAgentConversation> conversations) =>
           (container.read(quietAgentScopesProvider.notifier) as _QuietScopes)
-              .set(
-                QuietAgentScopes.of(const [
-                  QuietAgentConversation.channel('channel-1'),
-                ]),
-              );
+              .set(QuietAgentScopes.of(conversations));
+      const named = [QuietAgentConversation.channel('channel-1')];
 
       await container.read(channelsProvider.future);
-      if (when != 'named after') name();
-      var feed = await container.read(activityProvider.future);
-      final reads = session.queries.length;
-      if (when == 'named before') {
-        expect(feed.mentions, isEmpty);
-        expect(feed.complete, isFalse);
-      } else {
-        expect(feed.mentions, hasLength(49));
-        expect(feed.complete, isTrue);
+      if (when == 'named before' || when == 'listed after') name(named);
+      final start = session.queries.length;
+      final gate = when == 'named during'
+          ? session.mentionFetchGate = Completer<void>()
+          : null;
+      final inbox = container.listen(inboxItemsProvider, (_, _) {});
+      addTearDown(inbox.close);
+      if (gate != null) {
+        // The extension names it while the first batch is on the relay.
+        await pumpEventQueue();
+        name(named);
+        container.read(quietAgentMessagesProvider);
+        session.mentionFetchGate = null;
+        gate.complete();
+      }
+      final first = await container.read(activityProvider.future);
+      var feed = first;
+      if (when == 'named after' || when == 'listed after') {
+        expect(first.mentions, hasLength(49));
+        expect(first.complete, isTrue);
         if (when == 'named after') {
-          name();
+          name(named);
           container.read(quietAgentMessagesProvider);
         } else {
           channels.list([channel]);
         }
-        await Future<void>.value();
+        // Activity reads once more, with main's read, and pages past them.
+        await pumpEventQueue();
         feed = await container.read(activityProvider.future);
-        expect(feed.complete, isFalse);
+        expect(feed, isNot(same(first)));
       }
-      // The older person's mention stays hidden, and Home doesn't take the
-      // emptied feed as caught up.
-      expect(inbox.read(), isEmpty);
-      expect(
-        feed.mentions.map((item) => item.id),
-        isNot(contains('older-person')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(session.queries.length, reads, reason: 'no page past them');
+      expect(feed.mentions.map((item) => item.id), ['older-person']);
+      expect(feed.complete, isTrue);
+      expect(inbox.read().map((item) => item.id), ['older-person']);
+      // One batch and one page, which ends history; a read before the
+      // change adds its batch.
+      final reads = session.queries.length;
+      expect(reads - start, when == 'named before' ? 2 : 3);
+
+      // A later change that quiets nothing it showed reads nothing again.
+      name([...named, const QuietAgentConversation.channel('channel-2')]);
+      container.read(quietAgentMessagesProvider);
+      await pumpEventQueue();
+      expect(session.queries.length, reads);
+      expect(await container.read(activityProvider.future), same(feed));
     });
   }
 
-  test('a mention window that is not full stays complete when its mentions '
-      'turn quiet', () async {
+  test('a mention window that is not full stays complete, and is not read '
+      'again, when its mentions turn quiet', () async {
     final agent = 'a' * 64;
     final session = _RecordingSessionNotifier();
     for (var i = 0; i < 10; i++) {
@@ -678,13 +695,15 @@ void main() {
     addTearDown(container.dispose);
     await container.read(channelsProvider.future);
     expect((await container.read(activityProvider.future)).complete, isTrue);
+    final reads = session.queries.length;
     (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
       QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
     );
     container.read(quietAgentMessagesProvider);
-    await Future<void>.value();
+    await pumpEventQueue();
     final feed = await container.read(activityProvider.future);
     expect(feed.complete, isTrue);
+    expect(session.queries.length, reads, reason: 'history ended in it');
     expect(container.read(inboxItemsProvider), isEmpty);
   });
 
