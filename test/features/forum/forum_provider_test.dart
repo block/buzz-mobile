@@ -212,31 +212,46 @@ void main() {
 
     test('falls back to a WebSocket read, where newer replies can hide an '
         'older post but never show as posts', () async {
-      final session = _FakeRelaySession([
-        _event(1, kind: _forumPost, createdAt: 100),
-        _event(2, kind: _desktopMessage, createdAt: 200),
-        ..._fiftyNewerReplies(),
-        _event(3, kind: _agentMessage, createdAt: 6000),
-      ], bridge: _bridgeFails);
+      final bridgeFailures = {
+        // A relay with no bridge endpoint.
+        'no route': RelayQueryException(404, 'route not found'),
+        'server error': RelayQueryException(
+          500,
+          '{"error":"internal server error"}',
+        ),
+      };
 
-      // The newest fifty messages are post 3 and forty-nine replies, so the
-      // read never reaches post 2.
-      expect(await _postIds(session), [_id(3), _id(1)]);
-      expect(
-        [for (final filter in session.historyFilters) filter.toJson()],
-        [
-          {
-            'kinds': [_forumPost],
-            'limit': 50,
-            '#h': [_forum],
-          },
-          {
-            'kinds': [_desktopMessage, _agentMessage],
-            'limit': 50,
-            '#h': [_forum],
-          },
-        ],
-      );
+      for (final MapEntry(key: failure, value: error)
+          in bridgeFailures.entries) {
+        final session = _FakeRelaySession([
+          _event(1, kind: _forumPost, createdAt: 100),
+          _event(2, kind: _desktopMessage, createdAt: 200),
+          ..._fiftyNewerReplies(),
+          _event(3, kind: _agentMessage, createdAt: 6000),
+        ], bridge: (_) => throw error);
+
+        // The newest fifty messages are post 3 and forty-nine replies, so
+        // the read never reaches post 2.
+        expect(await _postIds(session), [_id(3), _id(1)], reason: failure);
+        // One WebSocket read of the desktop and agent kinds follows the
+        // forum-post read, and it does not ask for top-level messages.
+        expect(
+          [for (final filter in session.historyFilters) filter.toJson()],
+          [
+            {
+              'kinds': [_forumPost],
+              'limit': 50,
+              '#h': [_forum],
+            },
+            {
+              'kinds': [_desktopMessage, _agentMessage],
+              'limit': 50,
+              '#h': [_forum],
+            },
+          ],
+          reason: failure,
+        );
+      }
     });
 
     test(
