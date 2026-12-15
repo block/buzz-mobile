@@ -339,6 +339,142 @@ void _requestPathCases() {
       'carol',
     ]);
   });
+
+  // The rosters are parsed only while the reads that follow the membership
+  // list are in flight: those reads go out first, and once one fails the
+  // parse stops at its next pause.
+  test('a failed read sends its reads before parsing and then stops '
+      'parsing its rosters', () async {
+    final configuredSlice = debugRosterSlice;
+    final configuredPause = debugRosterPause;
+    addTearDown(() {
+      debugRosterSlice = configuredSlice;
+      debugRosterPause = configuredPause;
+    });
+    final session = _FakeRelaySession(
+      memberships: [
+        _membership(_channelA, 'me', additionalPubkey: 'alice'),
+        _membership(_channelB, 'me', additionalPubkey: 'bob'),
+      ],
+      metadata: [
+        _meta(id: _channelA, name: 'General'),
+        _meta(id: _channelB, name: 'Random'),
+      ],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    final notifier = container.read(channelsProvider.notifier);
+    await container.read(channelsProvider.future);
+
+    debugRosterSlice = 1;
+    final held = Completer<void>();
+    final release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    var pauses = 0;
+    late final List<bool> sentAtFirstPause;
+    debugRosterPause = () {
+      pauses++;
+      if (held.isCompleted) return Future<void>.delayed(Duration.zero);
+      sentAtFirstPause = [
+        session._claimedMemberMetadata != null,
+        session._claimedHiddenDm != null,
+        session._claimedHuddleStarts != null,
+      ];
+      held.complete();
+      return release.future;
+    };
+    session
+      ..pauseNextMemberMetadataQuery()
+      ..pauseNextHiddenDmQuery()
+      ..pauseNextHuddleStartQuery()
+      ..failClaimedMemberMetadataQuery = true;
+    final failed = expectLater(
+      notifier.fetchFresh(),
+      throwsA(isA<Exception>()),
+    );
+    await held.future;
+    expect(sentAtFirstPause, [true, true, true]);
+    session
+      ..resumePausedMemberMetadataQuery()
+      ..resumePausedHiddenDmQuery()
+      ..resumePausedHuddleStartQuery();
+    await failed;
+    release.complete();
+    await _settle();
+    expect(pauses, 1, reason: 'a failed read went on parsing its rosters');
+  });
+
+  // A post that arrives after the latest-message reply, while the refresh
+  // has not yet installed its list, keeps its time and its place in Recent.
+  test('a live post during a refresh keeps its time in Recent', () async {
+    final configuredSlice = debugRosterSlice;
+    addTearDown(() => debugRosterSlice = configuredSlice);
+    final ids = [_channelA, _channelB, _channelC];
+    final session = _LiveAfterLatestSession(
+      memberships: [for (final id in ids) _membership(id, 'me')],
+      // Named last, so without its post the channel sorts last.
+      metadata: [
+        for (final id in ids)
+          _meta(id: id, name: id == _channelA ? 'Zulu' : 'Alpha $id'),
+      ],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    final notifier = container.read(channelsProvider.notifier);
+    await container.read(channelsProvider.future);
+    await notifier.waitForUnreadCatchUp();
+
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final post = _signedPost(
+      now,
+      key: _aliceKey,
+      tags: const [
+        ['p', 'me'],
+      ],
+    );
+    session.memberships = [
+      for (final id in ids)
+        NostrEvent(
+          id: 'roster-$id',
+          pubkey: 'relay',
+          createdAt: now,
+          kind: 39002,
+          tags: [
+            ['d', id],
+            ['p', 'me'],
+            ['p', 'alice'],
+            ['p', 'bob'],
+          ],
+          content: '',
+          sig: 'sig',
+        ),
+    ];
+    debugRosterSlice = 1;
+    List<String> recent() => [
+      for (final channel in sortChannelsForList(
+        container.read(channelsProvider).requireValue,
+        ChannelSortMode.recent,
+      ))
+        channel.id,
+    ];
+    final delivered = Completer<void>();
+    session.afterLatest = () {
+      session.emit(post);
+      expect(recent().first, _channelA);
+      delivered.complete();
+    };
+    await notifier.refresh();
+    await delivered.future;
+    await _settle();
+    final channel = container
+        .read(channelsProvider)
+        .requireValue
+        .firstWhere((channel) => channel.id == _channelA);
+    expect(channel.lastMessageAt?.millisecondsSinceEpoch, now * 1000);
+    expect(recent().first, _channelA);
+  });
 }
 
 NostrEvent _requestProfile(
@@ -426,5 +562,36 @@ class _RequestPathSession extends _FakeRelaySession {
       await gate?.future;
     }
     return super.queryRelay(filters, timeout: timeout);
+  }
+}
+
+/// Delivers a live post one event-loop turn after the relay answers the
+/// latest-message read, with history that does not hold it yet.
+class _LiveAfterLatestSession extends _FakeRelaySession {
+  _LiveAfterLatestSession({
+    required super.memberships,
+    required super.metadata,
+  });
+
+  void Function()? afterLatest;
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    final response = await super.queryRelay(filters, timeout: timeout);
+    final deliver = afterLatest;
+    if (deliver != null &&
+        filters.any(
+          (filter) =>
+              filter.since == null &&
+              filter.kinds.contains(EventKind.streamMessageV2) &&
+              filter.tags.containsKey('#h'),
+        )) {
+      afterLatest = null;
+      Timer.run(deliver);
+    }
+    return response;
   }
 }

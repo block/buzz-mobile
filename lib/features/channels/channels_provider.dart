@@ -412,8 +412,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
     // Step 1: find the channels I'm a member of via kind:39002.
     final memberships = await _readMemberships(fence, session, myPk);
-    // Parsed in slices while the reads below are in flight.
-    final rostersRequest = _readRosters(memberships, () => !fence.isNewest);
     final memberChannelIds = memberships
         .map((e) => e.getTagValue('d'))
         .whereType<String>()
@@ -433,9 +431,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       memberChannelIdList,
     );
-    final (memberMetas, hiddenDmIds, huddleStarts) = await _fenced(
+    // The rosters are parsed in slices while these reads are in flight.
+    final ((memberMetas, hiddenDmIds, huddleStarts), rosters) = await _fenced(
       fence,
-      () async {
+      _withRosters(memberships, () => !fence.isNewest, () async {
         // Future.wait handles every request's failure and rethrows the first
         // one unchanged, as soon as it happens.
         await Future.wait(eagerError: true, [
@@ -448,7 +447,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           await hiddenDmIdsRequest,
           await huddleStartsRequest,
         );
-      }(),
+      }()),
     );
 
     // Step 3: fetch the open-channel directory. The relay filters this global
@@ -539,7 +538,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ]);
       return (await displayNamesRequest, await latestEventsRequest);
     }());
-    final rosters = await _fenced(fence, rostersRequest);
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
     _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);

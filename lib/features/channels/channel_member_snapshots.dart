@@ -27,13 +27,32 @@ class _Rosters {
   final memberCounts = <String, int>{};
 }
 
+/// Waits for [reads] while [_readRosters] parses [events] in slices, and
+/// returns both.
+///
+/// [reads] must already have sent its requests, so the first slice never
+/// delays them. Once this returns or throws, the parse stops at its next
+/// pause: a failed read leaves no work running. A parse error is observed
+/// from the start and surfaces here, once.
+Future<(T, _Rosters)> _withRosters<T>(
+  List<NostrEvent> events,
+  bool Function() retired,
+  Future<T> reads,
+) async {
+  var ended = false;
+  final rosters = _readRosters(events, () => ended || retired())..ignore();
+  try {
+    return (await reads, await rosters);
+  } finally {
+    ended = true;
+  }
+}
+
 /// Parses kind:39002 membership snapshots, one per channel, a slice at a
 /// time.
 ///
 /// It reads only [events], so nothing that lands between two slices can
-/// change the result, and the caller installs it in one go. A list read
-/// starts this as soon as it has the snapshots and collects it with its last
-/// relay answers, so the parsing overlaps the wait for the relay.
+/// change the result, and the caller installs it in one go.
 ///
 /// It stops at the first pause after [retired] turns true. The read it
 /// serves can then never write, so the partial result goes unused.
