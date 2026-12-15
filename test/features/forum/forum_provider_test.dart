@@ -184,7 +184,7 @@ class _TwoCommunities {
     final session = RelaySessionNotifier(
       httpClient: http_testing.MockClient(
         (request) => request.url.origin == _firstRelay
-            ? firstRelayQuery.future
+            ? (secondAccountQuery ?? firstRelayQuery).future
             : Future.value(http.Response('[]', 200)),
       ),
       socketFactory:
@@ -224,6 +224,10 @@ class _TwoCommunities {
   /// The answer of the first relay's HTTP query.
   final firstRelayQuery = Completer<http.Response>();
 
+  /// The answer of the first relay's HTTP query to the account that
+  /// [switchAccount] signed in.
+  Completer<http.Response>? secondAccountQuery;
+
   /// One socket for each relay the session connected to, in order.
   final sockets = <_RecordingSocket>[];
 
@@ -238,6 +242,14 @@ class _TwoCommunities {
   /// connects to it.
   Future<void> switchCommunity() async {
     _config.update(baseUrl: _secondRelay, nsec: _nsec);
+    await _connectNewestSocket();
+  }
+
+  /// Signs another account in on the first relay: the session is rebuilt
+  /// for it and connects again.
+  Future<void> switchAccount() async {
+    secondAccountQuery = Completer<http.Response>();
+    _config.update(baseUrl: _firstRelay, nsec: nostr.Keys.generate().nsec);
     await _connectNewestSocket();
   }
 
@@ -611,6 +623,36 @@ void main() {
         expect(socket.historyRequests, isEmpty);
       }
       expect(await read, isA<http.ClientException>());
+    });
+
+    test('holds nothing from the earlier account after another account '
+        'signs in on the same relay', () async {
+      final relays = _TwoCommunities();
+      await relays.open();
+      // The read stays listened to across the account switch.
+      final messages = relays.container.listen(
+        forumMessagesStateProvider(_forum),
+        (_, _) {},
+      );
+      await _pendingWork();
+      relays.firstRelayQuery.complete(
+        http.Response('{"error":"restricted: not a channel member"}', 403),
+      );
+      await _pendingWork();
+      expect(messages.read().value?.accessDenied, isTrue);
+
+      // The new account's read is pending, without the earlier refusal.
+      await relays.switchAccount();
+      expect(messages.read().isLoading, isTrue);
+      expect(messages.read().value, isNull);
+
+      // It fails another way. That is an error, not a refusal.
+      relays.secondAccountQuery!.complete(
+        http.Response('{"error":"query timed out"}', 503),
+      );
+      await _pendingWork();
+      expect(messages.read().hasError, isTrue);
+      expect(messages.read().value, isNull);
     });
   });
 
