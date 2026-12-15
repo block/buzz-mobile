@@ -41,8 +41,11 @@ class ForumPostsView extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final postsProvider = forumPostsProvider(channel.id);
     final messagesProvider = forumMessagesProvider(channel.id);
-    final postsAsync = ref.watch(postsProvider);
-    final messagesAsync = ref.watch(messagesProvider);
+    // What each read holds for the account and community in use.
+    final postsState = forumPostsStateProvider(channel.id);
+    final messagesState = forumMessagesStateProvider(channel.id);
+    final postsAsync = ref.watch(postsState);
+    final messagesAsync = ref.watch(messagesState);
     final posts = ref.watch(forumPostListProvider(channel.id));
     final isComposing = useState(false);
     // A queued attachment can finish after this view is popped. Capture the
@@ -71,8 +74,8 @@ class ForumPostsView extends HookConsumerWidget {
     // Whether either read was refused access to the channel. Each read
     // keeps its refusal, through later failures, until that read succeeds.
     bool accessRefused() =>
-        (ref.read(postsProvider).value?.accessDenied ?? false) ||
-        (ref.read(messagesProvider).value?.accessDenied ?? false);
+        (ref.read(postsState).value?.accessDenied ?? false) ||
+        (ref.read(messagesState).value?.accessDenied ?? false);
 
     final paneShown = ConversationPaneScope.isShownOf(context);
     // Periodic refresh (every 15s, matching desktop). A settled deadline

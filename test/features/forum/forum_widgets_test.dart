@@ -385,6 +385,17 @@ Widget _buildForumList(
   ],
 );
 
+/// Signs another account in on the same relay while the forum list stays on
+/// screen.
+void _switchAccount(WidgetTester tester) {
+  ProviderScope.containerOf(tester.element(find.byType(ForumPostsView)))
+      .read(relayConfigProvider.notifier)
+      .update(
+        baseUrl: 'https://relay.example',
+        nsec: nostr.Keys.generate().nsec,
+      );
+}
+
 /// The posts the list shows, top to bottom.
 List<String> _shownPosts(WidgetTester tester) => [
   for (final card in tester.widgetList<ForumPostCard>(
@@ -864,6 +875,96 @@ void main() {
       final readsAfterTimeout = session.forumPostReads;
       await _elapse(tester, seconds: 10);
       expect(session.forumPostReads, greaterThan(readsAfterTimeout));
+      await _unmount(tester);
+    });
+
+    testWidgets('after another account signs in on the same relay, shows '
+        'none of the posts the earlier account loaded', (tester) async {
+      final desktopPost = _listEvent(
+        'Desktop post',
+        kind: _desktopMessage,
+        createdAt: 300,
+      );
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.complete([desktopPost]);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+
+      // Both reads start again for the new account. Nothing the earlier
+      // account loaded shows while they are pending.
+      final forumPostsHeld = session.forumPostsHeld = Completer<void>();
+      _switchAccount(tester);
+      await _settle(tester);
+      expect(session.forumPostReads, 2);
+      expect(session.messageQueries, hasLength(2));
+      expect(_shownPosts(tester), isEmpty);
+      expect(find.byType(BuzzLoadingIndicator), findsOneWidget);
+
+      // The new account's desktop and agent read fails. The earlier
+      // account's desktop post is not shown in its place.
+      forumPostsHeld.complete();
+      session.forumPostsHeld = null;
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+      expect(find.text(messagesFailed), findsOneWidget);
+
+      // The timer reads again, and the new account's own posts show.
+      await _elapse(tester, seconds: 15);
+      session.messageQueries.last.complete([desktopPost]);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+
+      // They stay on screen through the new account's later reads, pending
+      // or failed, as posts do when no account changed.
+      final laterReadHeld = session.forumPostsHeld = Completer<void>();
+      await _elapse(tester, seconds: 15);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+      expect(find.text(messagesFailed), findsOneWidget);
+      laterReadHeld.complete();
+      await _unmount(tester);
+    });
+
+    testWidgets('after another account signs in on the same relay, a failed '
+        'read is not treated as the earlier account\'s refusal of access', (
+      tester,
+    ) async {
+      final session = _ForumListSession(forumPosts: [mobilePost])
+        ..forumPostsError = RelayClosedException(
+          RelayCall.history,
+          'restricted: not a channel member',
+        );
+      await tester.pumpWidget(_buildForumList(session));
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+      // The refusal stops the timer for the account that was refused.
+      await _elapse(tester, seconds: 30);
+      expect(session.forumPostReads, 1);
+      expect(session.messageQueries, hasLength(1));
+
+      // The new account's forum-post read times out. That is an ordinary
+      // failure: the retry policy repeats the read, and the timer keeps
+      // sending the desktop and agent read.
+      session.forumPostsError = RelayTimeoutException(
+        RelayCall.history,
+        'Relay history request timed out',
+      );
+      _switchAccount(tester);
+      await _settle(tester);
+      expect(session.forumPostReads, 2);
+      expect(session.messageQueries, hasLength(2));
+      session.messageQueries.last.complete(const []);
+      await _elapse(tester, seconds: 30);
+      expect(session.forumPostReads, greaterThan(2));
+      expect(session.messageQueries.length, greaterThan(2));
+      session.messageQueries.last.complete(const []);
       await _unmount(tester);
     });
 

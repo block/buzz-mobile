@@ -25,6 +25,8 @@ const _postListLimit = 50;
 /// fails for another reason gives the refusal again instead of an error, so
 /// each read started to recover makes one request. A failure with no
 /// refusal standing is an error, which the app's retry policy handles.
+///
+/// Read [forumPostsStateProvider] to show the result.
 final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
   ref,
   channelId,
@@ -43,22 +45,64 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
       '[forumPostsProvider] access ${refused ? 'refused' : 'still refused'} '
       'for $channelId: $error',
     );
-    reads.postsRefused = true;
+    reads
+      ..postsRefused = true
+      ..postsKept = false;
     return const ForumPostsResponse.accessDenied();
   }
-  reads.postsRefused = false;
+  reads
+    ..postsRefused = false
+    ..postsKept = false;
   return ForumPostsResponse.fromEvents(events, limit: _postListLimit);
 });
 
-/// What the forum-post read of one forum remembers between reads.
-final _forumReadsProvider = Provider.family<_ForumReads, String>(
-  (ref, channelId) => _ForumReads(),
-);
+/// The state of [forumPostsProvider] for the account and community in use.
+///
+/// A provider keeps its last result when it is rebuilt, and a change of
+/// account or community rebuilds the forum reads. This leaves out a result
+/// kept from before such a change, until a read gives a result after it.
+final forumPostsStateProvider =
+    Provider.family<AsyncValue<ForumPostsResponse>, String>((ref, channelId) {
+      final state = ref.watch(forumPostsProvider(channelId));
+      final reads = ref.watch(_forumReadsProvider(channelId));
+      return reads.postsKept ? state.unwrapPrevious() : state;
+    });
+
+/// The state of [forumMessagesProvider] for the account and community in
+/// use, as [forumPostsStateProvider] is for the forum-post read.
+final forumMessagesStateProvider =
+    Provider.family<AsyncValue<ForumMessages>, String>((ref, channelId) {
+      final state = ref.watch(forumMessagesProvider(channelId));
+      final reads = ref.watch(_forumReadsProvider(channelId));
+      return reads.messagesKept ? state.unwrapPrevious() : state;
+    });
+
+/// What the two reads of one forum remember for the account and community
+/// in use. A change of either starts a new memory.
+final _forumReadsProvider = Provider.family<_ForumReads, String>((
+  ref,
+  channelId,
+) {
+  ref.watch(relayConfigProvider);
+  return _ForumReads(afterChange: !ref.isFirstBuild);
+});
 
 class _ForumReads {
+  _ForumReads({required bool afterChange})
+    : postsKept = afterChange,
+      messagesKept = afterChange;
+
   /// Whether the forum-post read was refused access to the channel and has
   /// not succeeded since.
   bool postsRefused = false;
+
+  /// Whether [forumPostsProvider] may still hold a result from before the
+  /// account or community changed.
+  bool postsKept;
+
+  /// Whether [forumMessagesProvider] may still hold a result from before
+  /// the account or community changed.
+  bool messagesKept;
 }
 
 /// Fetches the desktop (kind:9) and agent (kind:40002) messages of forum
@@ -76,19 +120,24 @@ class _ForumReads {
 /// result through later errors, so the refusal replaces what an earlier read
 /// found and stays until a read succeeds. The list does not poll while
 /// access is refused; Retry and reopening the forum read again.
+///
+/// Read [forumMessagesStateProvider] to show the result.
 final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
   ref,
   channelId,
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
+  final reads = ref.watch(_forumReadsProvider(channelId));
   final List<NostrEvent> events;
   try {
     events = await _fetchForumMessages(session, channelId);
   } catch (error) {
     if (!isRelayChannelAccessDenied(error)) rethrow;
     debugPrint('[forumMessagesProvider] access refused for $channelId: $error');
+    reads.messagesKept = false;
     return const ForumMessages.accessDenied();
   }
+  reads.messagesKept = false;
   // The HTTP endpoint appends an event describing the page it served, so the
   // events are checked against what was asked for.
   return ForumMessages([
@@ -123,8 +172,8 @@ final forumPostListProvider = Provider.family<List<ForumPost>, String>((
   ref,
   channelId,
 ) {
-  final forumPosts = ref.watch(forumPostsProvider(channelId)).value?.posts;
-  final messages = ref.watch(forumMessagesProvider(channelId)).value;
+  final forumPosts = ref.watch(forumPostsStateProvider(channelId)).value?.posts;
+  final messages = ref.watch(forumMessagesStateProvider(channelId)).value;
   return ForumPostsResponse.newest([
     ...?forumPosts,
     ...?messages?.events.map(ForumPost.fromEvent),
