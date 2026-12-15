@@ -86,6 +86,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final Set<String> _terminallyClosedLiveChunks = {};
   // This client's own confirmed joins and removals that replicas may lag.
   final Set<String> _confirmedJoins = {}, _confirmedRemovals = {};
+  // The newest roster seen for each channel; see [_confirmNewRosters].
+  final Map<String, NostrEvent> _seenRosters = {};
   // Refused for good, so left alone until the next connection.
   final Set<String> _refusedLiveChunks = {};
   String? _subscriptionRelayBaseUrl;

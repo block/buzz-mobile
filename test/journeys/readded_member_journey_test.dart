@@ -17,21 +17,38 @@ void main() {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     var version = 0;
     // An admin changes the member list; the relay replaces the roster and
-    // sends the reader a notice naming the channel.
-    void membership({required bool withMe}) {
-      relay.stored.removeWhere(
-        (e) => e.kind == 39002 && e.getTagValue('d') == _secret,
-      );
-      relay.seed([
-        relay.sign(
-          kind: 39002,
-          createdAt: now + 60 * ++version,
-          tags: [
-            ['d', _secret],
-            if (withMe) ['p', relay.pubkey],
-          ],
-        ),
-      ]);
+    // sends the reader a notice naming the channel. With [staleReads], that
+    // many roster reads still see the old roster, as a lagging replica would.
+    void membership({required bool withMe, int staleReads = 0}) {
+      void replaceRoster() {
+        relay.stored.removeWhere(
+          (e) => e.kind == 39002 && e.getTagValue('d') == _secret,
+        );
+        relay.seed([
+          relay.sign(
+            kind: 39002,
+            createdAt: now + 60 * ++version,
+            tags: [
+              ['d', _secret],
+              if (withMe) ['p', relay.pubkey],
+            ],
+          ),
+        ]);
+      }
+
+      var reads = 0;
+      if (staleReads == 0) {
+        replaceRoster();
+      } else {
+        // Seen before the fake answers; never fails the query.
+        relay.failQuery((filter) {
+          final roster =
+              (filter['kinds'] as List?)?.contains(39002) == true &&
+              filter.containsKey('#p');
+          if (roster && ++reads == staleReads + 1) replaceRoster();
+          return false;
+        });
+      }
       relay.deliver(
         relay.sign(
           kind: withMe
@@ -86,7 +103,9 @@ void main() {
       'restricted: not a channel member',
     );
     relay.closeLive(inSecret, 'restricted: channel access revoked');
-    membership(withMe: false);
+    // The first list read after the notice still lists the reader, which
+    // must not revive what the relay refused.
+    membership(withMe: false, staleReads: 1);
     await app.settle();
     app.expectSees(['Failed to load messages']);
     expect(app.sees('plans for the offsite'), isFalse);

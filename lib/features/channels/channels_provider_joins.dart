@@ -43,6 +43,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
   void _forgetConfirmedMemberships() {
     _confirmedJoins.clear();
     _confirmedRemovals.clear();
+    _seenRosters.clear();
   }
 
   /// The current user's latest kind:39002 rosters for a list read.
@@ -83,7 +84,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     if (listed.containsAll(_confirmedJoins) &&
         listed.containsAll(previouslyJoined)) {
       _confirmedJoins.clear();
-      _confirmAccess(listed);
+      _confirmNewRosters(memberships);
       return memberships;
     }
     // A stale replica can omit a recent join or recovery. Only a writer read
@@ -108,7 +109,26 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         await _fenced(fence, Future.wait(purges));
       }
     }
-    _confirmAccess(confirmed);
+    _confirmNewRosters(fromWriter);
     return fromWriter;
+  }
+
+  /// Confirms access to each channel whose roster lists this reader and is
+  /// newer than the last one seen. A lagging replica can still return the
+  /// roster from before a removal; an old roster confirms nothing.
+  void _confirmNewRosters(List<NostrEvent> rosters) {
+    final changed = <String>[];
+    for (final roster in rosters) {
+      final channelId = roster.getTagValue('d');
+      if (channelId == null) continue;
+      final seen = _seenRosters[channelId];
+      if (seen != null &&
+          (roster.createdAt < seen.createdAt || roster.id == seen.id)) {
+        continue;
+      }
+      _seenRosters[channelId] = roster;
+      changed.add(channelId);
+    }
+    _confirmAccess(changed);
   }
 }
