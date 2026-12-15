@@ -9,7 +9,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/features/channels/channel.dart';
-import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
 import 'package:buzz/features/forum/forum_posts_view.dart';
@@ -300,8 +299,24 @@ class _ForumListSession extends RelaySessionNotifier {
   int forumPostReads = 0;
   int fallbackReads = 0;
 
+  /// The key the app signs with, and so the person using it.
+  final keys = nostr.Keys.generate();
+
+  /// The events the app published to the relay, oldest first.
+  final published = <NostrEvent>[];
+
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<NostrEvent> publish(
+    NostrEvent event, {
+    Duration timeout = const Duration(seconds: 8),
+    Future<bool> Function()? mayPublish,
+  }) async {
+    published.add(event);
+    return event;
+  }
 
   @override
   Future<List<NostrEvent>> queryRelay(
@@ -340,17 +355,6 @@ final _bridgeDown = RelayQueryException(
   '{"error":"internal server error"}',
 );
 
-class _AcceptsDeletes implements ChannelActions {
-  @override
-  Future<void> deleteMessage({
-    required String channelId,
-    required String eventId,
-  }) async {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
 /// The forum list over [session], with the app's provider retry policy
 /// unless [retry] replaces it. Building it with [open] false and then true
 /// leaves the forum and returns.
@@ -361,10 +365,20 @@ Widget _buildForumList(
 }) => _buildLiveForum(
   session,
   open
-      ? ForumPostsView(channel: _forumChannel, currentPubkey: 'self')
+      ? ForumPostsView(
+          channel: _forumChannel,
+          currentPubkey: session.keys.public,
+        )
       : const SizedBox(),
   retry: retry,
-  overrides: [channelActionsProvider.overrideWithValue(_AcceptsDeletes())],
+  overrides: [
+    relayConfigProvider.overrideWithBuild(
+      (_, _) => RelayConfig(
+        baseUrl: 'https://relay.example',
+        nsec: session.keys.nsec,
+      ),
+    ),
+  ],
 );
 
 /// The posts the list shows, top to bottom.
@@ -849,7 +863,7 @@ void main() {
           'Desktop post',
           kind: _desktopMessage,
           createdAt: 100,
-          pubkey: 'self',
+          pubkey: session.keys.public,
         ),
       ]);
       await _settle(tester);
@@ -861,6 +875,15 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
       await tester.pumpAndSettle();
 
+      // The deletion reached the relay, signed by the post's author.
+      final deletion = session.published.single;
+      expect(deletion.kind, EventKind.deletion);
+      expect(deletion.pubkey, session.keys.public);
+      expect(deletion.tags, [
+        ['h', _channelId],
+        ['e', 'id of Desktop post'],
+      ]);
+      // The list then reads the desktop and agent posts again.
       expect(session.messageQueries, hasLength(2));
       session.messageQueries.last.complete(const []);
       await _settle(tester);
