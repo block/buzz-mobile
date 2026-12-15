@@ -98,9 +98,8 @@ class ForumPostsView extends HookConsumerWidget {
       return timer.cancel;
     }, [channel.id, paneShown]);
 
-    // Access to the channel was refused and no read has succeeded since, so
-    // nothing of it is shown. The refusal outlasts later failures of the
-    // read: the posts from before it must not return until a read succeeds.
+    // Keep the list hidden until the desktop and agent read succeeds after
+    // an access refusal. A later loading or error state keeps the refusal.
     final accessDenied = messagesAsync.value?.accessDenied ?? false;
     // A first read, or a retry of a failed one. A read that follows a
     // successful one shows no loading indicator, like the forum-post read.
