@@ -180,7 +180,10 @@ class ForumPostsResponse {
   const ForumPostsResponse({required this.posts, this.nextCursor})
     : accessDenied = false;
 
-  /// The relay refused access to the channel.
+  /// The forum-post read has no posts to show because access to the channel
+  /// is refused: the relay refused this read, or it refused an earlier one
+  /// and this read failed another way. Callers hide the post list and offer
+  /// Retry.
   const ForumPostsResponse.accessDenied()
     : posts = const [],
       nextCursor = null,

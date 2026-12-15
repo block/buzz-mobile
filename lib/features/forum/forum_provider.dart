@@ -21,10 +21,11 @@ const _postListLimit = 50;
 /// [forumMessagesProvider]. A result is not retried automatically, and the
 /// refusal replaces what an earlier read found.
 ///
-/// The refusal stands until a read succeeds. While it stands, a read that
-/// fails for another reason gives the refusal again instead of an error, so
-/// each read started to recover makes one request. A failure with no
-/// refusal standing is an error, which the app's retry policy handles.
+/// The refusal stands until this read succeeds or the relay configuration
+/// changes. While it stands, a forum-post read that fails for another reason
+/// gives the refusal again instead of an error, so it makes one request and
+/// is not retried automatically. A failure with no refusal standing is an
+/// error, which the app's retry policy handles.
 ///
 /// Read [forumPostsStateProvider] to show the result.
 final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
@@ -47,38 +48,43 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
     );
     reads
       ..postsRefused = true
-      ..postsKept = false;
+      ..discardPreviousPostsResult = false;
     return const ForumPostsResponse.accessDenied();
   }
   reads
     ..postsRefused = false
-    ..postsKept = false;
+    ..discardPreviousPostsResult = false;
   return ForumPostsResponse.fromEvents(events, limit: _postListLimit);
 });
 
-/// The state of [forumPostsProvider] for the account and community in use.
+/// Use this to render or merge the forum posts, in place of
+/// [forumPostsProvider].
 ///
 /// A provider keeps its last result when it is rebuilt, and a change of
-/// account or community rebuilds the forum reads. This leaves out a result
-/// kept from before such a change, until a read gives a result after it.
+/// relay configuration (the account or the community) rebuilds the forum
+/// reads. This leaves out a result kept from before such a change, until a
+/// read gives a result after it.
 final forumPostsStateProvider =
     Provider.family<AsyncValue<ForumPostsResponse>, String>((ref, channelId) {
       final state = ref.watch(forumPostsProvider(channelId));
       final reads = ref.watch(_forumReadsProvider(channelId));
-      return reads.postsKept ? state.unwrapPrevious() : state;
+      return reads.discardPreviousPostsResult ? state.unwrapPrevious() : state;
     });
 
-/// The state of [forumMessagesProvider] for the account and community in
-/// use, as [forumPostsStateProvider] is for the forum-post read.
+/// Use this to render or merge the desktop and agent posts, in place of
+/// [forumMessagesProvider]. It leaves out a result kept from before a change
+/// of relay configuration, as [forumPostsStateProvider] does.
 final forumMessagesStateProvider =
     Provider.family<AsyncValue<ForumMessages>, String>((ref, channelId) {
       final state = ref.watch(forumMessagesProvider(channelId));
       final reads = ref.watch(_forumReadsProvider(channelId));
-      return reads.messagesKept ? state.unwrapPrevious() : state;
+      return reads.discardPreviousMessagesResult
+          ? state.unwrapPrevious()
+          : state;
     });
 
-/// What the two reads of one forum remember for the account and community
-/// in use. A change of either starts a new memory.
+/// What the two reads of one forum remember for the relay configuration in
+/// use: the account and the community. A change of it starts a new memory.
 final _forumReadsProvider = Provider.family<_ForumReads, String>((
   ref,
   channelId,
@@ -89,20 +95,20 @@ final _forumReadsProvider = Provider.family<_ForumReads, String>((
 
 class _ForumReads {
   _ForumReads({required bool afterChange})
-    : postsKept = afterChange,
-      messagesKept = afterChange;
+    : discardPreviousPostsResult = afterChange,
+      discardPreviousMessagesResult = afterChange;
 
   /// Whether the forum-post read was refused access to the channel and has
   /// not succeeded since.
   bool postsRefused = false;
 
-  /// Whether [forumPostsProvider] may still hold a result from before the
-  /// account or community changed.
-  bool postsKept;
+  /// Whether the result [forumPostsProvider] holds is from before the relay
+  /// configuration changed, and so is left out.
+  bool discardPreviousPostsResult;
 
-  /// Whether [forumMessagesProvider] may still hold a result from before
-  /// the account or community changed.
-  bool messagesKept;
+  /// Whether the result [forumMessagesProvider] holds is from before the
+  /// relay configuration changed, and so is left out.
+  bool discardPreviousMessagesResult;
 }
 
 /// Fetches the desktop (kind:9) and agent (kind:40002) messages of forum
@@ -134,10 +140,10 @@ final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
   } catch (error) {
     if (!isRelayChannelAccessDenied(error)) rethrow;
     debugPrint('[forumMessagesProvider] access refused for $channelId: $error');
-    reads.messagesKept = false;
+    reads.discardPreviousMessagesResult = false;
     return const ForumMessages.accessDenied();
   }
-  reads.messagesKept = false;
+  reads.discardPreviousMessagesResult = false;
   // The HTTP endpoint appends an event describing the page it served, so the
   // events are checked against what was asked for.
   return ForumMessages([
