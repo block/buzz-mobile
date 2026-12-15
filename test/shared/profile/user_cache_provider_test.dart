@@ -620,6 +620,43 @@ void main() {
     expect(verified.tracked, ['x']);
   });
 
+  test(
+    'a link to a profile a background lookup cached tracks its verified name '
+    'without reading kind 0 again',
+    () async {
+      final key = 'd' * 64;
+      final verified = _TrackedVerified();
+      final session = _RecordingProfileSession(
+        result: Future.value([
+          _profileEvent(id: 'p', pubkey: key, createdAt: 1, name: 'Self'),
+        ]),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          relaySessionProvider.overrideWith(() => session),
+          verifiedProfilesProvider.overrideWith(() => verified),
+        ],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      cache.requestInBackground([key]);
+      await session.firstRequest.future;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(cache.state[key]?.displayName, 'Self');
+      expect(verified.tracked, isEmpty);
+
+      // The profile is current, but its verified name isn't tracked yet, so
+      // a visible link still asks, and tracking starts.
+      expect(cache.needsLinkedLookup(key), isFalse);
+      expect(cache.needsLinkedRequest(key), isTrue);
+      cache.requestLinked([key]);
+      expect(verified.tracked, [key]);
+      expect(cache.needsLinkedRequest(key), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(session.requestCount, 1);
+    },
+  );
+
   test('a repeated background ask never resends a failed lookup', () {
     fakeAsync((async) {
       final session = _CountingFailingSession();
@@ -982,6 +1019,9 @@ class _TrackedVerified extends VerifiedProfilesNotifier {
 
   @override
   void track(Iterable<String> pubkeys) => tracked.addAll(pubkeys);
+
+  @override
+  bool needsTracking(String pubkey) => !tracked.contains(pubkey);
 }
 
 NostrEvent _profileEvent({

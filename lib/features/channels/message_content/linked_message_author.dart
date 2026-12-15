@@ -343,7 +343,7 @@ final linkedMessageLabelProvider = Provider.autoDispose
       );
       if (!args.cacheOnly && author == null) {
         final users = ref.read(userCacheProvider.notifier);
-        if (users.needsLinkedLookup(key)) {
+        if (users.needsLinkedRequest(key)) {
           scheduleMicrotask(() {
             if (ref.mounted) {
               ref.read(userCacheProvider.notifier).requestLinked([key]);

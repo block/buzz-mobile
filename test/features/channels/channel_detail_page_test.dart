@@ -130,6 +130,7 @@ import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/features/profile/presence_cache_provider.dart';
 import 'package:buzz/shared/agents/owned_agent_directory.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/features/profile/user_profile_sheet.dart';
@@ -18247,6 +18248,52 @@ void main() {
       expect(session.requested, isEmpty);
     });
 
+    testWidgets(
+      'an identity link to an already cached profile tracks its verified name',
+      (tester) async {
+        // Review of block/buzz-mobile#197: a quiet check can cache a
+        // nonmember's kind 0 in the background, which tracks no verified
+        // name. A link that shows them later must start tracking it, or the
+        // pill keeps the self-declared name, without reading kind 0 again.
+        final cached = 'd' * 64;
+        final session = _LinkedProfileSession({cached: 'Fresh'});
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: 'link',
+                pubkey: 'alice',
+                content: 'cc [@Written](nostr:${fullNpub(cached)})',
+                createdAt: 1000,
+              ),
+            ],
+            relayConfigNotifier: _LinkedProfileConfig(),
+            relaySessionNotifier: session,
+            userCacheNotifier: _PrecachedUsers(
+              UserProfile(pubkey: cached, displayName: 'Self'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widgetList<MessageMentionPill>(find.byType(MessageMentionPill))
+              .map((pill) => pill.label),
+          ['Self'],
+        );
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MessageMentionPill)),
+        );
+        expect(
+          container
+              .read(verifiedProfilesProvider.notifier)
+              .needsTracking(cached),
+          isFalse,
+        );
+        expect(session.requested, isNot(contains(cached)));
+      },
+    );
+
     testWidgets('a row loads only the identity links it draws as pills', (
       tester,
     ) async {
@@ -26904,6 +26951,19 @@ class _LinkedProfileSession extends _IdentityUpdateRelaySession {
           ),
     ];
   }
+}
+
+/// A cache that already holds [profile], as a background lookup leaves it.
+class _PrecachedUsers extends UserCacheNotifier {
+  _PrecachedUsers(this.profile);
+
+  final UserProfile profile;
+
+  @override
+  Map<String, UserProfile> build() => {
+    ...super.build(),
+    profile.pubkey: profile,
+  };
 }
 
 class _LinkedProfileConfig extends RelayConfigNotifier {

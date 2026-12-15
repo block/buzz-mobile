@@ -195,6 +195,16 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     return absent == null || DateTime.now().difference(absent) >= _absentFor;
   }
 
+  /// Whether a link someone sees to [pubkey] should call [requestLinked]:
+  /// its profile needs a lookup ([needsLinkedLookup]), or its verified name
+  /// isn't tracked yet. A profile can be cached without that, when a
+  /// background lookup, a directory import or an answer that it has none
+  /// put it there, and the link would keep the self-declared name. Cheap,
+  /// so a build can check it.
+  bool needsLinkedRequest(String pubkey) =>
+      needsLinkedLookup(pubkey) ||
+      ref.read(verifiedProfilesProvider.notifier).needsTracking(pubkey);
+
   /// Requests profiles for keys named outside any roster, such as by
   /// identity links or edits. Restored profiles are revalidated, so a
   /// renamed key's link shows its current name, and a restored owner hint
@@ -212,6 +222,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _requestLinked(pubkeys, background: true);
 
   void _requestLinked(Iterable<String> pubkeys, {required bool background}) {
+    // Verified names matter only for a name someone sees, and every one
+    // does, cached or not: a background lookup needs the profile alone, and
+    // a link that becomes visible later tracks its key then.
+    if (!background) _trackVerified(pubkeys);
     final keys = [
       for (final pubkey in pubkeys)
         // A key already waiting in the background is asked again only by
@@ -221,10 +235,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           pubkey.toLowerCase(),
     ];
     if (keys.isEmpty) return;
-    // Verified names matter only for a name someone sees: a background
-    // lookup needs the profile alone, and a link that becomes visible later
-    // tracks its key then.
-    if (!background) _trackVerified(keys);
     _linkedUnanswered.addAll(keys);
     // Bounded like the absent answers: the oldest unanswered key goes first.
     if (_linkedUnanswered.length > _maxAbsent) {

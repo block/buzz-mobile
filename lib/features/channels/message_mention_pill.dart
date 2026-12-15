@@ -298,7 +298,7 @@ class _IdentityLinkPill extends HookConsumerWidget {
     final channelId = IdentityLinkChannel.of(context);
     useEffect(() {
       if (channelId != null &&
-          ref.read(userCacheProvider.notifier).needsLinkedLookup(pubkey)) {
+          ref.read(userCacheProvider.notifier).needsLinkedRequest(pubkey)) {
         Future.microtask(() {
           if (context.mounted) {
             ref.read(userCacheProvider.notifier).requestLinked([pubkey]);
