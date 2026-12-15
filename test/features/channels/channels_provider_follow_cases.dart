@@ -65,6 +65,37 @@ void _threadFollowCases() {
             .observedUnreadEventsByChannel[_channelA] ??
         const {};
 
+    test('a thread the viewer replied in counts as followed until they '
+        'unfollow it', () async {
+      final (container, session, follows) = await start();
+      final notifier = container.read(channelsProvider.notifier);
+      expect(notifier.followsThread(root), isFalse);
+
+      session.emit(
+        NostrEvent(
+          id: 'own-reply',
+          pubkey: 'me',
+          createdAt: base + 60,
+          kind: 9,
+          tags: [
+            ['h', _channelA],
+            ['e', root, '', 'root'],
+            ['e', root, '', 'reply'],
+          ],
+          content: 'mine',
+          sig: 'sig',
+        ),
+      );
+      await _settle();
+      expect(notifier.followsThread(root), isTrue);
+
+      follows.choose(unfollowed: {root});
+      expect(notifier.followsThread(root), isFalse);
+
+      follows.choose(followed: {'e' * 64});
+      expect(notifier.followsThread('e' * 64), isTrue);
+    });
+
     test('an already-counted reply stops counting once its thread is '
         'unfollowed', () async {
       final (container, session, follows) = await start();

@@ -2,6 +2,23 @@
 // ignore_for_file: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
 part of 'channels_provider.dart';
 
+/// Whether the viewer follows a thread, for the Follow and Unfollow labels.
+extension ChannelThreadFollowState on ChannelsNotifier {
+  /// True for an explicit follow, or, without an explicit unfollow, a thread
+  /// the viewer started or replied in: the same threads whose replies count
+  /// as the viewer's (see [shouldNotifyForEvent]).
+  bool followsThread(String rootId) {
+    final follows = ref.read(threadFollowsProvider);
+    if (follows.unfollowedRootIds.contains(rootId)) return false;
+    return isInViewerThread(
+      rootId,
+      participatedRootIds: _participatedRootIds,
+      followedRootIds: follows.followedRootIds,
+      authoredRootIds: _authoredRootIds,
+    );
+  }
+}
+
 /// Synced thread follow choices in unread admission and re-evaluation.
 extension _ChannelThreadFollows on ChannelsNotifier {
   Set<String> _followedRootIds() =>

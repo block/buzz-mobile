@@ -691,11 +691,12 @@ class _FollowThreadTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final follows = ref.watch(threadFollowsProvider);
+    // Rebuilds when a follow choice changes.
+    ref.watch(threadFollowsProvider);
     // Follow acts on the effective thread root: the root for replies, the
     // message itself for potential thread heads (matches desktop).
     final rootId = message.rootId ?? message.id;
-    final following = follows.isFollowing(rootId);
+    final following = ref.read(channelsProvider.notifier).followsThread(rootId);
 
     return ListTile(
       leading: AppListRowIcon(
