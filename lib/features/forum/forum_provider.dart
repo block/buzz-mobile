@@ -34,7 +34,7 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
   final reads = ref.watch(_forumReadsProvider(channelId));
-  final read = _ReadLifetime(ref);
+  final readLifetime = _ReadLifetime(ref);
   final List<NostrEvent> events;
   try {
     events = await session.fetchHistory(
@@ -47,14 +47,14 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
       '[forumPostsProvider] access ${refused ? 'refused' : 'still refused'} '
       'for $channelId: $error',
     );
-    if (read.isCurrent) {
+    if (readLifetime.isCurrent) {
       reads
         ..postsRefused = true
         ..discardPreviousPostsResult = false;
     }
     return const ForumPostsResponse.accessDenied();
   }
-  if (read.isCurrent) {
+  if (readLifetime.isCurrent) {
     reads
       ..postsRefused = false
       ..discardPreviousPostsResult = false;
@@ -153,17 +153,17 @@ final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
   final reads = ref.watch(_forumReadsProvider(channelId));
-  final read = _ReadLifetime(ref);
+  final readLifetime = _ReadLifetime(ref);
   final List<NostrEvent> events;
   try {
     events = await _fetchForumMessages(session, channelId);
   } catch (error) {
     if (!isRelayChannelAccessDenied(error)) rethrow;
     debugPrint('[forumMessagesProvider] access refused for $channelId: $error');
-    if (read.isCurrent) reads.discardPreviousMessagesResult = false;
+    if (readLifetime.isCurrent) reads.discardPreviousMessagesResult = false;
     return const ForumMessages.accessDenied();
   }
-  if (read.isCurrent) reads.discardPreviousMessagesResult = false;
+  if (readLifetime.isCurrent) reads.discardPreviousMessagesResult = false;
   // The HTTP endpoint appends an event describing the page it served, so the
   // events are checked against what was asked for.
   return ForumMessages([
