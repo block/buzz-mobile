@@ -42,6 +42,7 @@ part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
 part 'channel_thread_follows.dart';
+part 'channel_thread_interest.dart';
 part 'channel_latest_activity.dart';
 
 const _channelTypeOrder = {'stream': 0, 'forum': 1, 'dm': 2};
@@ -137,14 +138,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
   Set<String> _participatedRootIds = {};
-  Set<String> _repliedParentIds = {};
-
-  bool hasRepliedToMessage(String id, String? pubkey) =>
-      pubkey != null &&
-      _threadInterestPubkey == pubkey.toLowerCase() &&
-      (_participatedRootIds.contains(id) || _repliedParentIds.contains(id));
   Set<String> _authoredRootIds = {};
-  String? _threadInterestPubkey;
+  final _threadInterest = _ThreadInterest();
   bool _hasLoaded = false;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
@@ -271,7 +266,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // previous relay or identity and must not reach this scope's state.
       _refreshCoordinator.retireScope();
     }
-    if (pubkey != null) _loadThreadInterestStores(pubkey);
+    if (pubkey != null) _loadThreadInterestStores(pubkey, relayBaseUrl);
     final snapshot =
         (_hasLoaded ? state.value : null) ??
         _restoreSnapshot(pubkey, relayBaseUrl);
@@ -917,7 +912,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final activityChanged =
         EventKind.channelMessageEventKinds.contains(event.kind) &&
         _activity.noteLive(event);
-    final interestChanged = _noteThreadEvent(event, channel.id, myPk);
+    _noteThreadEvent(event, channel.id, myPk);
 
     var unreadInserted = false;
     Channel? updatedChannel;
@@ -944,11 +939,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       }
     }
     _noteMutedSkip(event, channel.id, myPk, mutedChannelIds);
-    if (updatedChannel == null &&
-        !activityChanged &&
-        !unreadInserted &&
-        !interestChanged) {
-      return;
+    if (updatedChannel == null && !unreadInserted) {
+      if (!activityChanged) return;
+      if (_threadInterest.flushPending &&
+          event.pubkey == myPk &&
+          event.threadReference.parentId != null) {
+        _threadInterest.publishReplies = true;
+        return;
+      }
     }
     final updated = List<Channel>.of(channels);
     if (updatedChannel != null) updated[idx] = updatedChannel;
@@ -957,61 +955,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
   Set<String> _mutedChannelIds() =>
       mutedChannelIdsOf(ref.read(channelMutesProvider));
-
-  void _loadThreadInterestStores(String pubkey) {
-    final normalizedPubkey = pubkey.toLowerCase();
-    if (_threadInterestPubkey == normalizedPubkey) return;
-    _threadInterestPubkey = normalizedPubkey;
-    try {
-      final prefs = ref.read(savedPrefsProvider);
-      _participatedRootIds = _readRootIdSet(
-        prefs.getString('$_participatedRootIdsPrefix:$normalizedPubkey'),
-      );
-      _repliedParentIds = _readRootIdSet(
-        prefs.getString('buzz-thread-replied-parents.v1:$normalizedPubkey'),
-      );
-      _authoredRootIds = _readRootIdSet(
-        prefs.getString('$_authoredRootIdsPrefix:$normalizedPubkey'),
-      );
-    } catch (_) {
-      _participatedRootIds = {};
-      _repliedParentIds = {};
-      _authoredRootIds = {};
-    }
-  }
-
-  /// Adds [event]'s thread to the in-memory interest sets; true when new.
-  /// Callers persist with [_writeThreadInterestStores], once per batch: each
-  /// write re-encodes both whole sets on the main thread.
-  bool _addSelfThreadInterest(NostrEvent event) {
-    final ref = event.threadReference;
-    final target = ref.rootId != null ? _participatedRootIds : _authoredRootIds;
-    final added = target.add(ref.rootId ?? event.id);
-    final parent = ref.parentId;
-    if (parent == null || parent == ref.rootId) return added;
-    return _repliedParentIds.add(parent) || added;
-  }
-
-  void _writeThreadInterestStores(String pubkey) {
-    final normalizedPubkey = pubkey.toLowerCase();
-    try {
-      final prefs = ref.read(savedPrefsProvider);
-      prefs.setString(
-        '$_participatedRootIdsPrefix:$normalizedPubkey',
-        _encodeRootIdSet(_participatedRootIds),
-      );
-      prefs.setString(
-        'buzz-thread-replied-parents.v1:$normalizedPubkey',
-        _encodeRootIdSet(_repliedParentIds),
-      );
-      prefs.setString(
-        '$_authoredRootIdsPrefix:$normalizedPubkey',
-        _encodeRootIdSet(_authoredRootIds),
-      );
-    } catch (_) {
-      // Ignore storage failures; in-memory interest still works this session.
-    }
-  }
 
   void clearObservedUnreadForChannel(String channelId) {
     _latestObservedByChannel.remove(channelId);

@@ -754,7 +754,7 @@ final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
     final groups = <String, List<FeedItem>>{};
     for (final event in unread) {
       if (event.category == 'mention' ||
-          isThreadReply(event.tags) ||
+          inboxThreadRoot(event) != null ||
           isChannelSentReply(event.tags)) {
         (groups[inboxConversationId(event.tags, event.id)] ??= []).add(event);
       }
@@ -839,9 +839,12 @@ CatchUpEntry _unreadCard(
     channel: channel,
     messageId: event.id,
     messageKind: event.kind,
-    threadId: isBroadcastReply(event.tags) && !broadcastInThread
+    threadId:
+        isBroadcastReply(event.tags) &&
+            !broadcastInThread &&
+            !event.isAnsweredMention
         ? null
-        : thread.parentId,
+        : thread.parentId ?? inboxThreadRoot(event),
     replyHeadId: thread.parentId ?? event.id,
     replyRootId: thread.rootId ?? event.id,
     section: mention ? 'Mentions' : 'Thread replies',

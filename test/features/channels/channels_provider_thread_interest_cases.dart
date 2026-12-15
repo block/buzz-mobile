@@ -234,5 +234,35 @@ void _threadInterestCases() {
     expect(saved(authored), ownRoots.toSet());
     expect(store.writesByKey['flutter.$participated'], 1);
     expect(store.writesByKey['flutter.$authored'], 1);
+    final answers = prefs.getKeys().singleWhere(
+      (key) => key.startsWith('buzz-thread-answers.v1:'),
+    );
+    expect(store.writesByKey['flutter.$answers'], 1);
+    var published = 0;
+    container.listen(channelsProvider, (_, _) => published++);
+    for (var i = 1; i <= 8; i++) {
+      final parent = hexId('d', i);
+      session.emit(
+        NostrEvent(
+          id: hexId('e', i),
+          pubkey: self,
+          createdAt: now,
+          kind: 9,
+          tags: [
+            ['h', _channelA],
+            ['e', replyRoots.first, '', 'root'],
+            ['e', parent, '', 'reply'],
+          ],
+          content: 'nested reply',
+          sig: '',
+        ),
+      );
+    }
+    await _settle();
+    expect(published, 1);
+    expect(store.writesByKey['flutter.$participated'], 1);
+    expect(store.writesByKey['flutter.$authored'], 1);
+    expect(store.writesByKey['flutter.$answers'], 2);
+    expect(jsonDecode(prefs.getString(answers)!), contains(hexId('d', 8)));
   });
 }

@@ -48,8 +48,9 @@ class _MessagesActivityTargets
         channel.key: (
           unreadCount: channel.value.length,
           messageId: channel.value.first.first.id,
-          threadHeadId: isThreadReply(channel.value.first.first.tags)
-              ? channel.value.first.first.threadHeadId
+          threadHeadId: inboxThreadRoot(channel.value.first.first) != null
+              ? channel.value.first.first.threadHeadId ??
+                    channel.value.first.first.id
               : null,
           at: channel.value.first.first.createdAt,
         ),
@@ -82,7 +83,8 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
                   event.kind != EventKind.streamMessageV2)) {
             continue;
           }
-          if (event.category != 'mention' &&
+          if (!event.isAnsweredMention &&
+              event.category != 'mention' &&
               !(event.category == 'activity' &&
                   (isThreadReply(event.tags) ||
                       isChannelSentReply(event.tags)))) {
@@ -115,7 +117,9 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
       }
 
       int representative(FeedItem a, FeedItem b) {
-        if (a.category != b.category) return a.category == 'mention' ? -1 : 1;
+        if ((a.category == 'mention') != (b.category == 'mention')) {
+          return a.category == 'mention' ? -1 : 1;
+        }
         return newest(a, b);
       }
 

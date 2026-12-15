@@ -16,9 +16,7 @@ int? inboxEventReadAt(
 }) {
   final channelId = event.channelId;
   if (channelId == null) return null;
-  final rootId = isThreadReply(event.tags)
-      ? threadReferenceOf(event.tags).rootId
-      : null;
+  final rootId = inboxThreadRoot(event);
   return maxReadAt([
     markerOf(channelId),
     markerOf(msgContextKey(event.id)),
@@ -110,7 +108,7 @@ List<String> groupedInboxItemIds(InboxItem item) {
   int? timestamp;
   for (final groupItem in item.groupItems) {
     if (groupItem.channelId != channelId ||
-        isThreadReply(groupItem.tags) ||
+        inboxThreadRoot(groupItem) != null ||
         readsByOwnMark(groupItem)) {
       continue;
     }

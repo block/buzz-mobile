@@ -20,17 +20,16 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   ) => isDm && !muted ? const {} : unfollowed;
 
   /// Records the user's own thread interest and the thread's channel.
-  bool _noteThreadEvent(NostrEvent event, String channelId, String? myPk) {
+  void _noteThreadEvent(NostrEvent event, String channelId, String? myPk) {
     final changed =
         myPk != null &&
         EventKind.channelMessageEventKinds.contains(event.kind) &&
         event.pubkey.toLowerCase() == myPk.toLowerCase() &&
         _addSelfThreadInterest(event);
     if (changed) {
-      _writeThreadInterestStores(myPk);
+      _scheduleThreadInterestWrite(myPk);
     }
     _noteThreadChannel(event, channelId);
-    return changed && event.threadReference.rootId != null;
   }
 
   void _noteThreadChannel(NostrEvent event, String channelId) {
