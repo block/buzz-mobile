@@ -27,7 +27,6 @@ import '../../shared/read_state/read_state_time.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import 'thread_follows/thread_follows_provider.dart';
 import 'unread_badge/is_high_priority_event.dart';
-import '../../shared/agents/is_quiet_agent_message.dart';
 import '../../shared/agents/quiet_agent_messages.dart';
 import 'unread_badge/observed_unread_event.dart';
 import 'unread_badge/should_notify_for_event.dart';
@@ -610,8 +609,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       deletedIds: _deletedAmong(events),
     );
     final mutedChannelIds = _mutedChannelIds();
-    final quiet = _quietAgents;
-    final newestQuiet = <String, int?>{};
     for (final event in events ?? const <NostrEvent>[]) {
       final channelId = event.channelId;
       if (channelId == null) continue;
@@ -626,39 +623,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           )) {
         continue;
       }
-      // Quiet messages never move a conversation up the list, as live.
-      if (_isQuiet(event, channel, quiet)) {
-        final newest = newestQuiet[channelId];
-        if (!isQuietAgentMessage(event.tags)) {
-          newestQuiet[channelId] = newest;
-        } else if (newest == null || event.createdAt > newest) {
-          newestQuiet[channelId] = event.createdAt;
-        }
-        continue;
-      }
       final current = lastMessageMap[channelId];
       if (current == null || event.createdAt > current) {
         lastMessageMap[channelId] = event.createdAt;
-      }
-    }
-
-    // A window holding only quiet messages says nothing about the last
-    // message that counts: keep the time already known, or failing that
-    // date the conversation by its newest `audience: agents` message, as
-    // before they were skipped here. An agent's message quiet only because an
-    // extension named its conversation never dates it.
-    if (newestQuiet.isNotEmpty) {
-      final known = {
-        for (final channel in state.value ?? const <Channel>[])
-          if (channel.lastMessageAt case final at?)
-            channel.id: at.millisecondsSinceEpoch ~/ 1000,
-      };
-      for (final MapEntry(key: channelId, value: newest)
-          in newestQuiet.entries) {
-        if (lastMessageMap.containsKey(channelId)) continue;
-        if (known[channelId] ?? newest case final at?) {
-          lastMessageMap[channelId] = at;
-        }
       }
     }
 

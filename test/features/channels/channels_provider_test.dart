@@ -3729,8 +3729,8 @@ void main() {
       expect(session.messageHistoryCount, 0);
     });
 
-    test('a refresh whose window holds only quiet messages keeps the known '
-        'time', () async {
+    test('a refresh dates the conversation by its newest message, an '
+        '`audience: agents` one included, as on main', () async {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, myPk)],
         metadata: [_meta(id: _channelA, name: 'general')],
@@ -3740,12 +3740,15 @@ void main() {
       addTearDown(container.dispose);
       await container.read(channelsProvider.future);
       await _settle();
-      session.recentMessages = [message('agents-only', 60, quiet: true)];
+      session.recentMessages = [
+        message('person', 45),
+        message('agents-only', 50, quiet: true),
+      ];
       await container.read(channelsProvider.notifier).refresh();
       await _settle();
       expect(
         container.read(channelsProvider).value!.single.lastMessageAt,
-        DateTime.fromMillisecondsSinceEpoch(30 * 1000, isUtc: true),
+        DateTime.fromMillisecondsSinceEpoch(50 * 1000, isUtc: true),
       );
     });
 
@@ -3763,55 +3766,6 @@ void main() {
       expect(
         container.read(channelsProvider).value!.single.lastMessageAt,
         DateTime.fromMillisecondsSinceEpoch(60 * 1000, isUtc: true),
-      );
-    });
-
-    // Alice is an agent, and an extension named the channel quiet for agents.
-    final namedForAgents = [
-      quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
-      knownAgentPubkeysProvider.overrideWithValue(const {'alice'}),
-    ];
-
-    test('an agent\'s message quiet only because an extension named the '
-        'channel never dates it', () async {
-      final session = _FakeRelaySession(
-        memberships: [_membership(_channelA, myPk)],
-        metadata: [_meta(id: _channelA, name: 'general')],
-        recentMessages: [message('agent-post', 60)],
-      );
-      final container = _buildContainer(
-        session: session,
-        overrides: namedForAgents,
-      );
-      addTearDown(container.dispose);
-      await container.read(channelsProvider.future);
-      await _settle();
-      expect(
-        container.read(channelsProvider).value!.single.lastMessageAt,
-        null,
-      );
-    });
-
-    test('a refresh whose window holds only messages an extension made quiet '
-        'keeps the known time', () async {
-      final session = _FakeRelaySession(
-        memberships: [_membership(_channelA, myPk)],
-        metadata: [_meta(id: _channelA, name: 'general')],
-        recentMessages: [message('m1', 30, quiet: true)],
-      );
-      final container = _buildContainer(
-        session: session,
-        overrides: namedForAgents,
-      );
-      addTearDown(container.dispose);
-      await container.read(channelsProvider.future);
-      await _settle();
-      session.recentMessages = [message('agent-post', 60)];
-      await container.read(channelsProvider.notifier).refresh();
-      await _settle();
-      expect(
-        container.read(channelsProvider).value!.single.lastMessageAt,
-        DateTime.fromMillisecondsSinceEpoch(30 * 1000, isUtc: true),
       );
     });
 

@@ -9,12 +9,11 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
+import '../../shared/agents/is_quiet_agent_message.dart';
 import '../../shared/agents/quiet_agent_messages.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
-
-part 'activity_paging.dart';
 
 typedef DmResurfaceAction = Future<String> Function(List<String> pubkeys);
 
@@ -54,12 +53,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     46012,
   ];
 
-  /// For each feed this notifier published, the events it was built from
-  /// and each source's relay window, for paging past quiet messages.
-  final _pages = Expando<_FeedPages>();
-  Future<void>? _paging;
-  int? _pagingGeneration;
-  bool _pagingQueued = false;
+  /// For each feed this notifier published, the events of each source whose
+  /// relay window was full, so it can tell when one lost items to quiet
+  /// messages.
+  final _fullWindows = Expando<List<List<NostrEvent>>>();
 
   void Function()? _unsubscribeAddressed;
   final List<void Function()> _unsubscribeDms = [];
@@ -111,18 +108,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       _subscriptionGeneration += 1;
       _clearLiveSubscriptions();
     });
-    // Conversations named, or agents found, after the feed was read make some
-    // of its items quiet ([inboxItemsProvider] drops them). A source that
-    // lost items that way pages on from its own cursor ([_drainPaging]); the
-    // feed isn't read again.
-    ref.listen(quietAgentMessagesProvider, (_, quiet) {
-      _requestUnknownSenders(state.asData?.value, quiet);
-      _queuePaging(generation);
-    });
+
+    // Conversations named, agents found, or channel types learned after the
+    // feed was read make some of its items quiet ([inboxItemsProvider] drops
+    // them). Nothing pages past them: a full source that lost items that way
+    // marks the feed incomplete ([_markLostToQuiet]).
+    void requiet() {
+      _requestUnknownSenders(
+        state.asData?.value,
+        ref.read(quietAgentMessagesProvider),
+      );
+      _markLostToQuiet(generation);
+    }
+
+    ref.listen(quietAgentMessagesProvider, (_, _) => requiet());
+    ref.listen(channelsProvider.select(_channelTypesKey), (_, _) => requiet());
 
     final response = await _fetch();
-    _setPagingFor(response);
-    _queuePaging(generation);
     if (sessionState.status == SessionStatus.connected &&
         generation == _subscriptionGeneration) {
       unawaited(_subscribeLive(generation));
@@ -444,15 +446,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       do {
         _refreshQueued = false;
         try {
-          var next = await _fetch();
+          final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
-          // Published at once, so live items show without waiting for any
-          // paging, and rows already shown that this read didn't reach stay
-          // until a page replaces them, or for good if it fails.
-          next = _keepingUnreached(next, state.asData?.value);
-          _setPagingFor(next);
           state = AsyncData(next);
-          _queuePaging(generation);
         } catch (error) {
           if (generation != _subscriptionGeneration) return;
           debugPrint(
@@ -490,6 +486,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// Stable identity for the muted set.
   static String _mutedKey(ChannelMutesState mutes) =>
       (mutedChannelIdsOf(mutes).toList()..sort()).join(',');
+
+  /// Changes when a listed channel's type does, or a channel is listed or
+  /// dropped: the quiet classifier's view of the channel list.
+  static String? _channelTypesKey(AsyncValue<List<Channel>> channels) =>
+      channels.asData?.value
+          .map((channel) => '${channel.id}:${channel.channelType}')
+          .join(',');
 
   /// Stable identity for the joined DM channel set: null while channels are
   /// loading, otherwise the sorted member-DM ids. Keeps unrelated channel
@@ -562,47 +565,21 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // executing the batch with bounded server-side concurrency. One request
     // here replaces the four simultaneous websocket history subscriptions that
     // otherwise compete with channel and preference startup sync.
-    // Quiet messages (`audience: agents`, and agents' messages where an
-    // extension made them quiet) never become Activity items, even when they
-    // tag the reader. [inboxItemsProvider] applies the rule again as agents
-    // become known.
+    // Quiet agent messages (`audience: agents`) are coordination between
+    // agents and never become Activity items, even when they tag the reader.
+    // Agents' messages an extension made quiet are dropped too, with no
+    // paging past them; [inboxItemsProvider] applies the rule again as
+    // agents become known.
     final fetched = await _queryWithWebSocketFallback(session, filters);
+    final refill = await _refillPastQuiet(session, filters, fetched.events);
     final quiet = _quietTest();
-    // The first page is published at once; [_drainPaging] then pages past
-    // quiet messages for each source whose window lost items to them.
-    final feed = _FeedPages(
-      events: [
-        for (final event in fetched.events)
-          if (!quiet(event)) event,
-      ],
-      windows: [
-        for (final filter in filters) _SourceWindow(filter, fetched.events),
-      ],
-      myPk: myPk,
-      dmChannelIds: dmChannelIds.toSet(),
-    );
-    final response = _response(feed, complete: fetched.complete);
-    _requestUnknownSenders(response, ref.read(quietAgentMessagesProvider));
-    return response;
-  }
+    final events = [
+      for (final event in fetched.events)
+        if (!isQuietAgentMessage(event.tags) && !quiet(event)) event,
+      for (final event in refill.events)
+        if (!quiet(event)) event,
+    ];
 
-  /// Whether an event is quiet now, by the current classifier.
-  bool Function(NostrEvent event) _quietTest() {
-    final classifier = ref.read(quietAgentMessagesProvider);
-    final channelTypes = _channelTypes(ref.read(channelsProvider));
-    return (event) =>
-        classifier.isQuiet(event, channelType: channelTypes[event.channelId]);
-  }
-
-  /// The feed [feed]'s events make, remembered with them for paging.
-  HomeFeedResponse _response(_FeedPages feed, {required bool complete}) {
-    final response = _categorize(feed, complete: complete);
-    _pages[response] = feed;
-    return response;
-  }
-
-  HomeFeedResponse _categorize(_FeedPages feed, {required bool complete}) {
-    final myPk = feed.myPk;
     bool isFromOther(NostrEvent e) =>
         e.pubkey.toLowerCase() != myPk.toLowerCase();
     bool isAddressedToMe(NostrEvent event) => tagsAddress(event.tags, myPk);
@@ -610,8 +587,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const mentionKinds = {9, 40002, 1, 45001, 45003};
     const needsActionKinds = {46010, 46011, 46012};
     const agentActivityKinds = {43001, 43002, 43003, 43004, 43005, 43006};
-    final dmChannelIdSet = feed.dmChannelIds;
-    final events = feed.events;
+    final dmChannelIdSet = dmChannelIds.toSet();
 
     // Dedupe across sources by event id, keeping the higher-priority
     // category (needs_action > mention > agent_activity > activity).
@@ -663,7 +639,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final items = byId.values.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-    return HomeFeedResponse(
+    final response = HomeFeedResponse(
       mentions: [
         for (final i in items)
           if (i.category == 'mention') i,
@@ -680,174 +656,54 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         for (final i in items)
           if (i.category == 'agent_activity') i,
       ],
-      complete: complete,
+      complete:
+          fetched.complete &&
+          refill.complete &&
+          !_lostToQuiet(refill.fullWindows, quiet),
     );
+    _fullWindows[response] = refill.fullWindows;
+    _requestUnknownSenders(response, ref.read(quietAgentMessagesProvider));
+    return response;
   }
 
-  void _queuePaging(int generation) {
-    if (generation != _subscriptionGeneration) return;
-    _pagingQueued = true;
-    if (_paging != null && _pagingGeneration == generation) return;
-    _pagingGeneration = generation;
-    late final Future<void> run;
-    run = _drainPaging(generation).whenComplete(() {
-      if (identical(_paging, run)) {
-        _paging = null;
-        _pagingGeneration = null;
-        if (generation == _subscriptionGeneration) {
-          // A request queued after the drain's last check, before this
-          // callback, would otherwise wait for the next read.
-          if (_pagingQueued) {
-            _queuePaging(generation);
-          } else {
-            _setPaging(false);
-          }
-        }
-      }
-    });
-    _paging = run;
+  /// Whether an event is quiet now, by the current classifier.
+  bool Function(NostrEvent event) _quietTest() {
+    final classifier = ref.read(quietAgentMessagesProvider);
+    final channelTypes = _channelTypes(ref.read(channelsProvider));
+    return (event) =>
+        classifier.isQuiet(event, channelType: channelTypes[event.channelId]);
   }
 
-  /// Completes once the published feed has paged past its quiet messages.
-  @visibleForTesting
-  Future<void> get pagesSettled async {
-    await future;
-    for (var paging = _paging; paging != null; paging = _paging) {
-      await paging;
-    }
-  }
+  /// Whether a full source window lost items to messages an extension made
+  /// quiet: older items behind it may be missing, so the feed isn't
+  /// complete. `audience: agents` messages are paged past by
+  /// [_refillPastQuiet] and don't count.
+  static bool _lostToQuiet(
+    List<List<NostrEvent>> fullWindows,
+    bool Function(NostrEvent event) quiet,
+  ) => fullWindows.any(
+    (window) =>
+        window.any((event) => !isQuietAgentMessage(event.tags) && quiet(event)),
+  );
 
-  /// Quiet messages still count against each source's relay limit, so a
-  /// window full of them can hide older items, and so can items that turn
-  /// quiet after the feed was read. Pages each source that lost items, from
-  /// its own cursor, a few pages at most per pass, until it shows its limit
-  /// again, and merges what it finds into the published feed. A source that
-  /// lost nothing since its last pass isn't read.
-  Future<void> _drainPaging(int generation) async {
-    HomeFeedResponse? base;
-    try {
-      while (generation == _subscriptionGeneration && _pagingQueued) {
-        _pagingQueued = false;
-        base = await future;
-        if (!ref.mounted || generation != _subscriptionGeneration) return;
-        final feed = _pages[base];
-        if (feed == null) continue;
-        if (feed.wantsPage(_quietTest())) _setPaging(true);
-        final next = await _pagePass(base, generation);
-        if (next == null) return;
-        if (identical(next, base)) continue;
-        // A newer read replaced the feed meanwhile: it pages on its own.
-        if (!identical(state.asData?.value, base)) continue;
-        base = next;
-        state = AsyncData(next);
-        _requestUnknownSenders(next, ref.read(quietAgentMessagesProvider));
-      }
-    } catch (error) {
-      debugPrint(
-        '[ActivityNotifier] paging past quiet messages failed: $error',
-      );
-      // Older items may be missing: keep what is shown, marked incomplete,
-      // rather than "all caught up".
-      final shown = base;
-      final feed = shown == null ? null : _pages[shown];
-      if (ref.mounted &&
-          generation == _subscriptionGeneration &&
-          feed != null &&
-          identical(state.asData?.value, shown)) {
-        state = AsyncData(_response(feed, complete: false));
-      }
-    }
-  }
-
-  /// One paging pass over [base]'s sources. Returns [base] itself when no
-  /// source found anything and every page succeeded, the merged feed
-  /// otherwise, or null once [generation] is retired.
-  Future<HomeFeedResponse?> _pagePass(
-    HomeFeedResponse base,
-    int generation,
-  ) async {
-    final feed = _pages[base];
-    if (feed == null) return base;
-    final quiet = _quietTest();
-    final session = ref.read(relaySessionProvider.notifier);
-    final found = <NostrEvent>[];
-    var complete = true;
-    // A switch of community or account mid-pass must not send this feed's
-    // filters on the session's new connection: checked before every page,
-    // and before the WebSocket fallback.
-    bool current() => ref.mounted && generation == _subscriptionGeneration;
-    for (final window in feed.windows) {
-      if (!current()) return null;
-      final page = await window.pageOn(
-        quiet,
-        (filter) async => current()
-            ? _queryWithWebSocketFallback(session, [filter], isCurrent: current)
-            : (events: const <NostrEvent>[], complete: false),
-      );
-      found.addAll(page.found);
-      complete = complete && page.complete;
-      if (!current()) return null;
-    }
-    if (found.isEmpty && complete) return base;
-    final ids = <String>{};
-    return _response(
-      _FeedPages(
-        // Items that turned quiet since are left out, as a new read would. A
-        // row a refresh kept ([_keepingUnreached]) and a page found again
-        // shows once.
-        events: [
-          for (final event in [...feed.events, ...found])
-            if (!quiet(event) && ids.add(event.id)) event,
-        ],
-        windows: feed.windows,
-        myPk: feed.myPk,
-        dmChannelIds: feed.dmChannelIds,
-      ),
-      complete: base.complete && complete,
+  /// Marks the published feed incomplete once one of its full sources has
+  /// lost items to messages that turned quiet after it was read. The next
+  /// read decides afresh.
+  void _markLostToQuiet(int generation) {
+    if (!ref.mounted || generation != _subscriptionGeneration) return;
+    final shown = state.asData?.value;
+    if (shown == null || !shown.complete) return;
+    final windows = _fullWindows[shown];
+    if (windows == null || !_lostToQuiet(windows, _quietTest())) return;
+    final incomplete = HomeFeedResponse(
+      mentions: shown.mentions,
+      needsAction: shown.needsAction,
+      activity: shown.activity,
+      agentActivity: shown.agentActivity,
+      complete: false,
     );
-  }
-
-  /// [next], with the rows of [shown] its read didn't reach kept beside it:
-  /// rows older than the cursor of a source they belong to that may hold
-  /// more. A row the read reached and left out was deleted or turned quiet,
-  /// and goes. So a refresh doesn't empty rows paging had found, while its
-  /// own paging is out or after it fails.
-  HomeFeedResponse _keepingUnreached(
-    HomeFeedResponse next,
-    HomeFeedResponse? shown,
-  ) {
-    final feed = _pages[next];
-    final before = shown == null ? null : _pages[shown];
-    if (feed == null || before == null) return next;
-    final quiet = _quietTest();
-    final ids = {for (final event in feed.events) event.id};
-    final kept = [
-      for (final event in before.events)
-        if (!ids.contains(event.id) &&
-            !quiet(event) &&
-            feed.windows.any((window) => window.unreached(event)))
-          event,
-    ];
-    if (kept.isEmpty) return next;
-    return _response(
-      _FeedPages(
-        events: [...feed.events, ...kept],
-        windows: feed.windows,
-        myPk: feed.myPk,
-        dmChannelIds: feed.dmChannelIds,
-      ),
-      complete: next.complete,
-    );
-  }
-
-  /// Says, before [feed] is published, whether it still pages, so Home
-  /// never takes it as settled before the pass that follows ends.
-  void _setPagingFor(HomeFeedResponse feed) =>
-      _setPaging(_pages[feed]?.wantsPage(_quietTest()) ?? false);
-
-  void _setPaging(bool paging) {
-    if (!ref.mounted) return;
-    ref.read(activityPagingProvider.notifier).set(paging);
+    _fullWindows[incomplete] = windows;
+    state = AsyncData(incomplete);
   }
 
   /// Asks for the profiles that would say whether [feed]'s items in named
@@ -880,6 +736,79 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     });
   }
 
+  /// Quiet agent messages still count against each filter's relay limit, so a
+  /// window full of them can hide older items. For each filter, rebuilds its
+  /// own window from the batched result (the bridge concatenates every
+  /// filter's newest `limit` matches), then pages past a window that lost
+  /// items to the quiet filter, a few pages at most, refilling only up to the
+  /// original limit. Returns the non-quiet events found on those pages, and
+  /// whether every page read succeeded, and for each source whose first
+  /// window was full, the events it showed: that window and what refilled it.
+  Future<
+    ({
+      List<NostrEvent> events,
+      bool complete,
+      List<List<NostrEvent>> fullWindows,
+    })
+  >
+  _refillPastQuiet(
+    RelaySessionNotifier session,
+    List<NostrFilter> filters,
+    List<NostrEvent> fetched,
+  ) async {
+    const maxPages = 3;
+    final found = <NostrEvent>[];
+    final fullWindows = <List<NostrEvent>>[];
+    var complete = true;
+    for (final filter in filters) {
+      final seen = <String>{};
+      // Only the retained window is marked seen: matches past the cap came
+      // from overlapping sources and may still belong on a later page.
+      List<NostrEvent> window(Iterable<NostrEvent> events) {
+        final ids = <String>{};
+        final kept = _relayOrder([
+          for (final event in events)
+            if (_matchesFilter(filter, event) &&
+                !seen.contains(event.id) &&
+                ids.add(event.id))
+              event,
+        ]).take(filter.limit).toList();
+        seen.addAll(kept.map((event) => event.id));
+        return kept;
+      }
+
+      var page = window(fetched);
+      final shown = [...page];
+      if (page.length >= filter.limit) fullWindows.add(shown);
+      var visible = page.where((e) => !isQuietAgentMessage(e.tags)).length;
+      for (var i = 0; i < maxPages; i++) {
+        if (page.length < filter.limit || visible >= filter.limit) break;
+        // The relay's composite cursor, so events sharing the boundary
+        // second are not skipped.
+        final last = page.last;
+        final next = await _queryWithWebSocketFallback(session, [
+          NostrFilter(
+            kinds: filter.kinds,
+            tags: filter.tags,
+            limit: filter.limit,
+            until: last.createdAt,
+            extensions: {'before_id': last.id},
+          ),
+        ]);
+        complete = complete && next.complete;
+        page = window(next.events);
+        final kept = page
+            .where((e) => !isQuietAgentMessage(e.tags))
+            .take(filter.limit - visible)
+            .toList();
+        found.addAll(kept);
+        shown.addAll(kept);
+        visible += kept.length;
+      }
+    }
+    return (events: found, complete: complete, fullWindows: fullWindows);
+  }
+
   /// Newest first, ties by ascending id: the relay's history order.
   static List<NostrEvent> _relayOrder(List<NostrEvent> events) =>
       events..sort((a, b) {
@@ -905,9 +834,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   Future<({List<NostrEvent> events, bool complete})>
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
-    List<NostrFilter> filters, {
-    bool Function()? isCurrent,
-  }) async {
+    List<NostrFilter> filters,
+  ) async {
     try {
       return (events: await session.queryRelay(filters), complete: true);
     } catch (error) {
@@ -916,19 +844,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         'using bounded websocket fallback: $error',
       );
     }
-    // A caller that has moved on (see [isCurrent]) sends nothing more.
-    if (isCurrent != null && !isCurrent()) {
-      return (events: const <NostrEvent>[], complete: false);
-    }
 
     const fallbackConcurrency = 4;
     final events = <NostrEvent>[];
     var complete = true;
     for (var start = 0; start < filters.length; start += fallbackConcurrency) {
-      if (isCurrent != null && !isCurrent()) {
-        complete = false;
-        break;
-      }
       final end = start + fallbackConcurrency < filters.length
           ? start + fallbackConcurrency
           : filters.length;
@@ -983,26 +903,6 @@ final activityProvider =
     AsyncNotifierProvider<ActivityNotifier, HomeFeedResponse>(
       ActivityNotifier.new,
     );
-
-/// True while the published Activity feed is still paging past quiet
-/// messages for older items it may be missing ([ActivityNotifier]), so Home
-/// doesn't count it as settled, or show "all caught up", before then.
-final activityPagingProvider = NotifierProvider<_ActivityPaging, bool>(
-  _ActivityPaging.new,
-);
-
-class _ActivityPaging extends Notifier<bool> {
-  @override
-  bool build() {
-    ref.watch(relayConfigProvider);
-    ref.watch(myPubkeyProvider);
-    return false;
-  }
-
-  void set(bool paging) {
-    if (state != paging) state = paging;
-  }
-}
 
 /// Activity items for the DM messages, mentions and eligible thread replies
 /// the channel list received. Channel discovery already catches up and

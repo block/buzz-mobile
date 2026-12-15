@@ -37,8 +37,6 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   /// Every batch [queryRelay] was asked for, in order.
   final List<List<NostrFilter>> queries = [];
 
-  /// Holds page reads (filters with `until`) while set.
-  Completer<void>? pageGate;
   bool failNextMentionFetch = false;
   bool failNextQueryRelay = false;
   // Both history transports fail while set, as when the relay is unreachable.
@@ -62,18 +60,11 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
 
   void setStatus(SessionState next) => state = next;
 
-  /// Every filter [fetchHistory] was asked for, in order.
-  final List<NostrFilter> histories = [];
-
-  /// Forgets the seeded history, as for a community with none.
-  void clearHistory() => _history.clear();
-
   @override
   Future<List<NostrEvent>> fetchHistory(
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
-    histories.add(filter);
     if (failHistory) throw StateError('relay unavailable');
     final h = filter.tags['#h'];
     if (h != null && failDmHistory) throw StateError('DM read failed');
@@ -107,9 +98,6 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     queryFilterCounts.add(filters.length);
     queries.add(filters);
-    if (filters.any((filter) => filter.until != null)) {
-      await pageGate?.future;
-    }
     if (failHistory) throw StateError('relay unavailable');
     if (failDmHistory && filters.any((f) => f.tags.containsKey('#h'))) {
       throw StateError('DM read failed');
@@ -253,15 +241,6 @@ class _LateChannelsNotifier extends ChannelsNotifier {
   Future<List<Channel>> build() => _completer.future;
 
   void resolve(List<Channel> channels) => _completer.complete(channels);
-}
-
-class _SwitchableRelayConfigNotifier extends RelayConfigNotifier {
-  @override
-  RelayConfig build() =>
-      const RelayConfig(baseUrl: 'https://relay.example', nsec: null);
-
-  void switchTo(String baseUrl) =>
-      state = RelayConfig(baseUrl: baseUrl, nsec: null);
 }
 
 class _FixedRelayConfigNotifier extends RelayConfigNotifier {
@@ -545,7 +524,7 @@ void main() {
     addTearDown(container.dispose);
 
     await container.read(channelsProvider.future);
-    final feed = await _pagedFeed(container);
+    final feed = await container.read(activityProvider.future);
 
     expect(feed.all.map((item) => item.id), ['z-mention']);
     expect(container.read(inboxItemsProvider).map((item) => item.id), [
@@ -553,29 +532,123 @@ void main() {
     ]);
   });
 
-  test('a full mention window that turns quiet once an extension names its '
-      'channel is read again past it', () async {
+  // How the window's agent mentions turn quiet: the extension names the
+  // channel before the feed is read, after it, or the channel was named but
+  // only listed (its type known) after the read.
+  for (final when in ['named before', 'named after', 'listed after']) {
+    test('a full mention window that turns quiet, $when the read, marks the '
+        'feed incomplete and pages nothing', () async {
+      final agent = 'a' * 64;
+      final person = 'b' * 64;
+      NostrEvent mention(String id, String author, int at) => NostrEvent(
+        id: id,
+        pubkey: author,
+        createdAt: 1_700_000_000 + at,
+        kind: 9,
+        tags: const [
+          ['p', 'me_pk'],
+          ['h', 'channel-1'],
+        ],
+        content: 'progress',
+        sig: '',
+      );
+      // The viewer's own mention fills the relay window but isn't an Activity
+      // item, so the window is full though only 49 mentions show.
+      final session = _RecordingSessionNotifier()
+        ..seed(mention('older-person', person, 0))
+        ..seed(mention('mine', 'me_pk', 50));
+      for (var i = 1; i < 50; i++) {
+        session.seed(
+          mention('agent-${i.toString().padLeft(2, '0')}', agent, i),
+        );
+      }
+      final channel = Channel(
+        id: 'channel-1',
+        name: 'general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'x',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+      );
+      final channels = _ListedChannelsNotifier([
+        if (when != 'listed after') channel,
+      ]);
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(() => channels),
+          quietAgentScopesProvider.overrideWith(_QuietScopes.new),
+          knownAgentPubkeysProvider.overrideWithValue({agent}),
+          userCacheProvider.overrideWith(_NoProfiles.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      final inbox = container.listen(inboxItemsProvider, (_, _) {});
+      addTearDown(inbox.close);
+      void name() =>
+          (container.read(quietAgentScopesProvider.notifier) as _QuietScopes)
+              .set(
+                QuietAgentScopes.of(const [
+                  QuietAgentConversation.channel('channel-1'),
+                ]),
+              );
+
+      await container.read(channelsProvider.future);
+      if (when != 'named after') name();
+      var feed = await container.read(activityProvider.future);
+      final reads = session.queries.length;
+      if (when == 'named before') {
+        expect(feed.mentions, isEmpty);
+        expect(feed.complete, isFalse);
+      } else {
+        expect(feed.mentions, hasLength(49));
+        expect(feed.complete, isTrue);
+        if (when == 'named after') {
+          name();
+          container.read(quietAgentMessagesProvider);
+        } else {
+          channels.list([channel]);
+        }
+        await Future<void>.value();
+        feed = await container.read(activityProvider.future);
+        expect(feed.complete, isFalse);
+      }
+      // The older person's mention stays hidden, and Home doesn't take the
+      // emptied feed as caught up.
+      expect(inbox.read(), isEmpty);
+      expect(
+        feed.mentions.map((item) => item.id),
+        isNot(contains('older-person')),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(session.queries.length, reads, reason: 'no page past them');
+    });
+  }
+
+  test('a mention window that is not full stays complete when its mentions '
+      'turn quiet', () async {
     final agent = 'a' * 64;
-    final person = 'b' * 64;
-    NostrEvent mention(String id, String author, int at) => NostrEvent(
-      id: id,
-      pubkey: author,
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: const [
-        ['p', 'me_pk'],
-        ['h', 'channel-1'],
-      ],
-      content: 'progress',
-      sig: '',
-    );
-    // The viewer's own mention fills the relay window but isn't an Activity
-    // item, so the window is full though only 49 mentions show.
-    final session = _RecordingSessionNotifier()
-      ..seed(mention('older-person', person, 0))
-      ..seed(mention('mine', 'me_pk', 50));
-    for (var i = 1; i < 50; i++) {
-      session.seed(mention('agent-${i.toString().padLeft(2, '0')}', agent, i));
+    final session = _RecordingSessionNotifier();
+    for (var i = 0; i < 10; i++) {
+      session.seed(
+        NostrEvent(
+          id: 'agent-$i',
+          pubkey: agent,
+          createdAt: 1_700_000_000 + i,
+          kind: 9,
+          tags: const [
+            ['p', 'me_pk'],
+            ['h', 'channel-1'],
+          ],
+          content: 'progress',
+          sig: '',
+        ),
+      );
     }
     final container = ProviderContainer(
       overrides: [
@@ -603,49 +676,16 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
-    final inbox = container.listen(inboxItemsProvider, (_, _) {});
-    addTearDown(inbox.close);
-
     await container.read(channelsProvider.future);
-    var feed = await container.read(activityProvider.future);
-    expect(feed.mentions, hasLength(49));
-    expect(
-      feed.mentions.map((item) => item.id),
-      isNot(contains('older-person')),
-    );
-
-    final refreshed = Completer<HomeFeedResponse>();
-    final feeds = container.listen(activityProvider, (_, next) {
-      final value = next.asData?.value;
-      if (value != null &&
-          value.mentions.any((item) => item.id == 'older-person') &&
-          !refreshed.isCompleted) {
-        refreshed.complete(value);
-      }
-    });
-    addTearDown(feeds.close);
-    await container.read(activityProvider.notifier).pagesSettled;
-    final before = session.queries.length;
-    session.pageGate = Completer<void>();
+    expect((await container.read(activityProvider.future)).complete, isTrue);
     (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
       QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
     );
-    expect(inbox.read(), isEmpty, reason: 'quiet at once');
     container.read(quietAgentMessagesProvider);
-    // Home doesn't take the emptied feed as settled while it pages.
-    await _waitFor(() => session.queries.length > before);
-    expect(container.read(activityPagingProvider), isTrue);
-    session.pageGate!.complete();
-    feed = await refreshed.future;
-    expect(feed.mentions.map((item) => item.id), ['older-person']);
-    expect(inbox.read().map((item) => item.id), ['older-person']);
-    // Only the mention source lost items, and it pages on from its cursor,
-    // the oldest event of its window; no source is read again.
-    final paged = session.queries.sublist(before);
-    expect(paged, hasLength(1));
-    expect(paged.single, hasLength(1));
-    expect(paged.single.single.until, 1_700_000_001);
-    expect(paged.single.single.extensions['before_id'], 'agent-01');
+    await Future<void>.value();
+    final feed = await container.read(activityProvider.future);
+    expect(feed.complete, isTrue);
+    expect(container.read(inboxItemsProvider), isEmpty);
   });
 
   for (final scopeFirst in [true, false]) {
@@ -730,319 +770,6 @@ void main() {
     );
   }
 
-  test('Activity shows the first page before paging past quiet messages, '
-      'then merges what the page finds', () async {
-    NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
-      id: id,
-      pubkey: 'agent_pk',
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: [
-        ['p', 'me_pk'],
-        ['h', 'channel-1'],
-        if (quiet) ['audience', 'agents'],
-      ],
-      content: 'hi',
-      sig: '',
-    );
-    final session = _RecordingSessionNotifier()
-      ..seed(mention('quiet', 1000, quiet: true))
-      ..seed(mention('older', 1))
-      ..pageGate = Completer<void>();
-    for (var i = 0; i < 49; i++) {
-      session.seed(mention('new-$i', 900 + i));
-    }
-    final container = ProviderContainer(
-      overrides: [
-        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
-        myPubkeyProvider.overrideWithValue('me_pk'),
-        relaySessionProvider.overrideWith(() => session),
-        channelsProvider.overrideWith(
-          () => _FixedChannelsNotifier(const <Channel>[]),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-
-    await container.read(channelsProvider.future);
-    bool? pagingWhenShown;
-    final shown = container.listen(activityProvider, (_, next) {
-      if (next.hasValue) {
-        pagingWhenShown ??= container.read(activityPagingProvider);
-      }
-    });
-    addTearDown(shown.close);
-    final first = await container.read(activityProvider.future);
-    await _waitFor(
-      () => session.queries.any((batch) => batch.any((f) => f.until != null)),
-    );
-    expect(first.mentions, hasLength(49), reason: 'the page is still out');
-    expect(pagingWhenShown, isTrue, reason: 'said before the feed showed');
-    // Home doesn't take the first page as settled while it pages.
-    expect(container.read(activityPagingProvider), isTrue);
-
-    session.pageGate!.complete();
-    final paged = await _pagedFeed(container);
-    expect(paged.mentions, hasLength(50));
-    expect(paged.mentions.last.id, 'older');
-    expect(paged.complete, isTrue);
-    expect(container.read(activityPagingProvider), isFalse);
-  });
-
-  test('a page past quiet messages that fails keeps the first page, marked '
-      'incomplete', () async {
-    NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
-      id: id,
-      pubkey: 'agent_pk',
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: [
-        ['p', 'me_pk'],
-        ['h', 'channel-1'],
-        if (quiet) ['audience', 'agents'],
-      ],
-      content: 'hi',
-      sig: '',
-    );
-    final session = _RecordingSessionNotifier()
-      ..seed(mention('quiet', 1000, quiet: true))
-      ..seed(mention('older', 1))
-      ..pageGate = Completer<void>();
-    for (var i = 0; i < 49; i++) {
-      session.seed(mention('new-$i', 900 + i));
-    }
-    final container = ProviderContainer(
-      overrides: [
-        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
-        myPubkeyProvider.overrideWithValue('me_pk'),
-        relaySessionProvider.overrideWith(() => session),
-        channelsProvider.overrideWith(
-          () => _FixedChannelsNotifier(const <Channel>[]),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-
-    await container.read(channelsProvider.future);
-    final first = await container.read(activityProvider.future);
-    expect(first.complete, isTrue);
-    await _waitFor(
-      () => session.queries.any((batch) => batch.any((f) => f.until != null)),
-    );
-    expect(container.read(activityPagingProvider), isTrue);
-
-    // The relay goes away while the page is out.
-    session.failHistory = true;
-    session.pageGate!.complete();
-    await container.read(activityProvider.notifier).pagesSettled;
-    final feed = container.read(activityProvider).requireValue;
-    expect(feed.mentions, hasLength(49));
-    expect(feed.complete, isFalse, reason: 'not "all caught up"');
-    expect(container.read(activityPagingProvider), isFalse);
-  });
-
-  test('a page out when the community changes sends nothing more on the '
-      'new connection', () async {
-    NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
-      id: id,
-      pubkey: 'agent_pk',
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: [
-        ['p', 'me_pk'],
-        ['h', 'channel-1'],
-        if (quiet) ['audience', 'agents'],
-      ],
-      content: 'hi',
-      sig: '',
-    );
-    final session = _RecordingSessionNotifier()
-      ..seed(mention('quiet', 1000, quiet: true))
-      ..seed(mention('older', 1))
-      ..pageGate = Completer<void>();
-    for (var i = 0; i < 49; i++) {
-      session.seed(mention('new-$i', 900 + i));
-    }
-    final container = ProviderContainer(
-      overrides: [
-        relayConfigProvider.overrideWith(_SwitchableRelayConfigNotifier.new),
-        myPubkeyProvider.overrideWithValue('me_pk'),
-        relaySessionProvider.overrideWith(() => session),
-        channelsProvider.overrideWith(
-          () => _FixedChannelsNotifier(const <Channel>[]),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    final feeds = container.listen(activityProvider, (_, _) {});
-    addTearDown(feeds.close);
-
-    await container.read(channelsProvider.future);
-    await container.read(activityProvider.future);
-    await _waitFor(
-      () => session.queries.any((batch) => batch.any((f) => f.until != null)),
-    );
-
-    // Community B has no history; A's page is still out.
-    session.clearHistory();
-    (container.read(relayConfigProvider.notifier)
-            as _SwitchableRelayConfigNotifier)
-        .switchTo('https://other.example');
-    await container.read(activityProvider.future);
-    final before = session.histories.length;
-    final queriesBefore = session.queries.length;
-    // A's page fails over HTTP once the gate opens, so only the WebSocket
-    // fallback could resend it.
-    session.failNextQueryRelay = true;
-    session.pageGate!.complete();
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-
-    expect(
-      session.histories.skip(before).where((f) => f.until != null),
-      isEmpty,
-      reason: "A's page never reaches B's connection",
-    );
-    expect(
-      session.queries
-          .skip(queriesBefore)
-          .expand((b) => b)
-          .where((f) => f.until != null),
-      isEmpty,
-    );
-  });
-
-  test('a refresh keeps the rows its read did not reach while its page is '
-      'out, and after that page fails', () async {
-    NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
-      id: id,
-      pubkey: 'agent_pk',
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: [
-        ['p', 'me_pk'],
-        ['h', 'channel-1'],
-        if (quiet) ['audience', 'agents'],
-      ],
-      content: 'hi',
-      sig: '',
-    );
-    // Fifty quiet mentions above one older, real one: only a page shows it.
-    final session = _RecordingSessionNotifier()..seed(mention('older', 1));
-    for (var i = 0; i < 50; i++) {
-      session.seed(mention('quiet-$i', 900 + i, quiet: true));
-    }
-    final container = ProviderContainer(
-      overrides: [
-        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
-        myPubkeyProvider.overrideWithValue('me_pk'),
-        relaySessionProvider.overrideWith(() => session),
-        channelsProvider.overrideWith(
-          () => _FixedChannelsNotifier(const <Channel>[]),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    final feeds = container.listen(activityProvider, (_, _) {});
-    addTearDown(feeds.close);
-    await container.read(channelsProvider.future);
-    expect((await _pagedFeed(container)).mentions.map((m) => m.id), ['older']);
-
-    // The refresh's own page is held: the row stays meanwhile.
-    session.pageGate = Completer<void>();
-    final pagesBefore = session.queries
-        .where((batch) => batch.any((f) => f.until != null))
-        .length;
-    final refreshed = container.read(activityProvider.notifier).refresh();
-    await _waitFor(
-      () =>
-          session.queries
-              .where((batch) => batch.any((f) => f.until != null))
-              .length >
-          pagesBefore,
-    );
-    expect(
-      container.read(activityProvider).requireValue.mentions.map((m) => m.id),
-      ['older'],
-      reason: 'not replaced by an empty first page',
-    );
-
-    // The page fails: the row stays, and the feed says it is incomplete.
-    session.failHistory = true;
-    session.pageGate!.complete();
-    await refreshed;
-    await container.read(activityProvider.notifier).pagesSettled;
-    final feed = container.read(activityProvider).requireValue;
-    expect(feed.mentions.map((m) => m.id), ['older']);
-    expect(feed.complete, isFalse);
-  });
-
-  test('an approval arriving while a page past quiet messages is held shows '
-      'at once', () async {
-    NostrEvent mention(String id, int at) => NostrEvent(
-      id: id,
-      pubkey: 'agent_pk',
-      createdAt: 1_700_000_000 + at,
-      kind: 9,
-      tags: const [
-        ['p', 'me_pk'],
-        ['h', 'channel-1'],
-        ['audience', 'agents'],
-      ],
-      content: 'hi',
-      sig: '',
-    );
-    final session = _RecordingSessionNotifier()..pageGate = Completer<void>();
-    for (var i = 0; i < 50; i++) {
-      session.seed(mention('quiet-$i', 900 + i));
-    }
-    final container = ProviderContainer(
-      overrides: [
-        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
-        myPubkeyProvider.overrideWithValue('me_pk'),
-        relaySessionProvider.overrideWith(() => session),
-        channelsProvider.overrideWith(
-          () => _FixedChannelsNotifier(const <Channel>[]),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    final feeds = container.listen(activityProvider, (_, _) {});
-    addTearDown(feeds.close);
-    await container.read(channelsProvider.future);
-    await container.read(activityProvider.future);
-    await _waitFor(
-      () => session.queries.any((batch) => batch.any((f) => f.until != null)),
-    );
-    await _waitFor(
-      () => session._subscriptions.any((s) => s.filter.kinds.contains(46010)),
-    );
-
-    session.emit(
-      NostrEvent(
-        id: 'approval',
-        pubkey: 'other_pk',
-        createdAt: 1_700_000_999,
-        kind: 46010,
-        tags: const [
-          ['p', 'me_pk'],
-        ],
-        content: 'approve?',
-        sig: '',
-      ),
-    );
-    await _waitFor(
-      () =>
-          container
-              .read(activityProvider)
-              .value
-              ?.needsAction
-              .any((item) => item.id == 'approval') ??
-          false,
-    );
-    expect(session.pageGate!.isCompleted, isFalse, reason: 'still held');
-    session.pageGate!.complete();
-  });
-
   test('paging past quiet mentions refills only up to the limit', () async {
     NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
       id: id,
@@ -1080,9 +807,11 @@ void main() {
     addTearDown(container.dispose);
 
     await container.read(channelsProvider.future);
-    final feed = await _pagedFeed(container);
+    final feed = await container.read(activityProvider.future);
 
     expect(feed.mentions, hasLength(50));
+    // A window refilled past `audience: agents` messages lost nothing.
+    expect(feed.complete, isTrue);
     expect(feed.mentions.map((item) => item.id), contains('old-49'));
     expect(feed.mentions.map((item) => item.id), isNot(contains('old-48')));
   });
@@ -1123,7 +852,7 @@ void main() {
       addTearDown(container.dispose);
 
       await container.read(channelsProvider.future);
-      final feed = await _pagedFeed(container);
+      final feed = await container.read(activityProvider.future);
 
       expect(feed.mentions, hasLength(50));
       expect(feed.mentions.map((item) => item.id), contains('older'));
@@ -1163,7 +892,7 @@ void main() {
       );
       addTearDown(container.dispose);
       await container.read(channelsProvider.future);
-      return _pagedFeed(container);
+      return container.read(activityProvider.future);
     }
 
     test('a DM window full of quiet messages is refilled', () async {
@@ -2465,11 +2194,11 @@ class _UnfollowedRoots extends ThreadFollowsNotifier {
       ThreadFollowsState(unfollowedRootIds: rootIds, incomplete: false);
 }
 
-/// The feed once it has paged past its quiet messages.
-Future<HomeFeedResponse> _pagedFeed(ProviderContainer container) async {
-  await container.read(activityProvider.future);
-  await container.read(activityProvider.notifier).pagesSettled;
-  return container.read(activityProvider.future);
+/// A channel list a test can replace after the first read.
+class _ListedChannelsNotifier extends _FixedChannelsNotifier {
+  _ListedChannelsNotifier(super.channels);
+
+  void list(List<Channel> channels) => state = AsyncData(channels);
 }
 
 class _QuietScopes extends QuietAgentScopesNotifier {
