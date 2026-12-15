@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -132,20 +133,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       }
     });
 
+    // The read can page past quiet messages and read again, so live delivery
+    // replays from the start of the read: nothing that arrives while it runs
+    // is missed.
+    final liveSince = clock.now().millisecondsSinceEpoch ~/ 1000 - 5;
     final response = await _read();
     if (sessionState.status == SessionStatus.connected &&
         generation == _subscriptionGeneration) {
-      unawaited(_subscribeLive(generation));
+      unawaited(_subscribeLive(generation, liveSince));
     }
     return response;
   }
 
-  Future<void> _subscribeLive(int generation) async {
+  Future<void> _subscribeLive(int generation, int since) async {
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null || generation != _subscriptionGeneration) return;
 
     final session = ref.read(relaySessionProvider.notifier);
-    final since = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 5;
     try {
       final unsubscribeAddressed = await session.subscribe(
         NostrFilter(

@@ -6,6 +6,7 @@ import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
+import 'package:clock/clock.dart';
 
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
@@ -50,6 +51,10 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
 
   /// Every batch [queryRelay] was asked for, in order.
   final List<List<NostrFilter>> queries = [];
+
+  /// Like a relay, a new subscription first delivers the stored events it
+  /// matches from its `since` on.
+  bool replayOnSubscribe = false;
 
   bool failNextMentionFetch = false;
   bool failNextQueryRelay = false;
@@ -183,6 +188,14 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
     }
     final subscription = (filter: filter, onEvent: onEvent);
     _subscriptions.add(subscription);
+    final since = filter.since;
+    if (replayOnSubscribe && since != null) {
+      for (final event in List.of(_history)) {
+        if (event.createdAt >= since && _matches(filter, event)) {
+          onEvent(event);
+        }
+      }
+    }
     return () {
       if (isHidden) hiddenUnsubscribeCount += 1;
       _subscriptions.remove(subscription);
@@ -878,6 +891,82 @@ void main() {
     _name(container, ['one', 'two']);
     await pumpEventQueue();
     expect(session.queries.length, reads);
+  });
+
+  test('an approval that arrives while the first read pages past quiet '
+      'messages reaches Activity', () async {
+    const start = 1_800_000_000;
+    var now = start;
+    await withClock(
+      Clock(() => DateTime.fromMillisecondsSinceEpoch(now * 1000)),
+      () async {
+        final session = _RecordingSessionNotifier()..replayOnSubscribe = true;
+        // Enough quiet messages that the read pages past them.
+        for (var i = 0; i < 150; i++) {
+          session.seed(
+            NostrEvent(
+              id: 'quiet-${i.toString().padLeft(3, '0')}',
+              pubkey: 'agent_pk',
+              createdAt: 1_700_000_100 + i,
+              kind: 9,
+              tags: const [
+                ['p', 'me_pk'],
+                ['h', 'one'],
+                ['audience', 'agents'],
+              ],
+              content: 'progress',
+              sig: '',
+            ),
+          );
+        }
+        final container = ProviderContainer(
+          overrides: [
+            relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+            myPubkeyProvider.overrideWithValue('me_pk'),
+            relaySessionProvider.overrideWith(() => session),
+            channelsProvider.overrideWith(
+              () => _FixedChannelsNotifier(const <Channel>[]),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(channelsProvider.future);
+        final page = session.pageGate = Completer<void>();
+        final sub = container.listen(activityProvider, (_, _) {});
+        addTearDown(sub.close);
+        await pumpEventQueue();
+        expect(session.queries.last.single.until, isNotNull, reason: 'paging');
+
+        // An approval lands a second into the read, which pages for seven.
+        session.seed(
+          NostrEvent(
+            id: 'approval',
+            pubkey: 'other_pk',
+            createdAt: start + 1,
+            kind: 46010,
+            tags: const [
+              ['p', 'me_pk'],
+            ],
+            content: 'approve?',
+            sig: '',
+          ),
+        );
+        now = start + 7;
+        session.pageGate = null;
+        page.complete();
+        await container.read(activityProvider.future);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        expect(
+          container
+              .read(activityProvider)
+              .requireValue
+              .needsAction
+              .map((i) => i.id),
+          ['approval'],
+        );
+      },
+    );
   });
 
   for (final fails in [true, false]) {
