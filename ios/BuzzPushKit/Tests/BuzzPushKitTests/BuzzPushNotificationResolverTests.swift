@@ -1251,11 +1251,6 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       }
       XCTAssertNotEqual(request.url?.host, "identity.org.example")
       XCTAssertNil(request.value(forHTTPHeaderField: "X-BB-Session-Credential"))
-      if request.value(forHTTPHeaderField: "Accept") == "application/nostr+json" {
-        XCTAssertNil(request.value(forHTTPHeaderField: "Nostr-Federated-Identity"))
-        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
-        return Self.response(request, status: 200, data: Data("{}".utf8))
-      }
       let host = try XCTUnwrap(request.url?.host)
       let assertion = request.value(forHTTPHeaderField: "Nostr-Federated-Identity")
       relayAssertions[host, default: []].append(assertion)

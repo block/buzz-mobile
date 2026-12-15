@@ -144,8 +144,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     // decoded image permanently fresh.
     try cache.save(event: profile, scope: scope)
     let checked = expectation(description: "Same URL checked again")
-    let lookupStarted = expectation(description: "Verified-name lookup can run alongside the avatar")
-    let delivered = expectation(description: "Fresh name and old image delivered before lookup finishes")
+    let delivered = expectation(description: "Old image retained")
     let operation = BuzzNotificationEnrichmentOperation(
       event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
       now: { now }, isCurrent: { true },
@@ -154,17 +153,13 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
         checked.fulfill()
         completion(.failure(URLError(.notConnectedToInternet)))
       },
-      loadVerifiedName: { _ in lookupStarted.fulfill() },
-      // Do not fire the deadline: delivery must not depend on it or the name request.
-      scheduleDeadline: { _, _ in },
       refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
       completion: { result in
-        XCTAssertEqual(result?.title, "Alice")
         XCTAssertEqual(result?.senderAvatarPNG, oldImage)
         delivered.fulfill()
       })
     operation.start()
-    wait(for: [checked, lookupStarted, delivered], timeout: 2)
+    wait(for: [checked, delivered], timeout: 2)
     XCTAssertEqual(
       try cache.avatar(scope: scope, pubkey: message.pubkey)?.savedAt,
       Date(timeIntervalSince1970: 100))
@@ -218,7 +213,7 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     XCTAssertEqual(try cache.avatar(scope: scope, pubkey: message.pubkey), saved)
   }
 
-  func testSlowChannelAndVerifiedNameDoNotBlockProfileAndAvatarAtDeadline() throws {
+  func testSlowChannelDoesNotBlockProfileAndAvatarAtDeadline() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let message = try signedEvent(kind: 9, content: "Hello", tags: [["h", "room"]])
@@ -237,7 +232,6 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
       event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
       now: Date.init, isCurrent: { true },
       loadAvatar: { _, _, completion in completion(.success(image)) },
-      loadVerifiedName: { _ in /* Name lookup will not complete before delivery. */ },
       refresh: { profileNeeded, channelNeeded, completion in
         XCTAssertTrue(profileNeeded)
         XCTAssertTrue(channelNeeded)
