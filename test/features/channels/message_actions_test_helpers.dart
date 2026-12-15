@@ -65,15 +65,26 @@ final _listedSoloChannel = Channel(
   isMember: true,
 );
 
-class _ListedChannelsNotifier extends ChannelsNotifier {
-  _ListedChannelsNotifier({this.solo = false});
+final _listedDmChannel = Channel(
+  id: _channelId,
+  name: 'dm',
+  channelType: 'dm',
+  visibility: 'private',
+  description: '',
+  createdBy: 'self',
+  createdAt: DateTime(2026),
+  memberCount: 2,
+  isMember: true,
+);
 
-  final bool solo;
+class _ListedChannelsNotifier extends ChannelsNotifier {
+  _ListedChannelsNotifier([Channel? channel])
+    : channel = channel ?? _listedChannel;
+
+  final Channel channel;
 
   @override
-  Future<List<Channel>> build() async => [
-    solo ? _listedSoloChannel : _listedChannel,
-  ];
+  Future<List<Channel>> build() async => [channel];
 }
 
 class _FakeReadStateNotifier extends ReadStateNotifier {
@@ -188,7 +199,7 @@ Future<void> _pumpSheet(
   bool nativePresentation = false,
   String? currentPubkey = 'self',
   bool listChannel = false,
-  bool listedSolo = false,
+  Channel? listedAs,
 }) async {
   Future<void>? presentation;
   await tester.pumpWidget(
@@ -207,7 +218,7 @@ Future<void> _pumpSheet(
         reminderServiceProvider.overrideWithValue(reminderService),
         if (listChannel)
           channelsProvider.overrideWith(
-            () => _ListedChannelsNotifier(solo: listedSolo),
+            () => _ListedChannelsNotifier(listedAs),
           ),
       ],
       child: MaterialApp(

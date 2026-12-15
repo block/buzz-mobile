@@ -9,16 +9,19 @@ extension ChannelThreadFollowState on ChannelsNotifier {
   /// as the viewer's (see [shouldNotifyForEvent]).
   ///
   /// In an unmuted DM every reply reaches Activity whatever the follow
-  /// state, so only an explicit follow counts there; otherwise Unfollow
-  /// would be offered for a choice that changes nothing.
+  /// state, and a Solo chat takes no thread replies, so only an explicit
+  /// follow counts there; otherwise Unfollow would be offered for a choice
+  /// that changes nothing.
   bool followsThread(String rootId, {required String? channelId}) {
     final follows = ref.read(threadFollowsProvider);
     if (follows.unfollowedRootIds.contains(rootId)) return false;
-    if (channelId != null &&
-        (channelById(channelId)?.isDm ?? false) &&
-        !mutedChannelIdsOf(
-          ref.read(channelMutesProvider),
-        ).contains(channelId)) {
+    final channel = channelId == null ? null : channelById(channelId);
+    if (channel != null &&
+        (channel.isSolo ||
+            (channel.isDm &&
+                !mutedChannelIdsOf(
+                  ref.read(channelMutesProvider),
+                ).contains(channel.id)))) {
       return follows.followedRootIds.contains(rootId);
     }
     return isInViewerThread(

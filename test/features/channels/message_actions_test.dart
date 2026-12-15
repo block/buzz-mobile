@@ -996,23 +996,40 @@ void main() {
         prefs: await SharedPreferences.getInstance(),
       );
 
-      expect(find.text('Unfollow thread'), findsOneWidget);
       expect(find.text('Follow thread'), findsNothing);
-    });
+      await tester.tap(find.text('Unfollow thread'));
+      await tester.pumpAndSettle();
 
-    testWidgets('a Solo chat offers no thread to follow', (tester) async {
-      await _pumpSheet(
-        tester,
-        message: _message(),
-        prefs: await _mockPrefs(),
-        listChannel: true,
-        listedSolo: true,
+      final container = ProviderScope.containerOf(
+        tester.element(find.text('open')),
       );
-
-      expect(find.text('Copy text'), findsOneWidget);
-      expect(find.text('Follow thread'), findsNothing);
-      expect(find.text('Unfollow thread'), findsNothing);
+      expect(container.read(threadFollowsProvider).unfollowedRootIds, {
+        threadIdRootDash9,
+      });
     });
+
+    for (final (name, channel, prefsKey) in [
+      ('an unmuted DM', _listedDmChannel, 'buzz-thread-participation.v1:self'),
+      ('a Solo chat', _listedSoloChannel, 'buzz-thread-authored.v1:self'),
+    ]) {
+      testWidgets('$name offers Follow on a thread the viewer is in, since '
+          'unfollowing would change nothing', (tester) async {
+        SharedPreferences.setMockInitialValues({
+          prefsKey: jsonEncode([threadIdRootDash9]),
+        });
+        await _pumpSheet(
+          tester,
+          message: prefsKey.contains('authored')
+              ? _message(id: threadIdRootDash9, pubkey: 'self')
+              : _message(rootId: threadIdRootDash9, pubkey: 'self'),
+          prefs: await SharedPreferences.getInstance(),
+          listChannel: true,
+          listedAs: channel,
+        );
+
+        expect(find.text('Follow thread'), findsOneWidget);
+      });
+    }
 
     testWidgets('Follow thread toggles the effective root id', (tester) async {
       final prefs = await _mockPrefs();

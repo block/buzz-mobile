@@ -266,8 +266,15 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _refreshCoordinator.retireScope();
     }
     // Load this identity's own threads before a cached list can show its
-    // messages, so their Follow labels are right before the first connect.
-    if (pubkey != null) _loadThreadInterestStores(pubkey);
+    // messages, so their Follow labels are right before the first connect,
+    // and never another identity's.
+    if (pubkey != null) {
+      _loadThreadInterestStores(pubkey);
+    } else {
+      _threadInterestPubkey = null;
+      _participatedRootIds = {};
+      _authoredRootIds = {};
+    }
     final snapshot =
         (_hasLoaded ? state.value : null) ??
         _restoreSnapshot(pubkey, relayBaseUrl);

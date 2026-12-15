@@ -169,14 +169,12 @@ Future<void> showMessageActions({
                     // Section cards supply the other half of the 16pt gap.
                     const SizedBox(height: Grid.xxs),
                     // Triage: come back to this message later.
-                    // A Solo chat starts no threads, so it has none to follow.
                     SheetActionSection(
                       children: [
-                        if (ref.read(channelStartsThreadsProvider(channelId)))
-                          _FollowThreadTile(
-                            message: message,
-                            channelId: channelId,
-                          ),
+                        _FollowThreadTile(
+                          message: message,
+                          channelId: channelId,
+                        ),
                       ],
                     ),
                     SheetActionSection(
