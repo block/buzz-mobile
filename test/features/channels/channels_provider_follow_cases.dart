@@ -315,6 +315,54 @@ void _threadFollowCases() {
       },
     );
 
+    test(
+      'an answered DM stays out of Home until explicitly marked unread',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final reads = _FixedReadState(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'me',
+            contexts: {},
+            version: 1,
+          ),
+        );
+        final (container, session, _) = await start(
+          channelType: 'dm',
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            readStateProvider.overrideWith(() => reads),
+          ],
+        );
+        session.emit(
+          NostrEvent(
+            id: root,
+            pubkey: 'alice',
+            kind: 9,
+            createdAt: base,
+            content: 'question',
+            tags: const [
+              ['h', _channelA],
+              ['p', 'me'],
+            ],
+            sig: '',
+          ),
+        );
+        await _settle();
+        expect(container.read(catchUpFeedProvider).single.messageId, root);
+        session.emit(ownReply);
+        await _settle();
+        expect(container.read(catchUpFeedProvider), isEmpty);
+        container.read(inboxLocalStateProvider.notifier).markUnread([
+          root,
+        ], baseline: 0);
+        expect(container.read(catchUpFeedProvider).single.messageId, root);
+        reads.advance(threadContextKey(root), base + 60);
+        expect(container.read(catchUpFeedProvider), isEmpty);
+      },
+    );
+
     final post = NostrEvent(
       id: 'channel-post',
       pubkey: 'alice',

@@ -124,6 +124,9 @@ import 'message_mention_pill.dart';
 import 'message_media_avatar.dart';
 import 'message_skeleton_body.dart';
 import '../../shared/read_state/deferred_read_state_update.dart';
+import '../../shared/read_state/read_state_format.dart'
+    show msgContextKey, threadContextKey, threadActivityContextKey, maxReadAt;
+import '../activity/inbox_local_state_provider.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
 import 'reaction_row.dart';
@@ -290,20 +293,42 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final didCaptureInitialReadAt = useRef(false);
     if (readStateReady && !didCaptureInitialReadAt.value) {
       final readState = ref.read(readStateProvider);
+      bool isUnreadTarget(ObservedUnreadEvent event) {
+        final message = event.activityEvent;
+        if (message != null &&
+            channelsNotifier.isAnsweredMention(message, readState.pubkey)) {
+          if (readState.isForcedUnread(msgContextKey(event.id))) return true;
+          final baseline = ref
+              .read(inboxLocalStateProvider)
+              .unreadBaselines[event.id];
+          if (baseline == null) return false;
+          final root = message.threadReference.rootId ?? event.id;
+          final raw = readState.contexts;
+          return (maxReadAt([
+                    raw[channel.id],
+                    raw[msgContextKey(event.id)],
+                    raw[threadContextKey(root)],
+                    raw[threadActivityContextKey(root)],
+                  ]) ??
+                  0) <=
+              baseline;
+        }
+        return event.createdAt >
+            (observedUnreadEventReadAt(
+                  event,
+                  channel.id,
+                  readState.effectiveTimestamp,
+                ) ??
+                0);
+      }
+
       final ordinaryUnreadEvents = [
         for (final event
             in channelsNotifier
                     .observedUnreadEventsByChannel[channel.id]
                     ?.values ??
                 const <ObservedUnreadEvent>[])
-          if ((personalChat || event.rootId == null) &&
-              event.createdAt >
-                  (observedUnreadEventReadAt(
-                        event,
-                        channel.id,
-                        readState.effectiveTimestamp,
-                      ) ??
-                      0))
+          if ((personalChat || event.rootId == null) && isUnreadTarget(event))
             event,
       ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
       initialOrdinaryUnreadMessageIdsRef.value = {

@@ -264,5 +264,43 @@ void _threadInterestCases() {
     expect(store.writesByKey['flutter.$authored'], 1);
     expect(store.writesByKey['flutter.$answers'], 2);
     expect(jsonDecode(prefs.getString(answers)!), contains(hexId('d', 8)));
+    void replyTo(int i, int at) => session.emit(
+      NostrEvent(
+        id: hexId('f', i + at),
+        pubkey: self,
+        createdAt: at,
+        kind: 9,
+        tags: [
+          ['h', _channelA],
+          ['e', replyRoots.first, '', 'root'],
+          ['e', hexId('d', i), '', 'reply'],
+        ],
+        content: 'reply',
+        sig: '',
+      ),
+    );
+    replyTo(8, now + 1);
+    await _settle();
+    expect(store.writesByKey['flutter.$answers'], 2);
+    for (var i = 9; i <= 960; i++) {
+      replyTo(i, now);
+    }
+    await _settle();
+    final notifier = container.read(channelsProvider.notifier);
+    int revision(String id) =>
+        (notifier.observedUnreadEventsByChannel as ObservedUnreadSnapshot)
+            .revisionOf(id);
+    final unrelated = revision(_channelB);
+    final before = revision(_channelA);
+    replyTo(961, now - 700);
+    await _settle();
+    expect(store.writesByKey['flutter.$answers'], 3);
+    expect(revision(_channelA), before);
+    replyTo(962, now + 2);
+    await _settle();
+    expect(revision(_channelB), unrelated);
+    expect(notifier.hasRepliedToMessage(replyRoots.first, self), isFalse);
+    expect(notifier.hasRepliedToMessage(hexId('d', 962), self), isTrue);
+    expect(jsonDecode(prefs.getString(answers)!) as Map, hasLength(1000));
   });
 }

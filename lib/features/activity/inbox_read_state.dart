@@ -37,6 +37,17 @@ bool isInboxEventRead(
   return readAt != null && event.createdAt <= readAt;
 }
 
+/// A single DM row can contain messages from unrelated threads.
+bool hasUnreadOverride(
+  FeedItem event,
+  Map<String, int> baselines,
+  int? Function(String) markerOf,
+) {
+  final baseline = baselines[event.id];
+  return baseline != null &&
+      (inboxEventReadAt(event, markerOf: markerOf) ?? 0) <= baseline;
+}
+
 /// The newest marker covering any grouped event of [item], or 0.
 int inboxItemReadAt(
   InboxItem item, {
@@ -63,14 +74,15 @@ bool isInboxItemDone(
   required Map<String, int> localUnreadOverrides,
   required Set<String> localDoneSet,
 }) {
-  final ids = groupedInboxItemIds(item);
-  final baselines = [for (final id in ids) ?localUnreadOverrides[id]];
-  if (baselines.isNotEmpty &&
-      inboxItemReadAt(item, markerOf: rawMarkerOf ?? markerOf) <=
-          baselines.reduce((a, b) => a > b ? a : b)) {
-    return false;
+  for (final event in _groupedEvents(item)) {
+    if (hasUnreadOverride(
+      event,
+      localUnreadOverrides,
+      rawMarkerOf ?? markerOf,
+    )) {
+      return false;
+    }
   }
-
   if (item.item.channelId == null) return localDoneSet.contains(item.id);
   return _groupedEvents(
     item,

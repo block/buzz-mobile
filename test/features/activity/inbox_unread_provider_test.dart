@@ -38,6 +38,38 @@ FeedItem item(String id, {String? channelId}) => FeedItem(
 
 void main() {
   test(
+    'a synced DM thread read preserves another message’s unread override',
+    () async {
+      final container = ProviderContainer(
+        overrides: [
+          inboxItemsProvider.overrideWithValue(
+            buildInboxItems([
+              item('first', channelId: 'dm').asAnsweredMention(),
+              item('second', channelId: 'dm').asAnsweredMention(),
+            ], isDmChannel: (_) => true),
+          ),
+          readStateProvider.overrideWith(_ReadState.new),
+          inboxLocalStateProvider.overrideWith(_LocalState.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      final read = container.read(readStateProvider.notifier) as _ReadState;
+      read.load({'dm': 100});
+      container.read(inboxLocalStateProvider.notifier).markUnread([
+        'second',
+      ], baseline: 100);
+      read.load({'dm': 100, 'thread:first': 120});
+      expect(container.read(inboxHasUnreadProvider), isTrue);
+      await container.pump();
+      expect(container.read(inboxLocalStateProvider).unreadIds, {'second'});
+      read.load({'dm': 100, 'thread:first': 120, 'thread:second': 110});
+      expect(container.read(inboxHasUnreadProvider), isFalse);
+      await container.pump();
+      expect(container.read(inboxLocalStateProvider).unreadIds, isEmpty);
+    },
+  );
+
+  test(
     'inboxUnreadProvider is pending until read state loads, then read or unread',
     () {
       final container = ProviderContainer(

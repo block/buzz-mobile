@@ -153,13 +153,21 @@ CatchUpEntry? _restoreHomeCard(
 ) {
   final solo = card.section == 'Solo';
   final sourceCard = solo || channel.isDm;
+  bool wasAnswered(NostrEvent event) => card.mentionIds.contains(event.id)
+      ? directory.hasRepliedToMessage(event.id, reads.pubkey)
+      : directory.isAnsweredMention(event, reads.pubkey);
   final events = card.events.where((event) {
     if (directory.isUnreadDeleted(event.id, channelId: channel.id)) {
       return false;
     }
     final thread = event.threadReference;
     final broadcast = isBroadcastReply(event.tags);
-    final root = broadcast ? null : thread.rootId;
+    final answered = wasAnswered(event);
+    final root = answered
+        ? thread.rootId ?? event.id
+        : broadcast
+        ? null
+        : thread.rootId;
     final keys = [
       channel.id,
       msgContextKey(event.id),
@@ -171,9 +179,8 @@ CatchUpEntry? _restoreHomeCard(
         activityContextKey(channel.id),
     ];
     final readAt = maxReadAt(keys.map(reads.effectiveTimestamp));
-    if (readAt == null ||
-        event.createdAt > readAt ||
-        reads.isForcedUnread(keys[1])) {
+    if (reads.isForcedUnread(keys[1]) ||
+        (!answered && (readAt == null || event.createdAt > readAt))) {
       return true;
     }
     // A device-local Inbox override survives until a stored frontier moves.
@@ -209,7 +216,9 @@ CatchUpEntry? _restoreHomeCard(
     messageKind: primary.kind,
     replyHeadId: thread.parentId ?? primary.id,
     replyRootId: thread.rootId ?? primary.id,
-    threadId: primary.id == card.primaryId
+    threadId: wasAnswered(primary) && !sourceCard
+        ? thread.parentId ?? primary.id
+        : primary.id == card.primaryId
         ? card.threadId
         : isBroadcastReply(primary.tags) && card.threadId == null
         ? null

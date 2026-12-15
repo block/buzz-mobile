@@ -101,8 +101,7 @@ class InboxLocalStateNotifier extends Notifier<InboxLocalState> {
     );
   }
 
-  /// Reopen [ids]. [baseline] is the newest marker covering the row now
-  /// (see [inboxItemReadAt]).
+  /// Reopen [ids] at a common read marker.
   /// [scope] is the catch-up scope that covers the row (see
   /// [InboxLocalState.unreadScopes]).
   void markUnread(
@@ -110,12 +109,14 @@ class InboxLocalStateNotifier extends Notifier<InboxLocalState> {
     required int baseline,
     String? scope,
   }) {
+    markUnreadAt({for (final id in ids) id: baseline}, scope: scope);
+  }
+
+  void markUnreadAt(Map<String, int> baselines, {String? scope}) {
+    final ids = baselines.keys;
     _update(
       doneIds: {...state.doneIds}..removeAll(ids),
-      unreadBaselines: {
-        ...state.unreadBaselines,
-        for (final id in ids) id: baseline,
-      },
+      unreadBaselines: {...state.unreadBaselines, ...baselines},
       unreadScopes: {
         ...state.unreadScopes,
         if (scope != null)

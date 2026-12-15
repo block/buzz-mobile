@@ -1,6 +1,6 @@
 import '../../shared/read_state/read_state_provider.dart';
+import '../../shared/read_state/read_state_format.dart' show msgContextKey;
 import 'channel.dart';
-import 'unread_badge/is_high_priority_event.dart';
 import 'channels_provider.dart';
 import 'unread_badge/observed_unread_event.dart';
 
@@ -155,9 +155,8 @@ int _channelHighlights({
     final message = event.activityEvent;
     final viewer = readState.pubkey;
     if (message != null &&
-        viewer != null &&
-        channelsNotifier.hasRepliedToMessage(event.id, viewer) &&
-        isHighPriorityEvent(message.tags, viewer)) {
+        channelsNotifier.isAnsweredMention(message, viewer) &&
+        !readState.isForcedUnread(msgContextKey(event.id))) {
       continue;
     }
     if (!separateAttention || channel.isDm || !event.attention) {

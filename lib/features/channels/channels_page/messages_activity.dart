@@ -70,10 +70,6 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
       final items = ref.watch(messagesActivityItemsProvider);
       final groups = <String, Map<String, Map<String, FeedItem>>>{};
       for (final row in items) {
-        late final rawReadAt = inboxItemReadAt(
-          row,
-          markerOf: (id) => read.contexts[id],
-        );
         final unread = <FeedItem>[];
         // The inbox includes its representative event in groupItems.
         for (final event in row.groupItems) {
@@ -90,10 +86,13 @@ final messagesUnreadGroupsProvider = Provider.autoDispose
                       isChannelSentReply(event.tags)))) {
             continue;
           }
-          final baseline = local.unreadBaselines[event.id];
           if (!read.isForcedUnread(msgContextKey(event.id)) &&
               isInboxEventRead(event, markerOf: read.effectiveTimestamp) &&
-              (baseline == null || rawReadAt > baseline)) {
+              !hasUnreadOverride(
+                event,
+                local.unreadBaselines,
+                (id) => read.contexts[id],
+              )) {
             continue;
           }
           unread.add(event);

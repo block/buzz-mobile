@@ -21,6 +21,11 @@ extension ChannelThreadInterest on ChannelsNotifier {
       _threadInterest.pubkey == pubkey.toLowerCase() &&
       _threadInterest.answeredAt.containsKey(id);
 
+  bool isAnsweredMention(NostrEvent event, String? viewer) =>
+      viewer != null &&
+      hasRepliedToMessage(event.id, viewer) &&
+      isHighPriorityEvent(event.tags, viewer);
+
   void _loadThreadInterestStores(String pubkey, String relayBaseUrl) {
     final scope = channelDirectoryScope(relayBaseUrl, pubkey);
     final interest = _threadInterest;
@@ -70,12 +75,26 @@ extension ChannelThreadInterest on ChannelsNotifier {
     final joined = _participatedRootIds.add(thread.rootId ?? parent);
     if (joined) interest.participatedChanged = true;
     // Participation in an outer thread cannot answer an unseen opener.
-    final previous = interest.answeredAt[parent];
-    if (previous != null && previous >= event.createdAt) return joined;
-    interest.answeredAt[parent] = event.createdAt;
+    final answers = interest.answeredAt;
+    if (answers.containsKey(parent)) return joined;
+    if (answers.length >= _maxAnsweredMessages) {
+      final oldest = answers.entries.reduce(
+        (a, b) => a.value <= b.value ? a : b,
+      );
+      if (event.createdAt <= oldest.value) return joined;
+      answers.remove(oldest.key);
+      // The saved map contains only ids and times. Only a channel retaining
+      // that message can have cached unread state for the evicted answer.
+      for (final channel in _observedUnreadEventsByChannel.entries) {
+        if (channel.value.containsKey(oldest.key)) {
+          _observedUnreadRevisions.touch(channel.key);
+        }
+      }
+    }
+    answers[parent] = event.createdAt;
     interest.answersChanged = true;
     final channelId = event.channelId;
-    if (previous == null && channelId != null) {
+    if (channelId != null) {
       interest.publishReplies = true;
       _observedUnreadRevisions.touch(channelId);
     }
@@ -103,15 +122,6 @@ extension ChannelThreadInterest on ChannelsNotifier {
     if (interest.pubkey != pubkey.toLowerCase()) return;
     interest.publishReplies = false;
     final answers = interest.answeredAt;
-    // Catch-up can run newest first. Evict by reply time, once per batch.
-    if (answers.length > _maxAnsweredMessages) {
-      final oldest = answers.keys.toList()
-        ..sort((a, b) => answers[a]!.compareTo(answers[b]!));
-      for (final id in oldest.take(answers.length - _maxAnsweredMessages)) {
-        answers.remove(id);
-      }
-      _observedUnreadRevisions.touchAll();
-    }
     try {
       final prefs = _lifecycleRef.read(savedPrefsProvider);
       if (interest.participatedChanged) {

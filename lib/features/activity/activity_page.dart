@@ -351,16 +351,15 @@ class ActivityPage extends HookConsumerWidget {
 
     void markItemUnread(InboxItem item) {
       final readState = ref.read(readStateProvider);
-      ref
-          .read(inboxLocalStateProvider.notifier)
-          .markUnread(
-            groupedInboxItemIds(item),
-            baseline: inboxItemReadAt(
-              item,
-              markerOf: (contextId) => readState.contexts[contextId],
-            ),
-            scope: scopeOf(item),
-          );
+      ref.read(inboxLocalStateProvider.notifier).markUnreadAt({
+        for (final event in [item.item, ...item.groupItems])
+          event.id:
+              inboxEventReadAt(
+                event,
+                markerOf: (id) => readState.contexts[id],
+              ) ??
+              0,
+      }, scope: scopeOf(item));
     }
 
     Future<void> openItem(InboxItem item) async {

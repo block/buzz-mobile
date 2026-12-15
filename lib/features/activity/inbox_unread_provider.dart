@@ -18,14 +18,14 @@ final inboxUnreadProvider = Provider<InboxUnread>((ref) {
   // A mark any device has read past is stale: remove it, not just ignore it.
   final stale = [
     for (final item in items)
-      for (final id in groupedInboxItemIds(item))
-        if (localState.unreadBaselines[id] case final baseline?
-            when inboxItemReadAt(
-                  item,
-                  markerOf: (contextId) => readState.contexts[contextId],
-                ) >
-                baseline)
-          id,
+      for (final event in item.groupItems)
+        if (localState.unreadBaselines.containsKey(event.id) &&
+            !hasUnreadOverride(
+              event,
+              localState.unreadBaselines,
+              (id) => readState.contexts[id],
+            ))
+          event.id,
   ];
   if (stale.isNotEmpty) {
     Future.microtask(
