@@ -186,6 +186,7 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
       error.value = null;
       final storage = ref.read(communityStorageProvider);
       var admitting = false;
+      var closed = false;
       try {
         final community = await service.prepare(
           relay: relay,
@@ -209,6 +210,7 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
           await service.complete(community);
         }
         if (close && current() && context.mounted) {
+          closed = true;
           Navigator.of(context).pop(true);
         }
       } catch (failure, stackTrace) {
@@ -219,7 +221,10 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
         }
         rethrow;
       } finally {
-        if (current()) busy.value = false;
+        // After closing, keep the loading page for the exit: rebuilding the
+        // form would create a second native navigation bar while Home is
+        // being revealed.
+        if (current() && !closed) busy.value = false;
       }
     }
 
