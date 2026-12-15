@@ -3,17 +3,11 @@ import 'dart:async';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
-import 'channel_access_provider.dart';
 
 /// One live subscription per visible parent, with independent discovery and
 /// participation history budgets. Live-only events survive history recovery.
-/// A membership refusal is not retried: it stands until access to the
-/// channel is confirmed (see [channelAccessProvider]).
 final huddleLifecycleProvider = StreamProvider.autoDispose
-    .family<List<NostrEvent>, String>(retry: _huddleLifecycleRetry, (
-      ref,
-      channelId,
-    ) {
+    .family<List<NostrEvent>, String>((ref, channelId) {
       ref.watch(relayConfigProvider);
       ref.watch(myPubkeyProvider);
       final status = ref.watch(relaySessionProvider.select((s) => s.status));
@@ -22,16 +16,6 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
       final stream = StreamController<List<NostrEvent>>();
       final events = <String, NostrEvent>{};
       var disposed = false;
-      // Whether the live REQ was refused because the reader is not a member.
-      var refused = false;
-      var accessConfirmed = false;
-      ref.listen(channelAccessProvider(channelId), (_, _) {
-        refused ? ref.invalidateSelf() : accessConfirmed = true;
-      });
-      // Whether the live REQ is admitted now. A discovery error before then
-      // would arm a retry that a refusal cannot cancel, so it is dropped:
-      // admission reads history again.
-      var admitted = false;
       var reading = false;
       var readAgain = false;
       void Function()? stop;
@@ -106,13 +90,10 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
                   onError: (Object _, StackTrace _) => null,
                 ),
           ]);
-          // A refusal that landed meanwhile stands over this read, whether
-          // it succeeded or failed.
-          if (disposed || refused) break;
           final succeeded = history.nonNulls;
           if (succeeded.isNotEmpty) merge(succeeded.expand((batch) => batch));
           final error = discoveryError;
-          if (error != null && admitted && events.isEmpty) {
+          if (error != null && !disposed && events.isEmpty) {
             stream.addError(error, discoveryStack);
           }
         } while (!disposed && readAgain);
@@ -121,6 +102,7 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
 
       unawaited(() async {
         try {
+          var readySeen = false;
           final unsubscribe = await session.subscribeWithStatus(
             NostrFilter(
               kinds: const [48100, 48101, 48102, 48103],
@@ -132,19 +114,13 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
             (event) => merge([event]),
             resumeSince: false,
             onStatusChanged: (status) {
-              admitted = status == RelaySubscriptionStatus.ready;
-              if (admitted) unawaited(reconcile());
+              if (status == RelaySubscriptionStatus.ready) {
+                readySeen = true;
+                unawaited(reconcile());
+              }
             },
             onClosed: (message) {
-              if (disposed) return;
-              if (isRelayNotChannelMember(message) && accessConfirmed) {
-                ref.invalidateSelf();
-                return;
-              }
-              refused = isRelayNotChannelMember(message);
-              stream.addError(
-                RelayClosedException(RelayCall.subscribe, message),
-              );
+              if (!disposed) stream.addError(Exception(message));
             },
           );
           if (disposed) {
@@ -152,15 +128,10 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
             return;
           }
           stop = unsubscribe;
-          if (!admitted) await reconcile();
+          if (!readySeen) await reconcile();
         } catch (error, stack) {
           if (!disposed) stream.addError(error, stack);
         }
       }());
       return stream.stream;
     });
-
-Duration? _huddleLifecycleRetry(int retryCount, Object error) =>
-    error is RelayClosedException && isRelayNotChannelMember(error.message)
-    ? null
-    : relayProviderRetry(retryCount, error);

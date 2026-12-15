@@ -9,7 +9,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/huddle/huddle.dart';
 import '../../shared/relay/relay.dart';
-import 'channel_access_provider.dart';
 import 'channel_management_provider.dart';
 import 'dm_voice_agent_provider.dart';
 import 'channels_provider.dart';
@@ -150,15 +149,6 @@ final class MobileHuddleController extends Notifier<bool> {
       }
     });
     ref.listen(huddleSessionProvider, (previous, next) {
-      // Audio admission adds the member to the backing channel without a
-      // member-added notice, so reads the relay refused before it wait for
-      // this.
-      final backing = next.ephemeralChannelId;
-      if (next.wasAdmitted &&
-          previous?.wasAdmitted != true &&
-          backing != null) {
-        confirmChannelAccess(ref, backing);
-      }
       if (previous?.wasAdmitted == true &&
           next.phase == HuddleSessionPhase.failed) {
         _startFailureCleanup(next);

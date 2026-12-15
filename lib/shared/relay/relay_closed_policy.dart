@@ -121,14 +121,9 @@ bool isRelayChannelAccessDenied(Object error) {
     RegExp(r'^exception:\s*'),
     '',
   );
-  return isRelayNotChannelMember(message) ||
+  return message == 'restricted: not a channel member' ||
       isRelayChannelSubscriptionRevoked(message);
 }
-
-/// The relay refused a channel request because the reader is not a member.
-/// Retrying cannot help until the reader is added back.
-bool isRelayNotChannelMember(String message) =>
-    message.trim().toLowerCase() == 'restricted: not a channel member';
 
 /// The relay ends live delivery on archive as well as on membership loss.
 bool isRelayChannelSubscriptionRevoked(String message) =>

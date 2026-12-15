@@ -8,7 +8,6 @@ import '../../shared/community/community_provider.dart';
 import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_event_order.dart';
-import 'channel_access_provider.dart';
 import 'channel_open_timing.dart';
 import 'edit_authority.dart';
 import 'pending_local_messages_provider.dart';
@@ -467,8 +466,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       ]);
       _lastKnownMessages = merged;
       _hasLoadedHistory = true;
-      // A read after a refusal (Retry) confirms access without a notice.
-      if (_accessDenial != null) confirmChannelAccess(ref, channelId);
       _accessDenial = null;
       _reconnectSummaries = const {};
       _reconcileRetainedSummaryPayloads(merged);

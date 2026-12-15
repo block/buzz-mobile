@@ -5,7 +5,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
 
 import '../../shared/relay/relay.dart';
-import 'channel_access_provider.dart';
 
 /// How long one typing event keeps its author's [TypingEntry] alive
 /// (matching the desktop TTL).
@@ -95,8 +94,6 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
   Timer? _healthyTimer;
   Timer? _detachTimer;
   bool _detached = false;
-  bool _refused = false;
-  bool _accessConfirmed = false;
   int _generation = 0;
   final _activity = <(String, String?), _TypingActivity>{};
 
@@ -107,11 +104,6 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
     final sessionState = ref.watch(relaySessionProvider);
     final generation = ++_generation;
     _activity.clear();
-    _refused = false;
-    // Invalidating a chat nobody shows rebuilds it only once it is shown.
-    ref.listen(channelAccessProvider(channelId), (_, _) {
-      _refused ? ref.invalidateSelf() : _accessConfirmed = true;
-    });
     // Riverpod defers rebuilding a provider nobody is listening to until it
     // is listened to or read again, and then skips onResume. So a build
     // always means the channel is wanted.
@@ -164,11 +156,9 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
 
   Future<void> _subscribeLive(int generation, [int attempt = 0]) async {
     final session = ref.read(relaySessionProvider.notifier);
-    // A refusal stands only if no access was confirmed after the request.
-    _accessConfirmed = false;
     var closed = false;
     var failures = attempt;
-    void failed([String? reason]) {
+    void failed() {
       if (closed) return;
       closed = true;
       // subscribe may invoke onClosed synchronously during provider build.
@@ -183,12 +173,7 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
         _pruneTimer?.cancel();
         _pruneTimer = null;
         // Bound retries for policy rejections; a transport reconnect resets it.
-        // A membership refusal stands until access is confirmed again.
-        _refused =
-            reason != null &&
-            isRelayNotChannelMember(reason) &&
-            !_accessConfirmed;
-        if (failures < 3 && !_refused) {
+        if (failures < 3) {
           _retryTimer = Timer(Duration(seconds: 1 << failures), () {
             _retryTimer = null;
             if (generation == _generation) {
@@ -218,7 +203,7 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
         (event) {
           if (!closed && generation == _generation) _handleTypingEvent(event);
         },
-        onClosed: failed,
+        onClosed: (_) => failed(),
       );
       if (closed || generation != _generation) {
         unsubscribe();

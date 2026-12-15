@@ -16,8 +16,9 @@ import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
-import 'channel_access_provider.dart';
 import 'channel_messages_provider.dart' show channelMessagesProvider;
+import 'channel_typing_provider.dart' show channelTypingProvider;
+import 'huddle_lifecycle_provider.dart' show huddleLifecycleProvider;
 import 'channel_management_provider.dart'
     show ChannelMember, channelDetailsProvider;
 import 'channel_mutes/channel_mutes_provider.dart';
@@ -86,8 +87,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final Set<String> _terminallyClosedLiveChunks = {};
   // This client's own confirmed joins and removals that replicas may lag.
   final Set<String> _confirmedJoins = {}, _confirmedRemovals = {};
-  // The newest roster seen for each channel; see [_confirmNewRosters].
-  final Map<String, NostrEvent> _seenRosters = {};
   // Refused for good, so left alone until the next connection.
   final Set<String> _refusedLiveChunks = {};
   String? _subscriptionRelayBaseUrl;
