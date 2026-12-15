@@ -3766,6 +3766,55 @@ void main() {
       );
     });
 
+    // Alice is an agent, and an extension named the channel quiet for agents.
+    final namedForAgents = [
+      quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+      knownAgentPubkeysProvider.overrideWithValue(const {'alice'}),
+    ];
+
+    test('an agent\'s message quiet only because an extension named the '
+        'channel never dates it', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [message('agent-post', 60)],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: namedForAgents,
+      );
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      await _settle();
+      expect(
+        container.read(channelsProvider).value!.single.lastMessageAt,
+        null,
+      );
+    });
+
+    test('a refresh whose window holds only messages an extension made quiet '
+        'keeps the known time', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [message('m1', 30, quiet: true)],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: namedForAgents,
+      );
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      await _settle();
+      session.recentMessages = [message('agent-post', 60)];
+      await container.read(channelsProvider.notifier).refresh();
+      await _settle();
+      expect(
+        container.read(channelsProvider).value!.single.lastMessageAt,
+        DateTime.fromMillisecondsSinceEpoch(30 * 1000, isUtc: true),
+      );
+    });
+
     test(
       'a cold-start latest-message deadline is filled by unread catch-up',
       () async {
@@ -5004,6 +5053,13 @@ ProviderContainer _buildContainer({
       myPubkeyProvider.overrideWith((ref) => ref.watch(_testPubkeyProvider)),
     ],
   );
+}
+
+/// Names the test's first channel quiet for agents.
+class _NamedForAgents extends QuietAgentScopesNotifier {
+  @override
+  QuietAgentScopes build() =>
+      QuietAgentScopes.of([const QuietAgentConversation.channel(_channelA)]);
 }
 
 /// Channel mutes a test sets directly.
