@@ -126,15 +126,22 @@ void main() {
     app.expectSees(['is typing']);
 
     // The huddle's replacement live REQ can be refused after its readiness
-    // wait, once its history reads have started. History that succeeds
-    // afterwards keeps the refusal, so being added back still revives it.
+    // wait, once its history reads have started. History that returns
+    // afterwards, read or failed, keeps the refusal: nothing asks again
+    // until being added back revives it.
     bool huddleLive(Map<String, dynamic> f) => huddleReq(f) && f['limit'] == 0;
     final held = relay.holdReq();
     relay.closeLive(huddleReq, 'restricted: channel access revoked');
     await app.settle();
     relay.refuseReq(huddleLive, 'restricted: not a channel member');
+    relay.refuseReq(
+      (f) => hasKind(f, EventKind.huddleStarted) && f['limit'] == 200,
+      'error: relay busy',
+    );
+    final huddleRefused = reqsFor(huddleLive);
     held.complete();
-    await app.settle();
+    await app.settle(const Duration(seconds: 10));
+    expect(reqsFor(huddleLive), huddleRefused, reason: 'huddle after refusal');
     expect(follows(huddleReq), isFalse);
     membership(withMe: true);
     await app.settle();

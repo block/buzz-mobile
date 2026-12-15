@@ -23,8 +23,6 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
       final events = <String, NostrEvent>{};
       var disposed = false;
       // Whether the live REQ was refused because the reader is not a member.
-      // Kept apart from the stream, since history that returns afterwards
-      // replaces its error.
       var refused = false;
       var accessConfirmed = false;
       ref.listen(channelAccessProvider(channelId), (_, _) {
@@ -104,6 +102,9 @@ final huddleLifecycleProvider = StreamProvider.autoDispose
                   onError: (Object _, StackTrace _) => null,
                 ),
           ]);
+          // A refusal that landed meanwhile stands over this read, whether
+          // it succeeded or failed.
+          if (disposed || refused) break;
           final succeeded = history.nonNulls;
           if (succeeded.isNotEmpty) merge(succeeded.expand((batch) => batch));
           final error = discoveryError;
