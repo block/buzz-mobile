@@ -13162,6 +13162,57 @@ void main() {
       },
     );
 
+    testWidgets(
+      'names a participant whose first profile lookup timed out once they '
+      'speak, with the roster unchanged',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final speaker = 'b' * 64;
+        final relaySession = _FlakyProfileRelaySession(speaker);
+        final cache = UserCacheNotifier();
+        final transport = _HuddleTestTransport(
+          peers: {
+            1: const HuddlePeer(pubkey: 'self', peerIndex: 1, epoch: 0),
+            2: HuddlePeer(pubkey: speaker, peerIndex: 2, epoch: 0),
+          },
+        );
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _huddleMsg(
+                id: 'failed-participant-lookup',
+                kind: EventKind.huddleStarted,
+                pubkey: 'self',
+                createdAt: now,
+              ),
+            ],
+            relaySessionNotifier: relaySession,
+            relayConfigNotifier: _HuddleRelayConfigNotifier(),
+            userCacheNotifier: cache,
+            huddleCurrentPubkey: 'self',
+            huddleMediaFactory: _HuddleTestMedia.new,
+            huddleTransportFactory: (_) => transport,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(relaySession.speakerLookups, greaterThan(0));
+        expect(cache.state[speaker], isNull);
+
+        relaySession.answers = true;
+        for (var i = 0; i < 10; i++) {
+          transport.emitRemoteAudio(peerIndex: 2, sequence: i + 1);
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await tester.pumpAndSettle();
+
+        expect(cache.state[speaker]?.displayName, 'Pollen');
+      },
+    );
+
     for (final window in [const Size(950, 670), const Size(466, 678)]) {
       testWidgets(
         'iOS Huddle keeps Tabler icons in native glass and respects reduced motion at $window',
@@ -27238,6 +27289,39 @@ class _ProfileSubscriptionRelaySession extends RelaySessionNotifier {
   }) async {
     if (filter.kinds.contains(0)) profileSubscriptions++;
     return () {};
+  }
+}
+
+/// Times out every kind 0 lookup for [speaker] until [answers] is set.
+class _FlakyProfileRelaySession extends _ProfileSubscriptionRelaySession {
+  _FlakyProfileRelaySession(this.speaker);
+
+  final String speaker;
+  bool answers = false;
+  int speakerLookups = 0;
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (!filter.kinds.contains(0) ||
+        !(filter.authors?.contains(speaker) ?? false)) {
+      return const [];
+    }
+    speakerLookups++;
+    if (!answers) throw TimeoutException('profile lookup timed out');
+    return [
+      NostrEvent(
+        id: 'speaker-profile',
+        pubkey: speaker,
+        kind: 0,
+        createdAt: 30,
+        content: '{"name":"Pollen"}',
+        tags: const [],
+        sig: '',
+      ),
+    ];
   }
 }
 
