@@ -480,14 +480,19 @@ void main() {
 
   for (final hasPubkey in [true, false]) {
     testWidgets(
-      'Team switches to an expanded profile in the same sheet (lead has pubkey: $hasPubkey)',
+      'Team closes the previous sheet before opening an expanded profile (lead has pubkey: $hasPubkey)',
       (tester) async {
         final native = defaultTargetPlatform == TargetPlatform.iOS;
         const bridge = MethodChannel('buzz/profile_sheet');
         final calls = <String>[];
+        final expanded = <bool>[];
         final messenger = tester.binding.defaultBinaryMessenger;
         messenger.setMockMethodCallHandler(bridge, (call) async {
           calls.add(call.method);
+          if (call.method == 'prepare') {
+            expanded.add(call.arguments['expanded'] as bool);
+          }
+          if (call.method == 'dismiss') return true;
           return call.method == 'prepare' || call.method == 'present'
               ? true
               : null;
@@ -532,7 +537,7 @@ void main() {
           pubkey: hasPubkey ? other : null,
         ));
         await tester.pumpAndSettle();
-        expect(route!.isCurrent, isTrue);
+        expect(route!.isActive, isFalse);
         expect(
           tester
               .widget<UserProfileSheet>(find.byType(UserProfileSheet))
@@ -540,8 +545,11 @@ void main() {
           isTrue,
         );
         if (native) {
-          expect(calls, isNot(contains('prepare')));
-          expect(calls, containsAllInOrder(['resetScroll', 'expand']));
+          expect(
+            calls,
+            containsAllInOrder(['dismiss', 'reveal', 'prepare', 'present']),
+          );
+          expect(expanded, [false, true]);
         }
         expect(find.text('Lead'), findsOneWidget);
         expect(find.byType(BackButton), findsNothing);
@@ -557,6 +565,10 @@ void main() {
         }
         expect(find.text('Message'), findsOneWidget);
         if (hasPubkey) {
+          final leadRoute = ModalRoute.of(
+            tester.element(find.byType(UserProfileSheet)),
+          );
+          calls.clear();
           tester
               .widget<UserProfileSheet>(find.byType(UserProfileSheet))
               .onLead!((name: 'Scout', avatarUrl: null, pubkey: scout));
@@ -567,7 +579,14 @@ void main() {
                 .pubkey,
             scout,
           );
-          expect(route.isCurrent, isTrue);
+          expect(leadRoute!.isActive, isFalse);
+          if (native) {
+            expect(
+              calls,
+              containsAllInOrder(['dismiss', 'reveal', 'prepare', 'present']),
+            );
+            expect(expanded, [false, true, true]);
+          }
           expect(
             tester
                 .widget<UserProfileSheet>(find.byType(UserProfileSheet))
