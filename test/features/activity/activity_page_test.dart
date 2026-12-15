@@ -17,6 +17,7 @@ import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
+import 'package:buzz/shared/activity/thread_participation.dart';
 import 'package:buzz/features/activity/reminders_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -145,6 +146,7 @@ void main() {
     Map<String, UserProfile>? users,
     Map<String, int> readContexts = const {},
     List<Channel>? channels,
+    Set<String> hiddenDmIds = const {},
     TextScaler? textScaler,
     EdgeInsets mediaPadding = EdgeInsets.zero,
     ValueListenable<int>? tabReselection,
@@ -166,7 +168,7 @@ void main() {
           activityNotifier ?? () => _FakeActivityNotifier(feed ?? testFeed),
         ),
         channelsProvider.overrideWith(
-          () => _FakeChannelsNotifier(channels ?? testChannels),
+          () => _FakeChannelsNotifier(channels ?? testChannels, hiddenDmIds),
         ),
         userCacheProvider.overrideWith(
           userCache ?? () => _FakeUserCacheNotifier(users ?? testUsers),
@@ -800,6 +802,71 @@ void main() {
     expect(agentAvatar.isAgent, isTrue);
     expect(humanAvatar.isAgent, isFalse);
   });
+
+  testWidgets(
+    'switching filters while reopening a DM keeps the tapped destination',
+    (tester) async {
+      final self = '1' * 64;
+      final actions = _HeldDmActions();
+      await tester.pumpWidget(
+        await buildTestable(
+          feed: HomeFeedResponse(
+            mentions: [testMention],
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+          ),
+          channels: const [],
+          hiddenDmIds: const {'ch1'},
+          overrides: [
+            myPubkeyProvider.overrideWithValue(self),
+            channelMembersProvider('ch1').overrideWith(
+              (ref) async => [
+                for (final key in [self, testMention.pubkey])
+                  ChannelMember(
+                    pubkey: key,
+                    role: 'member',
+                    joinedAt: DateTime(2025),
+                  ),
+              ],
+            ),
+            channelActionsProvider.overrideWithValue(actions),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      ProviderScope.containerOf(
+        tester.element(find.byType(ActivityPage)),
+      ).read(threadParticipationProvider).publish(self, {testMention.id});
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('inbox-row-m1')));
+      await tester.pumpAndSettle();
+      expect(actions.started, isTrue);
+      await _chooseActivityType(tester, 'Threads');
+      actions.result.complete(
+        Channel(
+          id: 'ch1',
+          name: 'dm',
+          channelType: 'dm',
+          visibility: 'private',
+          description: '',
+          createdBy: self,
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+          participants: [testMention.pubkey],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final page = tester.widget<ChannelDetailPage>(
+        find.byType(ChannelDetailPage),
+      );
+      expect(page.initialMessageId, testMention.id);
+      expect(page.initialThreadRootId, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
 
   testWidgets('multiple top-level messages in one DM render one row', (
     tester,
@@ -2178,7 +2245,9 @@ class _ErrorActivityNotifier extends ActivityNotifier {
 
 class _FakeChannelsNotifier extends ChannelsNotifier {
   final List<Channel> _channels;
-  _FakeChannelsNotifier(this._channels);
+  @override
+  final Set<String> hiddenDmIds;
+  _FakeChannelsNotifier(this._channels, this.hiddenDmIds);
 
   @override
   Future<List<Channel>> build() async => _channels;
@@ -2342,5 +2411,20 @@ class _RecordingReminderRelay extends SignedEventRelay {
       content: '',
       sig: '',
     );
+  }
+}
+
+class _HeldDmActions extends Fake implements ChannelActions {
+  final result = Completer<Channel>();
+  bool started = false;
+
+  @override
+  Future<Channel> openDm({
+    required List<String> pubkeys,
+    bool waitForChannelList = true,
+    bool includeHistory = false,
+  }) {
+    started = true;
+    return result.future;
   }
 }

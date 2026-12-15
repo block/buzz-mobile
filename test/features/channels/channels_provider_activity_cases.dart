@@ -5,25 +5,32 @@ void _threadActivityCases() {
     'my first reply moves a mention into Activity Threads immediately',
     (tester) async {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final self = '1' * 64;
-      final root = 'c' * 64;
+      final self = _activityPk;
+      final mention = _signedPost(
+        now - 60,
+        key: _aliceKey,
+        tags: [
+          ['p', self],
+        ],
+      );
+      final root = mention.id;
+      final previous = debugOnRebuildDirtyWidget;
+      var builds = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (element.widget is ActivityPage) builds++;
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = previous);
+      final checks = debugRunActivityChecks;
+      debugRunActivityChecks = (run) async => run();
+      addTearDown(() => debugRunActivityChecks = checks);
       for (final parent in [root, 'b' * 64]) {
         final session = _FakeRelaySession(
           memberships: [_membership(_channelA, self)],
           metadata: [_meta(id: _channelA, name: 'general')],
           recentMessages: [
-            NostrEvent(
-              id: root,
-              pubkey: 'a' * 64,
-              createdAt: now - 60,
-              kind: 9,
-              tags: [
-                ['h', _channelA],
-                ['p', self],
-              ],
-              content: 'Question',
-              sig: '',
-            ),
+            mention,
+            _signedPost(now, content: 'Newest'),
           ],
         );
         SharedPreferences.setMockInitialValues({});
@@ -54,27 +61,43 @@ void _threadActivityCases() {
           await tester.pumpAndSettle();
         }
 
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+        );
+        expect(
+          container.read(channelsProvider.notifier).activityFor(_channelA).at,
+          now,
+        );
+        Future<int> reply(String thread, String target) async {
+          builds = 0;
+          session.emitMatching(
+            _signedPost(
+              now - 1,
+              tags: [
+                ['e', thread, '', 'root'],
+                ['e', target, '', 'reply'],
+              ],
+            ),
+          );
+          await tester.pumpAndSettle();
+          return builds;
+        }
+
         final row = find.byKey(ValueKey('inbox-row-$root'));
+        expect(await reply('2' * 64, '2' * 64), 0, reason: 'All');
+        await choose('DMs');
+        expect(await reply('3' * 64, '3' * 64), 0, reason: 'DMs');
         await choose('Mentions');
         expect(row, findsOneWidget);
+        expect(await reply('4' * 64, '4' * 64), 0, reason: 'unrelated mention');
         await choose('Threads');
         expect(row, findsNothing);
-        session.emit(
-          NostrEvent(
-            id: 'd' * 64,
-            pubkey: self,
-            createdAt: now,
-            kind: 9,
-            tags: [
-              ['h', _channelA],
-              ['e', root, '', 'root'],
-              ['e', parent, '', 'reply'],
-            ],
-            content: 'Answer',
-            sig: '',
-          ),
+        expect(await reply('5' * 64, '5' * 64), 0, reason: 'unrelated thread');
+        expect(
+          await reply(root, parent),
+          1,
+          reason: 'joined the visible mention',
         );
-        await tester.pumpAndSettle();
         expect(row, findsOneWidget);
         await choose('Mentions');
         expect(row, findsNothing);
@@ -568,4 +591,28 @@ class _ReadyReadState extends ReadStateNotifier {
     contexts: contexts,
     version: state.version + 1,
   );
+}
+
+extension _ActivityDelivery on _FakeRelaySession {
+  void emitMatching(NostrEvent event) {
+    for (final (filter, listener, _) in List.of(_subscriptions.values)) {
+      if (!filter.kinds.contains(event.kind) ||
+          filter.authors?.contains(event.pubkey) == false ||
+          filter.ids?.contains(event.id) == false ||
+          (filter.since != null && event.createdAt < filter.since!) ||
+          (filter.until != null && event.createdAt > filter.until!)) {
+        continue;
+      }
+      if (filter.tags.entries.every(
+        (entry) => event.tags.any(
+          (tag) =>
+              tag.length > 1 &&
+              tag.first == entry.key.replaceFirst('#', '') &&
+              entry.value.contains(tag[1]),
+        ),
+      )) {
+        listener(event);
+      }
+    }
+  }
 }
