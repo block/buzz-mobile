@@ -390,6 +390,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       // choices; resolving the providers per event blocks frames on large reads.
       final follows = _lifecycleRef.read(threadFollowsProvider);
       final followNotifier = _lifecycleRef.read(threadFollowsProvider.notifier);
+      final quiet = _lifecycleRef.read(quietAgentMessagesProvider);
       final recordedAtByChannel = <String, int>{};
       final windowSizeByChannel = <String, int>{};
       final oldestQuietByChannel = <String, NostrEvent>{};
@@ -436,14 +437,16 @@ extension _UnreadCatchUp on ChannelsNotifier {
         )) {
           continue;
         }
-        if (_isQuiet(event, channel)) {
+        if (_isQuiet(event, channel, quiet)) {
           final oldest = oldestQuietByChannel[channelId];
           if (oldest == null || event.createdAt < oldest.createdAt) {
             oldestQuietByChannel[channelId] = event;
           }
           continue;
         }
-        if (!_recordUnreadEvent(channel, event, myPk).recorded) continue;
+        if (!_recordUnreadEvent(channel, event, myPk, quiet: quiet).recorded) {
+          continue;
+        }
         recordedAtByChannel[channelId] = max(
           recordedAtByChannel[channelId] ?? 0,
           event.createdAt,
@@ -622,12 +625,13 @@ extension _UnreadCatchUp on ChannelsNotifier {
             event.createdAt <= (readAtByChannel[event.channelId] ?? 0),
       );
       final missingRoots = <String, Set<String>>{};
+      final quiet = _lifecycleRef.read(quietAgentMessagesProvider);
       for (final event in events) {
         final channel = event.channelId;
         final root = event.threadReference.rootId;
         if (!EventKind.channelMessageEventKinds.contains(event.kind) ||
             event.pubkey.toLowerCase() == myPk.toLowerCase() ||
-            _isQuiet(event, channelById[channel]) ||
+            _isQuiet(event, channelById[channel], quiet) ||
             channel == null ||
             !channelById.containsKey(channel) ||
             root == null ||
@@ -706,7 +710,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
                 true ||
             !_authoredRootIds.contains(event.threadReference.rootId) ||
             event.pubkey == myPk ||
-            _isQuiet(event, channel) ||
+            _isQuiet(event, channel, quiet) ||
             event.createdAt <=
                 (_lifecycleRef
                         .read(readStateProvider)
@@ -736,7 +740,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         }
         // Broadcast replies can already be recorded as ordinary unread.
         _observedUnreadEventsByChannel[channel.id]?.remove(event.id);
-        if (_recordUnreadEvent(channel, event, myPk).recorded) {
+        if (_recordUnreadEvent(channel, event, myPk, quiet: quiet).recorded) {
           changed[channel.id] = max(changed[channel.id] ?? 0, event.createdAt);
         }
       }

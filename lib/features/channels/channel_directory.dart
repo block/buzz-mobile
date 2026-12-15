@@ -674,15 +674,20 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     NostrEvent event,
     String myPk, {
     bool countQuiet = false,
+    QuietAgentMessages? quiet,
   }) {
     if (_unscopedUnreadDeletedIds.contains(event.id) ||
         _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) == true) {
       return (recorded: false, inserted: false);
     }
-    if (!countQuiet && _isQuiet(event, channel)) {
-      return (recorded: false, inserted: false);
+    if (!countQuiet) {
+      // A loop over many events passes the classifier it read once.
+      final classifier = quiet ?? _quietAgents;
+      if (_isQuiet(event, channel, classifier)) {
+        return (recorded: false, inserted: false);
+      }
+      _loadUnknownSender(event, channel, classifier);
     }
-    if (!countQuiet) _loadUnknownSender(event, channel);
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.
     final isBroadcast = !countQuiet && _isBroadcastReply(event);

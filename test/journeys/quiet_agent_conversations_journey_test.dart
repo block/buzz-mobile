@@ -69,9 +69,10 @@ void main() {
       tester,
       channels: {_general: 'general'},
       overrides: _overrides(extension),
+      // Helper isn't in the directory, and nothing loads its profile until
+      // a message relayed from it arrives in the named thread.
       beforeLaunch: (app) => app.relay.seed([
         _directoryEntry(app, scout),
-        _directoryEntry(app, helper),
         _profile(app, helper, 'Helper', owner: tess),
       ]),
     );

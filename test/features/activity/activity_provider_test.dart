@@ -15,7 +15,12 @@ import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
+import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -519,6 +524,74 @@ void main() {
     expect(container.read(inboxItemsProvider).map((item) => item.id), [
       'z-mention',
     ]);
+  });
+
+  test('a full mention window that turns quiet once an extension names its '
+      'channel is read again past it', () async {
+    final agent = 'a' * 64;
+    final person = 'b' * 64;
+    NostrEvent mention(String id, String author, int at) => NostrEvent(
+      id: id,
+      pubkey: author,
+      createdAt: 1_700_000_000 + at,
+      kind: 9,
+      tags: const [
+        ['p', 'me_pk'],
+        ['h', 'channel-1'],
+      ],
+      content: 'progress',
+      sig: '',
+    );
+    final session = _RecordingSessionNotifier()
+      ..seed(mention('older-person', person, 0));
+    for (var i = 1; i <= 50; i++) {
+      session.seed(mention('agent-${i.toString().padLeft(2, '0')}', agent, i));
+    }
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier([
+            Channel(
+              id: 'channel-1',
+              name: 'general',
+              channelType: 'stream',
+              visibility: 'open',
+              description: '',
+              createdBy: 'x',
+              createdAt: DateTime(2025),
+              memberCount: 2,
+              isMember: true,
+            ),
+          ]),
+        ),
+        quietAgentScopesProvider.overrideWith(_QuietScopes.new),
+        knownAgentPubkeysProvider.overrideWithValue({agent}),
+        userCacheProvider.overrideWith(_NoProfiles.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+
+    await container.read(channelsProvider.future);
+    var feed = await container.read(activityProvider.future);
+    expect(feed.mentions, hasLength(50));
+    expect(
+      feed.mentions.map((item) => item.id),
+      isNot(contains('older-person')),
+    );
+
+    (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
+      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
+    );
+    expect(inbox.read(), isEmpty, reason: 'quiet at once');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    feed = await container.read(activityProvider.future);
+    expect(feed.mentions.map((item) => item.id), ['older-person']);
+    expect(inbox.read().map((item) => item.id), ['older-person']);
   });
 
   test('paging past quiet mentions refills only up to the limit', () async {
@@ -1941,4 +2014,16 @@ class _UnfollowedRoots extends ThreadFollowsNotifier {
   @override
   ThreadFollowsState build() =>
       ThreadFollowsState(unfollowedRootIds: rootIds, incomplete: false);
+}
+
+class _QuietScopes extends QuietAgentScopesNotifier {
+  @override
+  QuietAgentScopes build() => QuietAgentScopes.none;
+
+  void set(QuietAgentScopes scopes) => state = scopes;
+}
+
+class _NoProfiles extends UserCacheNotifier {
+  @override
+  Map<String, UserProfile> build() => const {};
 }

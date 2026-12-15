@@ -97,7 +97,10 @@ class _ProfileOwners {
 /// A sender is an agent when the relay's agent directory lists it or its
 /// profile carries a verified owner attestation. A message signed by a
 /// person with one `relayed-from` tag naming an agent that person verifiably
-/// owns is that agent's, but only inside a named conversation. Anyone else,
+/// owns is that agent's, but only inside a named conversation. Ownership
+/// comes only from the agent's own signed profile, checked whole (its id,
+/// signature and the attestation's conditions); the directory's owner list
+/// checks the attestation alone, so it doesn't count here. Anyone else,
 /// including a sender whose profile hasn't loaded or been checked yet, is a
 /// person. Agents' mentions of the viewer stay quiet too. A message found
 /// quiet stays quiet for this community and identity until the app quits.
@@ -112,16 +115,13 @@ class QuietAgentMessages {
     this._scopes,
     this._memo, {
     Set<String> directoryAgents = const {},
-    Map<String, String> directoryOwners = const {},
     Map<String, String> profileOwners = const {},
   }) : _directoryAgents = directoryAgents,
-       _directoryOwners = directoryOwners,
        _profileOwners = profileOwners;
 
   final QuietAgentScopes _scopes;
   final _QuietMemo _memo;
   final Set<String> _directoryAgents;
-  final Map<String, String> _directoryOwners;
   final Map<String, String> _profileOwners;
 
   /// Whether [event] is quiet. [channelType] is the type of its channel
@@ -146,18 +146,22 @@ class QuietAgentMessages {
   /// Whether any of [channelId]'s messages could be quiet for an agent.
   bool names(String channelId) => _scopes.names(channelId);
 
-  /// The sender of [event] when it is in a named conversation and nothing
-  /// says yet whether it is an agent, so its profile is worth loading. Each
-  /// sender is returned once per community and identity.
-  String? unknownSender(
+  /// The identities whose profiles would say whether [event], in a named
+  /// conversation, is an agent's: its signer when nothing says yet that it is
+  /// an agent, and the agent its `relayed-from` tag names when that agent's
+  /// owner isn't known yet. Each is returned once per community and identity.
+  List<String> unknownSenders(
     NostrEvent event, {
     required String? channelType,
     String? channelId,
   }) {
-    if (!_inScope(event, channelId, channelType)) return null;
+    if (!_inScope(event, channelId, channelType)) return const [];
     final signer = event.pubkey.toLowerCase();
-    if (_isAgent(signer) || !_hex64.hasMatch(signer)) return null;
-    return _memo.asked.add(signer) ? signer : null;
+    final relayed = _relayedFrom(event, signer);
+    return [
+      if (!_isAgent(signer) && _hex64.hasMatch(signer)) signer,
+      if (relayed != null && !_profileOwners.containsKey(relayed)) relayed,
+    ].where(_memo.asked.add).toList();
   }
 
   bool _inScope(NostrEvent event, String? channelId, String? channelType) {
@@ -173,10 +177,17 @@ class QuietAgentMessages {
   bool _isAgent(String pubkey) =>
       _directoryAgents.contains(pubkey) || _profileOwners.containsKey(pubkey);
 
-  /// The agent a relayed message verifiably came from: one well-formed
-  /// `relayed-from` tag on a stream message, naming an agent whose verified
-  /// owner is the signer.
+  /// The agent a relayed message verifiably came from: [_relayedFrom]'s
+  /// agent, when its checked profile names the signer as its owner.
   String? _relayedAgent(NostrEvent event, String signer) {
+    final agent = _relayedFrom(event, signer);
+    return agent != null && _profileOwners[agent] == signer ? agent : null;
+  }
+
+  /// The agent a stream message says it was relayed from: its one
+  /// well-formed `relayed-from` tag, naming a key other than the signer.
+  /// Ownership isn't checked here.
+  static String? _relayedFrom(NostrEvent event, String signer) {
     if (event.kind != EventKind.streamMessage) return null;
     String? agent;
     for (final tag in event.tags) {
@@ -187,8 +198,7 @@ class QuietAgentMessages {
     if (agent == null || !_hex64.hasMatch(agent) || agent == signer) {
       return null;
     }
-    final owner = _directoryOwners[agent] ?? _profileOwners[agent];
-    return owner?.toLowerCase() == signer ? agent : null;
+    return agent;
   }
 }
 
@@ -203,11 +213,6 @@ final quietAgentMessagesProvider = Provider<QuietAgentMessages>((ref) {
     scopes,
     memo,
     directoryAgents: ref.watch(knownAgentPubkeysProvider),
-    directoryOwners: {
-      for (final MapEntry(:key, :value)
-          in (ref.watch(agentOwnersProvider).asData?.value ?? const {}).entries)
-        key.toLowerCase(): value.toLowerCase(),
-    },
     profileOwners: ref.watch(_profileOwnersProvider).owners,
   );
 });

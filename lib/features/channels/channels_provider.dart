@@ -606,6 +606,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       deletedIds: _deletedAmong(events),
     );
     final mutedChannelIds = _mutedChannelIds();
+    final quiet = _quietAgents;
     for (final event in events ?? const <NostrEvent>[]) {
       final channelId = event.channelId;
       if (channelId == null) continue;
@@ -621,7 +622,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         continue;
       }
       // Quiet messages never move a conversation up the list, as live.
-      if (_isQuiet(event, channel)) continue;
+      if (_isQuiet(event, channel, quiet)) continue;
       final current = lastMessageMap[channelId];
       if (current == null || event.createdAt > current) {
         lastMessageMap[channelId] = event.createdAt;

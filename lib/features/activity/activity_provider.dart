@@ -52,6 +52,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     46012,
   ];
 
+  /// Each source's relay limit, by the category its items get.
+  static const _limits = {
+    'mention': 50,
+    'needs_action': 20,
+    'agent_activity': 20,
+    'activity': 30,
+  };
+
   void Function()? _unsubscribeAddressed;
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
@@ -101,6 +109,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ref.onDispose(() {
       _subscriptionGeneration += 1;
       _clearLiveSubscriptions();
+    });
+    // Conversations named, or agents found, after the feed was read make some
+    // of its items quiet ([inboxItemsProvider] drops them). A source whose
+    // window was full may hide older items past those, so the feed is read
+    // again, debounced as live events are, and [_refillPastQuiet] pages past
+    // the quiet ones. Only a change that quiets an item of a full source
+    // reads again, and the new read holds no quiet items, so it can't repeat
+    // until the classifier changes again.
+    ref.listen(quietAgentMessagesProvider, (_, quiet) {
+      if (_quietOpensFullWindow(quiet)) _scheduleLiveRefresh(generation);
     });
 
     final response = await _fetch();
@@ -510,7 +528,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         tags: {
           '#p': [myPk],
         },
-        limit: 50,
+        limit: _limits['mention']!,
       ),
       // Workflow approvals addressed to me.
       NostrFilter(
@@ -518,7 +536,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         tags: {
           '#p': [myPk],
         },
-        limit: 20,
+        limit: _limits['needs_action']!,
       ),
       // Agent job lifecycle events addressed to me.
       NostrFilter(
@@ -526,11 +544,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         tags: {
           '#p': [myPk],
         },
-        limit: 20,
+        limit: _limits['agent_activity']!,
       ),
       // Recent DM traffic (filtered to other senders below).
       if (dmChannelIds.isNotEmpty)
-        NostrFilter(kinds: const [9], tags: {'#h': dmChannelIds}, limit: 30),
+        NostrFilter(
+          kinds: const [9],
+          tags: {'#h': dmChannelIds},
+          limit: _limits['activity']!,
+        ),
     ];
 
     // The HTTP bridge keeps each NIP-01 filter's independent limit while
@@ -636,6 +658,27 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ],
       complete: fetched.complete && refill.complete,
     );
+  }
+
+  /// Whether [quiet] makes an item of the current feed quiet in a source that
+  /// filled its window, so older items may be hidden past it. At most one
+  /// check per feed item.
+  bool _quietOpensFullWindow(QuietAgentMessages quiet) {
+    final feed = state.asData?.value;
+    if (feed == null) return false;
+    final channelTypes = _channelTypes(ref.read(channelsProvider));
+    for (final (category, items) in [
+      ('mention', feed.mentions),
+      ('needs_action', feed.needsAction),
+      ('agent_activity', feed.agentActivity),
+      ('activity', feed.activity),
+    ]) {
+      if (items.length < _limits[category]!) continue;
+      if (items.any((item) => _isQuietItem(quiet, item, channelTypes))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Quiet agent messages still count against each filter's relay limit, so a
@@ -842,27 +885,12 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   bool quieted(FeedItem item) {
     final channelId = item.channelId;
     if (channelId == null) return false;
-    final event = NostrEvent(
-      id: item.id,
-      pubkey: item.pubkey,
-      createdAt: item.createdAt,
-      kind: item.kind,
-      tags: item.tags,
-      content: item.content,
-      sig: '',
-    );
-    if (quiet.isQuiet(
-      event,
-      channelType: channelTypes[channelId],
-      channelId: channelId,
-    )) {
-      return true;
-    }
+    if (_isQuietItem(quiet, item, channelTypes)) return true;
     if (item.category != 'activity') return false;
     // Plain activity is DM traffic, and an unmuted DM is never filtered.
     if (!muted.contains(channelId)) return false;
     return !channelsNotifier.admitsUnread(
-      event,
+      _itemEvent(item),
       channelId,
       isDm: true,
       muted: muted,
@@ -880,6 +908,32 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   };
   return _inboxRows(ref, byId.values);
 });
+
+/// Whether [item], read by the feed earlier, is quiet now.
+bool _isQuietItem(
+  QuietAgentMessages quiet,
+  FeedItem item,
+  Map<String, String> channelTypes,
+) {
+  final channelId = item.channelId;
+  if (channelId == null) return false;
+  return quiet.isQuiet(
+    _itemEvent(item),
+    channelType: channelTypes[channelId],
+    channelId: channelId,
+  );
+}
+
+/// The event [item] was read from, unsigned, for the classifiers.
+NostrEvent _itemEvent(FeedItem item) => NostrEvent(
+  id: item.id,
+  pubkey: item.pubkey,
+  createdAt: item.createdAt,
+  kind: item.kind,
+  tags: item.tags,
+  content: item.content,
+  sig: '',
+);
 
 /// Each listed channel's type, for the quiet classifier: a channel that isn't
 /// listed has no type yet, so agents there aren't quiet.

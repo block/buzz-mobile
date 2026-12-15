@@ -8,27 +8,36 @@ part of 'channels_provider.dart';
 /// attention, reaches Activity or the Home recap, or moves its conversation
 /// up the list.
 extension _ChannelQuietAgents on ChannelsNotifier {
-  /// Whether [event], read in [channel] (null when not known), is quiet.
-  bool _isQuiet(NostrEvent event, Channel? channel) => ref
-      .read(quietAgentMessagesProvider)
-      .isQuiet(
-        event,
-        channelType: channel?.channelType,
-        channelId: channel?.id,
-      );
+  /// The classifier now. A loop over many events reads it once and passes it
+  /// on, rather than opening a subscription per event.
+  QuietAgentMessages get _quietAgents => ref.read(quietAgentMessagesProvider);
 
-  /// Asks for the profile of a sender in a named conversation whose agent
-  /// status isn't known, so a later [_requiet] can tell. Its messages count
-  /// meanwhile, as a person's.
-  void _loadUnknownSender(NostrEvent event, Channel channel) {
-    final sender = ref
-        .read(quietAgentMessagesProvider)
-        .unknownSender(
-          event,
-          channelType: channel.channelType,
-          channelId: channel.id,
-        );
-    if (sender != null) _requestProfiles([sender]);
+  /// Whether [event], read in [channel] (null when not known), is quiet. A
+  /// loop over many events passes the classifier it read once as [quiet].
+  bool _isQuiet(
+    NostrEvent event,
+    Channel? channel, [
+    QuietAgentMessages? quiet,
+  ]) => (quiet ?? _quietAgents).isQuiet(
+    event,
+    channelType: channel?.channelType,
+    channelId: channel?.id,
+  );
+
+  /// Asks for the profiles that would say whether [event], in a named
+  /// conversation, is an agent's (its sender's, and a relayed agent's), so a
+  /// later [_requiet] can tell. Its messages count meanwhile, as a person's.
+  void _loadUnknownSender(
+    NostrEvent event,
+    Channel channel, [
+    QuietAgentMessages? quiet,
+  ]) {
+    final senders = (quiet ?? _quietAgents).unknownSenders(
+      event,
+      channelType: channel.channelType,
+      channelId: channel.id,
+    );
+    if (senders.isNotEmpty) _requestProfiles(senders);
   }
 
   /// Asks the user cache for [senders]' profiles after the current build.
@@ -49,7 +58,7 @@ extension _ChannelQuietAgents on ChannelsNotifier {
   /// stays. A held event whose sender isn't known yet asks for its profile,
   /// as on arrival, so a conversation named after its messages arrived
   /// resolves them too. Each sender is asked for once per community and
-  /// identity ([QuietAgentMessages.unknownSender]).
+  /// identity ([QuietAgentMessages.unknownSenders]).
   void _requiet(QuietAgentMessages quiet) {
     final removed = <String>{};
     final unknown = <String>{};
@@ -72,14 +81,13 @@ extension _ChannelQuietAgents on ChannelsNotifier {
           channelType: channelType,
           channelId: channelId,
         )) {
-          if (quiet.unknownSender(
-                event,
-                channelType: channelType,
-                channelId: channelId,
-              )
-              case final sender?) {
-            unknown.add(sender);
-          }
+          unknown.addAll(
+            quiet.unknownSenders(
+              event,
+              channelType: channelType,
+              channelId: channelId,
+            ),
+          );
           return false;
         }
         removed.add(id);

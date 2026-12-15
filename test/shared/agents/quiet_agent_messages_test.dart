@@ -21,9 +21,11 @@ void main() {
   late List<List<NostrEvent>> batches;
   late Completer<List<String?>> checked;
   late NostrEvent evidence;
+  late Map<String, String> directoryOwners;
 
   setUp(() {
     batches = [];
+    directoryOwners = {};
     checked = Completer();
     evidence = NostrEvent(
       id: 'c' * 64,
@@ -41,7 +43,7 @@ void main() {
         relayConfigProvider.overrideWith(_Config.new),
         quietAgentScopesProvider.overrideWith(_Scopes.new),
         knownAgentPubkeysProvider.overrideWithValue(const {}),
-        agentOwnersProvider.overrideWith((ref) async => const {}),
+        agentOwnersProvider.overrideWith((ref) async => directoryOwners),
         userCacheProvider.overrideWith(
           () => _Cache({
             _agent: UserProfile(pubkey: _agent, ownerEvidence: evidence),
@@ -86,6 +88,42 @@ void main() {
     expect(verifiedOwnerChecks, checksBefore);
   });
 
+  test('a relayed message is the agent\'s only when the agent\'s checked '
+      'profile names the signer, not on the directory\'s word', () async {
+    final helper = '9' * 64;
+    directoryOwners[helper] = _owner;
+    final sub = container.listen(quietAgentMessagesProvider, (_, _) {});
+    addTearDown(sub.close);
+    name(const [QuietAgentConversation.channel(_channel)]);
+    await container.read(agentOwnersProvider.future);
+
+    final relayed = _relayed(1, signer: _owner, agent: helper);
+    expect(isQuiet(relayed), isFalse, reason: 'helper\'s profile not checked');
+    expect(
+      container
+          .read(quietAgentMessagesProvider)
+          .unknownSenders(relayed, channelType: 'stream'),
+      [_owner, helper],
+      reason: 'both profiles are worth loading, once',
+    );
+    expect(
+      container
+          .read(quietAgentMessagesProvider)
+          .unknownSenders(relayed, channelType: 'stream'),
+      isEmpty,
+    );
+
+    checked.complete([_owner]);
+    await pumpEventQueue();
+    final fromAgent = _relayed(2, signer: _owner, agent: _agent);
+    expect(
+      isQuiet(fromAgent),
+      isTrue,
+      reason: '_agent\'s profile names _owner',
+    );
+    expect(isQuiet(_relayed(3, signer: helper, agent: _agent)), isFalse);
+  });
+
   test('a message found quiet stays quiet after switching identity and '
       'back, though no conversation is named any more', () async {
     final sub = container.listen(quietAgentMessagesProvider, (_, _) {});
@@ -108,6 +146,20 @@ void main() {
     expect(isQuiet(message), isTrue);
   });
 }
+
+NostrEvent _relayed(int n, {required String signer, required String agent}) =>
+    NostrEvent(
+      id: n.toRadixString(16).padLeft(64, '0'),
+      pubkey: signer,
+      createdAt: n,
+      kind: EventKind.streamMessage,
+      tags: [
+        const ['h', _channel],
+        ['relayed-from', agent],
+      ],
+      content: 'step done',
+      sig: 'f' * 128,
+    );
 
 NostrEvent _message(int n) => NostrEvent(
   id: n.toRadixString(16).padLeft(64, '0'),
