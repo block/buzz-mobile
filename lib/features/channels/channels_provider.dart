@@ -77,6 +77,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Future<void> _unreadCatchUp = Future.value();
   final _homeRoots = _HomeThreadRoots();
   final _completeWindows = <String, _UnreadWindow>{};
+  // Channels whose last whole unread read filled its window (see _requiet).
+  final _fullUnreadWindows = <String>{};
   final _mutedSkips = <String, int>{};
   int? _settledUnreadGeneration;
   Completer<void> _unreadReadinessChanged = Completer<void>();
@@ -350,6 +352,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _observedUnreadRevisions.touchAll();
       _unreadCaughtUpByChannel.clear();
       _completeWindows.clear();
+      _fullUnreadWindows.clear();
       _homeRoots.clear();
       _unreadDeletedIdsByChannel.clear();
       _unscopedUnreadDeletedIds.clear();
@@ -984,6 +987,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
   void clearObservedUnreadForChannel(String channelId) {
     _latestObservedByChannel.remove(channelId);
+    _fullUnreadWindows.remove(channelId);
     if (_observedUnreadEventsByChannel.remove(channelId) != null) {
       _observedUnreadRevisions.touch(channelId);
     }

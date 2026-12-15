@@ -3815,21 +3815,66 @@ void main() {
       );
     });
 
-    // Alice's messages count until her profile shows an agent. A full window
-    // that then turns quiet can hide an older unread message, so it keeps
-    // its oldest as a backlog marker, as catch-up does.
-    for (final (count, expected) in [
-      (999, <String>[]),
-      (1000, ['m-0']),
+    // Senders' messages count until their profiles show agents. A full
+    // window that then turns quiet can hide an older unread message, so it
+    // keeps a backlog marker, as catch-up does, even when the window filled
+    // with messages that were quiet already or that turned quiet earlier.
+    NostrEvent post(String id, int at, {String by = 'alice'}) => NostrEvent(
+      id: id,
+      pubkey: by,
+      createdAt: at,
+      kind: EventKind.streamMessageV2,
+      tags: const [
+        ['h', _channelA],
+      ],
+      content: 'hi',
+      sig: 'sig',
+    );
+    for (final (name, posts, held, found, expected, latest) in [
+      (
+        '999 from one sender',
+        [for (var i = 0; i < 999; i++) post('m-$i', 100 + i)],
+        999,
+        ['alice'],
+        <String>[],
+        null,
+      ),
+      (
+        '1,000 from one sender',
+        [for (var i = 0; i < 1000; i++) post('m-$i', 100 + i)],
+        1000,
+        ['alice'],
+        ['m-0'],
+        100,
+      ),
+      (
+        '999 quiet already and one from a sender',
+        [
+          post('m-0', 100),
+          for (var i = 1; i < 1000; i++) message('m-$i', 100 + i, quiet: true),
+        ],
+        1,
+        ['alice'],
+        ['m-0'],
+        100,
+      ),
+      (
+        '500 each from two senders found one at a time',
+        [
+          for (var i = 0; i < 500; i++) post('m-$i', 100 + i),
+          for (var i = 500; i < 1000; i++) post('m-$i', 100 + i, by: 'bob'),
+        ],
+        1000,
+        ['alice', 'bob'],
+        ['m-500'],
+        600,
+      ),
     ]) {
-      test('$count messages from a sender found to be an agent later leave '
-          '$expected', () async {
+      test('$name, found to be agents later, leave $expected', () async {
         final session = _FakeRelaySession(
           memberships: [_membership(_channelA, myPk)],
           metadata: [_meta(id: _channelA, name: 'general')],
-          recentMessages: [
-            for (var i = count - 1; i >= 0; i--) message('m-$i', 100 + i),
-          ],
+          recentMessages: posts.reversed.toList(),
         );
         final container = _buildContainer(
           session: session,
@@ -3847,25 +3892,55 @@ void main() {
         await _waitUntil(() => session.queryBatches.any(isUnread));
         await _settle();
         final notifier = container.read(channelsProvider.notifier);
-        expect(
-          notifier.observedUnreadEventsByChannel[_channelA]?.length,
-          count,
-        );
+        expect(notifier.observedUnreadEventsByChannel[_channelA]?.length, held);
 
-        container.read(_laterAgentsProvider.notifier).found('alice');
-        await _settle();
-        final held = notifier.observedUnreadEventsByChannel[_channelA];
-        expect(held?.keys ?? const [], expected);
-        for (final event in held?.values ?? const <ObservedUnreadEvent>[]) {
+        for (final sender in found) {
+          container.read(_laterAgentsProvider.notifier).found(sender);
+          await _settle();
+        }
+        final kept = notifier.observedUnreadEventsByChannel[_channelA];
+        expect(kept?.keys ?? const [], expected);
+        for (final event in kept?.values ?? const <ObservedUnreadEvent>[]) {
           expect(event.highPriority, isFalse);
           expect(event.recapEvent, isNull);
         }
-        expect(
-          notifier.latestObservedByChannel[_channelA],
-          expected.isEmpty ? null : 100,
-        );
+        expect(notifier.latestObservedByChannel[_channelA], latest);
       });
     }
+
+    test('a read channel forgets that its window filled', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 999; i >= 0; i--) message('m-$i', 100 + i, quiet: true),
+        ],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      await _waitUntil(() => session.queryBatches.any(isUnread));
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['m-0']);
+
+      notifier.clearObservedUnreadForChannel(_channelA);
+      session.emit(post('live', 2000));
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['live']);
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA], isNull);
+    });
 
     test(
       'a cold-start latest-message deadline is filled by unread catch-up',

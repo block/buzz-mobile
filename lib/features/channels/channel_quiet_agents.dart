@@ -108,9 +108,14 @@ extension _ChannelQuietAgents on ChannelsNotifier {
         _latestObservedByChannel.remove(channelId);
         // Until then, a full window that turned quiet counts its oldest
         // message as a backlog marker, as catch-up does, so the channel
-        // stays unread rather than reading as caught up.
+        // stays unread rather than reading as caught up. The window may have
+        // filled with messages that were quiet already, or that earlier
+        // rechecks dropped, so catch-up's finding counts too.
         final channel = channels[channelId];
-        if (before >= _unreadCatchUpLimit && channel != null) {
+        final full =
+            before >= _unreadCatchUpLimit ||
+            _fullUnreadWindows.contains(channelId);
+        if (full && channel != null) {
           _recordUnreadEvent(
             channel,
             oldestRemoved!,
