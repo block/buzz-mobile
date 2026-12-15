@@ -82,6 +82,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private let notificationCache: BuzzNotificationCache?
   private let avatarLoader: BuzzNotificationAvatarLoader?
   private let assertionIssuer: BuzzRelayAssertionIssuer?
+  private let verifiedNames: (any BuzzVerifiedNameReading)?
+  // The one optional name read begun for this notification, so cancel() can discard it.
+  // Once cancel() has run, no read begins.
+  private let verifiedNameLock = NSLock()
+  private var verifiedNameRead: (any BuzzVerifiedNameRead)?
+  private var verifiedNamesClosed = false
 
   /// Creates a resolver around the notification extension's App Group and Keychain I/O.
   public init(
@@ -91,6 +97,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     notificationCache: BuzzNotificationCache? = nil,
     avatarLoader: BuzzNotificationAvatarLoader? = nil,
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
+    verifiedNames: (any BuzzVerifiedNameReading)? = nil,
     now: @escaping () -> Date = Date.init,
     makeRetrySession: (() -> URLSession)? = nil
   ) {
@@ -98,6 +105,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     self.notificationCache = notificationCache
     self.avatarLoader = avatarLoader
     self.assertionIssuer = assertionIssuer
+    self.verifiedNames = verifiedNames
     self.session = session
     self.loadCommunitiesData = loadCommunitiesData
     self.loadPrivateKey = loadPrivateKey
@@ -300,6 +308,35 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     retrySessions = []
     retryLock.unlock()
     sessions.forEach { $0.invalidateAndCancel() }
+    verifiedNameLock.lock()
+    verifiedNamesClosed = true
+    let read = verifiedNameRead
+    verifiedNameRead = nil
+    verifiedNameLock.unlock()
+    read?.cancel()
+  }
+
+  /// Begins the optional local read of a name the app has already verified for this
+  /// sender and sign-in. A snapshot that predates the app's first sync has no
+  /// notification sign-in to match, so it gets none.
+  private func beginVerifiedNameRead(
+    event: VerifiedNostrEvent, community: PushLeaseCommunity, scope: BuzzNotificationCacheScope
+  ) -> (any BuzzVerifiedNameRead)? {
+    guard let verifiedNames, community.notificationSessionID != nil else { return nil }
+    // Checking, beginning and recording happen under one lock, so nothing begins after
+    // cancel() and cancel() always finds a read begun before it. `begin` returns at once.
+    verifiedNameLock.lock()
+    guard !verifiedNamesClosed,
+      let read = verifiedNames.begin(scope: scope, senderPubkey: event.pubkey.lowercased())
+    else {
+      verifiedNameLock.unlock()
+      return nil
+    }
+    let previous = verifiedNameRead
+    verifiedNameRead = read
+    verifiedNameLock.unlock()
+    previous?.cancel()
+    return read
   }
 
   private func send(
@@ -374,6 +411,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         isCurrent: { [self] in
           matchingPrivateKey(for: community) != nil && isStillAuthorized()
         },
+        verifiedName: beginVerifiedNameRead(event: event, community: community, scope: scope),
         refresh: { [self] profile, channel, done in
           refreshPresentation(event: event, community: community,
             refreshProfile: profile, refreshChannel: channel, completion: done)
@@ -519,11 +557,14 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
   }
 
+  /// The sender label is a verified name the app already confirmed, if one was ready,
+  /// then the profile's ordinary name, then none.
   static func makeResolution(
     event: VerifiedNostrEvent,
     community: PushLeaseCommunity,
     profile: BuzzPushCachedProfile?,
-    channel: BuzzPushCachedChannel?
+    channel: BuzzPushCachedChannel?,
+    verifiedName: String? = nil
   ) -> BuzzPushResolution? {
     let body = previewBody(event.content)
     guard !body.isEmpty else { return nil }
@@ -534,8 +575,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     let conversation = channel.flatMap {
       communicationConversation(event: event, community: community, channel: $0)
     }
+    let verifiedLabel = verifiedName.flatMap {
+      $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+    }
     return BuzzPushResolution(
-      title: profile?.displayName ?? "",
+      title: verifiedLabel ?? profile?.displayName ?? "",
       body: body,
       subtitle: channel.flatMap {
         channelDisplayName(channel: $0, currentUser: community.pubkey?.lowercased())

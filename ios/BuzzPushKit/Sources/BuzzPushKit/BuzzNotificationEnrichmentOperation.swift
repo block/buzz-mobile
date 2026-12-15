@@ -20,6 +20,7 @@ final class BuzzNotificationEnrichmentOperation {
   private let now: () -> Date
   private let isCurrent: () -> Bool
   private let refresh: Refresh
+  private let verifiedName: (any BuzzVerifiedNameRead)?
   private var completion: ((BuzzPushResolution?) -> Void)?
   private let queue = DispatchQueue(label: "buzz.notification.enrichment")
   private let workQueue = DispatchQueue(
@@ -40,6 +41,7 @@ final class BuzzNotificationEnrichmentOperation {
     scheduleDeadline: @escaping ScheduleDeadline = { queue, action in
       queue.asyncAfter(deadline: .now() + 1.5, execute: DispatchWorkItem(block: action))
     },
+    verifiedName: (any BuzzVerifiedNameRead)? = nil,
     refresh: @escaping Refresh, completion: @escaping (BuzzPushResolution?) -> Void
   ) {
     self.event = event
@@ -57,6 +59,7 @@ final class BuzzNotificationEnrichmentOperation {
     self.now = now
     self.isCurrent = isCurrent
     self.refresh = refresh
+    self.verifiedName = verifiedName
     self.completion = completion
   }
 
@@ -189,9 +192,15 @@ final class BuzzNotificationEnrichmentOperation {
     guard let completion else { return }
     self.completion = nil
     guard isCurrent() else {
+      verifiedName?.cancel()
       completion(nil)
       return
     }
+    // The verified name is taken once, as the ordinary presentation is chosen. If it
+    // isn't ready yet, the notification keeps the ordinary name and nothing later
+    // replaces it.
+    let readyVerifiedName = verifiedName?.takeIfReady(at: now())
+    verifiedName?.cancel()
     let cachedProfile = profile.map { record in
       let metadata = BuzzPushPresentationCacheStore.profileMetadata(record.event)
       return BuzzPushCachedProfile(
@@ -209,7 +218,8 @@ final class BuzzNotificationEnrichmentOperation {
     }
     completion(
       BuzzPushNotificationResolver.makeResolution(
-        event: event, community: community, profile: cachedProfile, channel: cachedChannel))
+        event: event, community: community, profile: cachedProfile, channel: cachedChannel,
+        verifiedName: readyVerifiedName))
   }
 
   private func report(_ error: Error) {

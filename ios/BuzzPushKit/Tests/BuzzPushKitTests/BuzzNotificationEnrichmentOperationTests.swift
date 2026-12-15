@@ -247,6 +247,138 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     wait(for: [delivered], timeout: 3)
   }
 
+  func testVerifiedNameIsTakenOnceAtDeliveryAndALateResultChangesNothing() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let message = try signedEvent(kind: 9, content: "Hello")
+    let profile = try signedEvent(kind: 0, content: #"{"name":"Alice"}"#)
+    let community = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+    try cache.save(event: profile, scope: scope)
+    let read = FakeVerifiedNameRead(name: nil)
+    let delivered = expectation(description: "Delivered without waiting for the name")
+    delivered.assertForOverFulfill = true
+    var titles: [String?] = []
+    let operation = BuzzNotificationEnrichmentOperation(
+      event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+      now: Date.init, isCurrent: { true },
+      scheduleDeadline: { _, _ in },
+      verifiedName: read,
+      refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
+      completion: { resolution in
+        titles.append(resolution?.title)
+        delivered.fulfill()
+      })
+    operation.start()
+    wait(for: [delivered], timeout: 2)
+    read.finish(with: "Alice Verified")
+    XCTAssertEqual(titles, ["Alice"])
+    XCTAssertEqual(read.takes, 1)
+    XCTAssertEqual(read.cancels, 1)
+  }
+
+  func testReadyVerifiedNameLabelsNamedAndUnnamedSenders() throws {
+    let message = try signedEvent(kind: 9, content: "Hello")
+    let community = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    for profileContent in [#"{"name":"Alice"}"#, "{}"] {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+      try cache.save(event: try signedEvent(kind: 0, content: profileContent), scope: scope)
+      let read = FakeVerifiedNameRead(name: "Alice Verified")
+      let delivered = expectation(description: "Delivered with the verified name")
+      var title: String?
+      let operation = BuzzNotificationEnrichmentOperation(
+        event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+        now: Date.init, isCurrent: { true },
+        scheduleDeadline: { _, _ in },
+        verifiedName: read,
+        refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
+        completion: { resolution in
+          title = resolution?.title
+          delivered.fulfill()
+        })
+      operation.start()
+      wait(for: [delivered], timeout: 2)
+      XCTAssertEqual(title, "Alice Verified", "profile: \(profileContent)")
+    }
+  }
+
+  func testUnfinishedVerifiedNameDoesNotDelayDeadlineDelivery() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let message = try signedEvent(kind: 9, content: "Hello")
+    let community = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+    let read = FakeVerifiedNameRead(name: nil)
+    let delivered = expectation(description: "Delivered at the ordinary deadline")
+    delivered.assertForOverFulfill = true
+    var operationQueue: DispatchQueue?
+    var deadlineAction: (() -> Void)?
+    var title: String?
+    let operation = BuzzNotificationEnrichmentOperation(
+      event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+      now: Date.init, isCurrent: { true },
+      scheduleDeadline: { queue, deadline in
+        operationQueue = queue
+        deadlineAction = deadline
+      },
+      verifiedName: read,
+      refresh: { _, _, _ in
+        // The profile request stays pending; only the deadline can deliver.
+        if let deadlineAction {
+          operationQueue?.async(execute: DispatchWorkItem(block: deadlineAction))
+        }
+      },
+      completion: { resolution in
+        title = resolution?.title
+        delivered.fulfill()
+      })
+    operation.start()
+    wait(for: [delivered], timeout: 2)
+    XCTAssertEqual(title, "")
+    XCTAssertEqual(read.takes, 1)
+    XCTAssertEqual(read.cancels, 1)
+  }
+
+  func testRevokedScopeDiscardsVerifiedNameWithoutTakingIt() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let message = try signedEvent(kind: 9, content: "Hello")
+    let profile = try signedEvent(kind: 0, content: #"{"name":"Alice"}"#)
+    let community = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+    try cache.save(event: profile, scope: scope)
+    let read = FakeVerifiedNameRead(name: "Alice Verified")
+    let delivered = expectation(description: "Revoked account has no presentation")
+    let operation = BuzzNotificationEnrichmentOperation(
+      event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+      now: Date.init, isCurrent: { false },
+      scheduleDeadline: { _, _ in },
+      verifiedName: read,
+      refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
+      completion: { resolution in
+        XCTAssertNil(resolution)
+        delivered.fulfill()
+      })
+    operation.start()
+    wait(for: [delivered], timeout: 2)
+    XCTAssertEqual(read.takes, 0)
+    XCTAssertEqual(read.cancels, 1)
+  }
+
   private func signedEvent(kind: Int, content: String, tags: [[String]] = []) throws
     -> VerifiedNostrEvent
   {

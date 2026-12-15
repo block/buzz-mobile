@@ -1,0 +1,19 @@
+import Foundation
+
+/// Starts an optional local read after a message and its notification sign-in are known.
+public protocol BuzzVerifiedNameReading: Sendable {
+  /// Returns immediately. A busy reader, an ineligible scope or unavailable storage
+  /// may decline the attempt, without scheduling a retry.
+  func begin(scope: BuzzNotificationCacheScope, senderPubkey: String)
+    -> (any BuzzVerifiedNameRead)?
+}
+
+/// One best-effort attempt for one delivery. Neither operation waits on storage.
+public protocol BuzzVerifiedNameRead: Sendable {
+  /// Consumes the attempt, even if it is not ready. An eligible name must already
+  /// be available; a late result cannot affect this notification.
+  func takeIfReady(at now: Date) -> String?
+
+  /// Discards the attempt. Queued work should not start after cancellation.
+  func cancel()
+}
