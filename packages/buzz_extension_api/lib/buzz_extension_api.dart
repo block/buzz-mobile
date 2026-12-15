@@ -71,8 +71,11 @@ abstract base class BuzzExtension {
   /// Anyone else is a person, including a sender whose profile hasn't loaded:
   /// their messages count until it loads and shows an agent. A message the
   /// app has found quiet stays quiet until the app quits, even after its
-  /// conversation leaves every list, so removing a conversation never turns
-  /// old messages unread. Changes apply to messages the app reads afterwards
+  /// conversation leaves every list, so removing a conversation doesn't turn
+  /// old messages unread. The app remembers the newest 10,000 quiet messages
+  /// per community and identity; once a conversation leaves every list, a
+  /// message older than those can count again when the app reads it next.
+  /// Changes apply to messages the app reads afterwards
   /// and to unread messages it already holds.
   ///
   /// The app calls this at most once per run, with the host the destinations

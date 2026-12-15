@@ -14,7 +14,8 @@ The compiler catches renames and removals; read the entry for the rest.
   recap, or move the conversation up the list. They still draw normally, and
   people's messages there are unaffected. Direct messages are never quiet:
   a named DM, or a thread in one, is ignored. The app decides who is an agent,
-  and a message it found quiet stays quiet for the rest of the run. Push
+  and a message it found quiet stays quiet for the rest of the run, among
+  the newest 10,000 it found per community and identity. Push
   notifications don't change. It defaults to `null`, so existing extensions
   are unchanged.
 
