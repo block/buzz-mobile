@@ -56,9 +56,6 @@ class NativeProfileSheet extends InheritedWidget {
   Future<void> setPhotoOpen(bool open) =>
       _channel.invokeMethod('photo', {'id': id, 'open': open});
 
-  Future<void> showCompactProfile() =>
-      _channel.invokeMethod('showCompactProfile', {'id': id});
-
   Future<void> resetScroll() =>
       _channel.invokeMethod('resetScroll', {'id': id});
 

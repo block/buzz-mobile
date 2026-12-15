@@ -62,65 +62,51 @@ Future<void> showUserProfileSheet(
   ProfileDetails details = const ProfileDetails(),
 }) async {
   final rootNavigator = Navigator.of(context, rootNavigator: true);
-  ProfileLead? current = initialPerson;
   var editRequested = false;
-  Channel? channel;
-  do {
-    ProfileLead? next;
-    TransitionRoute<dynamic>? closingRoute;
-    final expanded = current == null && initiallyExpanded;
-    channel = await showBuzzModalBottomSheet<Channel>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: false,
-      backgroundColor: utilitySurfaceThemeData(
-        Theme.of(context),
-      ).scaffoldBackgroundColor,
-      showCloseButton: false,
-      showRailCloseButton: true,
-      detentCorners: true,
-      initiallyExpanded: expanded,
-      builder: (_) => HookBuilder(
-        builder: (sheetContext) {
-          final nativeSheet = NativeProfileSheet.maybeOf(sheetContext);
-          final selection = useState(current);
-          final person = selection.value;
-          return UserProfileSheet(
-            key: ObjectKey(person),
-            pubkey: person == null ? pubkey : person.pubkey,
-            rosterName: person?.name,
-            initialAvatarUrl: person?.avatarUrl,
-            sheetControls: true,
-            initiallyExpanded: expanded && person == null,
-            details: person == null ? details : const ProfileDetails(),
-            names: person == null ? names : null,
-            contextualActions: person == null ? contextualActions : null,
-            onLead: (lead) {
-              final route = ModalRoute.of(sheetContext);
-              if (next != null || route?.isCurrent != true) return;
-              if (nativeSheet != null) {
-                selection.value = lead;
-                unawaited(nativeSheet.showCompactProfile());
-                return;
-              }
-              next = lead;
-              closingRoute = route;
-              Navigator.of(sheetContext).pop();
-            },
-            onEditProfile: () {
-              editRequested = true;
-              Navigator.of(sheetContext).pop();
-            },
-          );
-        },
-      ),
-    );
-    if (next == null) break;
-    await closingRoute?.completed;
-    if (!context.mounted) return;
-    current = next;
-  } while (true);
+  final expanded = initiallyExpanded || initialPerson != null;
+  final channel = await showBuzzModalBottomSheet<Channel>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: false,
+    backgroundColor: utilitySurfaceThemeData(
+      Theme.of(context),
+    ).scaffoldBackgroundColor,
+    showCloseButton: false,
+    showRailCloseButton: true,
+    detentCorners: true,
+    initiallyExpanded: expanded,
+    builder: (_) => HookBuilder(
+      builder: (sheetContext) {
+        final nativeSheet = NativeProfileSheet.maybeOf(sheetContext);
+        final selection = useState(initialPerson);
+        final person = selection.value;
+        return UserProfileSheet(
+          key: ObjectKey(person),
+          pubkey: person == null ? pubkey : person.pubkey,
+          rosterName: person?.name,
+          initialAvatarUrl: person?.avatarUrl,
+          sheetControls: true,
+          initiallyExpanded: initiallyExpanded || person != null,
+          details: person == null ? details : const ProfileDetails(),
+          names: person == null ? names : null,
+          contextualActions: person == null ? contextualActions : null,
+          onLead: (lead) {
+            if (ModalRoute.of(sheetContext)?.isCurrent != true) return;
+            selection.value = lead;
+            if (nativeSheet != null) {
+              unawaited(nativeSheet.resetScroll());
+              unawaited(nativeSheet.expand());
+            }
+          },
+          onEditProfile: () {
+            editRequested = true;
+            Navigator.of(sheetContext).pop();
+          },
+        );
+      },
+    ),
+  );
   if (editRequested && rootNavigator.mounted) {
     await rootNavigator.push(
       MaterialPageRoute<void>(builder: (_) => const ProfileEditPage()),

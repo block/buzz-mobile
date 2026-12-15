@@ -480,7 +480,7 @@ void main() {
 
   for (final hasPubkey in [true, false]) {
     testWidgets(
-      'Led by opens the standard compact profile (lead has pubkey: $hasPubkey)',
+      'Team switches to an expanded profile in the same sheet (lead has pubkey: $hasPubkey)',
       (tester) async {
         final native = defaultTargetPlatform == TargetPlatform.iOS;
         const bridge = MethodChannel('buzz/profile_sheet');
@@ -524,26 +524,24 @@ void main() {
         final route = ModalRoute.of(
           tester.element(find.byType(UserProfileSheet)),
         );
-        final originalPortrait = tester.getSize(
-          find.byKey(const ValueKey('selected-profile-avatar')),
-        );
-        final originalDetent = native
-            ? null
-            : tester
-                  .widget<DraggableScrollableSheet>(
-                    find.byType(DraggableScrollableSheet),
-                  )
-                  .initialChildSize;
+        expect(sheet.initiallyExpanded, isFalse);
+        calls.clear();
         sheet.onLead!((
           name: 'Lead',
           avatarUrl: null,
           pubkey: hasPubkey ? other : null,
         ));
         await tester.pumpAndSettle();
-        expect(route!.isActive, native);
+        expect(route!.isCurrent, isTrue);
+        expect(
+          tester
+              .widget<UserProfileSheet>(find.byType(UserProfileSheet))
+              .initiallyExpanded,
+          isTrue,
+        );
         if (native) {
-          expect(calls.where((call) => call == 'prepare'), hasLength(1));
-          expect(calls, contains('showCompactProfile'));
+          expect(calls, isNot(contains('prepare')));
+          expect(calls, containsAllInOrder(['resetScroll', 'expand']));
         }
         expect(find.text('Lead'), findsOneWidget);
         expect(find.byType(BackButton), findsNothing);
@@ -554,13 +552,9 @@ void main() {
                   find.byType(DraggableScrollableSheet),
                 )
                 .initialChildSize,
-            originalDetent,
+            1.0,
           );
         }
-        expect(
-          tester.getSize(find.byKey(const ValueKey('selected-profile-avatar'))),
-          originalPortrait,
-        );
         expect(find.text('Message'), findsOneWidget);
         if (hasPubkey) {
           tester
@@ -572,6 +566,13 @@ void main() {
                 .widget<UserProfileSheet>(find.byType(UserProfileSheet))
                 .pubkey,
             scout,
+          );
+          expect(route.isCurrent, isTrue);
+          expect(
+            tester
+                .widget<UserProfileSheet>(find.byType(UserProfileSheet))
+                .initiallyExpanded,
+            isTrue,
           );
           expect(find.byType(BackButton), findsNothing);
         }
