@@ -119,6 +119,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     });
 
     final response = await _fetch();
+    _setPagingFor(response);
     _queuePaging(generation);
     if (sessionState.status == SessionStatus.connected &&
         generation == _subscriptionGeneration) {
@@ -443,6 +444,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         try {
           final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
+          _setPagingFor(next);
           state = AsyncData(next);
           _queuePaging(generation);
         } catch (error) {
@@ -686,6 +688,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       if (identical(_paging, run)) {
         _paging = null;
         _pagingGeneration = null;
+        if (generation == _subscriptionGeneration) _setPaging(false);
       }
     });
     _paging = run;
@@ -707,14 +710,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// again, and merges what it finds into the published feed. A source that
   /// lost nothing since its last pass isn't read.
   Future<void> _drainPaging(int generation) async {
+    HomeFeedResponse? base;
     try {
       while (generation == _subscriptionGeneration && _pagingQueued) {
         _pagingQueued = false;
-        final base = await future;
+        base = await future;
         if (!ref.mounted || generation != _subscriptionGeneration) return;
         final feed = _pages[base];
         if (feed == null) continue;
         final quiet = _quietTest();
+        if (feed.wantsPage(quiet)) _setPaging(true);
         final session = ref.read(relaySessionProvider.notifier);
         final found = <NostrEvent>[];
         var complete = true;
@@ -730,7 +735,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         if (found.isEmpty && complete) continue;
         // A newer read replaced the feed meanwhile: it pages on its own.
         if (!identical(state.asData?.value, base)) continue;
-        final next = _response(
+        base = _response(
           _FeedPages(
             // Items that turned quiet since are left out, as a new read would.
             events: [
@@ -744,14 +749,34 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           ),
           complete: base.complete && complete,
         );
-        state = AsyncData(next);
-        _requestUnknownSenders(next, ref.read(quietAgentMessagesProvider));
+        state = AsyncData(base);
+        _requestUnknownSenders(base, ref.read(quietAgentMessagesProvider));
       }
     } catch (error) {
       debugPrint(
         '[ActivityNotifier] paging past quiet messages failed: $error',
       );
+      // Older items may be missing: keep what is shown, marked incomplete,
+      // rather than "all caught up".
+      final shown = base;
+      final feed = shown == null ? null : _pages[shown];
+      if (ref.mounted &&
+          generation == _subscriptionGeneration &&
+          feed != null &&
+          identical(state.asData?.value, shown)) {
+        state = AsyncData(_response(feed, complete: false));
+      }
     }
+  }
+
+  /// Says, before [feed] is published, whether it still pages, so Home
+  /// never takes it as settled before the pass that follows ends.
+  void _setPagingFor(HomeFeedResponse feed) =>
+      _setPaging(_pages[feed]?.wantsPage(_quietTest()) ?? false);
+
+  void _setPaging(bool paging) {
+    if (!ref.mounted) return;
+    ref.read(activityPagingProvider.notifier).set(paging);
   }
 
   /// Asks for the profiles that would say whether [feed]'s items in named
@@ -878,6 +903,26 @@ final activityProvider =
     AsyncNotifierProvider<ActivityNotifier, HomeFeedResponse>(
       ActivityNotifier.new,
     );
+
+/// True while the published Activity feed is still paging past quiet
+/// messages for older items it may be missing ([ActivityNotifier]), so Home
+/// doesn't count it as settled, or show "all caught up", before then.
+final activityPagingProvider = NotifierProvider<_ActivityPaging, bool>(
+  _ActivityPaging.new,
+);
+
+class _ActivityPaging extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.watch(relayConfigProvider);
+    ref.watch(myPubkeyProvider);
+    return false;
+  }
+
+  void set(bool paging) {
+    if (state != paging) state = paging;
+  }
+}
 
 /// Activity items for the DM messages, mentions and eligible thread replies
 /// the channel list received. Channel discovery already catches up and
@@ -1014,6 +1059,10 @@ class _FeedPages {
   final List<_SourceWindow> windows;
   final String myPk;
   final Set<String> dmChannelIds;
+
+  /// Whether a source would read a page now.
+  bool wantsPage(bool Function(NostrEvent event) quiet) =>
+      windows.any((window) => window.wantsPage(quiet));
 }
 
 /// One source's relay window: the events read from its pages so far, quiet
@@ -1055,6 +1104,17 @@ class _SourceWindow {
             ids.add(event.id))
           event,
     ]).take(filter.limit).toList();
+  }
+
+  /// Whether [pageOn] would read a page now.
+  bool wantsPage(bool Function(NostrEvent event) quiet) {
+    if (_exhausted) return false;
+    final shown = _read.where((event) => !quiet(event)).length;
+    if (shown >= filter.limit) return false;
+    return switch (_shown) {
+      null => true,
+      final before => shown < before,
+    };
   }
 
   /// Pages on from the cursor while this source shows fewer than its limit

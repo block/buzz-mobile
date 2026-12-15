@@ -610,10 +610,16 @@ void main() {
     addTearDown(feeds.close);
     await container.read(activityProvider.notifier).pagesSettled;
     final before = session.queries.length;
+    session.pageGate = Completer<void>();
     (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
       QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
     );
     expect(inbox.read(), isEmpty, reason: 'quiet at once');
+    container.read(quietAgentMessagesProvider);
+    // Home doesn't take the emptied feed as settled while it pages.
+    await _waitFor(() => session.queries.length > before);
+    expect(container.read(activityPagingProvider), isTrue);
+    session.pageGate!.complete();
     feed = await refreshed.future;
     expect(feed.mentions.map((item) => item.id), ['older-person']);
     expect(inbox.read().map((item) => item.id), ['older-person']);
@@ -743,16 +749,80 @@ void main() {
     addTearDown(container.dispose);
 
     await container.read(channelsProvider.future);
+    bool? pagingWhenShown;
+    final shown = container.listen(activityProvider, (_, next) {
+      if (next.hasValue) {
+        pagingWhenShown ??= container.read(activityPagingProvider);
+      }
+    });
+    addTearDown(shown.close);
     final first = await container.read(activityProvider.future);
     await _waitFor(
       () => session.queries.any((batch) => batch.any((f) => f.until != null)),
     );
     expect(first.mentions, hasLength(49), reason: 'the page is still out');
+    expect(pagingWhenShown, isTrue, reason: 'said before the feed showed');
+    // Home doesn't take the first page as settled while it pages.
+    expect(container.read(activityPagingProvider), isTrue);
 
     session.pageGate!.complete();
     final paged = await _pagedFeed(container);
     expect(paged.mentions, hasLength(50));
     expect(paged.mentions.last.id, 'older');
+    expect(paged.complete, isTrue);
+    expect(container.read(activityPagingProvider), isFalse);
+  });
+
+  test('a page past quiet messages that fails keeps the first page, marked '
+      'incomplete', () async {
+    NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
+      id: id,
+      pubkey: 'agent_pk',
+      createdAt: 1_700_000_000 + at,
+      kind: 9,
+      tags: [
+        ['p', 'me_pk'],
+        ['h', 'channel-1'],
+        if (quiet) ['audience', 'agents'],
+      ],
+      content: 'hi',
+      sig: '',
+    );
+    final session = _RecordingSessionNotifier()
+      ..seed(mention('quiet', 1000, quiet: true))
+      ..seed(mention('older', 1))
+      ..pageGate = Completer<void>();
+    for (var i = 0; i < 49; i++) {
+      session.seed(mention('new-$i', 900 + i));
+    }
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(const <Channel>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(channelsProvider.future);
+    final first = await container.read(activityProvider.future);
+    expect(first.complete, isTrue);
+    await _waitFor(
+      () => session.queries.any((batch) => batch.any((f) => f.until != null)),
+    );
+    expect(container.read(activityPagingProvider), isTrue);
+
+    // The relay goes away while the page is out.
+    session.failHistory = true;
+    session.pageGate!.complete();
+    await container.read(activityProvider.notifier).pagesSettled;
+    final feed = container.read(activityProvider).requireValue;
+    expect(feed.mentions, hasLength(49));
+    expect(feed.complete, isFalse, reason: 'not "all caught up"');
+    expect(container.read(activityPagingProvider), isFalse);
   });
 
   test('paging past quiet mentions refills only up to the limit', () async {
