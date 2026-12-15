@@ -352,7 +352,12 @@ Set<String> loadMentionProfiles(
   // verified name.
   final cache = ref.read(userCacheProvider.notifier);
   final seen = [
-    for (final pubkey in {...read.mentions, ...read.references})
+    for (final pubkey in {
+      // A workflow's owner attribution draws no name.
+      for (final pubkey in read.mentions)
+        if (tagsAddress(tags, pubkey)) pubkey,
+      ...read.references,
+    })
       if (!unnamed(pubkey) && cache.needsSeenTracking(pubkey)) pubkey,
   ];
   if (seen.isNotEmpty) {

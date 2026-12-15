@@ -130,7 +130,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _snapshotWriter = () {
       final profiles = [
         for (final MapEntry(:key, value: order) in _profileEventOrders.entries)
-          if (_latest[key] case final profile?)
+          // A name only a background read stored, which nobody has seen,
+          // is left out, so the next launch looks it up and tracks its
+          // verified name on first view, as on main.
+          if (_latest[key] case final profile? when !_untracked.contains(key))
             (
               profile: profile,
               createdAt: order.createdAt,

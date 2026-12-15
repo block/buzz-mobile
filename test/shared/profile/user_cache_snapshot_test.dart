@@ -352,6 +352,43 @@ void main() {
     },
   );
 
+  test('a name only a background read stored, and nobody saw, is not saved '
+      'for the next launch', () async {
+    final unseen = 'c' * 64;
+    final seen = 'd' * 64;
+    NostrEvent named(String pubkey, String name) => NostrEvent(
+      id: 'p-$pubkey',
+      pubkey: pubkey,
+      createdAt: 1,
+      kind: 0,
+      tags: const [],
+      content: jsonEncode({'name': name}),
+      sig: 'sig',
+    );
+    final first = _ProfileSession([
+      Future.value([_profile('v1', 1, 'Alice')]),
+    ]);
+    final launch1 = cacheScope(first);
+    final cache1 = launch1.read(userCacheProvider.notifier);
+    await cache1.preload(const [_alice]);
+    expect(
+      await cache1.admit([named(unseen, 'Unseen'), named(seen, 'Seen')]),
+      isTrue,
+    );
+    expect(cache1.needsSeenTracking(unseen), isTrue);
+    cache1.trackSeen([seen]);
+    launch1.dispose();
+    await pumpEventQueue();
+
+    // The next launch looks the unseen key up, and tracks its verified
+    // name, on first view, as main does.
+    final launch2 = cacheScope(_ProfileSession([]));
+    final cache2 = launch2.read(userCacheProvider);
+    expect(cache2[_alice]?.displayName, 'Alice');
+    expect(cache2[seen]?.displayName, 'Seen');
+    expect(cache2.containsKey(unseen), isFalse);
+  });
+
   test('snapshot scopes are per identity and relay, and bounded', () async {
     final storage = ProfileSnapshotStorage(prefs);
     final huge = _parsed('huge', 3, 'x' * maxProfileSnapshotEntryBytes);

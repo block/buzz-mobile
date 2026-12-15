@@ -18304,9 +18304,11 @@ void main() {
         // A row that shows their name, as author or named mention, tracks it.
         final author = 'd' * 64;
         final named = 'e' * 64;
+        final owner = 'f' * 64;
         final users = _SeenTrackingUsers({
           author: UserProfile(pubkey: author, displayName: 'Self'),
           named: UserProfile(pubkey: named, displayName: 'Named'),
+          owner: UserProfile(pubkey: owner, displayName: 'Owner'),
         });
         await tester.pumpWidget(
           _buildTestable(
@@ -18319,12 +18321,24 @@ void main() {
                   ['p', named],
                 ],
               ),
+              // A workflow post's owner attribution draws no name.
+              _textMsg(
+                id: 'workflow',
+                pubkey: author,
+                content: 'Deploy finished',
+                createdAt: 1000,
+                extraTags: [
+                  ['buzz:workflow', 'true'],
+                  ['p', owner, '', 'owner'],
+                ],
+              ),
             ],
             userCacheNotifier: users,
           ),
         );
         await tester.pumpAndSettle();
         expect(users.seen, containsAll([author, named]));
+        expect(users.seen, isNot(contains(owner)));
       },
     );
 
