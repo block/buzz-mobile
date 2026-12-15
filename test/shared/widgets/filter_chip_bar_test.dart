@@ -7,6 +7,35 @@ import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 
 void main() {
+  testWidgets('iOS Reduce Motion skips sliding selection', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: FilterChipBar<int>(
+            sliding: true,
+            selected: 0,
+            onSelected: (_) {},
+            items: const [
+              FilterChipItem(id: 0, label: 'All'),
+              FilterChipItem(id: 1, label: 'Project'),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(
+      tester
+          .widget<AnimatedPositionedDirectional>(
+            find.byKey(const ValueKey('filter-selection')),
+          )
+          .duration,
+      Duration.zero,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('sliding Project menu exposes selection without native tint', (
     tester,
   ) async {

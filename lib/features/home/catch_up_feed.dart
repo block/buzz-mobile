@@ -546,11 +546,7 @@ final catchUpCountProvider = Provider<int?>((ref) {
   if (ref.watch(myPubkeyProvider) == null) return null;
   final cached = ref.watch(homeCachedFeedProvider);
   if (cached != null) return cached.length;
-  return ref.watch(
-    _catchUpGroupsProvider.select(
-      (groups) => groups.entries.length + groups.dms.length,
-    ),
-  );
+  return ref.watch(_attentionInventoryProvider).count;
 });
 
 final _homeInboxProvider = Provider(
@@ -572,8 +568,8 @@ final _unreadWindowsProvider = Provider((ref) {
 
 typedef _DmGroup = ({Channel channel, String? root, List<NostrEvent> messages});
 
-/// Count conversation groups without subscribing the app badge to profiles.
-final _catchUpGroupsProvider = Provider((ref) {
+/// Live previews for the two Inbox pages only.
+final _catchUpGroupsProvider = Provider.autoDispose((ref) {
   final dms = <_DmGroup>[];
   final channels = ref.watch(channelsProvider).asData?.value ?? [];
   final reads = ref.watch(readStateProvider);
@@ -592,25 +588,9 @@ final _catchUpGroupsProvider = Provider((ref) {
   final viewer = ref.watch(myPubkeyProvider);
   for (final row in ref.watch(_homeInboxProvider)) {
     final channel = joined[row.item.channelId];
-    if (channel == null ||
-        !channel.isDm ||
-        isInboxItemDone(
-          row,
-          markerOf: reads.effectiveTimestamp,
-          rawMarkerOf: (id) => reads.contexts[id],
-          localUnreadOverrides: local.unreadBaselines,
-          localDoneSet: local.doneIds,
-        )) {
-      continue;
-    }
-    for (final e in [row.item, ...row.groupItems]) {
-      if (!EventKind.channelMessageEventKinds.contains(e.kind) ||
-          e.pubkey == viewer ||
-          e.displayContent.trim().isEmpty ||
-          (isInboxEventRead(e, markerOf: reads.effectiveTimestamp) &&
-              !local.unreadBaselines.containsKey(e.id))) {
-        continue;
-      }
+    if (channel == null || !channel.isDm) continue;
+    for (final e in _unreadRowEvents(row, reads, local)) {
+      if (!_dmMessage(e, viewer)) continue;
       (dmInbox[channel.id] ??= {})[e.id] = _previewEvent(e);
     }
   }
@@ -701,7 +681,7 @@ final _catchUpGroupsProvider = Provider((ref) {
   return (entries: result, dms: dms);
 });
 
-final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
+final catchUpFeedProvider = Provider.autoDispose<List<CatchUpEntry>>((ref) {
   final groups = ref.watch(_catchUpGroupsProvider);
   final result = [...groups.entries];
   final viewer = ref.watch(myPubkeyProvider);
@@ -766,19 +746,7 @@ final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
     final e = row.item;
     final c = joined[e.channelId];
     if (c == null) continue;
-    final events = {
-      for (final event in [e, ...row.groupItems]) event.id: event,
-    };
-    late final rawReadAt = inboxItemReadAt(
-      row,
-      markerOf: (id) => reads.contexts[id],
-    );
-    final unread = events.values.where((event) {
-      final baseline = local.unreadBaselines[event.id];
-      return reads.isForcedUnread(msgContextKey(event.id)) ||
-          !isInboxEventRead(event, markerOf: reads.effectiveTimestamp) ||
-          (baseline != null && rawReadAt <= baseline);
-    });
+    final unread = _unreadRowEvents(row, reads, local);
     final groups = <String, List<FeedItem>>{};
     for (final event in unread) {
       if (event.category == 'mention' ||

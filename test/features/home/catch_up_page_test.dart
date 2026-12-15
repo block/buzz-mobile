@@ -365,6 +365,9 @@ void main() {
       tester.element(find.text('Badge 5')),
     );
     expect(scope.exists(catchUpFeedProvider), isFalse);
+    final subscription = scope.listen(attentionGroupsProvider, (_, _) {});
+    addTearDown(subscription.close);
+    expect(subscription.read(), hasLength(5));
     scope.invalidate(userCacheProvider);
     await tester.pumpAndSettle();
     expect(find.text('Badge 5'), findsOneWidget);
@@ -408,9 +411,16 @@ void main() {
     addTearDown(cached.dispose);
     expect(reply.channelMessages, isNotEmpty);
     expect(
-      cached.read(attentionGroupsProvider)!.single.events.single.category,
+      cached
+          .listen(attentionGroupsProvider, (_, _) {})
+          .read()!
+          .single
+          .events
+          .single
+          .category,
       'mention',
     );
+    await tester.pump();
   });
 
   _reviewRegressionTests();
@@ -1834,6 +1844,53 @@ void main() {
       ], everyElement(isFalse));
     });
   });
+
+  testWidgets(
+    'badge and Summary include Activity-only rows and manual channels once',
+    (tester) async {
+      final reads = _Reads(
+        initial: const ReadStateState(
+          isReady: true,
+          pubkey: 'reader',
+          contexts: {},
+          version: 1,
+          forcedUnreadContexts: {'design': 'design', 'mobile': 'mobile'},
+        ),
+      );
+      await _openHome(
+        tester,
+        includeDm: true,
+        extraChannel: true,
+        viewer: root,
+        reads: () => reads,
+        inbox: [
+          ...inboxRows('Which frame?'),
+          ...buildInboxItems([
+            for (final kind in ['needs_action', 'agent_activity'])
+              FeedItem(
+                id: kind,
+                kind: 43004,
+                pubkey: author,
+                content: kind,
+                createdAt: 101,
+                channelId: kind == 'needs_action' ? null : 'mobile',
+                channelName: '',
+                tags: const [],
+                category: kind,
+              ),
+          ]),
+        ],
+      );
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+      );
+      expect(scope.read(attentionBadgeProvider), 8);
+      expect(scope.read(catchUpCountProvider), 8);
+      expect(scope.read(manualInboxChannelsProvider).single.id, 'design');
+      expect(scope.read(attentionGroupsProvider), hasLength(5));
+      expect(scope.read(catchUpFeedProvider), hasLength(5));
+    },
+  );
 
   testWidgets('ordinary unread channel posts stay off Home', (tester) async {
     await _openHome(tester, extraChannel: true);

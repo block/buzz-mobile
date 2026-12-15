@@ -68,6 +68,7 @@ import '../../shared/activity/thread_participation.dart';
 import 'inbox_item.dart';
 import 'inbox_local_state_provider.dart';
 import 'inbox_read_state.dart';
+import '../channels/unread_badge/observed_unread_event.dart';
 import 'reminders_provider.dart' hide ReminderTarget;
 
 part 'activity_page/header_actions.dart';
@@ -129,6 +130,7 @@ class ActivityPage extends HookConsumerWidget {
     this.typeFilter,
     this.senderFilter,
     this.attentionGroups,
+    this.manualChannels,
     this.leading,
     this.actions = const [],
     super.key,
@@ -139,6 +141,7 @@ class ActivityPage extends HookConsumerWidget {
   final Widget? segmentControl;
   final bool showSegments;
   final Provider<List<AttentionGroup>?>? attentionGroups;
+  final Provider<List<Channel>>? manualChannels;
 
   /// Community and search controls for the top-level tab.
   final Widget? leading;
@@ -193,6 +196,9 @@ class ActivityPage extends HookConsumerWidget {
     final soloMarks = <InboxItem, Map<String, int>>{};
     bool isDone(InboxItem item) =>
         !attentionRows.contains(item) &&
+        !item.groupItems.any(
+          (e) => readState.isForcedUnread(msgContextKey(e.id)),
+        ) &&
         isInboxItemDone(
           item,
           markerOf: markerOf,
@@ -260,7 +266,12 @@ class ActivityPage extends HookConsumerWidget {
         if (events.isEmpty) continue;
         final row = buildInboxItems(events, isDmChannel: isDm).first;
         attentionRows.add(row);
-        if (group.soloMarks.isNotEmpty) soloMarks[row] = group.soloMarks;
+        if (group.soloMarks.isNotEmpty &&
+            sender.value == 'Anyone' &&
+            !byMention &&
+            !byThread) {
+          soloMarks[row] = group.soloMarks;
+        }
       }
     }
     final candidates = buildInboxItems(
@@ -367,20 +378,102 @@ class ActivityPage extends HookConsumerWidget {
           : item.item.channelId;
     }
 
+    // A swipe captures the displayed IDs. Check the current window again
+    // on release so a late, older event cannot be read by accident.
+    String? readFrontier(InboxItem item, String id, Map<String, int> marks) {
+      final directory = ref.read(channelsProvider.notifier);
+      if (!directory.hasCompleteUnreadWindow(id) ||
+          ref.read(activityProvider).asData?.value.complete != true) {
+        return null;
+      }
+      final current = ref.read(attentionGroups!);
+      if (current == null) return null;
+      final observed = directory.observedUnreadEventsByChannel[id];
+      bool missing(String key, int at) =>
+          at <= item.latestActivityAt && !marks.containsKey(key);
+      final solo = soloMarks.containsKey(item);
+      if (solo) {
+        if (!marks.keys.every(
+          (key) => observed?[key]?.channelCatchUp == true,
+        )) {
+          return null;
+        }
+        for (final g in current) {
+          if (g.events.first.channelId == id &&
+              g.soloMarks.entries.any((m) => missing(m.key, m.value))) {
+            return null;
+          }
+        }
+        return activityContextKey(id);
+      }
+      final root = item.threadRootId;
+      final threadOnly =
+          root != null &&
+          item.groupItems.every(
+            (e) =>
+                isThreadReply(e.tags) &&
+                threadReferenceOf(e.tags).rootId == root,
+          );
+      if (!threadOnly && !isDm(id)) return null;
+      bool hidden(FeedItem e) =>
+          e.channelId == id &&
+          missing(e.id, e.createdAt) &&
+          (!threadOnly || threadReferenceOf(e.tags).rootId == root);
+      if (current.any((g) => g.events.any(hidden))) return null;
+      final reads = ref.read(readStateProvider);
+      for (final row in ref.read(inboxItemsProvider)) {
+        for (final e in row.groupItems) {
+          if (hidden(e) &&
+              !isInboxEventRead(e, markerOf: reads.effectiveTimestamp)) {
+            return null;
+          }
+        }
+      }
+      if (observed != null) {
+        for (final e in observed.values) {
+          if (missing(e.id, e.createdAt) &&
+              (!threadOnly || e.rootId == root) &&
+              e.createdAt >
+                  (observedUnreadEventReadAt(e, id, reads.effectiveTimestamp) ??
+                      0)) {
+            return null;
+          }
+        }
+      }
+      return threadOnly ? threadContextKey(root) : id;
+    }
+
     void markItemRead(InboxItem item) {
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
-      // Only this row's own marks. A scope-wide clear belongs to catch-up
-      // and to an explicit channel or thread mark read.
+      // Partial rows retain precise per-message marks.
       if (attentionRows.contains(item)) {
         final marks =
             soloMarks[item] ??
             {for (final event in item.groupItems) event.id: event.createdAt};
         inbox.clearUnread(marks.keys);
+        final id = item.item.channelId;
+        if (!rowsArePartial && id != null) {
+          final frontier = readFrontier(item, id, marks);
+          if (frontier != null) {
+            notifier.markContextRead(
+              frontier,
+              item.latestActivityAt,
+              explicit: true,
+            );
+            if (frontier == id) {
+              ref
+                  .read(channelsProvider.notifier)
+                  .clearObservedUnreadCoveredByRead(id, item.latestActivityAt);
+            }
+            return;
+          }
+        }
         notifier.markMessagesRead(marks);
         return;
       }
       inbox.clearUnread(groupedInboxItemIds(item));
+      notifier.clearCovered(displayed: groupedInboxItemIds(item));
       final isDmRow = item.conversationId.startsWith('dm:');
       final partialChannelId = rowsArePartial ? item.item.channelId : null;
       if (partialChannelId != null) {
@@ -596,6 +689,19 @@ class ActivityPage extends HookConsumerWidget {
 
     // Every state is a sliver of one scroll view, so the filters stay in it
     // and stay usable whether the page has rows or a status message.
+    final manual =
+        manualChannels != null &&
+            filter.value == InboxFilter.all &&
+            sender.value == 'Anyone'
+        ? ref.watch(manualChannels!)
+        : const <Channel>[];
+    void clearManual(Channel channel) {
+      final notifier = ref.read(readStateProvider.notifier);
+      for (final mark in readState.forcedUnreadContexts.entries) {
+        if (mark.value == channel.id) notifier.clearForcedUnread(mark.key);
+      }
+    }
+
     late final Widget bodySliver;
     if (filter.value == InboxFilter.reminders) {
       bodySliver = _RemindersList(onOpen: openReminder);
@@ -612,6 +718,8 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
     } else if (!hasLoaded && allItems.isEmpty && visibleItems.isEmpty) {
       bodySliver = const _LoadingSkeleton();
+    } else if (visibleItems.isEmpty && manual.isNotEmpty) {
+      bodySliver = const SliverToBoxAdapter();
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
@@ -635,7 +743,8 @@ class ActivityPage extends HookConsumerWidget {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (heading != null)
+                  if (heading != null &&
+                      !(manual.isNotEmpty && heading == 'Unread'))
                     _ActivityHeading(heading, first: index == 0),
                   _InboxRow(
                     today: today,
@@ -665,7 +774,34 @@ class ActivityPage extends HookConsumerWidget {
           _ => InboxFilter.all,
         }),
         controller: scrollController,
-        slivers: [...header, bodySliver],
+        slivers: [
+          ...header,
+          if (manual.isNotEmpty)
+            SliverList.list(
+              children: [
+                const _ActivityHeading('Unread', first: true),
+                for (final c in manual)
+                  InboxReadSwipe(
+                    id: 'manual-${c.id}',
+                    onAction: () => clearManual(c),
+                    child: ListTile(
+                      title: Text(c.name),
+                      subtitle: const Text('Marked unread'),
+                      onTap: () => openConversation(
+                        context,
+                        ConversationTarget(channel: c),
+                      ),
+                      trailing: IconButton(
+                        tooltip: 'Mark read',
+                        icon: const Icon(Icons.done),
+                        onPressed: () => clearManual(c),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          bodySliver,
+        ],
       ),
     );
 

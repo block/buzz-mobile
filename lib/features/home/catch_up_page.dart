@@ -127,6 +127,7 @@ class CatchUpPage extends HookConsumerWidget {
     this.creationActions = const [],
     this.headerActions = const [],
     this.segmentControl,
+    this.showAllActivity,
     this.mayOpenMenu,
     this.tabReselection,
   });
@@ -147,6 +148,7 @@ class CatchUpPage extends HookConsumerWidget {
 
   /// Global header controls drawn before New, such as Search.
   final Widget? segmentControl;
+  final VoidCallback? showAllActivity;
   final List<Widget> headerActions;
 
   /// Asked before an Android header menu opens over the page.
@@ -721,6 +723,18 @@ class CatchUpPage extends HookConsumerWidget {
             ),
           ),
         intro,
+        if (ready &&
+            total != null &&
+            total > ordered.length &&
+            showAllActivity != null)
+          SliverToBoxAdapter(
+            child: TextButton(
+              onPressed: showAllActivity,
+              child: Text(
+                'View ${total - ordered.length} more in All Activity',
+              ),
+            ),
+          ),
         for (final (i, sliver) in cardSlivers.indexed)
           SliverIgnorePointer(
             ignoring: !cardsInteractive,

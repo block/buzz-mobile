@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/reduce_motion.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -15,13 +16,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
-
-/// Whether motion should be reduced: Android's Remove animations, or iOS
-/// Reduce Motion, which Flutter reports only as an accessibility feature.
-bool reduceMotionOf(BuildContext context) =>
-    MediaQuery.disableAnimationsOf(context) ||
-    (defaultTargetPlatform == TargetPlatform.iOS &&
-        View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion);
 
 enum MobileTab { messages, home, activity, agents, search }
 
@@ -85,7 +79,7 @@ class MessagesNavigationBar extends HookWidget {
     );
     useEffect(() {
       final target = showDot ? 1.0 : 0.0;
-      if (reduced) {
+      if (reduced || defaultTargetPlatform == TargetPlatform.iOS) {
         dotController.value = target;
       } else {
         dotController.animateTo(target, curve: BuzzMotion.selectionCurve);

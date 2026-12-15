@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/reduce_motion.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -292,7 +293,7 @@ class FilterChipBar<T> extends StatelessWidget {
         ),
     ];
 
-    final duration = MediaQuery.disableAnimationsOf(context)
+    final duration = reduceMotionOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 280);
     return SingleChildScrollView(
@@ -617,7 +618,7 @@ class _RevealWhenSelected extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = reduceMotionOf(context);
     useEffect(() {
       if (!selected) return null;
       WidgetsBinding.instance.addPostFrameCallback((_) {

@@ -3170,6 +3170,12 @@ void main() {
         await tester.pumpAndSettle();
         expect(pane.detailCovered.value, isTrue);
         expect(bar.hitTestable(), findsNothing);
+        tester.view.physicalSize = const Size(1024, 768);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(bar).right,
+          lessThanOrEqualTo(tester.getRect(find.text('Chat actions')).left),
+        );
         Navigator.of(tester.element(find.text('Chat actions'))).pop();
         await tester.pumpAndSettle();
         expect(bar.hitTestable(), findsOneWidget);
@@ -4391,26 +4397,28 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
-  testWidgets('Inbox scales its dot without clearing unread state', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(420, 912);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await pumpMessages(tester, await buildHome(inboxUnread: true));
-    await tester.pumpAndSettle();
-    expect(homeTabsParams?['dotScale'], 1);
-    await selectNativeTab('activity');
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 80));
-    expect(homeTabsParams?['dotScale'], allOf(greaterThan(0), lessThan(1)));
-    await tester.pumpAndSettle();
-    expect(homeTabsParams?['dotScale'], 0);
-    expect(homeTabsParams?['activityUnread'], isTrue);
-    await selectNativeTab('messages');
-    await tester.pumpAndSettle();
-    expect(homeTabsParams?['dotScale'], 1);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets(
+    'Inbox updates its native dot once without clearing unread state',
+    (tester) async {
+      tester.view.physicalSize = const Size(420, 912);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await pumpMessages(tester, await buildHome(inboxUnread: true));
+      await tester.pumpAndSettle();
+      expect(homeTabsParams?['dotScale'], 1);
+      await selectNativeTab('activity');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(homeTabsParams?['dotScale'], 0);
+      await tester.pumpAndSettle();
+      expect(homeTabsParams?['dotScale'], 0);
+      expect(homeTabsParams?['activityUnread'], isTrue);
+      await selectNativeTab('messages');
+      await tester.pumpAndSettle();
+      expect(homeTabsParams?['dotScale'], 1);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets(
     'iOS Activity tab follows unread inbox state and opens Activity',

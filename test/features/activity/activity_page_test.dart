@@ -171,6 +171,7 @@ void main() {
     UserCacheNotifier Function()? userCache,
     TextDirection textDirection = TextDirection.ltr,
     Provider<List<AttentionGroup>?>? groups,
+    ValueNotifier<String>? senderFilter,
     bool tab = false,
     Widget? segments,
     ValueNotifier<InboxFilter>? typeFilter,
@@ -218,6 +219,7 @@ void main() {
                 // As a top-level tab, Activity gets the shared header.
                 showClose: !tab,
                 attentionGroups: groups,
+                senderFilter: senderFilter,
                 segmentControl: segments,
                 typeFilter: typeFilter,
                 leading: tab
@@ -994,6 +996,58 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('one complete 900-message DM advances a single frontier', (
+    tester,
+  ) async {
+    final dmChannel = Channel(
+      id: 'dm1',
+      name: 'dm',
+      channelType: 'dm',
+      visibility: 'private',
+      description: '',
+      createdBy: 'x',
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      isMember: true,
+      participants: const ['Alice'],
+    );
+    FeedItem dmMessage(String id, int age) => FeedItem(
+      id: id,
+      kind: 9,
+      pubkey:
+          'a11ce00000000000000000000000000000000000000000000000000000000000',
+      content: 'dm body $id',
+      createdAt: now - age,
+      channelId: 'dm1',
+      channelName: '',
+      tags: const [],
+      category: 'activity',
+    );
+
+    final messages = [for (int i = 0; i < 900; i++) dmMessage('m-$i', i + 1)];
+    await tester.pumpWidget(
+      await buildTestable(
+        channels: [dmChannel],
+        feed: HomeFeedResponse(
+          mentions: const [],
+          needsAction: const [],
+          activity: messages,
+          agentActivity: const [],
+        ),
+        groups: Provider<List<AttentionGroup>?>(
+          (_) => [(events: messages, soloMarks: const <String, int>{})],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(_unreadRow('m-0'), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    final reads = ProviderScope.containerOf(
+      tester.element(find.byType(ActivityPage)),
+    ).read(readStateProvider).contexts;
+    expect(reads, {'dm1': now - 1});
+  });
 
   testWidgets('multiple top-level messages in one DM render one row', (
     tester,
@@ -1789,6 +1843,32 @@ void main() {
     expect(find.textContaining('Job completed successfully'), findsOneWidget);
   });
 
+  testWidgets('filtered Solo reads only the displayed agent', (tester) async {
+    final sender = ValueNotifier('Agents');
+    addTearDown(sender.dispose);
+    await tester.pumpWidget(
+      await buildTestable(
+        senderFilter: sender,
+        knownAgentPubkeys: {'agent_pk'},
+        groups: Provider<List<AttentionGroup>?>(
+          (_) => [
+            (
+              events: [testAgent],
+              soloMarks: {'ag1': testAgent.createdAt, 'person': now - 400},
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(_unreadRow('ag1'), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    final reads = ProviderScope.containerOf(
+      tester.element(find.byType(ActivityPage)),
+    ).read(readStateProvider).contexts;
+    expect(reads, {'msg:ag1': testAgent.createdAt});
+  });
+
   testWidgets('Solo coverage stays separate from unread agent activity', (
     tester,
   ) async {
@@ -2195,6 +2275,28 @@ void main() {
     expect(find.text('Remind me'), findsNothing);
   });
 
+  testWidgets('iOS Reduce Motion keeps partial swipe feedback at full size', (
+    tester,
+  ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(await buildTestable());
+    await tester.pumpAndSettle();
+    final drag = await tester.startGesture(tester.getCenter(_unreadRow('m1')));
+    await drag.moveBy(const Offset(-50, 0));
+    await drag.moveBy(const Offset(-120, 0));
+    await tester.pump();
+    final feedback = find.byKey(const ValueKey('inbox-swipe-background-m1'));
+    final scale = tester.widget<Transform>(
+      find.descendant(of: feedback, matching: find.byType(Transform)).first,
+    );
+    expect(scale.transform.getMaxScaleOnAxis(), 1);
+    expect(scale.transform.entry(0, 0), 1);
+    await drag.up();
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final direction in TextDirection.values) {
     testWidgets(
       'Activity shares the Summary ring and snaps back on a short swipe (${direction.name})',
@@ -2422,6 +2524,8 @@ class _ErrorActivityNotifier extends ActivityNotifier {
 }
 
 class _FakeChannelsNotifier extends ChannelsNotifier {
+  @override
+  bool hasCompleteUnreadWindow(String id) => true;
   final List<Channel> _channels;
   @override
   final Set<String> hiddenDmIds;

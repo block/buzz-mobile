@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/reduce_motion.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -34,7 +35,7 @@ class InboxReadSwipe extends HookWidget {
     final pulse = useAnimationController(
       duration: const Duration(milliseconds: 180),
     );
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final reducedMotion = reduceMotionOf(context);
     final accent = context.appColors.success;
     final android = defaultTargetPlatform == TargetPlatform.android;
     final gestures = MediaQuery.gestureSettingsOf(context);
