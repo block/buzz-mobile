@@ -4071,6 +4071,56 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     },
   );
+  testWidgets('iOS Reduce Motion keeps the tabs still while New opens', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await pumpMessages(tester, await buildHome());
+    await tester.pumpAndSettle();
+    final tabs = find.byType(MessagesNavigationBar);
+    tester
+        .widget<IosMessageCreateButton>(
+          find.byKey(const ValueKey('home-bottom-new')),
+        )
+        .onMenuVisibilityChanged!(true);
+    await tester.pump();
+    expect(
+      tester
+          .widget<AnimatedScale>(
+            find.ancestor(of: tabs, matching: find.byType(AnimatedScale)).first,
+          )
+          .scale,
+      1,
+    );
+    expect(
+      tester
+          .widget<AnimatedOpacity>(
+            find
+                .ancestor(of: tabs, matching: find.byType(AnimatedOpacity))
+                .first,
+          )
+          .duration,
+      Duration.zero,
+    );
+    // The tabs are already fully hidden on the first frame.
+    expect(
+      tester
+          .widget<FadeTransition>(
+            find
+                .ancestor(of: tabs, matching: find.byType(FadeTransition))
+                .first,
+          )
+          .opacity
+          .value,
+      0,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    debugDefaultTargetPlatformOverride = null;
+  });
 }
 
 Widget _buildSettingsPage(BuildContext context) =>

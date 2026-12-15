@@ -7,12 +7,14 @@ import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
 
 const composerHorizontalGutter = Grid.twelve;
 
-/// Additional inset inside the dock's existing horizontal gutters.
+/// Additional inset inside the dock's existing horizontal gutters. Matches
+/// the centered tab group on portrait phones and never exceeds the former
+/// fixed inset, so wide layouts keep their full resting width.
 double closedComposerExtraInset(double innerWidth) =>
     switch (defaultTargetPlatform) {
       TargetPlatform.iOS => math.max(
         Grid.gutter - composerHorizontalGutter,
-        (innerWidth - iosTabGroupMaxWidth) / 2,
+        math.min(2 * Grid.twelve, (innerWidth - iosTabGroupMaxWidth) / 2),
       ),
       TargetPlatform.android => 2 * Grid.twelve,
       _ => 0,
