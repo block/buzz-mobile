@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -601,6 +603,49 @@ void main() {
     },
   );
 
+  test('a background lookup tracks no verified names; a visible link does', () {
+    final verified = _TrackedVerified();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(_RecordingProfileSession.new),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground(['x']);
+    expect(verified.tracked, isEmpty);
+    cache.requestLinked(['x']);
+    expect(verified.tracked, ['x']);
+  });
+
+  test('a malformed admitted profile leaves its peers stored', () async {
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(_RecordingProfileSession.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    expect(
+      await cache.admit([
+        const NostrEvent(
+          id: 'bad',
+          pubkey: 'bad',
+          createdAt: 1,
+          kind: 0,
+          tags: [],
+          content: '{"name":7}',
+          sig: 'sig',
+        ),
+        _profileEvent(id: 'y', pubkey: 'y', createdAt: 1, name: 'Y'),
+      ]),
+      isTrue,
+    );
+    expect(cache.state['y']?.displayName, 'Y');
+    expect(cache.state.containsKey('bad'), isFalse);
+  });
+
   test('admitted profiles are stored and never asked for', () async {
     final session = _RecordingProfileSession();
     final container = ProviderContainer(
@@ -907,6 +952,17 @@ Future<void> _untilCached(ProviderContainer container, String key) async {
   } finally {
     sub.close();
   }
+}
+
+/// Records the keys whose verified names are tracked.
+class _TrackedVerified extends VerifiedProfilesNotifier {
+  final tracked = <String>[];
+
+  @override
+  Map<String, VerifiedProfile> build() => {};
+
+  @override
+  void track(Iterable<String> pubkeys) => tracked.addAll(pubkeys);
 }
 
 NostrEvent _profileEvent({

@@ -237,7 +237,10 @@ void requestSenderProfiles(Ref ref, Iterable<String> keys) {
       rest.add(key);
     }
   }
-  if (fetched.isNotEmpty) unawaited(cache.admit(fetched));
+  if (fetched.isNotEmpty) {
+    // Profiles that can't be stored leave their senders counted as people.
+    unawaited(cache.admit(fetched).catchError((Object _) => false));
+  }
   if (rest.isNotEmpty) cache.requestInBackground(rest);
 }
 

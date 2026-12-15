@@ -217,7 +217,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         if (needsLinkedLookup(pubkey)) pubkey.toLowerCase(),
     ];
     if (keys.isEmpty) return;
-    _trackVerified(keys);
+    // Verified names matter only for a name someone sees: a background
+    // lookup needs the profile alone, and a link that becomes visible later
+    // tracks its key then.
+    if (!background) _trackVerified(keys);
     _linkedUnanswered.addAll(keys);
     // Bounded like the absent answers: the oldest unanswered key goes first.
     if (_linkedUnanswered.length > _maxAbsent) {
@@ -629,7 +632,21 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
             event,
       ];
       if (pending.isEmpty) return true;
-      final profiles = await ref.read(profileEventBatchParserProvider)(pending);
+      final parse = ref.read(profileEventBatchParserProvider);
+      List<ParsedProfileEvent> profiles;
+      try {
+        profiles = await parse(pending);
+      } catch (_) {
+        if (!background) rethrow;
+        // A lookup nobody waits on keeps the peers of a malformed profile:
+        // each is parsed alone, and one that fails is left out.
+        profiles = [];
+        for (final event in pending) {
+          try {
+            profiles.addAll(await parse([event]));
+          } catch (_) {}
+        }
+      }
       if (!_isCurrent(generation)) return false;
       _mergeParsedProfiles(profiles);
       return true;
