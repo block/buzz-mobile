@@ -2106,6 +2106,29 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(size.height / size.width, 1.2, accuracy: 0.001)
   }
 
+  func testImageConversionQueueRunsWorkInOrderOffMainAndCompletesOnMain() {
+    XCTAssertTrue(Thread.isMainThread)
+    let conversions = ImageConversionQueue()
+    var completions: [(name: String, ranOffMain: Bool, queue: String)] = []
+    let completed = expectation(description: "Both conversions completed")
+    completed.expectedFulfillmentCount = 2
+
+    for name in ["first", "second"] {
+      conversions.run({
+        (name, !Thread.isMainThread, String(cString: __dispatch_queue_get_label(nil)))
+      }) { value in
+        XCTAssertTrue(Thread.isMainThread)
+        completions.append(value)
+        completed.fulfill()
+      }
+    }
+
+    wait(for: [completed], timeout: 10)
+    XCTAssertEqual(completions.map(\.name), ["first", "second"])
+    XCTAssertEqual(completions.map(\.ranOffMain), [true, true])
+    XCTAssertEqual(Set(completions.map(\.queue)), [ImageConversionQueue.label])
+  }
+
   func testSanitizeDisplayP3ImagePreservesRenderedColorInSRGB() throws {
     let image = try displayP3Image(red: 0.9, green: 0.2, blue: 0.1)
     let expectedColor = try sRGBPixel(from: image)

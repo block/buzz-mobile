@@ -138,6 +138,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var mediaUploadChannel: MethodChannel? = null
     private var ageSignalChannel: MethodChannel? = null
     private val ageSignalRequest = AgeSignalRequest()
+    private val imageConversionWorker = ImageConversionWorker(postToMain = ::runOnUiThread)
     private var pushRegistrationPlugin: PushRegistrationPlugin? = null
     private var pushKeystorePlugin: PushKeystorePlugin? = null
     private var deviceTranscriptionPlugin: DeviceTranscriptionPlugin? = null
@@ -277,6 +278,7 @@ class MainActivity : FlutterFragmentActivity() {
         ageSignalRequest.retire()
         huddleMediaPlugin?.dispose()
         huddleMediaPlugin = null
+        imageConversionWorker.shutdown()
         super.onDestroy()
     }
 
@@ -353,29 +355,44 @@ class MainActivity : FlutterFragmentActivity() {
         encodeFailureMessage: String,
         errorDetails: Any? = null,
     ) {
-        val bitmap = AndroidImageProcessor.decodeSrgbBitmap(bytes) ?: run {
-            result.error(
-                errorCode,
-                "Unable to decode picked image.",
-                null,
-            )
-            return
+        imageConversionWorker.submit(
+            work = { convertImageBytes(bytes, format) },
+        ) { outcome ->
+            when (val conversion = outcome.getOrNull()) {
+                is ImageConversion.Converted -> result.success(conversion.bytes)
+                ImageConversion.DecodeFailed -> result.error(
+                    errorCode,
+                    "Unable to decode picked image.",
+                    null,
+                )
+                ImageConversion.EncodeFailed, null -> result.error(
+                    errorCode,
+                    encodeFailureMessage,
+                    errorDetails,
+                )
+            }
         }
+    }
 
+    private sealed interface ImageConversion {
+        class Converted(val bytes: ByteArray) : ImageConversion
+        data object DecodeFailed : ImageConversion
+        data object EncodeFailed : ImageConversion
+    }
+
+    private fun convertImageBytes(
+        bytes: ByteArray,
+        format: Bitmap.CompressFormat,
+    ): ImageConversion {
+        val bitmap = AndroidImageProcessor.decodeSrgbBitmap(bytes)
+            ?: return ImageConversion.DecodeFailed
         val transformedBytes = try {
             AndroidImageProcessor.encodeAndScrub(bitmap, format)
         } catch (_: IllegalArgumentException) {
             null
-        } ?: run {
-            result.error(
-                errorCode,
-                encodeFailureMessage,
-                errorDetails,
-            )
-            return
         }
-
-        result.success(transformedBytes)
+        return transformedBytes?.let { ImageConversion.Converted(it) }
+            ?: ImageConversion.EncodeFailed
     }
 
     private fun handleTranscodeVideoToMp4(
