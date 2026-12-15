@@ -34,13 +34,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// Restored from the snapshot and not yet checked with the relay this scope.
   final Set<String> _unrevalidated = {};
 
-  /// Restored keys a relay answer left without their agent declaration: the
-  /// lookup omitted them, so their snapshot copy is still unknown. They stay
-  /// out of per-build lookups, and the next [preload] naming them (a DM
-  /// opening, a list refresh) asks once more, so each retry has a caller and
-  /// a relay that keeps omitting them is never asked in a loop.
-  final Set<String> _unknownUnanswered = {};
-
   /// Lookups whose batch query is on the wire.
   final Set<String> _inFlight = {};
 
@@ -78,7 +71,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _generation++;
     _profileEventOrders.clear();
     _unrevalidated.clear();
-    _unknownUnanswered.clear();
     _inFlight.clear();
     _absentSince.clear();
     _linkedUnanswered.clear();
@@ -249,7 +241,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (!_isCurrent(generation)) {
       throw StateError('Profile request belongs to a retired cache');
     }
-    _settleRevalidated(toFetch);
+    _unrevalidated.removeAll(toFetch);
     return {for (final pubkey in requested) pubkey: ?state[pubkey]};
   }
 
@@ -280,10 +272,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         .toList();
     // Restored profiles already render; revalidate them without making the
     // caller wait on the network.
-    for (final pk in normalized.where(_unknownUnanswered.contains).toList()) {
-      _unknownUnanswered.remove(pk);
-      if (state[pk]?.declaresAgent == null) _unrevalidated.add(pk);
-    }
     normalized.where(_unrevalidated.contains).forEach(_scheduleFetch);
     if (uncached.isEmpty && !alreadyPending) {
       return awaitsFlight ? flight.future : Future.value(true);
@@ -321,7 +309,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         if (!_isCurrent(generation)) return false;
         if (!await _verifyAndMerge(events, generation)) return false;
       }
-      _settleRevalidated(normalized);
+      _unrevalidated.removeAll(normalized);
       return true;
     } catch (_) {
       return false;
@@ -341,20 +329,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// Anyone whose name is needed may also have a NIP-FI verified name.
   void _trackVerified(Iterable<String> pubkeys) =>
       ref.read(verifiedProfilesProvider.notifier).track(pubkeys);
-
-  /// Marks [keys] answered by the relay. A restored copy the answer did not
-  /// replace still has no agent declaration, so it waits in
-  /// [_unknownUnanswered] for the next [preload] instead of counting as
-  /// settled.
-  void _settleRevalidated(Iterable<String> keys) {
-    for (final key in keys) {
-      if (!_unrevalidated.remove(key)) continue;
-      final profile = state[key];
-      if (profile != null && profile.declaresAgent == null) {
-        _unknownUnanswered.add(key);
-      }
-    }
-  }
 
   void _scheduleFetch(String pubkey) {
     if (_isCached(pubkey) ||
@@ -394,7 +368,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         if (!_isCurrent(generation)) return;
         if (!await _verifyAndMerge(events, generation)) return;
         // Confirmed by the relay, whether or not it still has a profile.
-        _settleRevalidated(batch);
+        _unrevalidated.removeAll(batch);
         _linkedUnanswered.removeAll(batch);
         _retriedLive.removeAll(batch);
         unanswered.removeAll(batch);
