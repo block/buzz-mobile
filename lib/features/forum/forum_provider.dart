@@ -34,21 +34,47 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
 /// it, and its failure shows beside them. A failure is not retried
 /// automatically: one attempt can be two requests, the list reads again on
 /// its timer, and the failure offers Retry.
-final forumMessagesProvider = FutureProvider.family<List<NostrEvent>, String>((
+///
+/// A refusal of access to the channel is this read's answer
+/// ([ForumMessages.accessDenied]), not its error. A provider keeps its last
+/// answer through later errors, so the refusal replaces what an earlier read
+/// found and stays until a read succeeds.
+final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
   ref,
   channelId,
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
-  final events = await _fetchForumMessages(session, channelId);
+  final List<NostrEvent> events;
+  try {
+    events = await _fetchForumMessages(session, channelId);
+  } catch (error) {
+    if (!isRelayChannelAccessDenied(error)) rethrow;
+    debugPrint('[forumMessagesProvider] access refused for $channelId: $error');
+    return const ForumMessages.accessDenied();
+  }
   // The HTTP endpoint appends an event describing the page it served, so the
   // answer is checked against what was asked for.
-  return [
+  return ForumMessages([
     for (final event in events)
       if (NostrFilters.forumMessageKinds.contains(event.kind) &&
           event.channelId == channelId)
         event,
-  ];
+  ]);
 }, retry: (_, _) => null);
+
+/// The answer to the desktop and agent read of a forum.
+class ForumMessages {
+  const ForumMessages(this.events) : accessDenied = false;
+
+  /// The relay refused access to the channel.
+  const ForumMessages.accessDenied() : events = const [], accessDenied = true;
+
+  final List<NostrEvent> events;
+
+  /// Whether the relay refused access to the channel. Nothing of the forum
+  /// is shown while this is the last answer.
+  final bool accessDenied;
+}
 
 /// The posts the forum list shows: the newest [_postListLimit] top-level
 /// events across [forumPostsProvider] and [forumMessagesProvider], from
@@ -61,7 +87,7 @@ final forumPostListProvider = Provider.family<List<ForumPost>, String>((
   final messages = ref.watch(forumMessagesProvider(channelId)).value;
   return ForumPostsResponse.newest([
     ...?forumPosts,
-    ...?messages?.map(ForumPost.fromEvent),
+    ...?messages?.events.map(ForumPost.fromEvent),
   ], limit: _postListLimit).posts;
 });
 

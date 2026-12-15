@@ -119,7 +119,9 @@ Widget _buildPostsView({
       savedPrefsProvider.overrideWithValue(_testPrefs),
       if (session != null) ...session.overrides,
       forumPostsProvider(ch.id).overrideWith((ref) async => postsResponse),
-      forumMessagesProvider(ch.id).overrideWith((ref) async => const []),
+      forumMessagesProvider(
+        ch.id,
+      ).overrideWith((ref) async => const ForumMessages([])),
       relayClientProvider.overrideWithValue(
         RelayClient(baseUrl: 'http://localhost:3000'),
       ),
@@ -283,6 +285,9 @@ class _ForumListSession extends RelaySessionNotifier {
 
   final List<NostrEvent> forumPosts;
 
+  /// What the forum-post read fails with, when set.
+  Object? forumPostsError;
+
   /// The desktop and agent queries the list sent, oldest first.
   final messageQueries = <Completer<List<NostrEvent>>>[];
 
@@ -318,6 +323,7 @@ class _ForumListSession extends RelaySessionNotifier {
   }) async {
     if (filter.kinds.contains(EventKind.forumPost)) {
       forumPostReads++;
+      if (forumPostsError case final error?) throw error;
       return forumPosts;
     }
     if (filter.kinds.contains(_desktopMessage)) {
@@ -345,17 +351,21 @@ class _AcceptsDeletes implements ChannelActions {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// The forum list over [session], with the app's provider retry policy.
-/// Building it with [open] false and then true leaves the forum and returns.
-Widget _buildForumList(_ForumListSession session, {bool open = true}) =>
-    _buildLiveForum(
-      session,
-      open
-          ? ForumPostsView(channel: _forumChannel, currentPubkey: 'self')
-          : const SizedBox(),
-      retry: relayProviderRetry,
-      overrides: [channelActionsProvider.overrideWithValue(_AcceptsDeletes())],
-    );
+/// The forum list over [session], with the app's provider retry policy
+/// unless [retry] replaces it. Building it with [open] false and then true
+/// leaves the forum and returns.
+Widget _buildForumList(
+  _ForumListSession session, {
+  bool open = true,
+  Duration? Function(int retryCount, Object error) retry = relayProviderRetry,
+}) => _buildLiveForum(
+  session,
+  open
+      ? ForumPostsView(channel: _forumChannel, currentPubkey: 'self')
+      : const SizedBox(),
+  retry: retry,
+  overrides: [channelActionsProvider.overrideWithValue(_AcceptsDeletes())],
+);
 
 /// The posts the list shows, top to bottom.
 List<String> _shownPosts(WidgetTester tester) => [
@@ -630,29 +640,85 @@ void main() {
       await _unmount(tester);
     });
 
-    testWidgets('clears the posts when the desktop and agent read is '
-        'refused access to the channel', (tester) async {
-      final session = _ForumListSession(forumPosts: [mobilePost])
-        ..fallbackError = RelayClosedException(
-          RelayCall.history,
-          'restricted: not a channel member',
-        );
+    testWidgets('keeps the posts hidden after the desktop and agent read is '
+        'refused access, until a read succeeds', (tester) async {
+      final desktopPost = _listEvent(
+        'Desktop post',
+        kind: _desktopMessage,
+        createdAt: 300,
+      );
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      final readFailed = session.fallbackError;
       await tester.pumpWidget(_buildForumList(session));
       await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
+      session.messageQueries.last.complete([desktopPost]);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
 
+      // The next read on the timer is refused access to the channel.
+      session.fallbackError = RelayClosedException(
+        RelayCall.history,
+        'restricted: not a channel member',
+      );
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
       session.messageQueries.last.completeError(_bridgeDown);
       await _settle(tester);
+      expect(_shownPosts(tester), isEmpty);
+      expect(find.text('Failed to load posts'), findsOneWidget);
 
+      // Retry reads both again. The posts from before the refusal stay
+      // hidden while it is pending, and when it fails for another reason.
+      session.fallbackError = readFailed;
+      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
+      await _settle(tester);
+      expect(session.forumPostReads, 3);
+      expect(session.messageQueries, hasLength(3));
+      expect(_shownPosts(tester), isEmpty);
+      session.messageQueries.last.completeError(_bridgeDown);
+      await _settle(tester);
       expect(_shownPosts(tester), isEmpty);
       expect(find.text('Failed to load posts'), findsOneWidget);
       expect(find.text(messagesFailed), findsNothing);
 
-      // Retry asks again, and an answer brings the posts back.
+      // A read that succeeds shows the posts again.
       await tester.tap(find.byKey(const ValueKey('load-error-retry')));
       await _settle(tester);
-      expect(session.forumPostReads, 2);
+      session.messageQueries.last.complete([desktopPost]);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+      await _unmount(tester);
+    });
+
+    testWidgets('keeps the posts hidden after the forum-post read is refused '
+        'access, until it succeeds', (tester) async {
+      final session = _ForumListSession(forumPosts: [mobilePost]);
+      // No automatic retry, so each failure of the forum-post read settles.
+      await tester.pumpWidget(_buildForumList(session, retry: _noRetry));
+      await _settle(tester);
       session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+
+      // The next read on the timer is refused access to the channel.
+      session.forumPostsError = RelayClosedException(
+        RelayCall.history,
+        'restricted: not a channel member',
+      );
+      await tester.pump(const Duration(seconds: 15));
+      await _settle(tester);
+      expect(_shownPosts(tester), isEmpty);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+
+      // Another kind of failure does not bring the posts back.
+      session.forumPostsError = Exception('reset');
+      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
+      await _settle(tester);
+      expect(_shownPosts(tester), isEmpty);
+      expect(find.text('Failed to load posts'), findsOneWidget);
+
+      session.forumPostsError = null;
+      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
       await _settle(tester);
       expect(_shownPosts(tester), ['Mobile post']);
       await _unmount(tester);

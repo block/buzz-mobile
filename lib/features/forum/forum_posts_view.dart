@@ -56,9 +56,14 @@ class ForumPostsView extends HookConsumerWidget {
       }
     }
 
-    void reloadFailed() {
+    // Retry for a list that is not shown: reads the forum posts again, and
+    // the desktop and agent posts too if that read failed or was refused.
+    void reloadHiddenList() {
       ref.invalidate(postsProvider);
-      if (ref.read(messagesProvider).hasError) reloadMessages();
+      final messages = ref.read(messagesProvider);
+      if (messages.hasError || (messages.value?.accessDenied ?? false)) {
+        reloadMessages();
+      }
     }
 
     final paneShown = ConversationPaneScope.isShownOf(context);
@@ -92,10 +97,10 @@ class ForumPostsView extends HookConsumerWidget {
       return timer.cancel;
     }, [channel.id, paneShown]);
 
-    // Access to the channel was refused, so nothing of it is shown.
-    final messagesDenied =
-        messagesAsync.hasError &&
-        isRelayChannelAccessDenied(messagesAsync.error!);
+    // Access to the channel was refused and no read has succeeded since, so
+    // nothing of it is shown. The refusal outlasts later failures of the
+    // read: the posts from before it must not return until a read succeeds.
+    final accessDenied = messagesAsync.value?.accessDenied ?? false;
     // A first read, or a retry of a failed one. Reading loaded messages
     // again shows nothing, like the forum-post read.
     final messagesLoading =
@@ -136,13 +141,13 @@ class ForumPostsView extends HookConsumerWidget {
                     ),
                   )
                 : null,
-            body: messagesDenied
+            body: accessDenied
                 ? messagesAsync.isLoading
                       ? _Loading(topInset: topInset)
                       : _LoadFailed(
                           topInset: topInset,
                           message: 'Failed to load posts',
-                          onRetry: reloadFailed,
+                          onRetry: reloadHiddenList,
                         )
                 : postsAsync.when(
                     // A retry from an error shows loading, not the stale error and its Retry.
@@ -151,7 +156,7 @@ class ForumPostsView extends HookConsumerWidget {
                     error: (e, _) => _LoadFailed(
                       topInset: topInset,
                       message: 'Failed to load posts',
-                      onRetry: reloadFailed,
+                      onRetry: reloadHiddenList,
                     ),
                     data: (_) {
                       if (posts.isEmpty) {

@@ -127,11 +127,16 @@ ProviderContainer _container(_FakeRelaySession session) {
 }
 
 /// What the forum list has once both of its reads have settled.
-typedef _ForumList = ({List<String> postIds, Object? messagesError});
+typedef _ForumList = ({
+  List<String> postIds,
+  Object? messagesError,
+  bool accessDenied,
+});
 
 /// Runs the forum-post read and the desktop and agent read of [session]'s
-/// relay, and returns the ids of the posts the list shows, top to bottom,
-/// with what the desktop and agent read failed with, if it did.
+/// relay, and returns the ids of the posts the two found, newest first, with
+/// what the desktop and agent read failed with, if it did, and whether it
+/// was refused access.
 Future<_ForumList> _forumList(_FakeRelaySession session) async {
   final container = _container(session);
   final messages = container
@@ -145,6 +150,9 @@ Future<_ForumList> _forumList(_FakeRelaySession session) async {
         post.eventId,
     ],
     messagesError: messagesError,
+    accessDenied:
+        container.read(forumMessagesProvider(_forum)).value?.accessDenied ??
+        false,
   );
 }
 
@@ -152,6 +160,7 @@ Future<_ForumList> _forumList(_FakeRelaySession session) async {
 Future<List<String>> _postIds(_FakeRelaySession session) async {
   final list = await _forumList(session);
   expect(list.messagesError, isNull);
+  expect(list.accessDenied, isFalse);
   return list.postIds;
 }
 
@@ -348,11 +357,12 @@ void main() {
       };
 
       for (final MapEntry(key: refusedBy, value: session) in refusals.entries) {
-        expect(
-          (await _forumList(session)).messagesError,
-          predicate(isRelayChannelAccessDenied),
-          reason: refusedBy,
-        );
+        final list = await _forumList(session);
+
+        expect(list.accessDenied, isTrue, reason: refusedBy);
+        // The refusal is the read's answer, so a later failure of the read
+        // cannot bring an earlier answer back.
+        expect(list.messagesError, isNull, reason: refusedBy);
       }
       // A refusal is not retried on the other transport.
       expect(refusals['by the bridge']!.historyFilters, hasLength(1));
