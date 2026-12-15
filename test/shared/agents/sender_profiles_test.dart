@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:buzz/shared/agents/quiet_agent_messages.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
@@ -27,7 +29,8 @@ void main() {
       (ref) => requestSenderProfiles(ref, [_agent, _person]),
     );
     container.read(ask);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await session.profileQueried(2);
+    await _untilCached(container, _agent);
 
     expect(container.read(userCacheProvider)[_agent]?.displayName, 'Helper');
     expect(session.profileQueries, [
@@ -45,7 +48,7 @@ void main() {
     addTearDown(container.dispose);
     final ask = Provider<void>((ref) => requestSenderProfiles(ref, [_agent]));
     container.read(ask);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await session.profileQueried(1);
 
     expect(session.directoryReads, 0);
     expect(session.profileQueries, [
@@ -54,9 +57,29 @@ void main() {
   });
 }
 
+/// Completes once [key]'s profile is in the cache.
+Future<void> _untilCached(ProviderContainer container, String key) async {
+  if (container.read(userCacheProvider).containsKey(key)) return;
+  final cached = Completer<void>();
+  final sub = container.listen(userCacheProvider, (_, next) {
+    if (next.containsKey(key) && !cached.isCompleted) cached.complete();
+  });
+  try {
+    await cached.future;
+  } finally {
+    sub.close();
+  }
+}
+
 class _DirectorySession extends RelaySessionNotifier {
   var directoryReads = 0;
   final profileQueries = <List<String>>[];
+  final _queried = <int, Completer<void>>{};
+
+  /// Completes once [count] profile queries were made.
+  Future<void> profileQueried(int count) => profileQueries.length >= count
+      ? Future.value()
+      : _queried.putIfAbsent(count, Completer.new).future;
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -82,6 +105,7 @@ class _DirectorySession extends RelaySessionNotifier {
     }
     final authors = [...?filter.authors];
     profileQueries.add(authors);
+    _queried.remove(profileQueries.length)?.complete();
     return [
       for (final author in authors)
         if (author == _agent)

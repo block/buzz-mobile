@@ -498,7 +498,7 @@ void main() {
       background.complete([
         _profileEvent(id: 'x', pubkey: 'x', createdAt: 1, name: 'X'),
       ]);
-      await pumpEventQueue();
+      await _untilCached(container, 'x');
       expect(cache.state.keys, containsAll(['a', 'b', 'x']));
     },
   );
@@ -528,6 +528,78 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(session.requestCount, 2);
   });
+
+  test('a background parse never holds up a preload', () async {
+    final heldParse = Completer<void>();
+    final parsing = Completer<void>();
+    final session = _RecordingProfileSession(
+      results: [
+        Future.value([
+          _profileEvent(id: 'x', pubkey: 'x', createdAt: 1, name: 'X'),
+        ]),
+        Future.value([
+          _profileEvent(id: 'b', pubkey: 'b', createdAt: 1, name: 'B'),
+        ]),
+      ],
+    );
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        profileEventBatchParserProvider.overrideWithValue((events) async {
+          if (events.any((event) => event.pubkey == 'x')) {
+            parsing.complete();
+            await heldParse.future;
+          }
+          return parseProfileEventBatch(events);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground(['x']);
+    await parsing.future;
+
+    // x's profile is parsing; a preload someone waits on doesn't queue
+    // behind it.
+    expect(
+      await cache.preload(['b']).timeout(const Duration(seconds: 2)),
+      isTrue,
+    );
+    expect(cache.state.keys, ['b']);
+    heldParse.complete();
+    await _untilCached(container, 'x');
+    expect(cache.state.keys, containsAll(['b', 'x']));
+  });
+
+  test(
+    'a link someone sees moves a background key to the foreground',
+    () async {
+      final foreground = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [foreground.future, Future.value(const <NostrEvent>[])],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      final first = cache.preload(['a']);
+      await session.firstRequest.future;
+      cache.requestInBackground(['x']);
+      final next = cache.preload(['b']);
+
+      // A visible link to x asks once more, now with the foreground.
+      expect(cache.needsLinkedLookup('x'), isTrue);
+      cache.requestLinked(['x']);
+      expect(cache.needsLinkedLookup('x'), isFalse);
+      foreground.complete(const []);
+      expect(await Future.wait([first, next]), everyElement(isTrue));
+      expect(session.requestCount, 2);
+      expect(session.requestedFilter?.authors, unorderedEquals(['b', 'x']));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(session.requestCount, 2, reason: 'nothing left in the background');
+    },
+  );
 
   test('admitted profiles are stored and never asked for', () async {
     final session = _RecordingProfileSession();
@@ -821,6 +893,20 @@ void main() {
 
     expect(cache.state['agent']?.displayName, 'Lower ID');
   });
+}
+
+/// Completes once [key]'s profile is in the cache.
+Future<void> _untilCached(ProviderContainer container, String key) async {
+  if (container.read(userCacheProvider).containsKey(key)) return;
+  final cached = Completer<void>();
+  final sub = container.listen(userCacheProvider, (_, next) {
+    if (next.containsKey(key) && !cached.isCompleted) cached.complete();
+  });
+  try {
+    await cached.future;
+  } finally {
+    sub.close();
+  }
 }
 
 NostrEvent _profileEvent({

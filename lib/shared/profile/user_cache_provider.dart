@@ -28,6 +28,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   int _generation = 0;
   bool _flushInFlight = false;
   Future<void> _verificationQueue = Future.value();
+
+  /// The worker slot for lookups nobody waits on ([requestInBackground],
+  /// [admit]), so their parsing never holds up [_verificationQueue].
+  Future<void> _backgroundVerificationQueue = Future.value();
   Timer? _batchTimer;
   Completer<bool>? _batchCompleter;
 
@@ -179,11 +183,14 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// already enrolled. An enrolled key is asked again once after a failure
   /// and then only when the relay reconnects, so a lookup that failed on a
   /// live connection isn't resent on every rebuild. A key another lookup already has on the way still enrolls
-  /// once, so a link to it is retried if that batch fails. Cheap, so a build
-  /// can check it.
+  /// once, so a link to it is retried if that batch fails. A key only a
+  /// background lookup has asked for is needed once more, so a link someone
+  /// sees moves it to the foreground. Cheap, so a build can check it.
   bool needsLinkedLookup(String pubkey) {
     final key = pubkey.toLowerCase();
-    if (_isCached(key) || _linkedUnanswered.contains(key)) return false;
+    if (_isCached(key)) return false;
+    if (_background.contains(key)) return true;
+    if (_linkedUnanswered.contains(key)) return false;
     final absent = _absentSince[key];
     return absent == null || DateTime.now().difference(absent) >= _absentFor;
   }
@@ -213,10 +220,18 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _trackVerified(keys);
     _linkedUnanswered.addAll(keys);
     // Bounded like the absent answers: the oldest unanswered key goes first.
-    while (_linkedUnanswered.length > _maxAbsent) {
-      _linkedUnanswered.remove(_linkedUnanswered.first);
+    if (_linkedUnanswered.length > _maxAbsent) {
+      while (_linkedUnanswered.length > _maxAbsent) {
+        _linkedUnanswered.remove(_linkedUnanswered.first);
+      }
+      _background.retainAll(_linkedUnanswered);
     }
-    if (background) _background.addAll(keys);
+    if (background) {
+      _background.addAll(keys);
+    } else {
+      // Someone sees these now: none waits for the foreground to idle.
+      _background.removeAll(keys);
+    }
     keys.forEach(_scheduleLinked);
     _reconnects ??= ref.listen(
       relaySessionProvider.select((session) => session.status),
@@ -241,7 +256,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Future<bool> admit(List<NostrEvent> events) async {
     if (events.isEmpty) return true;
     final generation = _generation;
-    if (!await _verifyAndMerge(events, generation)) return false;
+    if (!await _verifyAndMerge(events, generation, background: true)) {
+      return false;
+    }
     final keys = {for (final event in events) event.pubkey.toLowerCase()};
     _unrevalidated.removeAll(keys);
     _linkedUnanswered.removeAll(keys);
@@ -476,7 +493,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     final generation = _generation;
     var result = (unanswered: pubkeys.toSet(), failed: false);
     try {
-      result = await _fetchProfiles(pubkeys, generation);
+      result = await _fetchProfiles(pubkeys, generation, background: true);
     } finally {
       if (_isCurrent(generation)) {
         _backgroundInFlight.removeAll(pubkeys);
@@ -494,6 +511,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     List<String> pubkeys,
     int generation, {
     void Function()? onAnswered,
+    bool background = false,
   }) async {
     final unanswered = pubkeys.toSet();
     try {
@@ -505,7 +523,13 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           NostrFilters.profilesBatch(batch),
         );
         if (!_isCurrent(generation)) break;
-        if (!await _verifyAndMerge(events, generation)) break;
+        if (!await _verifyAndMerge(
+          events,
+          generation,
+          background: background,
+        )) {
+          break;
+        }
         // Confirmed by the relay, whether or not it still has a profile.
         _unrevalidated.removeAll(batch);
         _linkedUnanswered.removeAll(batch);
@@ -576,10 +600,20 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _batchTimer ??= Timer(const Duration(milliseconds: 50), _flushPending);
   }
 
-  Future<bool> _verifyAndMerge(List<NostrEvent> events, int generation) {
+  Future<bool> _verifyAndMerge(
+    List<NostrEvent> events,
+    int generation, {
+    bool background = false,
+  }) {
     // Both refresh and preload share one worker slot. Keep this queue across
     // community changes so an old worker cannot overlap a new community's job.
-    final result = _verificationQueue.then((_) async {
+    // Background work has a slot of its own, so it never delays them; a merge
+    // reads the state current when its parsing ends, so the two can't undo
+    // each other.
+    final queue = background
+        ? _backgroundVerificationQueue
+        : _verificationQueue;
+    final result = queue.then((_) async {
       if (!_isCurrent(generation)) return false;
       // Match live-cache admission before parsing. In particular, a malformed
       // stale profile must not fail a refresh that previously ignored it.
@@ -602,10 +636,15 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     });
     // Callers receive the original error; only the sequencing tail recovers so
     // one rejected batch does not poison all future refreshes.
-    _verificationQueue = result.then<void>(
+    final tail = result.then<void>(
       (_) {},
       onError: (Object error, StackTrace stack) {},
     );
+    if (background) {
+      _backgroundVerificationQueue = tail;
+    } else {
+      _verificationQueue = tail;
+    }
     return result;
   }
 
