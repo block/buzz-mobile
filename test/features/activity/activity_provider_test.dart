@@ -788,6 +788,51 @@ void main() {
     expect(ids, isNot(contains(id(40))));
   });
 
+  test('a source whose page fails keeps the rows it showed past its last '
+      'loaded page', () async {
+    final session = _RecordingSessionNotifier();
+    String id(int i) => 'm-${i.toString().padLeft(2, '0')}';
+    // 51 mentions; the newest 50 show.
+    for (var i = 0; i < 51; i++) {
+      session.seed(_mentionEvent(id(i), 100 + i));
+    }
+    final container = _quietContainer(session, 'a' * 64, const []);
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await pumpEventQueue();
+    expect(inbox.read(), hasLength(50));
+
+    // An agents-only mention pushes m-01 out of the window, and the page that
+    // would read it fails.
+    session.seed(
+      NostrEvent(
+        id: 'agents-only',
+        pubkey: 'agent_pk',
+        createdAt: 200,
+        kind: 9,
+        tags: const [
+          ['p', 'me_pk'],
+          ['h', 'channel-1'],
+          ['audience', 'agents'],
+        ],
+        content: 'progress',
+        sig: '',
+      ),
+    );
+    session.failPages = true;
+    await container.read(activityProvider.notifier).refresh();
+    await pumpEventQueue();
+
+    final feed = container.read(activityProvider).requireValue;
+    expect(feed.complete, isFalse);
+    final ids = feed.mentions.map((item) => item.id).toList();
+    expect(ids, hasLength(50));
+    expect(ids.last, id(1));
+    expect(ids, isNot(contains(id(0))));
+  });
+
   test('an approval that arrives while the first read pages past quiet '
       'messages reaches Activity', () async {
     const start = 1_800_000_000;
@@ -1315,6 +1360,54 @@ void main() {
       }
       final feed = await load(session);
       expect(feed.mentions.map((item) => item.id), ['real']);
+    });
+
+    test('a mention read that fails keeps its rows past what the DM read '
+        'loaded', () async {
+      // A channel-less mention and an older DM that mentions me: both show
+      // as mentions, but only the DM comes through the DM read.
+      final session = _RecordingSessionNotifier()
+        ..seed(
+          const NostrEvent(
+            id: 'note',
+            pubkey: 'other_pk',
+            createdAt: 1_700_000_200,
+            kind: 1,
+            tags: [
+              ['p', 'me_pk'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        )
+        ..seed(message('dm', 100, channel: 'dm-1'));
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(activityProvider, (_, _) {});
+      addTearDown(sub.close);
+      await container.read(channelsProvider.future);
+      var feed = await container.read(activityProvider.future);
+      expect(feed.mentions.map((item) => item.id), ['note', 'dm']);
+
+      // The batch fails, and so does the mention read's fallback; the DM
+      // read still loads.
+      session
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      await container.read(activityProvider.notifier).refresh();
+      await pumpEventQueue();
+      feed = container.read(activityProvider).requireValue;
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), ['note', 'dm']);
     });
 
     test('a DM-only event never moves the mention cursor', () async {

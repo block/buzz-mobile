@@ -56,8 +56,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   ];
 
   /// For each incomplete feed this notifier read, the categories of the
-  /// sources that failed to load ([_keepFailed]).
-  final _failedCategories = Expando<Set<String>>();
+  /// sources that failed to load, each with how far its own query read
+  /// ([_keepFailed]): the raw relay cursor of its last page that loaded, or
+  /// null when even its first page failed.
+  final _failedCategories = Expando<Map<String, _Cursor?>>();
 
   void Function()? _unsubscribeAddressed;
   final List<void Function()> _unsubscribeDms = [];
@@ -590,7 +592,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final refill = await _refillPastQuiet(
       session,
       filters,
-      fetched.events,
+      fetched,
       generation,
     );
     final events = [
@@ -677,8 +679,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete: fetched.failed.isEmpty && refill.failed.isEmpty,
     );
     _failedCategories[response] = {
-      for (final index in {...fetched.failed, ...refill.failed})
-        sourceCategories[index],
+      for (final index in fetched.failed) sourceCategories[index]: null,
+      for (final MapEntry(key: index, value: cursor) in refill.failed.entries)
+        sourceCategories[index]: cursor,
     };
     _requestUnknownSenders(
       response,
@@ -698,11 +701,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   /// [next], with [shown]'s rows for each source that failed to load in
   /// [next]: one that loaded is replaced, even when it is empty now. A failed
-  /// source keeps every row [next] loaded for it first, then only [shown]'s
-  /// rows older than those, to fill what its failed page would have read; a
-  /// row gone from the loaded part isn't brought back. It keeps no more rows
-  /// than the larger of its two reads showed, so failing again and again
-  /// never grows it. The result reports the read incomplete.
+  /// source keeps every row [next] loaded for it first, then [shown]'s rows
+  /// past what its own query read: older than its last page that loaded, so a
+  /// row gone from that part isn't brought back, or any row when even its
+  /// first page failed. Rows other queries loaded into the same category
+  /// (a DM that mentions the reader) say nothing about where that query
+  /// stopped. It keeps no more rows than the larger of its two reads showed,
+  /// so failing again and again never grows it. The result reports the read
+  /// incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final failed = _failedCategories[next];
     if (next.complete || failed == null) return next;
@@ -713,16 +719,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ]..sort(_feedOrder);
     List<FeedItem> of(String category) {
       final loaded = rows(next, category);
-      if (!failed.contains(category)) return loaded;
+      if (!failed.containsKey(category)) return loaded;
+      final read = failed[category];
       final before = rows(shown, category);
-      final last = loaded.lastOrNull;
       return [
         ...loaded,
         for (final item in before)
           if (!loadedIds.contains(item.id) &&
-              (last == null || _feedOrder(item, last) > 0))
+              (read == null || read.precedes(item)))
             item,
-      ].take(max(before.length, loaded.length)).toList();
+      ].take(max(before.length, loaded.length)).toList()..sort(_feedOrder);
     }
 
     final kept = HomeFeedResponse(
@@ -781,18 +787,21 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// own window from the batched result (the bridge concatenates every
   /// filter's newest `limit` matches), then pages past a window that lost
   /// items to the quiet filter, a few pages at most, refilling only up to the
-  /// original limit. Returns the non-quiet events found on those pages, and
-  /// the sources (by index) a page read failed for.
-  Future<({List<NostrEvent> events, Set<int> failed})> _refillPastQuiet(
+  /// original limit. A filter whose first read failed isn't paged. Returns
+  /// the non-quiet events found on those pages, and the sources (by index) a
+  /// page read failed for, each with the cursor that page started from.
+  Future<({List<NostrEvent> events, Map<int, _Cursor> failed})>
+  _refillPastQuiet(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
-    List<NostrEvent> fetched,
+    ({List<NostrEvent> events, Set<int> failed}) fetched,
     int generation,
   ) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
-    final failed = <int>{};
+    final failed = <int, _Cursor>{};
     for (final (index, filter) in filters.indexed) {
+      if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
       // Only the retained window is marked seen: matches past the cap came
       // from overlapping sources and may still belong on a later page.
@@ -809,7 +818,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         return kept;
       }
 
-      var page = window(fetched);
+      var page = window(fetched.events);
       var visible = page.where((e) => !isQuietAgentMessage(e.tags)).length;
       for (var i = 0; i < maxPages; i++) {
         if (page.length < filter.limit || visible >= filter.limit) break;
@@ -826,7 +835,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           ),
         ], generation);
         if (next.failed.isNotEmpty) {
-          failed.add(index);
+          failed[index] = (createdAt: last.createdAt, id: last.id);
           break;
         }
         page = window(next.events);
@@ -929,6 +938,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   Future<void> refresh() async {
     await _queueRefresh(_subscriptionGeneration);
   }
+}
+
+/// A relay history cursor: a page ends at this event, and the next one starts
+/// after it, as `until` with `before_id` does.
+typedef _Cursor = ({int createdAt, String id});
+
+extension on _Cursor {
+  /// Whether this cursor comes before [item] in relay order (newest first,
+  /// ties by ascending id), so [item] lies past what a page ending here read.
+  bool precedes(FeedItem item) =>
+      item.createdAt < createdAt ||
+      (item.createdAt == createdAt && item.id.compareTo(id) > 0);
 }
 
 /// A generation-owned, in-flight hidden-DM resurface attempt. `generation` ties
