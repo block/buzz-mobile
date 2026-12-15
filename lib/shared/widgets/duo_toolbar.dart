@@ -65,6 +65,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
     required this.strip,
     required this.active,
     this.showsAdjacentConversation = false,
+    this.besideConversation = false,
     this.contentInsets = EdgeInsets.zero,
     this.leadingSlots = 0,
     required super.child,
@@ -74,6 +75,10 @@ class DuoToolbarScope extends InheritedModel<Object> {
   final FoldStrip? strip;
   final bool active;
   final bool showsAdjacentConversation;
+
+  /// Whether this is the list pane laid out beside the conversation pane,
+  /// whether or not a conversation is selected.
+  final bool besideConversation;
   final EdgeInsets contentInsets;
 
   /// Space above detail actions for the workspace's persistent rail controls.
@@ -81,6 +86,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
 
   static const Object _stripAspect = #strip;
   static const Object _adjacentAspect = #adjacent;
+  static const Object _besideAspect = #beside;
 
   static DuoToolbarScope? maybeOf(BuildContext context) =>
       InheritedModel.inheritFrom<DuoToolbarScope>(context);
@@ -104,9 +110,19 @@ class DuoToolbarScope extends InheritedModel<Object> {
       )?.showsAdjacentConversation ??
       false;
 
+  /// Whether the enclosing pane is the list beside the conversation pane,
+  /// depending on nothing else.
+  static bool besideConversationOf(BuildContext context) =>
+      InheritedModel.inheritFrom<DuoToolbarScope>(
+        context,
+        aspect: _besideAspect,
+      )?.besideConversation ??
+      false;
+
   @override
   bool updateShouldNotify(DuoToolbarScope oldWidget) =>
       showsAdjacentConversation != oldWidget.showsAdjacentConversation ||
+      besideConversation != oldWidget.besideConversation ||
       strip != oldWidget.strip ||
       active != oldWidget.active ||
       contentInsets != oldWidget.contentInsets ||
@@ -120,6 +136,8 @@ class DuoToolbarScope extends InheritedModel<Object> {
       (dependencies.contains(_stripAspect) && strip != oldWidget.strip) ||
       (dependencies.contains(_adjacentAspect) &&
           showsAdjacentConversation != oldWidget.showsAdjacentConversation) ||
+      (dependencies.contains(_besideAspect) &&
+          besideConversation != oldWidget.besideConversation) ||
       (dependencies.contains(#contentInsets) &&
           contentInsets != oldWidget.contentInsets);
 }
