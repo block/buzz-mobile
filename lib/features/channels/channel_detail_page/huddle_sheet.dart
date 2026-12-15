@@ -757,8 +757,7 @@ class _MobileHuddleCallPage extends HookConsumerWidget {
     final remotePubkeys = participantPubkeys
         .where((pubkey) => pubkey != localPubkey)
         .toList(growable: false);
-    // The profile-updates provider preloads when the roster changes, so
-    // speaker-level rebuilds don't ask for profiles again.
+    ref.read(userCacheProvider.notifier).preload(participantPubkeys);
     ref.watch(
       _huddleParticipantProfileUpdatesProvider(invite.ephemeralChannelId),
     );
