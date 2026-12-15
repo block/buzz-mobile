@@ -141,8 +141,9 @@ validate on a build machine whose default Xcode matches.
 
 The native cryptography dependency is pinned upstream C source in
 `ios/BuzzPushKit/Sources/CSecp256k1`; it requires no Swift build-plugin approval.
-GitHub's mobile CI uses the same Xcode version on its `xcode-27` runner.
-Release builds configure their toolchain separately.
+GitHub's mobile CI uses the same Xcode version on its `xcode-27` runner (see
+`DEVELOPER_DIR` in `.github/workflows/ci.yml`). Release builds configure their
+toolchain separately.
 
 ## Run
 
