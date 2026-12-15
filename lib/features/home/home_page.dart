@@ -47,6 +47,19 @@ import 'home_screen_shortcut_host.dart';
 import 'messages_navigation_bar.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
 
+import '../../shared/diagnostics/diagnostic_navigation_observer.dart';
+import '../../shared/deeplink/deep_link.dart';
+import '../../shared/deeplink/pending_deep_link_provider.dart';
+import '../../shared/shortcuts/home_screen_shortcuts.dart';
+import '../../shared/relay/relay.dart' show myPubkeyProvider;
+import '../agents/agents_page.dart';
+import '../channels/channel_detail_page.dart';
+import '../channels/channels_provider.dart';
+import '../profile/user_profile_sheet.dart';
+import 'home_launcher.dart';
+import 'home_side_sheets.dart';
+
+part 'home_page/voice.dart';
 part 'home_page/disturbance.dart';
 part 'home_page/bar_leaves.dart';
 part 'home_page/community_shortcuts.dart';
@@ -60,6 +73,7 @@ class HomePage extends HookConsumerWidget {
     required this.onAgents,
     required this.openBestieConversation,
     this.agentsTabBuilder,
+    this.voiceNavigation,
     this.communityInvitePageBuilder,
     this.mePageBuilder,
     this.backgroundHost,
@@ -67,6 +81,7 @@ class HomePage extends HookConsumerWidget {
     super.key,
   });
 
+  final HomeVoiceNavigation? voiceNavigation;
   final WidgetBuilder settingsPageBuilder;
   final ValueChanged<BuildContext> onAgents;
 
@@ -137,7 +152,9 @@ class HomePage extends HookConsumerWidget {
     final communitySurfaceProgress = useState(0.0);
     final voiceScope = ref.watch(meSyncProvider);
     final selectedTab = useState(
-      !ios && strip != null && !wide ? MobileTab.messages : MobileTab.home,
+      voiceNavigation != null || (!ios && strip != null && !wide)
+          ? MobileTab.messages
+          : MobileTab.home,
     );
     final revealMessagesOnOpen = useRef(false);
     revealMessagesOnOpen.value = hasRail || fullWidthHome;
@@ -227,7 +244,6 @@ class HomePage extends HookConsumerWidget {
     final hasUnreadInbox = ref.watch(inboxHasUnreadProvider);
     // Only those the user hasn't hidden in Settings.
     final extensionDestinations = ref.watch(shownExtensionDestinationsProvider);
-    final inboxLabel = hasUnreadInbox ? 'Activity, unread items' : 'Activity';
     final newChat = useValueNotifier<VoidCallback?>(null);
     final newWorkspace = useValueNotifier<VoidCallback?>(null);
     final newChannel = useValueNotifier<VoidCallback?>(null);
@@ -339,6 +355,22 @@ class HomePage extends HookConsumerWidget {
       return true;
     }
 
+    final voice = _useVoiceHome(
+      context,
+      ref,
+      voiceNavigation,
+      conversations,
+      activityConversations,
+      currentTab: currentTab,
+      changeTab: changeTab,
+      mayDisturb: mayDisturb,
+      openSearch: openSearch,
+      openSettings: openSettings,
+      openInbox: openInbox,
+      openAgents: openAgentsPage,
+      wide: wide,
+    );
+
     changeTabLater.value = changeTab;
     // Every open in a pane. Messages' chat shows only on Messages when the
     // current tab hides it, so the open switches there first.
@@ -401,6 +433,12 @@ class HomePage extends HookConsumerWidget {
           onPressed: () {
             if (mayDisturb(const _SwitchCommunity())) openSwitcher();
           },
+        ),
+      if (voiceNavigation == null)
+        (
+          label: 'Voice Home',
+          symbol: 'mic',
+          onPressed: () => cover(voice.openLauncher),
         ),
       if (canInvite && communityInvitePageBuilder != null)
         (
@@ -491,74 +529,6 @@ class HomePage extends HookConsumerWidget {
       semanticLabel: 'Search',
       onPressed: openSearch,
     );
-    Widget newMessageButton() => defaultTargetPlatform == TargetPlatform.iOS
-        ? IosMessageCreateButton(
-            key: const ValueKey('home-bottom-new'),
-            actions: creationActions,
-            icon: 'compose',
-            dividerBefore: const {3},
-            accessibilityLabel: 'New message',
-            width: mobileTabBarHeight,
-            height: mobileTabBarHeight,
-            plain: false,
-          )
-        : AndroidExpandingMenuButton(
-            key: const ValueKey('home-bottom-new'),
-            label: 'New message',
-            actions: creationActions,
-            mayOpen: mayCover,
-            dividerBefore: const {3},
-            width: mobileTabBarHeight,
-            height: mobileTabBarHeight,
-            trigger: const Icon(BuzzIcons.edit),
-            blurBackground: true,
-            floating: true,
-          );
-    Widget activityButton() => NavigationIconButton(
-      icon: IosGlassNavigationIcon.bell,
-      materialIcon: BuzzIcons.bell,
-      semanticLabel: inboxLabel,
-      onPressed: openInbox,
-      overlay: ExcludeSemantics(
-        child: Center(
-          child: AnimatedOpacity(
-            opacity: hasUnreadInbox ? 1 : 0,
-            duration: reducedMotion
-                ? Duration.zero
-                : const Duration(milliseconds: 150),
-            curve: Curves.easeOut,
-            child: SizedBox.square(
-              key: const Key('home-inbox-badge'),
-              dimension: 24,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Positioned(
-                    top: 0,
-                    right: 2,
-                    child: Container(
-                      key: const Key('home-inbox-dot'),
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: context.colors.primary,
-                        border: Border.all(
-                          color: defaultTargetPlatform == TargetPlatform.android
-                              ? context.buzz.surfaceApp
-                              : context.controlSurface,
-                          width: 2,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
     Widget catchUp(BuildContext _, {bool visible = true}) => CatchUpPage(
       key: ValueKey(communityId),
       visible: visible,
@@ -612,7 +582,7 @@ class HomePage extends HookConsumerWidget {
           return [
             searchButton(),
             const SizedBox(width: Grid.xs),
-            activityButton(),
+            _activityButton(context, hasUnreadInbox, reducedMotion, openInbox),
             // Home isn't a tab here, and the list's Home row is missing while
             // the list fails to load, so keep Settings and community
             // switching in the header.
@@ -859,7 +829,7 @@ class HomePage extends HookConsumerWidget {
               canOpen: mayCover,
             ),
             const SizedBox(width: Grid.xs),
-            newMessageButton(),
+            _newMessageButton(creationActions, mayCover),
           ],
         ),
       ),
@@ -1194,8 +1164,21 @@ class HomePage extends HookConsumerWidget {
       },
       child: workspace,
     );
-    return defaultTargetPlatform == TargetPlatform.android
+    final tabs = defaultTargetPlatform == TargetPlatform.android
         ? MenuSnapshotBoundary(child: shortcuts)
         : shortcuts;
+    if (voiceNavigation == null) return tabs;
+    return HomeSideSheets(
+      side: voice.side,
+      voiceRaised: voiceNavigation!.raised.value,
+      onChange: voice.changeSide,
+      home: HomeBriefing(voiceRaised: voiceNavigation!.raised.value),
+      messages: tabs,
+      activity: AdaptiveConversationDestination(
+        preferredListWidth: sidebarWidth,
+        listToolbarSlots: 1,
+        child: ActivityPage(onClose: () => voice.changeSide(null)),
+      ),
+    );
   }
 }

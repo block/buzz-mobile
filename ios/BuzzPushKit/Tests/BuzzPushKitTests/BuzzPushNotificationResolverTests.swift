@@ -312,6 +312,21 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     XCTAssertEqual(result?.0.body, "lower ID")
   }
 
+  func testBroadcastReplyCarriesDirectReferenceWithoutOpeningAThread() throws {
+    let parent = String(repeating: "a", count: 64)
+    let root = String(repeating: "b", count: 64)
+    let answer = event(content: "The rollout is ready.", tags: [
+      ["h", Self.channelID], ["e", root, "", "root"], ["e", parent, "", "reply"],
+      ["broadcast", "1"],
+    ])
+    let result = try XCTUnwrap(BuzzPushNotificationResolver.decodeResolution(
+      events: [answer], community: community()
+    )?.0)
+    XCTAssertEqual(result.body, "The rollout is ready.")
+    XCTAssertEqual(result.replyToEventID, parent)
+    XCTAssertNil(result.navigationTarget?.threadRootID)
+  }
+
   func testMissingSenderNameOmitsLabelWithoutExposingKey() {
     // Keep identity in the routing payload, but do not use it as a display name.
     let senders: [(pubkey: String, title: String)] = [

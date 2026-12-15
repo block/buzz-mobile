@@ -102,6 +102,7 @@ class ActivityPage extends HookConsumerWidget {
   const ActivityPage({
     this.tabReselection,
     this.showClose = true,
+    this.onClose,
     this.leading,
     this.actions = const [],
     super.key,
@@ -113,12 +114,21 @@ class ActivityPage extends HookConsumerWidget {
 
   /// Shows a close control. Off when Activity is a top-level tab.
   final bool showClose;
+  final VoidCallback? onClose;
 
   /// Notifies this page when its already-selected tab is tapped again.
   final ValueListenable<int>? tabReselection;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    void close() {
+      if (onClose case final dismiss?) {
+        dismiss();
+      } else {
+        Navigator.of(context).pop();
+      }
+    }
+
     final feedAsync = ref.watch(activityProvider);
     final channelsAsync = ref.watch(channelsProvider);
     final filter = useState(InboxFilter.all);
@@ -697,7 +707,7 @@ class ActivityPage extends HookConsumerWidget {
                       nativeLeading: IosNavigationAction(
                         label: 'Close activity',
                         symbol: 'xmark',
-                        onPressed: () => Navigator.of(context).pop(),
+                        onPressed: close,
                       ),
                     ),
                   Padding(
@@ -746,8 +756,7 @@ class ActivityPage extends HookConsumerWidget {
                                             navigationPrimaryForeground(
                                               context,
                                             ),
-                                        onPressed: () =>
-                                            Navigator.of(context).pop(),
+                                        onPressed: close,
                                       ),
                                     )
                                   : IconButton(
@@ -756,8 +765,7 @@ class ActivityPage extends HookConsumerWidget {
                                         context,
                                       ),
                                       icon: const Icon(BuzzIcons.x),
-                                      onPressed: () =>
-                                          Navigator.of(context).pop(),
+                                      onPressed: close,
                                     ),
                             if (showClose &&
                                 !closeInRail &&

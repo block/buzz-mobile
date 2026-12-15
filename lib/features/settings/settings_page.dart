@@ -31,6 +31,8 @@ import '../../shared/push/push_relay_capability_provider.dart';
 import '../../shared/push/push_bootstrap.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/utils/string_utils.dart';
+import '../home/home_direct_nova.dart';
+import '../home/home_speech_playback.dart';
 import '../pairing/pairing_provider.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/app_list.dart';
@@ -48,6 +50,7 @@ part 'settings_page/connection_section.dart';
 part 'settings_page/notifications_section.dart';
 part 'settings_page/builderlab_account_section.dart';
 part 'settings_page/diagnostics_section.dart';
+part 'settings_page/home_voice_section.dart';
 part 'settings_page/extensions_section.dart';
 
 Widget _emptyProfileEditPage(BuildContext context) => const SizedBox.shrink();
@@ -102,6 +105,7 @@ class SettingsPage extends HookConsumerWidget {
           );
 
     final wide = usesConversationPanes(context, strip: strip);
+    final directNova = ref.watch(homeDirectNovaEnabledProvider);
 
     final sections = <(String, Widget)>[
       ('Status', _StatusSection(onSetStatus: onSetStatus)),
@@ -113,6 +117,7 @@ class SettingsPage extends HookConsumerWidget {
           onEditProfileDescription: onEditProfileDescription,
         ),
       ),
+      if (directNova) ('Home voice', const _HomeVoiceSection()),
       ('Follow-up behavior', const _FollowUpSetting()),
       if (_notificationsVisible(ref))
         ('Notifications', const _NotificationsSection()),
@@ -261,6 +266,7 @@ class SettingsPage extends HookConsumerWidget {
                       onEditDisplayName: onEditDisplayName,
                       onEditProfileDescription: onEditProfileDescription,
                     ),
+                    if (directNova) const _HomeVoiceSection(showTitle: true),
                     const _FollowUpSetting(),
                     const _NotificationsSection(),
                     if (_extensionsVisible(ref))

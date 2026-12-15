@@ -98,3 +98,81 @@ class _TabBarFade extends StatelessWidget {
           ),
   );
 }
+
+Widget _newMessageButton(
+  List<({String label, String symbol, VoidCallback? onPressed})>
+  creationActions,
+  bool Function() mayCover,
+) => defaultTargetPlatform == TargetPlatform.iOS
+    ? IosMessageCreateButton(
+        key: const ValueKey('home-bottom-new'),
+        actions: creationActions,
+        icon: 'compose',
+        dividerBefore: const {3},
+        accessibilityLabel: 'New message',
+        width: mobileTabBarHeight,
+        height: mobileTabBarHeight,
+        plain: false,
+      )
+    : AndroidExpandingMenuButton(
+        key: const ValueKey('home-bottom-new'),
+        label: 'New message',
+        actions: creationActions,
+        mayOpen: mayCover,
+        dividerBefore: const {3},
+        width: mobileTabBarHeight,
+        height: mobileTabBarHeight,
+        trigger: const Icon(BuzzIcons.edit),
+        blurBackground: true,
+        floating: true,
+      );
+Widget _activityButton(
+  BuildContext context,
+  bool hasUnreadInbox,
+  bool reducedMotion,
+  VoidCallback openInbox,
+) => NavigationIconButton(
+  icon: IosGlassNavigationIcon.bell,
+  materialIcon: BuzzIcons.bell,
+  semanticLabel: hasUnreadInbox ? 'Activity, unread items' : 'Activity',
+  onPressed: openInbox,
+  overlay: ExcludeSemantics(
+    child: Center(
+      child: AnimatedOpacity(
+        opacity: hasUnreadInbox ? 1 : 0,
+        duration: reducedMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 150),
+        curve: Curves.easeOut,
+        child: SizedBox.square(
+          key: const Key('home-inbox-badge'),
+          dimension: 24,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                top: 0,
+                right: 2,
+                child: Container(
+                  key: const Key('home-inbox-dot'),
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: context.colors.primary,
+                    border: Border.all(
+                      color: defaultTargetPlatform == TargetPlatform.android
+                          ? context.buzz.surfaceApp
+                          : context.controlSurface,
+                      width: 2,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  ),
+);

@@ -9,6 +9,7 @@ import 'package:buzz/features/age_gate/age_signal_push_bootstrap.dart';
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
 import 'package:buzz/features/home/home_page.dart';
+import 'package:buzz/features/home/home_launcher.dart';
 import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/huddle/huddle.dart';
@@ -197,6 +198,7 @@ void main() {
 
     expect(find.byType(AgeRestrictionPage), findsOneWidget);
     expect(find.byType(HomePage), findsNothing);
+    expect(find.byType(HomeLauncher), findsNothing);
   });
 
   for (final (name, badge, expected) in [
@@ -383,6 +385,17 @@ void main() {
     testWidgets('normal app and push start before native $outcome result', (
       tester,
     ) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
       // Only a check that finishes allowed releases the native restriction,
       // which a live process may still hold from an earlier engine; the
       // first, still-pending build releases nothing.
@@ -420,6 +433,18 @@ void main() {
       );
       await tester.pump();
       expect(find.byType(HomePage), findsOneWidget);
+      final preview =
+          tester.widget<HomePage>(find.byType(HomePage)).voiceNavigation !=
+          null;
+      if (const bool.fromEnvironment('BUZZ_VOICE_HOME')) {
+        expect(preview, isTrue);
+      }
+      // iOS mounts the launcher after its native composition layer is ready.
+      await tester.pump();
+      expect(
+        find.byType(HomeLauncher),
+        preview ? findsOneWidget : findsNothing,
+      );
       expect(find.byType(BuzzPushBootstrap), findsOneWidget);
       expect(relaySession.builds, 1);
       expect(requests, 1);
@@ -448,6 +473,10 @@ void main() {
         restricted ? findsOneWidget : findsNothing,
       );
       expect(find.byType(HomePage), restricted ? findsNothing : findsOneWidget);
+      expect(
+        find.byType(HomeLauncher),
+        preview && !restricted ? findsOneWidget : findsNothing,
+      );
       expect(
         find.byType(BuzzPushBootstrap),
         restricted ? findsNothing : findsOneWidget,

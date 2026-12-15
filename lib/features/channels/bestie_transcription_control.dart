@@ -311,7 +311,7 @@ class BestieTranscriptionControl extends HookConsumerWidget {
           error.value ??
           (progress.error == null
               ? null
-              : 'Could not send transcript. Recording saved.'),
+              : 'Could not send transcript. Saved for retry.'),
       cancelled: cancelOnRelease,
       start: start,
       finish: finish,
