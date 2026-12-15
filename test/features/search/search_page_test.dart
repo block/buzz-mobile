@@ -737,6 +737,62 @@ void main() {
     });
   }
 
+  // With the keyboard down, a paste too tall for the body scrolls clear of
+  // the bottom safe area (a three-button navigation bar here), which the
+  // page's SafeArea leaves to the body.
+  testWidgets('scrolls a long no-results message clear of the bottom safe '
+      'area with the keyboard down', (tester) async {
+    const safeBottom = 48.0;
+    final query = 'x' * 900;
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          searchProvider.overrideWith(
+            () => _FakeSearchNotifier(SearchState(query: query)),
+          ),
+          recentSearchesProvider.overrideWith(
+            () => _FakeRecentSearchesNotifier(const []),
+          ),
+          profileProvider.overrideWith(() => _FakeProfileNotifier()),
+        ],
+        child: Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              padding: const EdgeInsets.only(bottom: safeBottom),
+              viewPadding: const EdgeInsets.only(bottom: safeBottom),
+            ),
+            child: const SearchPage(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final noResults = find.byKey(const Key('search-no-results-state'));
+    final message = find.text("No results for '$query'");
+    const safeTop = 640.0 - safeBottom;
+
+    expect(noResults, findsOneWidget);
+    final rect = tester.getRect(message);
+    expect(rect.bottom, greaterThan(safeTop));
+
+    // Start above the safe area: a drag inside the padding doesn't scroll.
+    final stateTop = tester.getRect(noResults).top;
+    await tester.dragFrom(
+      Offset(180, (stateTop + safeTop) / 2),
+      Offset(0, -rect.height),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.getRect(message).bottom, lessThanOrEqualTo(safeTop));
+    expect(tester.takeException(), isNull);
+  });
+
   // Search opens with the keyboard up. The prompt (the icon and the text
   // under it) and the failed channel search notice are centred in the body
   // the keyboard leaves visible, and scroll when a small screen and a large

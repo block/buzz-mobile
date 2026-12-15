@@ -5,7 +5,9 @@ part of '../search_page.dart';
 /// The page does not resize for the keyboard, so its body runs to the bottom
 /// of the screen. Centring in all of it puts a state half behind the keyboard
 /// that Search opens with. The bottom inset follows the keyboard frame by
-/// frame; with it down the child is centred in the whole body.
+/// frame; with it down the child is centred in the body above the bottom
+/// safe area (the home indicator or navigation bar), which the page's
+/// `SafeArea` leaves to the body.
 ///
 /// A child taller than that space, on a small screen or at a large text size,
 /// scrolls in place of being cut off.
@@ -20,7 +22,11 @@ class _CentredAboveKeyboard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      padding: EdgeInsets.only(
+        bottom:
+            MediaQuery.paddingOf(context).bottom +
+            MediaQuery.viewInsetsOf(context).bottom,
+      ),
       child: Center(child: SingleChildScrollView(child: child)),
     );
   }
