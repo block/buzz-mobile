@@ -1,14 +1,17 @@
 import 'dart:async';
 
 import 'package:buzz/shared/relay/gif_capability.dart';
+
 import 'dart:collection';
 
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_discovery_fetch.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_proof.dart';
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -84,8 +87,10 @@ class Harness {
             fetches++;
             final next = discovery;
             if (next is Exception) throw next;
-            if (next is Future<Object?>) return await next;
-            return next;
+            return Nip11Document(
+              next is Future<Object?> ? await next : next,
+              responseUrl: responseUrl,
+            );
           },
         ),
         verifiedProfileProofCheckerProvider.overrideWithValue(
@@ -99,6 +104,10 @@ class Harness {
   final relay = FakeRelay();
   late final ProviderContainer container;
   Object discovery = discoveryDocument(authority);
+
+  /// The discovery response's final URL: the relay's own origin unless a test
+  /// redirects it elsewhere or hides it.
+  Uri? responseUrl = Uri.parse('https://relay.test/');
   int fetches = 0;
 
   Map<String, VerifiedProfile> get profiles =>
@@ -448,6 +457,21 @@ void main() {
     );
   });
 
+  journey('discovery refresh does not reread a healthy sender batch', (h) {
+    h.relay.seed([signedProjection(profileTags(subjectA))]);
+    h.start([subjectA]);
+    final before = h.profiles;
+    final filters = h.dFilters.length;
+    expect(before[subjectA]?.checked, isTrue);
+    expect(h.fetches, 1);
+    expect(filters, 1);
+
+    h.async.elapse(const Duration(minutes: 5, seconds: 1));
+    expect(h.fetches, 2);
+    expect(h.dFilters.length, filters);
+    expect(h.profiles, same(before));
+  });
+
   journey('a short response proves absence and clears the record', (h) {
     h.relay.seed([
       signedProjection(profileTags(subjectA)),
@@ -499,5 +523,239 @@ void main() {
     h.settle();
     expect(h.dFilters.single['#d'], [subjectA]);
     expect(h.profiles[subjectA]?.displayName, 'Ada Lovelace');
+  });
+
+  group('confirmed export', () {
+    VerifiedProfileExport? exportOf(Harness h, {int? limit}) {
+      final notifier = h.container.read(verifiedProfilesProvider.notifier);
+      final config = h.container.read(relayConfigProvider);
+      return limit == null
+          ? notifier.confirmedExport(config)
+          : notifier.confirmedExport(config, limit: limit);
+    }
+
+    int nowMillis() => clock.now().millisecondsSinceEpoch;
+
+    journey('lists confirmed heads and absences, newest interest first', (h) {
+      final started = nowMillis();
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA, subjectB]);
+
+      final export = exportOf(h)!;
+      expect(export.authority, authority.pubkey);
+      expect(export.disabled, isFalse);
+      expect(
+        [for (final c in export.confirmations) c.pubkey],
+        [subjectB, subjectA],
+      );
+      expect(
+        export.confirmations.first.head,
+        isNull,
+        reason: 'a short response proves B has no record',
+      );
+      expect(export.confirmations.last.head?.getTagValue('d'), subjectA);
+      for (final confirmation in export.confirmations) {
+        expect(
+          confirmation.confirmedAt,
+          inInclusiveRange(started, nowMillis()),
+        );
+      }
+      expect(
+        exportOf(h, limit: 1)!.confirmations.single.pubkey,
+        subjectB,
+        reason: 'the most recently tracked subject is kept first',
+      );
+    });
+
+    journey('a full response that omits a subject confirms nothing', (h) {
+      // Two events for A fill a two-subject response, so B's silence may be
+      // truncation, not absence, and the response is no proof for A either.
+      h.relay.seed([
+        signedProjection(profileTags(subjectA), createdAt: 2000),
+        signedProjection(profileTags(subjectA, name: 'Ada K'), createdAt: 2100),
+      ]);
+      h.start([subjectA, subjectB]);
+
+      expect(h.profiles[subjectA]?.checked, isTrue, reason: 'the UI mark');
+      expect(exportOf(h)!.confirmations, isEmpty);
+    });
+
+    journey('a disconnect confirms nothing until a fresh subscription does', (
+      h,
+    ) {
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      final first = exportOf(h)!.confirmations.single.confirmedAt;
+
+      h.relay.drop();
+      h.settle(10);
+      expect(exportOf(h), isNull, reason: 'discovery is no longer fresh');
+
+      h.async.elapse(const Duration(seconds: 5));
+      final again = exportOf(h)!.confirmations.single;
+      expect(again.pubkey, subjectA);
+      expect(again.confirmedAt, greaterThan(first));
+    });
+
+    journey('a newer live head moves its confirmation; an older one does not', (
+      h,
+    ) {
+      h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+      h.start([subjectA]);
+      final first = exportOf(h)!.confirmations.single.confirmedAt;
+
+      h.async.elapse(const Duration(seconds: 30));
+      h.relay.deliver(
+        signedProjection(profileTags(subjectA, name: 'Ada K'), createdAt: 2100),
+      );
+      h.settle();
+      final newer = exportOf(h)!.confirmations.single;
+      expect(newer.head?.createdAt, 2100);
+      expect(newer.confirmedAt, greaterThanOrEqualTo(first + 30000));
+
+      h.async.elapse(const Duration(seconds: 30));
+      h.relay.deliver(
+        signedProjection(profileTags(subjectA, name: 'Old'), createdAt: 1500),
+      );
+      h.settle();
+      final unchanged = exportOf(h)!.confirmations.single;
+      expect(unchanged.head?.createdAt, 2100);
+      expect(unchanged.confirmedAt, newer.confirmedAt);
+    });
+
+    journey('a discovery refresh renews the signer, not the names', (h) {
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      final first = exportOf(h)!;
+      expect(first.discoveryOrigin, 'https://relay.test');
+
+      h.async.elapse(const Duration(minutes: 5));
+      expect(h.fetches, 2, reason: 'discovery was refreshed');
+      final refreshed = exportOf(h)!;
+      expect(
+        refreshed.authorityConfirmedAt,
+        greaterThan(first.authorityConfirmedAt),
+      );
+      expect(
+        refreshed.confirmations.single.confirmedAt,
+        first.confirmations.single.confirmedAt,
+      );
+    });
+
+    journey('discovery that left the relay origin confirms nothing', (h) {
+      h.responseUrl = Uri.parse('https://elsewhere.test/');
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      expect(
+        h.profiles[subjectA]?.checked,
+        isTrue,
+        reason: 'the UI still works',
+      );
+      expect(exportOf(h), isNull);
+
+      h.responseUrl = null;
+      h.async.elapse(const Duration(minutes: 5));
+      expect(
+        exportOf(h),
+        isNull,
+        reason: 'an unknown final URL proves nothing',
+      );
+
+      h.responseUrl = Uri.parse('https://relay.test/');
+      h.async.elapse(const Duration(minutes: 5));
+      expect(exportOf(h)?.confirmations.single.pubkey, subjectA);
+    });
+
+    journey('only the relay origin can say the feature is off', (h) {
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      h.responseUrl = Uri.parse('https://elsewhere.test/');
+      h.discovery = <String, Object>{};
+      h.async.elapse(const Duration(minutes: 5));
+      expect(h.profiles, isEmpty);
+      expect(exportOf(h), isNull, reason: 'not an explicit disable');
+    });
+
+    journey('a live withdrawal is listed as the withdrawn head', (h) {
+      h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+      h.start([subjectA]);
+      h.relay.deliver(
+        signedProjection(retractionTags(subjectA), createdAt: 2200),
+      );
+      h.settle();
+
+      expect(h.profiles, isEmpty);
+      final withdrawn = exportOf(h)!.confirmations.single;
+      expect(withdrawn.pubkey, subjectA);
+      expect(withdrawn.head?.createdAt, 2200);
+    });
+
+    journey('failed discovery confirms nothing; a disabled relay says so', (h) {
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      expect(exportOf(h)?.disabled, isFalse);
+
+      h.discovery = const FormatException('garbled');
+      h.async.elapse(const Duration(minutes: 5));
+      expect(exportOf(h), isNull);
+
+      h.discovery = <String, Object>{};
+      h.async.elapse(const Duration(minutes: 5));
+      final disabled = exportOf(h)!;
+      expect(disabled.disabled, isTrue);
+      expect(disabled.authority, isNull);
+      expect(disabled.discoveryOrigin, 'https://relay.test');
+      expect(disabled.confirmations, isEmpty);
+    });
+
+    journey('a changed relay signer drops heads signed by the old one', (h) {
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      final next = VerifiedProfileAuthority(
+        pubkey: 'c' * 64,
+        multipleIssuers: false,
+      );
+      h.discovery = discoveryDocument(next);
+      h.async.elapse(const Duration(minutes: 5));
+
+      final export = exportOf(h)!;
+      expect(export.authority, next.pubkey);
+      expect(export.confirmations.every((c) => c.head == null), isTrue);
+    });
+
+    journey('confirming a subject with no record bumps the revision', (h) {
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      var mapChanges = 0;
+      h.container.listen(verifiedProfilesProvider, (_, _) => mapChanges++);
+      final before = h.container.read(verifiedProfileExportRevisionProvider);
+
+      h.container.read(verifiedProfilesProvider.notifier).track([subjectB]);
+      h.settle();
+
+      expect(mapChanges, 0, reason: 'B has no record to show');
+      expect(
+        h.container.read(verifiedProfileExportRevisionProvider),
+        greaterThan(before),
+      );
+      final confirmation = exportOf(h)!.confirmations.first;
+      expect(confirmation.pubkey, subjectB);
+      expect(confirmation.head, isNull);
+    });
+
+    journey('another community gets no export', (h) {
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      final other = RelayConfig(
+        baseUrl: 'https://other.test',
+        nsec: h.container.read(relayConfigProvider).nsec,
+      );
+      expect(
+        h.container
+            .read(verifiedProfilesProvider.notifier)
+            .confirmedExport(other),
+        isNull,
+      );
+    });
   });
 }

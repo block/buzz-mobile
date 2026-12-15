@@ -54,6 +54,7 @@ import 'features/settings/theme_picker_page.dart';
 import 'shared/auth/auth.dart';
 import 'shared/deeplink/pending_deep_link_provider.dart';
 import 'shared/emoji/emoji_burst.dart';
+import 'shared/push/verified_names_push_export.dart';
 import 'shared/relay/relay.dart';
 import 'shared/diagnostics/diagnostic_navigation_observer.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
@@ -446,6 +447,8 @@ class App extends HookConsumerWidget {
       ref.listen(activityProvider, (_, _) {});
       // Preserve initial read seeding even while Solo is hidden.
       ref.listen(meUnreadChannelIdsProvider, (_, _) {});
+      // Lets the notification extension name a sender by verified name.
+      ref.listen(verifiedNamesPushExportProvider, (_, _) {});
     }
 
     // Start listening for buzz:// links immediately (even pre-auth) so a
