@@ -279,6 +279,62 @@ void main() {
     expect(named.profile.ownerEvidence, isNull);
   });
 
+  test(
+    'a restored name whose newer record is malformed is checked again',
+    () async {
+      final first = _ProfileSession([
+        Future.value([_profile('v1', 1, 'Alice')]),
+      ]);
+      final launch1 = cacheScope(first);
+      await launch1.read(userCacheProvider.notifier).preload(const [_alice]);
+      launch1.dispose();
+      await pumpEventQueue();
+
+      NostrEvent malformed(String id) => NostrEvent(
+        id: id,
+        pubkey: _alice,
+        createdAt: 2,
+        kind: 0,
+        tags: const [],
+        content: '{"name":7}',
+        sig: 'sig',
+      );
+      final peer = NostrEvent(
+        id: 'peer',
+        pubkey: 'b0b',
+        createdAt: 1,
+        kind: 0,
+        tags: const [],
+        content: jsonEncode({'name': 'Bob'}),
+        sig: 'sig',
+      );
+
+      // An admitted set: the peer is stored, and the restored name is still
+      // due a check.
+      final launch2 = cacheScope(_ProfileSession([]));
+      final admitted = launch2.read(userCacheProvider.notifier);
+      expect(admitted.needsLinkedLookup(_alice), isTrue);
+      expect(await admitted.admit([malformed('m1'), peer]), isTrue);
+      expect(admitted.state['b0b']?.displayName, 'Bob');
+      expect(admitted.state[_alice]?.displayName, 'Alice');
+      expect(admitted.needsLinkedLookup(_alice), isTrue);
+      launch2.dispose();
+
+      // A background lookup's reply: the same.
+      final session = _ProfileSession([
+        Future.value([malformed('m2'), peer]),
+      ]);
+      final launch3 = cacheScope(session);
+      final looked = launch3.read(userCacheProvider.notifier);
+      looked.requestInBackground(const [_alice, 'b0b']);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(session.requests, 1);
+      expect(looked.state['b0b']?.displayName, 'Bob');
+      expect(looked.state[_alice]?.displayName, 'Alice');
+      expect(looked.needsLinkedLookup(_alice), isTrue);
+    },
+  );
+
   test('snapshot scopes are per identity and relay, and bounded', () async {
     final storage = ProfileSnapshotStorage(prefs);
     final huge = _parsed('huge', 3, 'x' * maxProfileSnapshotEntryBytes);

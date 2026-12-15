@@ -273,11 +273,18 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Future<bool> admit(List<NostrEvent> events) async {
     if (events.isEmpty) return true;
     final generation = _generation;
-    if (!await _verifyAndMerge(events, generation, background: true)) {
+    final malformed = <String>{};
+    if (!await _verifyAndMerge(
+      events,
+      generation,
+      background: true,
+      malformed: malformed,
+    )) {
       return false;
     }
     final keys = {for (final event in events) event.pubkey.toLowerCase()};
-    _unrevalidated.removeAll(keys);
+    // A restored name whose record couldn't be read is still checked again.
+    _unrevalidated.removeAll(keys.difference(malformed));
     _linkedUnanswered.removeAll(keys);
     _retriedLive.removeAll(keys);
     _background.removeAll(keys);
@@ -531,6 +538,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     bool background = false,
   }) async {
     final unanswered = pubkeys.toSet();
+    final malformed = <String>{};
     try {
       final session = ref.read(relaySessionProvider.notifier);
       var remaining = pubkeys.length;
@@ -544,11 +552,15 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           events,
           generation,
           background: background,
+          malformed: malformed,
         )) {
           break;
         }
-        // Confirmed by the relay, whether or not it still has a profile.
-        _unrevalidated.removeAll(batch);
+        // Confirmed by the relay, whether or not it still has a profile; a
+        // restored name whose record couldn't be read is checked again.
+        _unrevalidated.removeAll(
+          batch.where((key) => !malformed.contains(key)),
+        );
         _linkedUnanswered.removeAll(batch);
         _retriedLive.removeAll(batch);
         _background.removeAll(batch);
@@ -621,6 +633,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     List<NostrEvent> events,
     int generation, {
     bool background = false,
+    Set<String>? malformed,
   }) {
     // Both refresh and preload share one worker slot. Keep this queue across
     // community changes so an old worker cannot overlap a new community's job.
@@ -653,13 +666,15 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       } catch (_) {
         if (!background) rethrow;
         // A lookup nobody waits on keeps the peers of a malformed profile:
-        // each is parsed alone, and one that fails is left out.
-        profiles = [];
-        for (final event in pending) {
-          try {
-            profiles.addAll(await parse([event]));
-          } catch (_) {}
-        }
+        // the batch is parsed again in one call that leaves out what fails.
+        if (!_isCurrent(generation)) return false;
+        profiles = await parseProfileEventBatchSkippingMalformed(pending);
+        final parsed = {for (final p in profiles) p.profile.pubkey};
+        malformed?.addAll(
+          pending
+              .map((event) => event.pubkey.toLowerCase())
+              .where((key) => !parsed.contains(key)),
+        );
       }
       if (!_isCurrent(generation)) return false;
       _mergeParsedProfiles(profiles);
