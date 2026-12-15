@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
@@ -619,6 +620,24 @@ void main() {
     expect(verified.tracked, ['x']);
   });
 
+  test('a repeated background ask never resends a failed lookup', () {
+    fakeAsync((async) {
+      final session = _CountingFailingSession();
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      final cache = container.read(userCacheProvider.notifier);
+      cache.requestInBackground(['x']);
+      async.elapse(const Duration(seconds: 1));
+      // The lookup and its one retry.
+      expect(session.requestCount, 2);
+      cache.requestInBackground(['x']);
+      async.elapse(const Duration(seconds: 1));
+      expect(session.requestCount, 2);
+      container.dispose();
+    });
+  });
+
   test('a malformed admitted profile leaves its peers stored', () async {
     final container = ProviderContainer(
       overrides: [
@@ -1028,6 +1047,22 @@ class _RecordingProfileSession extends RelaySessionNotifier {
   }
 
   void setStatus(SessionStatus status) => state = SessionState(status: status);
+}
+
+class _CountingFailingSession extends RelaySessionNotifier {
+  int requestCount = 0;
+
+  @override
+  SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    requestCount++;
+    return Future.error('profile unavailable');
+  }
 }
 
 class _FailingProfileSession extends RelaySessionNotifier {

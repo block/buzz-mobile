@@ -214,7 +214,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   void _requestLinked(Iterable<String> pubkeys, {required bool background}) {
     final keys = [
       for (final pubkey in pubkeys)
-        if (needsLinkedLookup(pubkey)) pubkey.toLowerCase(),
+        // A key already waiting in the background is asked again only by
+        // someone who sees it, never by another background ask.
+        if (needsLinkedLookup(pubkey) &&
+            !(background && _background.contains(pubkey.toLowerCase())))
+          pubkey.toLowerCase(),
     ];
     if (keys.isEmpty) return;
     // Verified names matter only for a name someone sees: a background
