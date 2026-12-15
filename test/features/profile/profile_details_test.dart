@@ -182,7 +182,7 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   for (final width in [264.0, 360.0, 420.0]) {
-    testWidgets('iOS shows About icon rows before the team at width $width', (
+    testWidgets('iOS orders About, Office Location and Team at width $width', (
       tester,
     ) async {
       ProfileLead? opened;
@@ -199,6 +199,8 @@ void main() {
                     child: ProfileDetailsCards(
                       onLead: (lead) => opened = lead,
                       details: const ProfileDetails(
+                        city: 'London',
+                        timeZone: 'Europe/London',
                         team: [
                           (label: 'Team', value: 'Design'),
                           (label: 'Role', value: 'Product designer'),
@@ -275,7 +277,9 @@ void main() {
       expect(function.dy, greaterThan(role.dy));
       expect(tenure.dy, greaterThan(function.dy));
       expect(ldap.dy, lessThan(team.dy));
-      expect(find.text('Office Location'), findsNothing);
+      final office = tester.getTopLeft(find.text('Office Location'));
+      expect(office.dy, greaterThan(pronouns.dy));
+      expect(office.dy, lessThan(team.dy));
       await tester.ensureVisible(card);
       await tester.tap(card);
       expect(opened?.name, 'Alex');

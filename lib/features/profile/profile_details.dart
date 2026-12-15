@@ -237,6 +237,20 @@ class ProfileDetailsCards extends StatelessWidget {
                     _ArtworkFact(label: 'NIP-05', value: address),
                     const SizedBox(height: 30),
                   ],
+                  if (hasPlace) ...[
+                    const ProfileSectionLabel(
+                      label: 'Office Location',
+                      title: true,
+                      opaqueTitle: true,
+                    ),
+                    const SizedBox(height: 8),
+                    _LocationCard(
+                      details: details,
+                      avatarUrl: avatarUrl,
+                      flat: true,
+                    ),
+                    const SizedBox(height: 30),
+                  ],
                   if (hasRoster || teamFacts.isNotEmpty) ...[
                     const ProfileSectionLabel(
                       label: 'Team',
@@ -255,20 +269,6 @@ class ProfileDetailsCards extends StatelessWidget {
                         onOpen: onLead,
                       ),
                     const SizedBox(height: 32),
-                  ],
-                  if (hasPlace) ...[
-                    const ProfileSectionLabel(
-                      label: 'Office Location',
-                      title: true,
-                      opaqueTitle: true,
-                    ),
-                    const SizedBox(height: 8),
-                    _LocationCard(
-                      details: details,
-                      avatarUrl: avatarUrl,
-                      flat: true,
-                    ),
-                    const SizedBox(height: 16),
                   ],
                   ?keyRow,
                 ]
