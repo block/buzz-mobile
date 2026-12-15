@@ -198,7 +198,7 @@ class ActivityPage extends HookConsumerWidget {
     final mentions = [
       if (byThread || byMention)
         for (final event in events)
-          if (event.category == 'mention' && includesSender(event)) event.id,
+          if (event.category == 'mention') event.id,
     ];
     final joined = mentions.isEmpty
         ? const <String>{}

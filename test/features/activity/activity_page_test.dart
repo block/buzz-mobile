@@ -1537,15 +1537,57 @@ void main() {
     }
   });
 
-  testWidgets('thread filter matches grouped thread replies', (tester) async {
-    await tester.pumpWidget(await buildTestable());
+  testWidgets('Threads checks senders only for eligible conversations', (
+    tester,
+  ) async {
+    final feed = _FakeActivityNotifier(
+      HomeFeedResponse(
+        mentions: const [],
+        needsAction: const [],
+        activity: [testThreadReply],
+        agentActivity: const [],
+      ),
+    );
+    var rosterReads = 0;
+    await tester.pumpWidget(
+      await buildTestable(
+        activityNotifier: () => feed,
+        overrides: [
+          channelMembersProvider('ch1').overrideWith((ref) async {
+            rosterReads++;
+            return const <ChannelMember>[];
+          }),
+        ],
+      ),
+    );
     await tester.pumpAndSettle();
-
     await _chooseActivityType(tester, 'Threads');
+    // Deliver the mention after leaving All, where its row would need the roster.
+    feed.replace(
+      HomeFeedResponse(
+        mentions: [testMention],
+        needsAction: const [],
+        activity: [testThreadReply],
+        agentActivity: const [],
+      ),
+    );
     await tester.pumpAndSettle();
-
-    expect(find.textContaining('Deployed the fix'), findsOneWidget);
-    expect(find.textContaining('Hey check this out'), findsNothing);
+    for (final sender in ['People', 'Agents']) {
+      await tester.tap(find.byKey(const ValueKey('activity-sender-menu')));
+      await tester.pumpAndSettle();
+      final option = find.descendant(
+        of: find.byKey(const ValueKey('activity-sender-popover')),
+        matching: find.text(sender),
+      );
+      await tester.tapAt(tester.getCenter(option));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Deployed the fix'),
+        sender == 'People' ? findsOneWidget : findsNothing,
+      );
+      expect(find.textContaining('Hey check this out'), findsNothing);
+      expect(rosterReads, 0, reason: sender);
+    }
   });
 
   testWidgets('unread-only toggle hides read rows', (tester) async {
@@ -2228,6 +2270,8 @@ void main() {
 class _FakeActivityNotifier extends ActivityNotifier {
   final HomeFeedResponse _feed;
   _FakeActivityNotifier(this._feed);
+
+  void replace(HomeFeedResponse feed) => state = AsyncData(feed);
 
   @override
   Future<HomeFeedResponse> build() async => _feed;
