@@ -397,7 +397,13 @@ void main() {
   /// Queues a 1:1 DM with an agent through the composer's path. With
   /// [resolvedByDm], the cached profile is plain and only the DM page's own
   /// identity lookup knows the partner is an agent.
-  Future<String> queueAgentDm({bool resolvedByDm = false}) async {
+  ///
+  /// With [unknown], nothing about the partner is cached yet, so the queue
+  /// tags it only as the missing-profile fallback.
+  Future<String> queueAgentDm({
+    bool resolvedByDm = false,
+    bool unknown = false,
+  }) async {
     final agent = 'a' * 64;
     final dm = Channel(
       id: 'channel',
@@ -418,9 +424,10 @@ void main() {
         latestChannelMembersProvider(dm.id).overrideWithValue(null),
         userCacheProvider.overrideWith(
           () => _Cache({
-            agent: resolvedByDm
-                ? UserProfile(pubkey: agent, declaresAgent: false)
-                : UserProfile(pubkey: agent, ownerPubkey: _reference),
+            if (!unknown)
+              agent: resolvedByDm
+                  ? UserProfile(pubkey: agent, declaresAgent: false)
+                  : UserProfile(pubkey: agent, ownerPubkey: _reference),
           }),
         ),
       ],
@@ -518,6 +525,32 @@ void main() {
         [
           ['p', agent],
         ],
+      );
+    },
+  );
+
+  test(
+    'a 1:1 partner tagged only because its profile was missing when '
+    'queued is not tagged once it resolves as a person, after a restart',
+    () async {
+      final partner = await queueAgentDm(unknown: true);
+      // A build from main still sends the fallback tag after a rollback.
+      expect((await store.list(_scope)).single.draft.recipients, [partner]);
+      reopen();
+
+      final relay = _Relay();
+      expect(
+        await delivery(
+          relay,
+          profiles: {
+            partner: UserProfile(pubkey: partner, declaresAgent: false),
+          },
+        ).drain(_scope, () => true),
+        isFalse,
+      );
+      expect(
+        relay.published.single.tags.where((tag) => tag.first == 'p'),
+        isEmpty,
       );
     },
   );

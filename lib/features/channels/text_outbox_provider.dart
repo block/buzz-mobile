@@ -121,7 +121,24 @@ final queueConversationTextProvider = Provider(
             implicitSoloAgent: implicitSoloAgent,
             personal: personal,
             dmPartners: dmPartners,
-            mentions: dmPartners == null ? null : recipients,
+            // Typed mentions, plus a 1:1 partner already known to be an
+            // agent, so a restart before the directory loads keeps its wake.
+            // A partner tagged only because its profile was missing or
+            // undecided isn't kept: signing decides that again from the
+            // profile it has then.
+            mentions: dmPartners == null
+                ? null
+                : [
+                    ...recipients,
+                    ?dmKnownAgentPartner(
+                      dmPartners,
+                      alreadyTagged: {
+                        for (final pubkey in recipients) pubkey.toLowerCase(),
+                      },
+                      knownAgentPubkeys: () => readSendAgentPubkeys(ref),
+                      profiles: () => ref.read(userCacheProvider),
+                    ),
+                  ],
           ), possiblySent: possiblySent);
         } catch (error) {
           debugPrint('Could not commit a queued send: ${error.runtimeType}');

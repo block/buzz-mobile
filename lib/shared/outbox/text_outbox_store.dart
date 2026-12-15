@@ -35,7 +35,8 @@ typedef TextOutboxDraft = ({
   // A DM's partners, so its tags are decided when it's signed. Null outside
   // a DM, and for rows saved by builds that settled tags when queued.
   List<String>? dmPartners,
-  // A DM's typed mentions, which this build signs with the partner rule.
+  // A DM's typed mentions, plus a 1:1 partner known to be an agent when
+  // queued, which this build signs with the partner rule.
   // [recipients] keeps the full settled list a build from main sends as is,
   // and is rewritten to the signed tags with the signature. Null wherever
   // [dmPartners] is.

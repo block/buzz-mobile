@@ -40,6 +40,28 @@ Set<String> _noAgents() => const {};
 
 Map<String, UserProfile> _noProfiles() => const {};
 
+/// The 1:1 DM partner the app positively knows is an agent: in the agent
+/// directory ([knownAgentPubkeys]), or a cached profile with an owner or an
+/// agent declaration. Unlike [dmImplicitPartner], a missing or undecided
+/// profile isn't counted, so a queued row can keep this decision without
+/// keeping a fallback tag that a later profile would have dropped.
+String? dmKnownAgentPartner(
+  Iterable<String> partners, {
+  Set<String> alreadyTagged = const {},
+  required Set<String> Function() knownAgentPubkeys,
+  required Map<String, UserProfile> Function() profiles,
+}) {
+  final keys = {
+    for (final partner in partners)
+      if (partner.trim().isNotEmpty) partner.toLowerCase(),
+  };
+  if (keys.length != 1) return null;
+  final key = keys.single;
+  if (alreadyTagged.contains(key)) return null;
+  if (profiles()[key]?.wakesInDm == true) return key;
+  return knownAgentPubkeys().contains(key) ? key : null;
+}
+
 /// The DM partner a message tags without a typed mention, like desktop: only
 /// a 1:1 DM's other member, and only when it is an agent, because a hosted
 /// agent wakes only on a `p` tag naming it and a `p` tag on a person is a
