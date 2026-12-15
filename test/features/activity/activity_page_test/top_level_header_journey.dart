@@ -29,8 +29,7 @@ void _activityTopLevelHeaderJourneys(
   );
   final filters = find.byKey(const ValueKey('activity-filters'));
   final list = find.byType(CustomScrollView);
-  // The fade that runs from the top of the screen past the chips. It only
-  // appears once rows are under the header.
+  // UIKit draws the iOS scroll edge throughout the collapse.
   final headerSurface = find.byWidgetPredicate(
     (w) => w is NavigationBackdrop && w.fade && w.suppressNativeView,
   );
@@ -71,8 +70,8 @@ void _activityTopLevelHeaderJourneys(
     expect(tester.getTopLeft(filters).dy, closeTo(compactBar + gap, 1));
     expect(
       headerSurface,
-      findsOneWidget,
-      reason: 'rows under the header are covered',
+      findsNothing,
+      reason: 'UIKit supplies the scrolled backdrop',
     );
 
     // The chips still work from there, down to a status message that

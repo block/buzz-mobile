@@ -194,8 +194,8 @@ class FrostedAppBar extends StatelessWidget {
   final double bottomHeight;
 
   /// Whether content scrolls under the whole header, [bottom] included,
-  /// with no surface. Once content is under it, it fades out toward the top
-  /// of the screen on both platforms, so the glass controls sit over it.
+  /// with a transparent background. UIKit draws the native scroll edge on
+  /// iOS. The Flutter toolbar fades content toward the top.
   final bool seeThrough;
 
   /// Widgets displayed on the trailing (right) side.
@@ -624,30 +624,7 @@ class FrostedAppBar extends StatelessWidget {
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                // Once content scrolls under, it fades out toward the top of
-                // the screen across the whole header, as on Android. The slot
-                // stays fixed so the native bar above is never rebuilt.
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: barHeight + bottomLift + bottomHeight,
-                  // Fade the edge in over the first stretch of scroll so it
-                  // never pops on or off at the top.
-                  child: seeThrough && scrollOffset > 0
-                      ? IgnorePointer(
-                          child: Opacity(
-                            opacity: (scrollOffset / Grid.xs).clamp(0.0, 1.0),
-                            child: NavigationBackdrop(
-                              fade: true,
-                              fadeFrom: barHeight + bottomLift,
-                              suppressNativeView: true,
-                              child: const SizedBox.expand(),
-                            ),
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
+                // UIKit supplies the scroll edge behind the header controls.
                 Positioned(
                   top: nativeBarTop,
                   left: insetNativeBar ? railInsets.left : 0,
