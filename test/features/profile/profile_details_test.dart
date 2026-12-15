@@ -182,7 +182,7 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   for (final width in [264.0, 360.0, 420.0]) {
-    testWidgets('iOS groups contact, about and team at width $width', (
+    testWidgets('iOS shows About icon rows before the team at width $width', (
       tester,
     ) async {
       ProfileLead? opened;
@@ -239,31 +239,25 @@ void main() {
       expect(find.text('alex'), findsOneWidget);
       final address = find.text('alex@example.org');
       expect(tester.widget<Text>(address).maxLines, isNull);
-      expect(
-        tester.getTopLeft(find.byIcon(BuzzIcons.copy)).dx -
-            tester.getTopRight(address).dx,
-        Grid.half,
-      );
-      final ldap = tester.getTopLeft(find.text('alex'));
-      final email = tester.getTopLeft(find.text('Email'));
-      final pronouns = tester.getTopLeft(find.text('Pronouns'));
-      expect(email.dy, greaterThan(tester.getTopLeft(find.text('Contact')).dy));
+      expect(find.text('Contact'), findsNothing);
+      expect(find.text('Email'), findsNothing);
+      expect(find.text('Pronouns'), findsNothing);
+      expect(find.text('Pronunciation'), findsNothing);
+      expect(find.byIcon(BuzzIcons.mail), findsOneWidget);
       expect(find.byIcon(BuzzIcons.atSign), findsOneWidget);
-      expect(ldap.dy, lessThan(email.dy));
-      expect(
-        tester.getTopLeft(find.text('Contact')).dy,
-        greaterThan(pronouns.dy),
-      );
-      expect(
-        pronouns.dy,
-        greaterThan(tester.getTopLeft(find.text('About')).dy),
-      );
-      expect(
-        tester.getTopLeft(find.text('Pronunciation')).dy,
-        greaterThan(pronouns.dy),
-      );
-      expect(tester.getSize(find.text('Email')).width, width);
-      expect(find.text('AL-eks'), findsOneWidget);
+      expect(find.byIcon(Icons.graphic_eq), findsOneWidget);
+      expect(find.byIcon(Icons.format_quote), findsOneWidget);
+      final ldap = tester.getTopLeft(find.text('alex'));
+      final email = tester.getTopLeft(address);
+      final pronunciation = tester.getTopLeft(find.text('AL-eks'));
+      final pronouns = tester.getTopLeft(find.text('they/them'));
+      expect(email.dx, ldap.dx);
+      expect(pronouns.dx, ldap.dx);
+      expect(email.dy, greaterThan(tester.getTopLeft(find.text('About')).dy));
+      expect(ldap.dy, greaterThan(email.dy));
+      expect(pronunciation.dy, greaterThan(ldap.dy));
+      expect(pronouns.dy, greaterThan(pronunciation.dy));
+      expect(pronouns.dy, lessThan(team.dy));
       final card = find.bySemanticsLabel('Alex, Lead');
       expect(
         tester.getTopLeft(find.text('Alex')).dx,
