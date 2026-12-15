@@ -135,6 +135,9 @@ class UserProfileSheet extends HookConsumerWidget {
     final profile =
         ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
         ref.read(userCacheProvider.notifier).get(pk);
+    // A name only a background lookup cached still gets its verified name.
+    final users = ref.read(userCacheProvider.notifier);
+    if (users.needsSeenTracking(pk)) users.trackSeen([pk]);
     final presenceMap = ref.watch(presentedPresenceProvider);
     final presence = presenceMap[pk];
     final statusCache = ref.watch(userStatusCacheProvider);

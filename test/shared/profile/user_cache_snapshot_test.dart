@@ -320,16 +320,33 @@ void main() {
       expect(admitted.needsLinkedLookup(_alice), isTrue);
       launch2.dispose();
 
-      // A background lookup's reply: the same.
+      // A background lookup's reply: the same. The peer's newer name shows
+      // the reply was merged, which the restored Bob alone can't.
+      final renamed = NostrEvent(
+        id: 'peer2',
+        pubkey: 'b0b',
+        createdAt: 2,
+        kind: 0,
+        tags: const [],
+        content: jsonEncode({'name': 'Bobby'}),
+        sig: 'sig',
+      );
       final session = _ProfileSession([
-        Future.value([malformed('m2'), peer]),
+        Future.value([malformed('m2'), renamed]),
       ]);
       final launch3 = cacheScope(session);
       final looked = launch3.read(userCacheProvider.notifier);
-      looked.requestInBackground(const [_alice, 'b0b']);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(session.requests, 1);
       expect(looked.state['b0b']?.displayName, 'Bob');
+      looked.requestInBackground(const [_alice, 'b0b']);
+      for (var i = 0; i < 200; i++) {
+        if (looked.state['b0b']?.displayName == 'Bobby') break;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await pumpEventQueue();
+      expect(session.requests, 1);
+      expect(looked.state['b0b']?.displayName, 'Bobby');
+      // The batch is settled: the peer is answered and no longer pending.
+      expect(looked.needsLinkedLookup('b0b'), isFalse);
       expect(looked.state[_alice]?.displayName, 'Alice');
       expect(looked.needsLinkedLookup(_alice), isTrue);
     },
