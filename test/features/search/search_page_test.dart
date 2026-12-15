@@ -24,6 +24,7 @@ import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/widgets/concentric_sheet_surface.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -644,47 +645,97 @@ void main() {
     expect(padding.bottom, Grid.xl + footerClearance + keyboardInset);
   });
 
-  testWidgets('keeps no-results feedback above the keyboard', (tester) async {
-    const keyboardInset = 300.0;
-    tester.view.physicalSize = const Size(320, 640);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  // The message quotes the query in full: one that fits a line in the test
+  // font, a public key with no space to break at, and a paste taller than the
+  // space above the keyboard.
+  for (final (name, query) in [
+    ('a short query', 'zz'),
+    ('a long unbroken query', 'npub1${'q' * 57}'),
+    ('a pasted unbroken query', 'x' * 900),
+  ]) {
+    testWidgets('keeps no-results feedback for $name inside the gutters and '
+        'above the keyboard', (tester) async {
+      const keyboardInset = 300.0;
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    const query = 'missing';
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        overrides: [
-          searchProvider.overrideWith(
-            () => _FakeSearchNotifier(const SearchState(query: query)),
-          ),
-          recentSearchesProvider.overrideWith(
-            () => _FakeRecentSearchesNotifier(const []),
-          ),
-          profileProvider.overrideWith(() => _FakeProfileNotifier()),
-        ],
-        child: Builder(
-          builder: (context) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              viewInsets: const EdgeInsets.only(bottom: keyboardInset),
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            searchProvider.overrideWith(
+              () => _FakeSearchNotifier(SearchState(query: query)),
             ),
-            child: const SearchPage(),
+            recentSearchesProvider.overrideWith(
+              () => _FakeRecentSearchesNotifier(const []),
+            ),
+            profileProvider.overrideWith(() => _FakeProfileNotifier()),
+          ],
+          child: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                viewInsets: const EdgeInsets.only(bottom: keyboardInset),
+              ),
+              child: const SearchPage(),
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    final noResults = find.byKey(const Key('search-no-results-state'));
-    final message = find.text("No results for '$query'");
-    final keyboardTop =
-        tester.view.physicalSize.height / tester.view.devicePixelRatio -
-        keyboardInset;
+      final noResults = find.byKey(const Key('search-no-results-state'));
+      final text = "No results for '$query'";
+      final message = find.text(text);
+      const width = 320.0;
+      final keyboardTop =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio -
+          keyboardInset;
 
-    expect(noResults, findsOneWidget);
-    expect(tester.getBottomLeft(message).dy, lessThan(keyboardTop));
-    expect(tester.takeException(), isNull);
-  });
+      expect(noResults, findsOneWidget);
+      final rect = tester.getRect(message);
+      expect(rect.left, greaterThanOrEqualTo(Grid.gutter));
+      expect(rect.right, lessThanOrEqualTo(width - Grid.gutter));
+      expect(rect.center.dx, width / 2);
+
+      // Every line is centred, the last and shortest included.
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: message, matching: find.byType(RichText)),
+      );
+      final lines = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: 0, extentOffset: text.length),
+      );
+      expect(lines, isNotEmpty);
+      for (final line in lines) {
+        expect(
+          (line.left + line.right) / 2,
+          closeTo(paragraph.size.width / 2, 0.01),
+        );
+      }
+
+      // No line is cut off: the text is laid out at its full height, and
+      // what does not fit above the keyboard scrolls into view.
+      expect(
+        paragraph.size.height,
+        paragraph.getMaxIntrinsicHeight(paragraph.size.width),
+      );
+      final space = Rect.fromLTRB(
+        0,
+        tester.getRect(noResults).top,
+        width,
+        keyboardTop,
+      );
+      if (rect.height < space.height) {
+        expect(rect.center.dy, space.center.dy);
+      } else {
+        expect(rect.top, greaterThan(space.top));
+        await tester.dragFrom(space.center, Offset(0, -rect.height));
+        await tester.pumpAndSettle();
+      }
+      expect(tester.getRect(message).bottom, lessThan(keyboardTop));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('same-name people results get distinct labels', (tester) async {
     final first = 'a' * 64, second = 'b' * 64, archived = 'c' * 64;

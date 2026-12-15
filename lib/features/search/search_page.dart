@@ -415,11 +415,21 @@ class _SearchBody extends ConsumerWidget {
         padding: EdgeInsets.only(
           bottom: MediaQuery.viewInsetsOf(context).bottom,
         ),
+        // The query is quoted in full, so the message wraps inside the page
+        // gutters, and scrolls when a paste or a large text size makes it
+        // taller than the space above the keyboard.
         child: Center(
-          child: Text(
-            "No results for '${state.query}'",
-            style: context.textTheme.bodyMedium?.copyWith(
-              color: context.colors.onSurfaceVariant,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Grid.gutter,
+              vertical: Grid.xs,
+            ),
+            child: Text(
+              "No results for '${state.query}'",
+              textAlign: TextAlign.center,
+              style: context.textTheme.bodyMedium?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
             ),
           ),
         ),
