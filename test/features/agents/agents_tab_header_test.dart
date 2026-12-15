@@ -37,7 +37,7 @@ void main() {
     );
   });
 
-  testWidgets('iOS Agents tab uses the native soft edge alone', (tester) async {
+  testWidgets('iOS Agents tab requests the native soft edge', (tester) async {
     final h = await AgentsHarness.create();
     await h.open(
       tester,
