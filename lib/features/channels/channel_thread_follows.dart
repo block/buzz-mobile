@@ -19,6 +19,10 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     Set<String> unfollowed,
   ) => isDm && !muted ? const {} : unfollowed;
 
+  void _publishParticipation(String viewer) => ref
+      .read(threadParticipationProvider)
+      .publish(viewer, _participatedRootIds);
+
   /// Records the user's own thread interest and the thread's channel.
   void _noteThreadEvent(NostrEvent event, String channelId, String? myPk) {
     if (myPk != null &&
@@ -367,6 +371,7 @@ extension _ThreadInterestStores on ChannelsNotifier {
       _participatedRootIds = {};
       _authoredRootIds = {};
     }
+    _publishParticipation(normalizedPubkey);
   }
 
   /// Adds [event]'s thread to the in-memory interest sets; true when new.
@@ -380,6 +385,7 @@ extension _ThreadInterestStores on ChannelsNotifier {
 
   void _writeThreadInterestStores(String pubkey) {
     final normalizedPubkey = pubkey.toLowerCase();
+    _publishParticipation(normalizedPubkey);
     try {
       final prefs = ref.read(savedPrefsProvider);
       prefs.setString(
