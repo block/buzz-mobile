@@ -18249,7 +18249,8 @@ void main() {
     });
 
     testWidgets(
-      'an identity link to an already cached profile tracks its verified name',
+      'an identity link to a profile only a background read cached tracks '
+      'its verified name',
       (tester) async {
         // Review of block/buzz-mobile#197: a quiet check can cache a
         // nonmember's kind 0 in the background, which tracks no verified
@@ -27011,6 +27012,11 @@ class _PrecachedUsers extends UserCacheNotifier {
     ...super.build(),
     profile.pubkey: profile,
   };
+
+  @override
+  bool needsSeenTracking(String pubkey) =>
+      pubkey == profile.pubkey &&
+      ref.read(verifiedProfilesProvider.notifier).needsTracking(pubkey);
 }
 
 class _LinkedProfileConfig extends RelayConfigNotifier {

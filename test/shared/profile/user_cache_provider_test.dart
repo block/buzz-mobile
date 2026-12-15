@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -701,6 +702,51 @@ void main() {
     // A key a foreground read loaded is tracked by it, never noted.
     await cache.preload([loaded]);
     expect(cache.needsSeenTracking(loaded), isFalse);
+  });
+
+  test('with no background read, a link to a cached profile tracks nothing '
+      'more than main does', () {
+    final key = 'd' * 64;
+    final verified = _TrackedVerified();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(_RecordingProfileSession.new),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.put(UserProfile(pubkey: key, displayName: 'Cached'));
+    expect(cache.needsLinkedRequest(key), isFalse);
+    cache.requestLinked([key]);
+    expect(verified.tracked, isEmpty);
+  });
+
+  test('a link to a key a background read found has no profile tracks its '
+      'verified name', () async {
+    final key = 'd' * 64;
+    final verified = _TrackedVerified();
+    final session = _RecordingProfileSession(
+      result: Future.value(const <NostrEvent>[]),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground([key]);
+    await session.firstRequest.future;
+    for (var i = 0; i < 50 && !cache.needsSeenTracking(key); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(cache.needsLinkedLookup(key), isFalse, reason: 'answered absent');
+    expect(cache.needsLinkedRequest(key), isTrue);
+    cache.requestLinked([key]);
+    expect(verified.tracked, [key]);
+    expect(session.requestCount, 1);
   });
 
   test('a repeated background ask never resends a failed lookup', () {
