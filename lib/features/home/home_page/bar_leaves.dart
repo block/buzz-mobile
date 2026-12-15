@@ -33,7 +33,7 @@ class _BottomTabRow extends HookWidget {
   Widget build(BuildContext context) {
     final menuOpen = useState(false);
     final hidden = menuOpen.value;
-    final reduced = MediaQuery.disableAnimationsOf(context);
+    final reduced = reduceMotionOf(context);
     final duration = reduced
         ? Duration.zero
         : const Duration(milliseconds: 200);

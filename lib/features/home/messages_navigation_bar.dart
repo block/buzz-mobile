@@ -15,7 +15,9 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
-bool _reduceShortcutMotion(BuildContext context) =>
+/// Whether motion should be reduced: Android's Remove animations, or iOS
+/// Reduce Motion, which Flutter reports only as an accessibility feature.
+bool reduceMotionOf(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
     (defaultTargetPlatform == TargetPlatform.iOS &&
         View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion);
@@ -92,7 +94,7 @@ class MessagesNavigationBar extends StatelessWidget {
         child: icon,
       );
       final item = _PressSpring(
-        enabled: !_reduceShortcutMotion(context),
+        enabled: !reduceMotionOf(context),
         child: Semantics(
           label: label,
           selected: selected,
@@ -197,7 +199,7 @@ class MessagesNavigationBar extends StatelessWidget {
                           -1 + 2 * index / (_capsuleOrder.length - 1),
                           0,
                         ),
-                  duration: _reduceShortcutMotion(context)
+                  duration: reduceMotionOf(context)
                       ? Duration.zero
                       : BuzzMotion.selection,
                   curve: BuzzMotion.selectionCurve,
