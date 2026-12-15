@@ -12,6 +12,7 @@ class IosNavigationMetrics {
     this.bookDivision,
     this.portraitHeader,
     this.portraitWindowSize,
+    this.systemScrollEdge = false,
   });
 
   final double compactHeight;
@@ -22,6 +23,10 @@ class IosNavigationMetrics {
   final Rect? bookDivision;
   final Rect? portraitHeader;
   final Size? portraitWindowSize;
+
+  /// Whether UIKit can draw a soft scroll edge (iOS 26 and later). False
+  /// until native reports it, so Flutter keeps drawing its own fade.
+  final bool systemScrollEdge;
 
   Rect? portraitHeaderFor(Size size) =>
       portraitWindowSize == size ? portraitHeader : null;
@@ -56,6 +61,7 @@ class IosNavigationMetrics {
       bookDivision: old.bookDivision,
       portraitHeader: header,
       portraitWindowSize: size,
+      systemScrollEdge: old.systemScrollEdge,
     );
   }
 
@@ -130,6 +136,7 @@ class IosNavigationMetrics {
       bookDivision: division,
       portraitHeader: old.portraitHeader,
       portraitWindowSize: old.portraitWindowSize,
+      systemScrollEdge: old.systemScrollEdge,
     );
   }
 
@@ -146,8 +153,10 @@ class IosNavigationMetrics {
         ? notifier.value.largeTitleHeight
         : expanded - compact;
     if (!extra.isFinite || extra < 0) return;
+    final systemScrollEdge = values['systemScrollEdge'] == true;
     if ((notifier.value.compactHeight - compact).abs() < 0.1 &&
-        (notifier.value.largeTitleHeight - extra).abs() < 0.1) {
+        (notifier.value.largeTitleHeight - extra).abs() < 0.1 &&
+        notifier.value.systemScrollEdge == systemScrollEdge) {
       return;
     }
     notifier.value = IosNavigationMetrics(
@@ -159,6 +168,7 @@ class IosNavigationMetrics {
       bookDivision: notifier.value.bookDivision,
       portraitHeader: notifier.value.portraitHeader,
       portraitWindowSize: notifier.value.portraitWindowSize,
+      systemScrollEdge: systemScrollEdge,
     );
   }
 }
