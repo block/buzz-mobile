@@ -404,6 +404,146 @@ void main() {
     expect(state().locallyForcedChannelIds, isEmpty);
   });
 
+  // Relay marks wait for NIP-RS: a snapshot that read, or a relay that
+  // doesn't offer read state, settles it; a failed one does not, nor one
+  // the relay holds but can't serve, and a publish failure after a good
+  // snapshot says nothing about it.
+  for (final (name, error, settled) in <(String, Object?, bool)>[
+    ('reads', null, true),
+    (
+      'is not offered',
+      const FormatException('Atomic read-state snapshot not discovered'),
+      true,
+    ),
+    ('times out', TimeoutException('offline'), false),
+    ('is too large to serve', RelayException(413, ''), false),
+    (
+      'is unreadable',
+      RelayException(
+        503,
+        jsonEncode({'error': 'read_state_snapshot_unreadable'}),
+      ),
+      false,
+    ),
+  ]) {
+    test('NIP-RS is settled only once its snapshot $name', () async {
+      final notifier = await pumpNotifier();
+      expect(state().nipRsSettled, isTrue);
+
+      session.snapshotError = error;
+      container.invalidate(readStateProvider);
+      expect(state().nipRsSettled, isFalse);
+      await settle();
+      await flushMicrotasks();
+      expect(state().nipRsSettled, settled);
+
+      session.snapshotError = null;
+      session.failPublishes = true;
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+      notifier.markContextRead(channelId, now);
+      await notifier.flush();
+      await flushMicrotasks();
+      if (error == null) {
+        expect(state().syncError, isNotNull);
+        expect(state().nipRsSettled, isTrue);
+      }
+    });
+  }
+
+  test('a snapshot that fails after a good one unsettles NIP-RS until it '
+      'reads again', () async {
+    final notifier = await pumpNotifier();
+    expect(state().nipRsSettled, isTrue);
+
+    session.snapshotError = TimeoutException('offline');
+    session.setStatus(SessionStatus.connected);
+    await flushMicrotasks();
+    expect(state().syncError, isNotNull);
+    expect(state().nipRsSettled, isFalse);
+
+    session.snapshotError = null;
+    await notifier.retrySync();
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isTrue);
+  });
+
+  test('a snapshot a changed connection throws away unmerged leaves NIP-RS '
+      'unsettled after a failed one', () async {
+    final notifier = await pumpNotifier();
+    session.snapshotError = TimeoutException('offline');
+    session.setStatus(SessionStatus.connected);
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isFalse);
+
+    // A flush's own snapshot reads, but the socket changed while it was out.
+    session
+      ..snapshotError = null
+      ..connectionChanges = true;
+    notifier.markContextRead(channelId, now);
+    await notifier.flush().catchError((Object _) {});
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isFalse);
+
+    session.connectionChanges = false;
+    await notifier.retrySync();
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isTrue);
+  });
+
+  test('a snapshot with an own record that does not decrypt leaves NIP-RS '
+      'unsettled until one that does, absent or not', () async {
+    final notifier = await pumpNotifier();
+    notifier.markContextRead(channelId, now);
+    await notifier.flush();
+    await flushMicrotasks();
+    final published = session.retained.values.firstWhere(
+      (event) => event.tags.any(
+        (tag) => tag.first == 'd' && tag[1].startsWith('read-state:'),
+      ),
+    );
+    NostrEvent garbled(String slot, {String? pubkey}) => NostrEvent(
+      id: 'f' * 64,
+      pubkey: pubkey ?? published.pubkey,
+      createdAt: published.createdAt,
+      kind: published.kind,
+      tags: [
+        for (final tag in published.tags)
+          tag.first == 'd' ? ['d', 'read-state:$slot'] : tag,
+      ],
+      content: 'not a ciphertext',
+      sig: published.sig,
+    );
+    Future<void> reread() async {
+      session.setStatus(SessionStatus.disconnected);
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+    }
+
+    // Another account's record says nothing about this one's state.
+    session.retained['read-state:theirs'] = garbled('theirs', pubkey: 'b' * 64);
+    await reread();
+    expect(state().nipRsSettled, isTrue);
+
+    // A relay that offers no read state has nothing to load.
+    session.snapshotError = const FormatException(
+      'Atomic read-state snapshot not discovered',
+    );
+    await reread();
+    expect(state().nipRsSettled, isTrue);
+
+    // It offers read state again, and another device of this account wrote
+    // state this one can't read: the newer read's verdict replaces absent.
+    session.snapshotError = null;
+    session.retained['read-state:peer'] = garbled('peer');
+    await reread();
+    expect(state().nipRsSettled, isFalse);
+
+    session.retained.remove('read-state:peer');
+    await reread();
+    expect(state().nipRsSettled, isTrue);
+  });
+
   test('a legacy channel catch-up ends only a force it covers', () async {
     final notifier = await pumpNotifier();
     notifier.markContextRead(activityContextKey(channelId), now - 10);
@@ -584,6 +724,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
   }) async {
     fetchCount++;
     if (failSnapshots) throw TimeoutException('offline');
+    if (snapshotError case final error?) throw error;
     return retained.values.toList();
   }
 
@@ -594,12 +735,30 @@ class _FakeRelaySession extends RelaySessionNotifier {
   /// Makes every snapshot read fail, as offline.
   bool failSnapshots = false;
 
+  /// Fails every snapshot read with this error.
+  Object? snapshotError;
+
+  /// Makes every publish fail.
+  bool failPublishes = false;
+
+  /// Makes every connection fence captured from now on throw, as when the
+  /// socket changes while a snapshot is out.
+  bool connectionChanges = false;
+
+  @override
+  void Function() captureConnectionFence() => () {
+    if (connectionChanges) {
+      throw StateError('Relay connection changed; fresh snapshot required');
+    }
+  };
+
   @override
   Future<NostrEvent> publish(
     NostrEvent event, {
     Duration timeout = const Duration(seconds: 8),
     Future<bool> Function()? mayPublish,
   }) async {
+    if (failPublishes) throw StateError('publish refused');
     retained[event.tags.firstWhere((tag) => tag.first == 'd')[1]] = event;
     return event;
   }
