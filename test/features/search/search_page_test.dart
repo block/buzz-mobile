@@ -737,6 +737,124 @@ void main() {
     });
   }
 
+  // Search opens with the keyboard up. The prompt (the icon and the text
+  // under it) and the failed channel search notice are centred in the body
+  // the keyboard leaves visible, and scroll when a small screen and a large
+  // text size leave them too little room.
+  const failedSearch = SearchState(query: 'zz', channelSearchFailed: true);
+  for (final (name, state, size, keyboardInset, scale) in [
+    (
+      'the prompt with the keyboard down',
+      SearchState.initial(),
+      Size(390, 844),
+      0.0,
+      1.0,
+    ),
+    (
+      'the prompt with the keyboard up',
+      SearchState.initial(),
+      Size(390, 844),
+      336.0,
+      1.0,
+    ),
+    (
+      'the prompt at a large text size on a small screen',
+      SearchState.initial(),
+      Size(320, 568),
+      300.0,
+      3.0,
+    ),
+    (
+      'the failed channel search with the keyboard up',
+      failedSearch,
+      Size(390, 844),
+      336.0,
+      1.0,
+    ),
+    (
+      'the failed channel search at a large text size on a small screen',
+      failedSearch,
+      Size(320, 568),
+      300.0,
+      2.0,
+    ),
+  ]) {
+    testWidgets('centres $name above the keyboard', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            searchProvider.overrideWith(() => _FakeSearchNotifier(state)),
+            recentSearchesProvider.overrideWith(
+              () => _FakeRecentSearchesNotifier(const []),
+            ),
+            profileProvider.overrideWith(() => _FakeProfileNotifier()),
+          ],
+          child: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(scale),
+                viewInsets: EdgeInsets.only(bottom: keyboardInset),
+              ),
+              child: const SearchPage(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // The first and last things each state shows.
+      final Finder first;
+      final Finder last;
+      if (state.query.isEmpty) {
+        final prompt = find.byKey(const Key('search-empty-state'));
+        first = find.ancestor(
+          of: find.descendant(of: prompt, matching: find.byType(Icon)),
+          matching: find.byType(Container),
+        );
+        last = find.descendant(
+          of: prompt,
+          matching: find.text('Search messages, channels, and people'),
+        );
+      } else {
+        first = find.text("Open channel search couldn't finish.");
+        last = find.widgetWithText(TextButton, 'Retry channels');
+      }
+      expect(first, findsOneWidget);
+      expect(last, findsOneWidget);
+
+      // The body under the filter chips, down to the keyboard, or to the
+      // bottom of the screen when the keyboard is down.
+      final keyboardTop = size.height - keyboardInset;
+      final filters = find.byKey(const ValueKey('search-header-filters'));
+      final space = Rect.fromLTRB(
+        0,
+        tester.getRect(filters).bottom + Grid.xxs,
+        size.width,
+        keyboardTop,
+      );
+
+      final whole = tester.getRect(first).expandToInclude(tester.getRect(last));
+      expect(whole.top, greaterThanOrEqualTo(space.top));
+      if (whole.height < space.height) {
+        expect(whole.bottom, lessThanOrEqualTo(keyboardTop));
+        expect(whole.center.dy, closeTo(space.center.dy, 0.01));
+        expect(whole.center.dx, closeTo(size.width / 2, 0.01));
+      } else {
+        // Too tall to fit: nothing is squeezed or cut off, and a drag brings
+        // the end above the keyboard.
+        expect(tester.getRect(last).bottom, greaterThan(keyboardTop));
+        await tester.dragFrom(space.center, Offset(0, -whole.height));
+        await tester.pumpAndSettle();
+      }
+      expect(tester.getRect(last).bottom, lessThanOrEqualTo(keyboardTop));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('same-name people results get distinct labels', (tester) async {
     final first = 'a' * 64, second = 'b' * 64, archived = 'c' * 64;
     // Tall enough that every row is built.
