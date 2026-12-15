@@ -105,10 +105,9 @@ final forumPostListProvider = Provider.family<List<ForumPost>, String>((
 ///
 /// What follows a failed query depends on how it failed:
 ///
-/// - The session was rebuilt while the query was out, as when the user
-///   switches community: the failure is rethrown with no second request,
-///   whatever the failure was. The session now serves another community,
-///   and a WebSocket request would ask that one for this forum.
+/// - A WebSocket fallback can run only in the relay session that started
+///   the HTTP query. If that session was rebuilt or disposed while the
+///   query was pending, the app skips the fallback.
 /// - The client times out waiting for the HTTP answer, the connection is
 ///   lost, or the relay answers with an error status (404 from a relay with
 ///   no such endpoint included): one WebSocket request for the same kinds
@@ -136,8 +135,8 @@ Future<List<NostrEvent>> _fetchForumMessages(
       ),
     ]);
   } catch (error) {
-    final sessionRebuilt = session.contextGeneration != generation;
-    if (sessionRebuilt ||
+    final sessionContextChanged = session.contextGeneration != generation;
+    if (sessionContextChanged ||
         isRelayDeadlineError(error) ||
         isRelayChannelAccessDenied(error)) {
       rethrow;
