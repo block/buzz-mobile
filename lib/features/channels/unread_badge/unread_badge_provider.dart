@@ -56,11 +56,14 @@ final unreadBadgeProvider = Provider<UnreadBadge>((ref) {
 
 enum _FeedState { unknown, partial, complete }
 
-/// Whether Activity has loaded, and whether every one of its sources did.
+/// Whether Activity has loaded, and whether every one of its sources did and
+/// no reread for messages that turned quiet is pending.
 _FeedState _feedState(AsyncValue<HomeFeedResponse> feed) {
   final value = feed.isLoading ? null : feed.asData?.value;
   if (value == null) return _FeedState.unknown;
-  return value.complete ? _FeedState.complete : _FeedState.partial;
+  return value.complete && !value.settling
+      ? _FeedState.complete
+      : _FeedState.partial;
 }
 
 /// Whether a member, non-archived channel has a channel or message unread flag.

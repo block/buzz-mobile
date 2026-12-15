@@ -456,12 +456,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         try {
           final next = await _read();
           if (generation != _subscriptionGeneration) return;
-          state = AsyncData(next);
+          final shown = state.asData?.value;
+          // A reread for quiet messages that fails keeps the rows the feed
+          // showed and reports the read incomplete.
+          state = AsyncData(
+            shown != null && shown.settling && !next.complete
+                ? _keepShown(shown, next)
+                : next,
+          );
         } catch (error) {
           if (generation != _subscriptionGeneration) return;
           debugPrint(
             '[ActivityNotifier] inbox refresh failed; retaining feed: $error',
           );
+          final shown = state.asData?.value;
+          if (shown != null && shown.settling) {
+            state = AsyncData(_keepShown(shown, null));
+          }
         }
       } while (_refreshQueued && generation == _subscriptionGeneration);
     } finally {
@@ -600,12 +611,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final quiet = _quietTest();
     bool dropped(NostrEvent event) =>
         isQuietAgentMessage(event.tags) || quiet(event);
-    final fetched = await _queryWithWebSocketFallback(session, filters);
+    final generation = _subscriptionGeneration;
+    final fetched = await _queryWithWebSocketFallback(
+      session,
+      filters,
+      generation,
+    );
     final refill = await _refillPastQuiet(
       session,
       filters,
       fetched.events,
       dropped,
+      generation,
     );
     final events = [
       for (final event in fetched.events)
@@ -721,7 +738,49 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (shown == null) return;
     final windows = _fullWindows[shown];
     if (windows == null || !_lostToQuiet(windows, _quietTest())) return;
+    // Home and the badge wait for the reread instead of taking the emptied
+    // feed as caught up.
+    state = AsyncData(_copyFeed(shown, settling: true));
     unawaited(_queueRefresh(generation));
+  }
+
+  static HomeFeedResponse _copyFeed(
+    HomeFeedResponse feed, {
+    bool? complete,
+    bool settling = false,
+  }) => HomeFeedResponse(
+    mentions: feed.mentions,
+    needsAction: feed.needsAction,
+    activity: feed.activity,
+    agentActivity: feed.agentActivity,
+    complete: complete ?? feed.complete,
+    settling: settling,
+  );
+
+  /// [shown]'s rows, with any [failed] read found, for a reread that failed.
+  /// It isn't checked for quiet losses again: the next read decides.
+  static HomeFeedResponse _keepShown(
+    HomeFeedResponse shown,
+    HomeFeedResponse? failed,
+  ) {
+    if (failed == null) return _copyFeed(shown, complete: false);
+    final byId = {
+      for (final item in shown.all) item.id: item,
+      for (final item in failed.all) item.id: item,
+    };
+    final items = byId.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    List<FeedItem> of(String category) => [
+      for (final item in items)
+        if (item.category == category) item,
+    ];
+    return HomeFeedResponse(
+      mentions: of('mention'),
+      needsAction: of('needs_action'),
+      activity: of('activity'),
+      agentActivity: of('agent_activity'),
+      complete: false,
+    );
   }
 
   /// Asks for the profiles that would say whether [feed]'s items in named
@@ -775,6 +834,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     List<NostrFilter> filters,
     List<NostrEvent> fetched,
     bool Function(NostrEvent event) dropped,
+    int generation,
   ) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
@@ -817,7 +877,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             until: last.createdAt,
             extensions: {'before_id': last.id},
           ),
-        ]);
+        ], generation);
         complete = complete && next.complete;
         page = window(next.events);
         final kept = page
@@ -858,10 +918,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
+    int generation,
   ) async {
+    // The session notifier survives community changes. A refill or fallback
+    // must never submit the old member and DM filters to its new relay.
+    const retired = (events: <NostrEvent>[], complete: false);
+    if (generation != _subscriptionGeneration) return retired;
     try {
       return (events: await session.queryRelay(filters), complete: true);
     } catch (error) {
+      if (generation != _subscriptionGeneration) return retired;
       debugPrint(
         '[ActivityNotifier] batched history query failed; '
         'using bounded websocket fallback: $error',
@@ -872,6 +938,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final events = <NostrEvent>[];
     var complete = true;
     for (var start = 0; start < filters.length; start += fallbackConcurrency) {
+      if (generation != _subscriptionGeneration) return retired;
       final end = start + fallbackConcurrency < filters.length
           ? start + fallbackConcurrency
           : filters.length;

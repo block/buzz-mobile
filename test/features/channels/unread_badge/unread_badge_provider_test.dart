@@ -66,18 +66,20 @@ FeedItem _item({
   category: category,
 );
 
-HomeFeedResponse _feed(List<FeedItem> items, {bool complete = true}) =>
-    HomeFeedResponse(
-      mentions: items.where((item) => item.category == 'mention').toList(),
-      needsAction: items
-          .where((item) => item.category == 'needs_action')
-          .toList(),
-      activity: items.where((item) => item.category == 'activity').toList(),
-      agentActivity: items
-          .where((item) => item.category == 'agent_activity')
-          .toList(),
-      complete: complete,
-    );
+HomeFeedResponse _feed(
+  List<FeedItem> items, {
+  bool complete = true,
+  bool settling = false,
+}) => HomeFeedResponse(
+  mentions: items.where((item) => item.category == 'mention').toList(),
+  needsAction: items.where((item) => item.category == 'needs_action').toList(),
+  activity: items.where((item) => item.category == 'activity').toList(),
+  agentActivity: items
+      .where((item) => item.category == 'agent_activity')
+      .toList(),
+  complete: complete,
+  settling: settling,
+);
 
 class _Fixture {
   _Fixture({
@@ -361,6 +363,20 @@ void main() {
     await fixture.load();
     expect(fixture.badge, UnreadBadge.pending);
   });
+
+  test(
+    'pending while Activity rereads for messages that turned quiet',
+    () async {
+      final fixture = _Fixture(
+        contexts: {'ch-a': 100},
+        activity: _ActivityNotifier(
+          (_) async => _feed([_item()], settling: true),
+        ),
+      );
+      await fixture.load();
+      expect(fixture.badge, UnreadBadge.pending);
+    },
+  );
 
   test('pending while Activity has not loaded', () async {
     final fixture = _Fixture(
