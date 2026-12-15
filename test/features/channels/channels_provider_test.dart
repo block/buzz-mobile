@@ -3815,6 +3815,58 @@ void main() {
       );
     });
 
+    // Alice's messages count until her profile shows an agent. A full window
+    // that then turns quiet can hide an older unread message, so it keeps
+    // its oldest as a backlog marker, as catch-up does.
+    for (final (count, expected) in [
+      (999, <String>[]),
+      (1000, ['m-0']),
+    ]) {
+      test('$count messages from a sender found to be an agent later leave '
+          '$expected', () async {
+        final session = _FakeRelaySession(
+          memberships: [_membership(_channelA, myPk)],
+          metadata: [_meta(id: _channelA, name: 'general')],
+          recentMessages: [
+            for (var i = count - 1; i >= 0; i--) message('m-$i', 100 + i),
+          ],
+        );
+        final container = _buildContainer(
+          session: session,
+          overrides: [
+            quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+            knownAgentPubkeysProvider.overrideWith(
+              (ref) => ref.watch(_laterAgentsProvider),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        // The channel list is on screen, so it hears classifier changes.
+        container.listen(channelsProvider, (_, _) {});
+        await container.read(channelsProvider.future);
+        await _waitUntil(() => session.queryBatches.any(isUnread));
+        await _settle();
+        final notifier = container.read(channelsProvider.notifier);
+        expect(
+          notifier.observedUnreadEventsByChannel[_channelA]?.length,
+          count,
+        );
+
+        container.read(_laterAgentsProvider.notifier).found('alice');
+        await _settle();
+        final held = notifier.observedUnreadEventsByChannel[_channelA];
+        expect(held?.keys ?? const [], expected);
+        for (final event in held?.values ?? const <ObservedUnreadEvent>[]) {
+          expect(event.highPriority, isFalse);
+          expect(event.recapEvent, isNull);
+        }
+        expect(
+          notifier.latestObservedByChannel[_channelA],
+          expected.isEmpty ? null : 100,
+        );
+      });
+    }
+
     test(
       'a cold-start latest-message deadline is filled by unread catch-up',
       () async {
@@ -5053,6 +5105,18 @@ ProviderContainer _buildContainer({
       myPubkeyProvider.overrideWith((ref) => ref.watch(_testPubkeyProvider)),
     ],
   );
+}
+
+/// Agents a test finds after the app has read their messages.
+final _laterAgentsProvider = NotifierProvider<_LaterAgents, Set<String>>(
+  _LaterAgents.new,
+);
+
+class _LaterAgents extends Notifier<Set<String>> {
+  @override
+  Set<String> build() => const {};
+
+  void found(String pubkey) => state = {...state, pubkey};
 }
 
 /// Names the test's first channel quiet for agents.

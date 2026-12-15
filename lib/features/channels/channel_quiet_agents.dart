@@ -62,15 +62,16 @@ extension _ChannelQuietAgents on ChannelsNotifier {
   void _requiet(QuietAgentMessages quiet) {
     final removed = <String>{};
     final unknown = <String>{};
-    final channelTypes = {
+    final channels = {
       for (final channel in state.asData?.value ?? const <Channel>[])
-        channel.id: channel.channelType,
+        channel.id: channel,
     };
     for (final MapEntry(key: channelId, value: events)
         in _observedUnreadEventsByChannel.entries.toList()) {
       if (!quiet.names(channelId)) continue;
-      final channelType = channelTypes[channelId];
+      final channelType = channels[channelId]?.channelType;
       final before = events.length;
+      NostrEvent? oldestRemoved;
       events.removeWhere((id, observed) {
         // A backlog marker carries no event: it stands in for older unread
         // messages, not for its own.
@@ -91,6 +92,10 @@ extension _ChannelQuietAgents on ChannelsNotifier {
           return false;
         }
         removed.add(id);
+        if (oldestRemoved == null ||
+            event.createdAt < oldestRemoved!.createdAt) {
+          oldestRemoved = event;
+        }
         return true;
       });
       if (events.length == before) continue;
@@ -101,6 +106,22 @@ extension _ChannelQuietAgents on ChannelsNotifier {
       if (events.isEmpty) {
         _observedUnreadEventsByChannel.remove(channelId);
         _latestObservedByChannel.remove(channelId);
+        // Until then, a full window that turned quiet counts its oldest
+        // message as a backlog marker, as catch-up does, so the channel
+        // stays unread rather than reading as caught up.
+        final channel = channels[channelId];
+        if (before >= _unreadCatchUpLimit && channel != null) {
+          _recordUnreadEvent(
+            channel,
+            oldestRemoved!,
+            ref.read(myPubkeyProvider) ?? '',
+            countQuiet: true,
+          );
+          final marked = _observedUnreadEventsByChannel[channelId];
+          if (marked != null && marked.isNotEmpty) {
+            _latestObservedByChannel[channelId] = oldestRemoved!.createdAt;
+          }
+        }
       } else {
         _latestObservedByChannel[channelId] = events.values
             .map((event) => event.createdAt)
