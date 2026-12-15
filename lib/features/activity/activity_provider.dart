@@ -59,6 +59,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// messages that turned quiet after the read.
   final _fullWindows = Expando<List<List<NostrEvent>>>();
 
+  /// For each incomplete feed this notifier read, the categories of the
+  /// sources that failed to load ([_keepFailed]).
+  final _failedCategories = Expando<Set<String>>();
+
   /// For each source whose window was full, what this build read of it,
   /// newest first, and whether that reaches the end of its history. Live
   /// refreshes and rereads for quiet messages start from these pages instead
@@ -469,13 +473,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           final next = await _read();
           if (generation != _subscriptionGeneration) return;
           final shown = state.asData?.value;
-          // A reread for quiet messages that fails keeps the rows the feed
-          // showed and reports the read incomplete.
-          state = AsyncData(
-            shown != null && shown.settling && !next.complete
-                ? _keepShown(shown, next)
-                : next,
-          );
+          state = AsyncData(shown == null ? next : _keepFailed(shown, next));
         } catch (error) {
           if (generation != _subscriptionGeneration) return;
           debugPrint(
@@ -483,7 +481,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           );
           final shown = state.asData?.value;
           if (shown != null && shown.settling) {
-            state = AsyncData(_keepShown(shown, null));
+            state = AsyncData(_copyFeed(shown, complete: false));
           }
         }
       } while (_refreshQueued && generation == _subscriptionGeneration);
@@ -552,7 +550,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           !_lostToQuiet(windows, _quietTest())) {
         break;
       }
-      feed = await _fetch();
+      feed = _keepFailed(feed, await _fetch());
     }
     return feed;
   }
@@ -609,6 +607,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // Recent DM traffic (filtered to other senders below).
       if (dmChannelIds.isNotEmpty)
         NostrFilter(kinds: const [9], tags: {'#h': dmChannelIds}, limit: 30),
+    ];
+    // The category each source's items are shown in, by filter index.
+    const sourceCategories = [
+      'mention',
+      'needs_action',
+      'agent_activity',
+      'activity',
     ];
 
     // The HTTP bridge keeps each NIP-01 filter's independent limit while
@@ -718,9 +723,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         for (final i in items)
           if (i.category == 'agent_activity') i,
       ],
-      complete: fetched.complete && refill.complete,
+      complete: fetched.failed.isEmpty && refill.failed.isEmpty,
     );
     _fullWindows[response] = refill.fullWindows;
+    _failedCategories[response] = {
+      for (final index in {...fetched.failed, ...refill.failed})
+        sourceCategories[index],
+    };
     _requestUnknownSenders(response, ref.read(quietAgentMessagesProvider));
     return response;
   }
@@ -769,16 +778,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     settling: settling,
   );
 
-  /// [shown]'s rows, with any [failed] read found, for a reread that failed.
-  /// It isn't checked for quiet losses again: the next read decides.
-  static HomeFeedResponse _keepShown(
-    HomeFeedResponse shown,
-    HomeFeedResponse? failed,
-  ) {
-    if (failed == null) return _copyFeed(shown, complete: false);
+  /// [next], with [shown]'s rows for each source that failed to load in
+  /// [next]: a failed source keeps its latest good rows, and one that loaded
+  /// is replaced, even when it is empty now. The result reports the read
+  /// incomplete and isn't checked for quiet losses again: the next read
+  /// decides.
+  HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
+    final failed = _failedCategories[next];
+    if (next.complete || failed == null) return next;
     final byId = {
-      for (final item in shown.all) item.id: item,
-      for (final item in failed.all) item.id: item,
+      for (final item in shown.all)
+        if (failed.contains(item.category)) item.id: item,
+      for (final item in next.all) item.id: item,
     };
     final items = byId.values.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -786,13 +797,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       for (final item in items)
         if (item.category == category) item,
     ];
-    return HomeFeedResponse(
+    final kept = HomeFeedResponse(
       mentions: of('mention'),
       needsAction: of('needs_action'),
       activity: of('activity'),
       agentActivity: of('agent_activity'),
       complete: false,
     );
+    _failedCategories[kept] = failed;
+    return kept;
   }
 
   /// Asks for the profiles that would say whether [feed]'s items in named
@@ -832,13 +845,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// items to [dropped], a few pages at most, refilling only up to the
   /// original limit. A full window continues from the pages this build
   /// already read of its source ([_pages]) and pages only past them. Returns
-  /// the events past the window that [dropped] keeps, whether every page
-  /// read succeeded, and for each source whose first window was full, the
+  /// the events past the window that [dropped] keeps, the sources (by
+  /// index) a page read failed for, and for each source whose first window
+  /// was full, the
   /// items it showed: what that window kept and what refilled it.
   Future<
     ({
       List<NostrEvent> events,
-      bool complete,
+      Set<int> failed,
       List<List<NostrEvent>> fullWindows,
     })
   >
@@ -854,8 +868,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
     final found = <NostrEvent>[];
     final fullWindows = <List<NostrEvent>>[];
-    var complete = true;
-    for (final filter in filters) {
+    final failed = <int>{};
+    for (final (index, filter) in filters.indexed) {
       final seen = <String>{};
       // Only the retained window is marked seen: matches past the cap came
       // from overlapping sources and may still belong on a later page.
@@ -910,8 +924,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             extensions: {'before_id': last.id},
           ),
         ], generation);
-        complete = complete && next.complete;
-        if (!next.complete) break;
+        if (next.failed.isNotEmpty) {
+          failed.add(index);
+          break;
+        }
         final page = window(next.events);
         read.addAll(page);
         exhausted = page.length < filter.limit;
@@ -933,7 +949,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         _pages[key] = (events: read, exhausted: exhausted);
       }
     }
-    return (events: found, complete: complete, fullWindows: fullWindows);
+    return (events: found, failed: failed, fullWindows: fullWindows);
   }
 
   /// Newest first, ties by ascending id: the relay's history order.
@@ -958,9 +974,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return true;
   }
 
-  /// The events for [filters], and whether every filter was read. A filter
-  /// whose HTTP and websocket reads both fail contributes no events.
-  Future<({List<NostrEvent> events, bool complete})>
+  /// The events for [filters], and the indexes of those that weren't read.
+  /// A filter whose HTTP and websocket reads both fail contributes no events.
+  Future<({List<NostrEvent> events, Set<int> failed})>
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
@@ -968,10 +984,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   ) async {
     // The session notifier survives community changes. A refill or fallback
     // must never submit the old member and DM filters to its new relay.
-    const retired = (events: <NostrEvent>[], complete: false);
+    final retired = (
+      events: <NostrEvent>[],
+      failed: {for (var i = 0; i < filters.length; i++) i},
+    );
     if (generation != _subscriptionGeneration) return retired;
     try {
-      return (events: await session.queryRelay(filters), complete: true);
+      return (events: await session.queryRelay(filters), failed: <int>{});
     } catch (error) {
       if (generation != _subscriptionGeneration) return retired;
       debugPrint(
@@ -982,27 +1001,28 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
     const fallbackConcurrency = 4;
     final events = <NostrEvent>[];
-    var complete = true;
+    final failed = <int>{};
     for (var start = 0; start < filters.length; start += fallbackConcurrency) {
       if (generation != _subscriptionGeneration) return retired;
       final end = start + fallbackConcurrency < filters.length
           ? start + fallbackConcurrency
           : filters.length;
-      final results = await Future.wait(
-        filters.sublist(start, end).map((filter) async {
-          try {
-            return await session.fetchHistory(filter);
-          } catch (_) {
-            complete = false;
-            return const <NostrEvent>[];
-          }
-        }),
-      );
+      final results = await Future.wait([
+        for (var index = start; index < end; index++)
+          () async {
+            try {
+              return await session.fetchHistory(filters[index]);
+            } catch (_) {
+              failed.add(index);
+              return const <NostrEvent>[];
+            }
+          }(),
+      ]);
       for (final result in results) {
         events.addAll(result);
       }
     }
-    return (events: events, complete: complete);
+    return (events: events, failed: failed);
   }
 
   FeedItem _feedItem(NostrEvent event, {required String category}) {

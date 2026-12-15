@@ -890,10 +890,16 @@ void main() {
       final shown = (200 - quietCount).clamp(0, 50);
       expect(inbox.read(), hasLength(shown));
 
+      var published = 0;
+      final feeds = container.listen(activityProvider, (_, _) => published++);
+      addTearDown(feeds.close);
       for (var live = 0; live < 3; live++) {
         final queries = session.queries.length;
+        final before = published;
         session.emit(mention('live-agent-$live', agent, 'two', 1000 + live));
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        // The live refresh publishes once it has read.
+        await _waitFor(() => published > before);
+        await pumpEventQueue();
         expect(session.queries.length - queries, 1, reason: 'live $live');
         final depth = 200 - quietCount - live - 1;
         expect(inbox.read(), hasLength(depth.clamp(0, 50)));
@@ -902,6 +908,73 @@ void main() {
       expect(feed.complete, isTrue);
     });
   }
+
+  test('naming a channel during the first batch, then failing the second '
+      'read, keeps the mentions the first read found', () async {
+    final agent = 'a' * 64;
+    final person = 'b' * 64;
+    final session = _RecordingSessionNotifier();
+    NostrEvent mention(String id, String author, int at) => NostrEvent(
+      id: id,
+      pubkey: author,
+      createdAt: 1_700_000_000 + at,
+      kind: 9,
+      tags: const [
+        ['p', 'me_pk'],
+        ['h', 'one'],
+      ],
+      content: 'progress',
+      sig: '',
+    );
+    for (var i = 0; i < 49; i++) {
+      session.seed(
+        mention('person-${i.toString().padLeft(2, '0')}', person, i),
+      );
+    }
+    session.seed(mention('agent', agent, 100));
+    final container = _quietContainer(session, agent, ['one']);
+    await container.read(channelsProvider.future);
+    final first = session.batchGate = Completer<void>();
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    await pumpEventQueue();
+    _name(container, ['one']);
+    // The second read's batch is held, then fails on both transports.
+    final second = session.batchGate = Completer<void>();
+    first.complete();
+    await pumpEventQueue();
+    session.failHistory = true;
+    session.batchGate = null;
+    second.complete();
+    final feed = await container.read(activityProvider.future);
+
+    expect(feed.complete, isFalse);
+    expect(inbox.read(), hasLength(49));
+    expect(inbox.read().map((item) => item.id), isNot(contains('agent')));
+  });
+
+  test('a pull to refresh that fails on both transports keeps the rows the '
+      'feed showed', () async {
+    final session = _RecordingSessionNotifier();
+    for (var i = 0; i < 49; i++) {
+      session.seed(
+        _mentionEvent('person-${i.toString().padLeft(2, '0')}', 100 + i),
+      );
+    }
+    final container = _quietContainer(session, 'a' * 64, const []);
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await pumpEventQueue();
+    expect(inbox.read(), hasLength(49));
+
+    session.failHistory = true;
+    await container.read(activityProvider.notifier).refresh();
+    await pumpEventQueue();
+    expect(container.read(activityProvider).requireValue.complete, isFalse);
+    expect(inbox.read(), hasLength(49));
+  });
 
   test('a pull to refresh pages again, and drops a paged mention the relay '
       'no longer returns', () async {
@@ -1054,15 +1127,16 @@ void main() {
         session.pageGate = null;
         page.complete();
         await container.read(activityProvider.future);
-        await Future<void>.delayed(const Duration(milliseconds: 100));
 
-        expect(
-          container
-              .read(activityProvider)
-              .requireValue
-              .needsAction
-              .map((i) => i.id),
-          ['approval'],
+        // The approval's replay schedules a refresh, which publishes it.
+        await _waitFor(
+          () =>
+              container
+                  .read(activityProvider)
+                  .value
+                  ?.needsAction
+                  .any((item) => item.id == 'approval') ??
+              false,
         );
       },
     );
@@ -2237,9 +2311,10 @@ void main() {
     expect(session.mentionFetchCount, reads);
     expect(session.dmQueries, hasLength(dmReads));
 
-    // A read that fails in part publishes what it returned, as main does,
-    // marked incomplete. An approval you acted on (the relay no longer
-    // returns it) does not come back, and nothing accumulates.
+    // A read that fails in part publishes what it returned, marked
+    // incomplete, and keeps the latest rows of the sources that failed. An
+    // approval you acted on (its source loaded without it) does not come
+    // back, and nothing accumulates.
     session.seed(
       NostrEvent(
         id: 'approval',
@@ -2263,11 +2338,12 @@ void main() {
     for (var i = 0; i < 3; i++) {
       await container.read(activityProvider.notifier).refresh();
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(inbox(), {'kept'});
+      expect(inbox(), {'kept', 'dm-plain'});
       final feed = container.read(activityProvider).requireValue;
       expect(feed.complete, isFalse);
       expect(feed.needsAction, isEmpty);
       expect(feed.mentions, hasLength(1));
+      expect(feed.activity, hasLength(1));
     }
 
     // The next full read is complete again.

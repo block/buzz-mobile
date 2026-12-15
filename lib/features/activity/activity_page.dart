@@ -142,6 +142,7 @@ class ActivityPage extends HookConsumerWidget {
     final myPk = ref.watch(myPubkeyProvider);
 
     // Cache the last non-empty feed so the UI doesn't flash on rebuild.
+    final feed = feedAsync.asData?.value;
     final hasLoadedOnce = useRef(false);
     if (feedAsync.hasValue) hasLoadedOnce.value = true;
 
@@ -511,9 +512,14 @@ class ActivityPage extends HookConsumerWidget {
         onDelete: (draft) =>
             ref.read(composeDraftsProvider.notifier).remove(draft.key),
       );
-    } else if (feedAsync.hasError && allItems.isEmpty) {
+    } else if (allItems.isEmpty &&
+        (feedAsync.hasError || feed?.complete == false)) {
+      // A read that failed with nothing to show offers Retry, not an empty
+      // inbox.
       bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
-    } else if (!hasLoadedOnce.value && allItems.isEmpty) {
+    } else if (allItems.isEmpty &&
+        (!hasLoadedOnce.value || feed?.settling == true)) {
+      // A reread for messages that turned quiet is still loading.
       bodySliver = const _LoadingSkeleton();
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(

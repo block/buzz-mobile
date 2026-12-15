@@ -530,6 +530,36 @@ void main() {
     expect(position().pixels, position().minScrollExtent);
   });
 
+  for (final (name, complete, settling, text) in [
+    ('loads while a reread is pending', true, true, null),
+    ('offers Retry when the read failed', false, false, 'Retry'),
+  ]) {
+    testWidgets('with no rows, Activity $name', (tester) async {
+      await tester.pumpWidget(
+        await buildTestable(
+          feed: HomeFeedResponse(
+            mentions: const [],
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+            complete: complete,
+            settling: settling,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('No activity yet'), findsNothing);
+      if (text != null) expect(find.text(text), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget.runtimeType.toString() == '_LoadingSkeleton',
+        ),
+        text == null ? findsOneWidget : findsNothing,
+      );
+    });
+  }
+
   testWidgets('shows error view with retry button', (tester) async {
     await tester.pumpWidget(
       await buildTestable(activityNotifier: _ErrorActivityNotifier.new),
