@@ -748,16 +748,26 @@ void main() {
     });
 
     testWidgets('after the forum-post read is refused access, hides the '
-        'posts and stops the timer until Retry succeeds', (tester) async {
+        'posts and stops the timer until reopening or Retry succeeds', (
+      tester,
+    ) async {
+      final desktopPost = _listEvent(
+        'Desktop post',
+        kind: _desktopMessage,
+        createdAt: 300,
+      );
       final session = _ForumListSession(forumPosts: [mobilePost]);
       // No automatic retry, so each failure of the forum-post read settles.
-      await tester.pumpWidget(_buildForumList(session, retry: _noRetry));
+      Widget list({bool open = true}) =>
+          _buildForumList(session, open: open, retry: _noRetry);
+      await tester.pumpWidget(list());
       await _settle(tester);
-      session.messageQueries.last.complete(const []);
+      session.messageQueries.last.complete([desktopPost]);
       await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
 
-      // The next read on the timer is refused access to the channel.
+      // On the next timer read the relay refuses the forum-post read, and
+      // answers the desktop and agent query with no posts.
       session.forumPostsError = RelayClosedException(
         RelayCall.history,
         'restricted: not a channel member',
@@ -778,17 +788,34 @@ void main() {
       expect(session.messageQueries, hasLength(2));
       expect(find.text('Failed to load posts'), findsOneWidget);
 
+      // Reopening the forum reads both again, and is refused again.
+      await tester.pumpWidget(list(open: false));
+      await tester.pumpWidget(list());
+      await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
+      expect(session.forumPostReads, 3);
+      expect(session.messageQueries, hasLength(3));
+      expect(_shownPosts(tester), isEmpty);
+
       // Another kind of failure does not bring the posts back.
       session.forumPostsError = Exception('reset');
       await tester.tap(find.byKey(const ValueKey('load-error-retry')));
       await _settle(tester);
+      session.messageQueries.last.complete(const []);
+      await _settle(tester);
       expect(_shownPosts(tester), isEmpty);
       expect(find.text('Failed to load posts'), findsOneWidget);
 
+      // With access back, Retry reads both again and shows the posts.
       session.forumPostsError = null;
       await tester.tap(find.byKey(const ValueKey('load-error-retry')));
       await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
+      expect(session.forumPostReads, 5);
+      expect(session.messageQueries, hasLength(5));
+      session.messageQueries.last.complete([desktopPost]);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
       await _unmount(tester);
     });
 

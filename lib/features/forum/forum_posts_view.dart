@@ -59,14 +59,13 @@ class ForumPostsView extends HookConsumerWidget {
       }
     }
 
-    // Retry for a list that is not shown: reads the forum posts again, and
-    // the desktop and agent posts too if that read failed or was refused.
+    // Retry for a list that is not shown, and reopening a forum that was
+    // refused access: reads both kinds of post again. A relay can refuse
+    // the forum-post read and answer the desktop and agent read with no
+    // posts, so that answer is not kept once access may be back.
     void reloadHiddenList() {
       ref.invalidate(postsProvider);
-      final messages = ref.read(messagesProvider);
-      if (messages.hasError || (messages.value?.accessDenied ?? false)) {
-        reloadMessages();
-      }
+      reloadMessages();
     }
 
     // Whether either read was refused access to the channel, and the
