@@ -38,13 +38,19 @@ void _threadFollowCases() {
 
     Future<(ProviderContainer, _FakeRelaySession, _TestFollows)> start({
       String channelType = 'stream',
+      List<String> labels = const [],
       Set<String> muted = const {},
       _TestMutes? mutes,
     }) async {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, 'me')],
         metadata: [
-          _meta(id: _channelA, name: 'general', channelType: channelType),
+          _meta(
+            id: _channelA,
+            name: 'general',
+            channelType: channelType,
+            labels: labels,
+          ),
         ],
       );
       final follows = _TestFollows();
@@ -127,6 +133,33 @@ void _threadFollowCases() {
       expect(notifier.followsThread(root, channelId: _channelA), isTrue);
 
       mutes.unmute();
+      follows.choose(followed: {root});
+      expect(notifier.followsThread(root, channelId: _channelA), isTrue);
+    });
+
+    test('in a Solo chat only an explicit follow counts, since it takes '
+        'no thread replies', () async {
+      final (container, session, follows) = await start(
+        labels: const ['buzz.solo'],
+      );
+      final notifier = container.read(channelsProvider.notifier);
+      session.emit(
+        NostrEvent(
+          id: root,
+          pubkey: 'me',
+          createdAt: base + 60,
+          kind: 9,
+          tags: const [
+            ['h', _channelA],
+          ],
+          content: 'mine',
+          sig: 'sig',
+        ),
+      );
+      await _settle();
+      expect(notifier.channelById(_channelA)?.isSolo, isTrue);
+      expect(notifier.followsThread(root, channelId: _channelA), isFalse);
+
       follows.choose(followed: {root});
       expect(notifier.followsThread(root, channelId: _channelA), isTrue);
     });

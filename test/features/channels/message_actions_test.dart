@@ -17,6 +17,8 @@ import 'package:buzz/shared/emoji/emoji_data_provider.dart';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/message_actions.dart';
 import 'package:buzz/features/channels/message_long_press_region.dart';
@@ -1029,6 +1031,26 @@ void main() {
         expect(find.text('Follow thread'), findsOneWidget);
       });
     }
+
+    testWidgets('unmuting a DM while its sheet is open turns Unfollow back '
+        'into Follow', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'buzz-thread-participation.v1:self': jsonEncode([threadIdRootDash9]),
+      });
+      final mutes = _SheetMutes({_channelId});
+      await _pumpSheet(
+        tester,
+        message: _message(rootId: threadIdRootDash9, pubkey: 'self'),
+        prefs: await SharedPreferences.getInstance(),
+        openedAhead: _listedDmChannel,
+        mutes: mutes,
+      );
+      expect(find.text('Unfollow thread'), findsOneWidget);
+
+      mutes.unmute();
+      await tester.pump();
+      expect(find.text('Follow thread'), findsOneWidget);
+    });
 
     testWidgets('Follow thread toggles the effective root id', (tester) async {
       final prefs = await _mockPrefs();

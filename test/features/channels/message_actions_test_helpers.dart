@@ -77,6 +77,27 @@ final _listedDmChannel = Channel(
   isMember: true,
 );
 
+class _SheetMutes extends ChannelMutesNotifier {
+  _SheetMutes(this.initiallyMuted);
+
+  final Set<String> initiallyMuted;
+
+  @override
+  ChannelMutesState build() => _muted(initiallyMuted);
+
+  void unmute() => state = _muted(const {});
+
+  static ChannelMutesState _muted(Set<String> channelIds) => ChannelMutesState(
+    isReady: true,
+    store: ChannelMuteStore(
+      channels: {
+        for (final id in channelIds)
+          id: const ChannelMuteEntry(muted: true, updatedAt: 1),
+      },
+    ),
+  );
+}
+
 class _ListedChannelsNotifier extends ChannelsNotifier {
   @override
   Future<List<Channel>> build() async => [_listedChannel];
@@ -195,6 +216,7 @@ Future<void> _pumpSheet(
   String? currentPubkey = 'self',
   bool listChannel = false,
   Channel? openedAhead,
+  _SheetMutes? mutes,
 }) async {
   Future<void>? presentation;
   await tester.pumpWidget(
@@ -213,6 +235,7 @@ Future<void> _pumpSheet(
         reminderServiceProvider.overrideWithValue(reminderService),
         if (listChannel)
           channelsProvider.overrideWith(_ListedChannelsNotifier.new),
+        if (mutes != null) channelMutesProvider.overrideWith(() => mutes),
       ],
       child: MaterialApp(
         theme: AppTheme.light(),
