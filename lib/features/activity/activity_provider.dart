@@ -59,6 +59,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// messages that turned quiet after the read.
   final _fullWindows = Expando<List<List<NostrEvent>>>();
 
+  /// For each source whose window was full, what this build read of it,
+  /// newest first, and whether that reaches the end of its history. Live
+  /// refreshes and rereads for quiet messages start from these pages instead
+  /// of paging again; a new build or a pull to refresh pages again.
+  final _pages = <String, ({List<NostrEvent> events, bool exhausted})>{};
+  int _pagesEpoch = 0;
+
   void Function()? _unsubscribeAddressed;
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
@@ -97,6 +104,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ref.watch(channelsProvider.select(_dmChannelKey));
 
     final generation = ++_subscriptionGeneration;
+    _pages.clear();
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
     final currentScope =
         '${ref.read(relayConfigProvider).baseUrl}\u0000$currentPubkey';
@@ -822,10 +830,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// own window from the batched result (the bridge concatenates every
   /// filter's newest `limit` matches), then pages past a window that lost
   /// items to [dropped], a few pages at most, refilling only up to the
-  /// original limit. Returns the events found on those pages that [dropped]
-  /// keeps, whether every page read succeeded, and for each source whose
-  /// first window was full, the items it showed: what that window kept and
-  /// what refilled it.
+  /// original limit. A full window continues from the pages this build
+  /// already read of its source ([_pages]) and pages only past them. Returns
+  /// the events past the window that [dropped] keeps, whether every page
+  /// read succeeded, and for each source whose first window was full, the
+  /// items it showed: what that window kept and what refilled it.
   Future<
     ({
       List<NostrEvent> events,
@@ -841,6 +850,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     int generation,
   ) async {
     const maxPages = 3;
+    final epoch = _pagesEpoch;
+
     final found = <NostrEvent>[];
     final fullWindows = <List<NostrEvent>>[];
     var complete = true;
@@ -861,18 +872,35 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         return kept;
       }
 
-      var page = window(fetched);
-      final shown = [
-        for (final event in page)
-          if (!dropped(event)) event,
-      ];
-      if (page.length >= filter.limit) fullWindows.add(shown);
-      var visible = shown.length;
+      final key = '${filter.kinds}${filter.tags}${filter.limit}';
+      final first = window(fetched);
+      final full = first.length >= filter.limit;
+      // The source as read, newest first: the window, then what this build
+      // read past it, then new pages.
+      final read = [...first];
+      var exhausted = !full;
+      // Main's depth: the window and its pages.
+      final horizon = filter.limit * (maxPages + 1);
+      final cached = _pages[key];
+      if (full && cached != null) {
+        final boundary = first.last;
+        read.addAll(
+          cached.events.where(
+            (event) =>
+                _relayOrderCompare(event, boundary) > 0 && seen.add(event.id),
+          ),
+        );
+        exhausted = cached.exhausted && read.length <= horizon;
+        if (read.length > horizon) read.removeRange(horizon, read.length);
+      }
+      var visible = read.where((event) => !dropped(event)).length;
       for (var i = 0; i < maxPages; i++) {
-        if (page.length < filter.limit || visible >= filter.limit) break;
+        if (exhausted || visible >= filter.limit || read.length >= horizon) {
+          break;
+        }
         // The relay's composite cursor, so events sharing the boundary
         // second are not skipped.
-        final last = page.last;
+        final last = read.last;
         final next = await _queryWithWebSocketFallback(session, [
           NostrFilter(
             kinds: filter.kinds,
@@ -883,14 +911,26 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           ),
         ], generation);
         complete = complete && next.complete;
-        page = window(next.events);
-        final kept = page
-            .where((e) => !dropped(e))
-            .take(filter.limit - visible)
-            .toList();
-        found.addAll(kept);
-        shown.addAll(kept);
-        visible += kept.length;
+        if (!next.complete) break;
+        final page = window(next.events);
+        read.addAll(page);
+        exhausted = page.length < filter.limit;
+        visible += page.where((event) => !dropped(event)).length;
+      }
+      final shown = read
+          .where((event) => !dropped(event))
+          .take(filter.limit)
+          .toList();
+      final inWindow = {for (final event in first) event.id};
+      found.addAll(shown.where((event) => !inWindow.contains(event.id)));
+      if (full) fullWindows.add(shown);
+      if (generation != _subscriptionGeneration || epoch != _pagesEpoch) {
+        continue;
+      }
+      if (!full) {
+        _pages.remove(key);
+      } else if (read.length > first.length) {
+        _pages[key] = (events: read, exhausted: exhausted);
       }
     }
     return (events: found, complete: complete, fullWindows: fullWindows);
@@ -898,10 +938,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   /// Newest first, ties by ascending id: the relay's history order.
   static List<NostrEvent> _relayOrder(List<NostrEvent> events) =>
-      events..sort((a, b) {
-        final time = b.createdAt.compareTo(a.createdAt);
-        return time != 0 ? time : a.id.compareTo(b.id);
-      });
+      events..sort(_relayOrderCompare);
+
+  static int _relayOrderCompare(NostrEvent a, NostrEvent b) {
+    final time = b.createdAt.compareTo(a.createdAt);
+    return time != 0 ? time : a.id.compareTo(b.id);
+  }
 
   static bool _matchesFilter(NostrFilter filter, NostrEvent event) {
     if (!filter.kinds.contains(event.kind)) return false;
@@ -978,6 +1020,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   Future<void> refresh() async {
+    _pages.clear();
+    _pagesEpoch += 1;
     await _queueRefresh(_subscriptionGeneration);
   }
 }
