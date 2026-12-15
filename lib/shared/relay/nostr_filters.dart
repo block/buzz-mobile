@@ -152,7 +152,7 @@ abstract final class NostrFilters {
   /// Replies in a forum thread (root event id + channel scope).
   static NostrFilter forumThread(String rootId, String channelId) =>
       NostrFilter(
-        kinds: [9, 45003],
+        kinds: [9, 40002, 45003],
         tags: {
           '#e': [rootId],
           '#h': [channelId],
