@@ -711,42 +711,45 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                             if (!(wide &&
                                                 persistentSelection &&
                                                 selected != null))
-                                              MaterialPage<void>(
-                                                key: const ValueKey(
-                                                  'conversation-placeholder',
-                                                ),
+                                              if (!wide)
                                                 // Compact panes show the list
                                                 // through this page while a
                                                 // detail pushes or pops.
-                                                child: !wide
-                                                    ? const SizedBox.shrink()
-                                                    : Material(
-                                                        color: context
-                                                            .colors
-                                                            .surface,
-                                                        child: Center(
-                                                          child:
-                                                              emptyContent ??
-                                                              Text(
-                                                                emptyLabel,
-                                                                textAlign:
-                                                                    TextAlign
-                                                                        .center,
-                                                                style: Theme.of(context)
-                                                                    .textTheme
-                                                                    .bodyLarge
-                                                                    ?.copyWith(
-                                                                      color: Theme.of(
-                                                                        context,
-                                                                      ).colorScheme.onSurfaceVariant,
-                                                                      decoration:
-                                                                          TextDecoration
-                                                                              .none,
-                                                                    ),
-                                                              ),
-                                                        ),
-                                                      ),
-                                              ),
+                                                const _SeeThroughPage(
+                                                  key: ValueKey(
+                                                    'conversation-placeholder',
+                                                  ),
+                                                )
+                                              else
+                                                MaterialPage<void>(
+                                                  key: const ValueKey(
+                                                    'conversation-placeholder',
+                                                  ),
+                                                  child: Material(
+                                                    color:
+                                                        context.colors.surface,
+                                                    child: Center(
+                                                      child:
+                                                          emptyContent ??
+                                                          Text(
+                                                            emptyLabel,
+                                                            textAlign: TextAlign
+                                                                .center,
+                                                            style: Theme.of(context)
+                                                                .textTheme
+                                                                .bodyLarge
+                                                                ?.copyWith(
+                                                                  color: Theme.of(
+                                                                    context,
+                                                                  ).colorScheme.onSurfaceVariant,
+                                                                  decoration:
+                                                                      TextDecoration
+                                                                          .none,
+                                                                ),
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ),
                                             if (selected != null)
                                               _ConversationDetailPage(
                                                 key: controller.selectionKey,
@@ -950,6 +953,22 @@ class _CoveringDetail extends HookWidget {
 
 /// Keeps the route identity stable across layout changes. Sidebar selections
 /// are immediate; compact navigation retains the platform push and back swipe.
+/// The compact pane's empty bottom page. Android's page transition paints an
+/// opaque backdrop under an opaque route for the whole push or pop, which
+/// would hide the list this page shows through, so the route is not opaque.
+class _SeeThroughPage extends Page<void> {
+  const _SeeThroughPage({super.key});
+
+  @override
+  Route<void> createRoute(BuildContext context) => PageRouteBuilder<void>(
+    settings: this,
+    opaque: false,
+    transitionDuration: Duration.zero,
+    reverseTransitionDuration: Duration.zero,
+    pageBuilder: (_, _, _) => const SizedBox.shrink(),
+  );
+}
+
 class _ConversationDetailPage extends MaterialPage<void> {
   const _ConversationDetailPage({
     required this.animate,

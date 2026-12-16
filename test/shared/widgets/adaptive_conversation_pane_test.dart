@@ -748,6 +748,52 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  testWidgets('Android phone push and back never hide the chat list', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 915);
+    addTearDown(tester.view.reset);
+    final controller = ConversationPaneController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: AdaptiveConversationPane(
+            controller: controller,
+            list: const Material(child: Center(child: Text('Chat list'))),
+          ),
+        ),
+      ),
+    );
+    final list = find.text('Chat list');
+    // Android's transition paints this over an opaque route beneath the chat.
+    final backdrop = find.byWidgetPredicate(
+      (widget) => widget is ColoredBox && widget.color.a > 0,
+    );
+
+    controller.open('chat', (_) => const _Conversation());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(list, findsOneWidget, reason: 'the list stays beneath a push');
+    expect(backdrop, findsNothing, reason: 'nothing opaque covers the list');
+    await tester.pumpAndSettle();
+    expect(list, findsNothing, reason: 'a settled chat covers the list');
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(list, findsOneWidget, reason: 'the list stays beneath a pop');
+    expect(backdrop, findsNothing, reason: 'nothing opaque covers the list');
+    await tester.pumpAndSettle();
+    expect(controller.selectedId, isNull);
+    expect(find.byType(_Conversation), findsNothing);
+    expect(tester.takeException(), isNull);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   group('compact keyboard', () {
     Future<void> raiseKeyboard(WidgetTester tester) async {
       for (var frame = 1; frame <= 20; frame++) {
