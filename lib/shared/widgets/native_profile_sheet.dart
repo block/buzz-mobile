@@ -204,9 +204,8 @@ Future<T?> showNativeProfileSheet<T>({
       pushed = true;
       // Insert the marker in the push build so it rides the profile's first
       // frame instead of adding a frame before presentation. Marker creation
-      // and the 2 s deadline both start a frame earlier: the platform view
-      // can still compose after the profile's first build, and a long pause
-      // before that first frame falls back instead of presenting.
+      // starts a frame earlier, so the platform view can still compose after
+      // the profile's first build. The deadline waits for that first frame.
       final composed = marker == null
           ? Future.value(true)
           : _waitForComposition(
