@@ -1459,7 +1459,11 @@ void main() {
         of: find.text('See more'),
         matching: find.byType(TextButton),
       );
-      expect(tester.getSize(button), const Size(144, 48));
+      final box = tester.getSize(button);
+      final label = tester.getSize(find.text('See more'));
+      expect(box.height, 48);
+      expect(box.width, greaterThanOrEqualTo(48));
+      expect(box.width, moreOrLessEquals(label.width + 32, epsilon: .01));
       expect(first, 440);
       await tester.pumpAndSettle();
       expect(tester.getSize(card).height, first);
@@ -1636,6 +1640,14 @@ void main() {
       await Scrollable.ensureVisible(tester.element(more), alignment: .5);
       await tester.pumpAndSettle();
       expectLabelFits(tester, more, oneLine: bold);
+      if (bold) {
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(boldText: false);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expectLabelFits(tester, more, oneLine: true);
+        await tester.pumpAndSettle();
+      }
       await tester.tap(more);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

@@ -32,8 +32,10 @@ class _ExpandableHomeCard extends HookWidget {
     final themeLabel =
         TextButtonTheme.of(context).style?.textStyle?.resolve(const {}) ??
         Theme.of(context).textTheme.labelLarge!;
-    // Text applies Bold Text and the spacing overrides itself; resolve them
-    // here too so the measured label matches the built one.
+    // For measurement only: Text applies Bold Text and the spacing overrides
+    // to the button's label itself, so the render object resolves them here
+    // to measure the same label. The button keeps the theme style, which
+    // Material would otherwise animate when Bold Text changes.
     final labelStyle = themeLabel.merge(
       TextStyle(
         fontWeight: MediaQuery.boldTextOf(context) ? FontWeight.bold : null,
@@ -71,7 +73,7 @@ class _ExpandableHomeCard extends HookWidget {
                 },
                 style: TextButton.styleFrom(
                   foregroundColor: foreground,
-                  textStyle: labelStyle,
+                  textStyle: themeLabel,
                   minimumSize: _PreviewButton.minimum,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   visualDensity: VisualDensity.standard,
