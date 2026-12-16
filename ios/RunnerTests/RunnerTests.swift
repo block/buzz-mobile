@@ -8,25 +8,21 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
-  func testAccessibilityScrollViewsLeaveTheStatusBarTapToFlutter() {
-    final class Semantic: UIScrollView {}
+  func testAccessibilityScrollViewsLeaveTheStatusBarTapToFlutter() throws {
+    // A renamed or re-parented engine class would silently bring the dropped tap back.
+    let engineClass = try XCTUnwrap(
+      NSClassFromString(SemanticsScrollToTop.engineClassName) as? UIScrollView.Type)
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
 
-    // UIKit drops the tap when two scroll views in a window ask for it.
-    let before = Semantic()
-    window.addSubview(before)
-    XCTAssertTrue(before.scrollsToTop)
-
-    SemanticsScrollToTop.install(on: Semantic.self)
-    let semantic = Semantic()
+    // UIKit drops the tap when two scroll views in a window ask for it. These
+    // tests run hosted in the app, whose launch has already installed the override.
+    let semantic = engineClass.init(frame: .zero)
     let other = UIScrollView()
+    XCTAssertTrue(semantic.scrollsToTop)
     window.addSubview(semantic)
     window.addSubview(other)
     XCTAssertFalse(semantic.scrollsToTop)
     XCTAssertTrue(other.scrollsToTop, "only the accessibility views give it up")
-
-    // A renamed engine class would silently bring the dropped tap back.
-    XCTAssertNotNil(NSClassFromString(SemanticsScrollToTop.engineClassName))
   }
 
   func testCompactTitleStaysCenteredWhenItFitsAndSlidesClearOfTheAvatarWhenNot() {
