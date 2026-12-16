@@ -202,6 +202,8 @@ Future<void> _sendTextOnlyDraft({
         content: Text(_sendFailureMessage(notSaved ?? error)),
         // Neither the editor nor the outbox holds this text now, so the
         // report carries the way to keep it. It leaves the newer draft alone.
+        // Its action would otherwise keep it up over Send and later reports.
+        persist: false,
         duration: notSaved == null
             ? const Duration(milliseconds: 4000)
             : const Duration(seconds: 10),
@@ -223,7 +225,9 @@ Future<void> _sendTextOnlyDraft({
     );
     if (report != null && notSaved != null) {
       scopeWatch = container.listen(textOutboxScopeProvider, (_, scope) {
-        if (scope != submitScope) report.close();
+        // The scope is briefly null while the active community reloads, which
+        // is not a switch. Copying still refuses until it is back.
+        if (scope != null && scope != submitScope) report.close();
       });
       unawaited(report.closed.then((_) => scopeWatch?.close()));
     }

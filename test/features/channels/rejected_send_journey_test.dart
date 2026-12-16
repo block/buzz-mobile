@@ -64,7 +64,7 @@ class _Chat {
             )
           : _channel,
     );
-    identity = NotifierProvider<_Identity, TextOutboxScope>(
+    identity = NotifierProvider<_Identity, TextOutboxScope?>(
       () => _Identity((communityId: 'test-community', pubkey: relay.pubkey)),
     );
   }
@@ -73,7 +73,18 @@ class _Chat {
   final relay = FakeRelay();
   final copied = <Object?>[];
   late final ValueNotifier<Channel> channel;
-  late final NotifierProvider<_Identity, TextOutboxScope> identity;
+  late final NotifierProvider<_Identity, TextOutboxScope?> identity;
+
+  void dropIdentity() => _identity.value = null;
+
+  void restoreIdentity() => _identity.value = _first;
+
+  _Identity get _identity => ProviderScope.containerOf(
+    tester.element(find.byType(MaterialApp)),
+  ).read(identity.notifier);
+
+  TextOutboxScope get _first =>
+      (communityId: 'test-community', pubkey: relay.pubkey);
 
   /// Signs in as someone else in another community.
   void switchIdentity() {
@@ -380,11 +391,17 @@ void main() {
       'the message to be published',
     );
     await chat.leave();
+    final requests = chat.relay.reqs.length;
+    final lookups = chat.relay.queries.length;
     answer.complete();
     await chat.waitFor(
       () => chat.shown(find.byType(SnackBar)),
       'the failure report',
     );
+    await chat.flush();
+    // Saving the row needed no roster: it did not ask the relay for one.
+    expect(chat.relay.reqs, hasLength(requests));
+    expect(chat.relay.queries, hasLength(lookups));
 
     await chat.open();
     await chat.waitFor(
@@ -407,6 +424,70 @@ void main() {
     );
   });
 
+  testWidgets('saving a refused message leaves another queued message in its '
+      'backoff', (tester) async {
+    final chat = _Chat(tester);
+    await chat.start(directory);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp)),
+    );
+    final store = container.read(textOutboxStoreProvider);
+    int attempts() => chat.published().where((c) => c == 'queued').length;
+
+    // The relay answers a passing error twice, so the runner backs off 2 s
+    // and then 4 s before it tries again.
+    for (var i = 0; i < 2; i++) {
+      chat.relay.rejectNext(
+        'error: try later',
+        match: (event) =>
+            event.kind == EventKind.streamMessage && event.content == 'queued',
+      );
+    }
+    unawaited(
+      store.enqueue(container.read(textOutboxScopeProvider)!, 'queued-id', (
+        channelId: _channel.id,
+        parentId: null,
+        rootId: null,
+        text: 'queued',
+        content: 'queued',
+        recipients: const [],
+        tags: const [],
+        implicitSoloAgent: null,
+        personal: false,
+        dmPartners: null,
+        mentions: null,
+      )),
+    );
+    await chat.waitFor(() => attempts() == 1, 'the first attempt');
+    await tester.pump(const Duration(milliseconds: 2100));
+    await chat.waitFor(() => attempts() == 2, 'the second attempt');
+
+    // Now it waits 4 s. A refused message saved as a row meanwhile is not a
+    // reason to try again early.
+    final answer = Completer<void>();
+    chat.relay.rejectNext(
+      'restricted: not allowed here',
+      after: answer.future,
+      match: (event) =>
+          event.kind == EventKind.streamMessage && event.content == 'refused',
+    );
+    await chat.type('refused');
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pump();
+    await chat.typeNext('newer');
+    answer.complete();
+    await chat.waitFor(
+      () => chat.shown(find.text('Not sent')),
+      'the refused row to load',
+    );
+    await chat.flush();
+    expect(attempts(), 2);
+
+    // It still goes when its own wait is over.
+    await tester.pump(const Duration(seconds: 4));
+    await chat.waitFor(() => attempts() == 3, 'the third attempt');
+  });
+
   testWidgets('a refused send that cannot be saved says so', (tester) async {
     // A file where the outbox's folder should be makes every write fail.
     final blocker = File('${directory.path}/blocker')..writeAsStringSync('x');
@@ -424,23 +505,52 @@ void main() {
       find.textContaining('Couldn’t save this message on your device'),
       findsOneWidget,
     );
+    // The report holds for its whole ten seconds even with an action on it,
+    // so it does not sit over Send or hide later reports.
+    await tester.pump(const Duration(seconds: 9));
+    expect(find.byType(SnackBar), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+
     // With no other copy left, the report carries one. The newer draft stays.
+    await chat.sendRefused(
+      'kept',
+      'restricted: not allowed here',
+      meanwhile: () => chat.typeNext('newer'),
+    );
     await tester.tap(find.text('Copy text'));
     await tester.pump();
     expect(chat.copied, [
-      {'text': 'lost'},
+      {'text': 'kept'},
     ]);
     expect(chat.draft(), 'newer');
 
     // Another account must not be handed this one's message: the report goes
     // when the account changes, and a copy action already in hand does
-    // nothing. Using the action closed the first report, so this is a second.
+    // nothing. Using the action closed the last report, so this is a new one.
     await chat.sendRefused(
       'private',
       'restricted: not allowed here',
       meanwhile: () => chat.typeNext('newer still'),
     );
     final copy = tester.widget<SnackBarAction>(find.byType(SnackBarAction));
+    chat.copied.clear();
+    // The identity is briefly missing while the community reloads. That is
+    // not a switch: the report stays, though it copies nothing meanwhile.
+    chat.dropIdentity();
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsOneWidget);
+    copy.onPressed();
+    expect(chat.copied, isEmpty);
+    chat.restoreIdentity();
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsOneWidget);
+    copy.onPressed();
+    await tester.pump();
+    expect(chat.copied, [
+      {'text': 'private'},
+    ]);
     chat.copied.clear();
     chat.switchIdentity();
     await tester.pumpAndSettle();
@@ -451,15 +561,15 @@ void main() {
   });
 }
 
-class _Identity extends Notifier<TextOutboxScope> {
+class _Identity extends Notifier<TextOutboxScope?> {
   _Identity(this._initial);
 
   final TextOutboxScope _initial;
 
   @override
-  TextOutboxScope build() => _initial;
+  TextOutboxScope? build() => _initial;
 
-  set value(TextOutboxScope scope) => state = scope;
+  set value(TextOutboxScope? scope) => state = scope;
 }
 
 class _Resumed extends AppLifecycleNotifier {

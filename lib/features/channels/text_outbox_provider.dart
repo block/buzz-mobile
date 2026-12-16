@@ -280,7 +280,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     unawaited(drain());
   }
 
-  final subscription = store.changes.listen((_) => wake());
+  final subscription = store.deliverableChanges.listen((_) => wake());
   ref.listen(authProvider.select((auth) => auth.asData?.value.status), (_, _) {
     epoch++;
     wake();
@@ -309,6 +309,15 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
 /// cached before a failed read can predate a member who joined in place,
 /// whom the preflight already admitted from the metadata.
 List<ChannelMember>? _queuedDmRoster(Ref ref, String channelId) {
+  // The page that sent this may be gone, and its roster with it. Reading it
+  // again would send a history request and reopen the live roster
+  // subscription, which a send never does, so use what the app still holds.
+  if (!ref.exists(channelMembersProvider(channelId))) {
+    final listed = ref
+        .read(channelsProvider.notifier)
+        .cachedMembersForChannel(channelId);
+    return listed.isEmpty ? null : listed;
+  }
   final read = ref.read(channelMembersProvider(channelId));
   if (read.hasError && !read.isLoading) return null;
   return ref.read(latestChannelMembersProvider(channelId));

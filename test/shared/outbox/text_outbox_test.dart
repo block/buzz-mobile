@@ -259,6 +259,8 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
+    // The page is open, so its refresh is the one in flight.
+    container.listen(channelMembersProvider(dm.id), (_, _) {});
     await container.read(queueConversationTextProvider)(
       scope: _scope,
       id: 'send',
