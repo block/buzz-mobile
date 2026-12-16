@@ -135,12 +135,15 @@ void main() {
     List<BuzzExtension> extensions = const [],
     bool agentsTab = false,
     ValueChanged<ValueListenable<int>>? onAgentsReselected,
+    bool tipSeen = true,
     bool hiddenDm = false,
     String? fontFamily,
     TextScaler? textScaler,
     List<Override> overrides = const [],
   }) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      if (tipSeen) 'inbox.optionsTip.v2': true,
+    });
     final prefs = await SharedPreferences.getInstance();
     return ProviderScope(
       overrides: [
@@ -4438,6 +4441,65 @@ void main() {
         0,
       );
     }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox tip fades in over Updates', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await tester.pump();
+    double opacity() => tester
+        .widget<FadeTransition>(find.byKey(const ValueKey('inbox-tip-fade')))
+        .opacity
+        .value;
+    expect(find.text('Updates'), findsOneWidget);
+    expect(opacity(), 0);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(opacity(), closeTo(.5, .01));
+    await tester.pumpAndSettle();
+    expect(opacity(), 1);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox spotlight opens options directly', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await tester.pumpAndSettle();
+    expect(nativeNavigationControl('Inbox options'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('inbox-tip-target')));
+    await tester.pumpAndSettle();
+    expect(find.text('Show Updates tab'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox tip dismisses on backdrop tap', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+    await tester.tapAt(const Offset(100, 600));
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox introduces options once', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final home = await buildHome(tipSeen: false);
+    await tester.pumpWidget(home);
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+    await tester.tap(find.text('Your Inbox, your way'));
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(home);
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets(

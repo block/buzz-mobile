@@ -56,51 +56,55 @@ extension _HomeControls on HomePage {
         unawaited(showActivityFilters(context, activityType, activitySender));
       }
     });
+    void openOptions() => cover(() async {
+      final filters = await showInboxSheet<bool>(
+        context: context,
+        title: 'Inbox options',
+        builder: (sheet) => Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Grid.gutter,
+            Grid.xxs,
+            Grid.gutter,
+            Grid.xs,
+          ),
+          child: ValueListenableBuilder<bool>(
+            valueListenable: showSummary,
+            builder: (_, visible, _) => SheetActionSection(
+              children: [
+                ListTile(
+                  leading: const AppListRowIcon(BuzzIcons.filter2),
+                  title: const Text('Activity filters'),
+                  trailing: const Icon(BuzzIcons.chevronRight),
+                  onTap: () => Navigator.of(sheet).pop(true),
+                ),
+                SwitchListTile.adaptive(
+                  key: const ValueKey('inbox-show-summary'),
+                  secondary: const AppListRowIcon(BuzzIcons.fileTextSpark),
+                  title: const Text('Show Updates tab'),
+                  value: visible,
+                  onChanged: (value) {
+                    if (!value && !changeTab(MobileTab.activity)) {
+                      return;
+                    }
+                    showSummary.value = value;
+                    saveSummary(value);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (filters == true && context.mounted) openActivityFilters();
+    });
     Widget inboxOptions() => NavigationIconButton(
+      overlay: _InboxTipAnchor(mayCover, () {
+        if (context.mounted) openOptions();
+      }),
       icon: IosGlassNavigationIcon.more,
       materialIcon: BuzzIcons.ellipsis,
       semanticLabel: 'Inbox options',
-      onPressed: () => cover(() async {
-        final filters = await showInboxSheet<bool>(
-          context: context,
-          title: 'Inbox options',
-          builder: (sheet) => Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Grid.gutter,
-              Grid.xxs,
-              Grid.gutter,
-              Grid.xs,
-            ),
-            child: ValueListenableBuilder<bool>(
-              valueListenable: showSummary,
-              builder: (_, visible, _) => SheetActionSection(
-                children: [
-                  ListTile(
-                    leading: const AppListRowIcon(BuzzIcons.filter2),
-                    title: const Text('Activity filters'),
-                    trailing: const Icon(BuzzIcons.chevronRight),
-                    onTap: () => Navigator.of(sheet).pop(true),
-                  ),
-                  SwitchListTile.adaptive(
-                    key: const ValueKey('inbox-show-summary'),
-                    secondary: const AppListRowIcon(BuzzIcons.fileTextSpark),
-                    title: const Text('Show Updates tab'),
-                    value: visible,
-                    onChanged: (value) {
-                      if (!value && !changeTab(MobileTab.activity)) {
-                        return;
-                      }
-                      showSummary.value = value;
-                      saveSummary(value);
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-        if (filters == true && context.mounted) openActivityFilters();
-      }),
+      onPressed: openOptions,
     );
     Widget searchButton() => NavigationIconButton(
       icon: IosGlassNavigationIcon.search,
@@ -482,4 +486,215 @@ Widget _workspaceList(
       ],
     ],
   );
+}
+
+class _InboxTipAnchor extends HookConsumerWidget {
+  const _InboxTipAnchor(this.mayCover, this.openOptions);
+  final VoidCallback openOptions;
+  final bool Function() mayCover;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final prefs = ref.watch(savedPrefsProvider);
+    const key = 'inbox.optionsTip.v2';
+    final portal = useMemoized(OverlayPortalController.new);
+    useEffect(() {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted ||
+            prefs.containsKey(key) ||
+            prefs.getBool('inbox.showSummary.v1') == false ||
+            ModalRoute.isCurrentOf(context) != true ||
+            !mayCover()) {
+          return;
+        }
+        final box = context.findRenderObject() as RenderBox?;
+        if (box == null ||
+            !box.hasSize ||
+            !TickerMode.valuesOf(context).enabled) {
+          return;
+        }
+        final center = box.localToGlobal(box.size.center(Offset.zero));
+        if (!(Offset.zero & MediaQuery.sizeOf(context)).contains(center)) {
+          return;
+        }
+        unawaited(prefs.setBool(key, true));
+        portal.show();
+      });
+      return null;
+    }, [ModalRoute.isCurrentOf(context), TickerMode.valuesOf(context).enabled]);
+    // A dialog covers the route and hides the native navigation controls.
+    return OverlayPortal.overlayChildLayoutBuilder(
+      controller: portal,
+      overlayChildBuilder: (_, layout) => _InboxTip(
+        MatrixUtils.transformPoint(
+          layout.childPaintTransform,
+          layout.childSize.center(Offset.zero),
+        ),
+        portal.hide,
+        () {
+          portal.hide();
+          openOptions();
+        },
+      ),
+      child: const SizedBox.expand(),
+    );
+  }
+}
+
+class _InboxTip extends HookWidget {
+  const _InboxTip(this.center, this.close, this.openOptions);
+  final Offset center;
+  final VoidCallback close;
+  final VoidCallback openOptions;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final size = MediaQuery.sizeOf(context);
+    final width = math.min(320.0, size.width - Grid.md);
+    final left = (center.dx - width + 42).clamp(
+      Grid.xs,
+      size.width - width - Grid.xs,
+    );
+    final top = center.dy + 42;
+
+    final reduced = reduceMotionOf(context);
+    final reveal = useAnimationController(
+      duration: const Duration(milliseconds: 800),
+    );
+    useEffect(() {
+      if (reduced) {
+        reveal.value = 1;
+      } else {
+        reveal.forward();
+      }
+      return null;
+    }, [reduced]);
+    // Give Inbox a moment to appear before dimming it.
+    return FadeTransition(
+      key: const ValueKey('inbox-tip-fade'),
+      opacity: reveal.drive(
+        CurveTween(curve: const Interval(.5, 1, curve: Curves.easeInOut)),
+      ),
+      child: Semantics(
+        onDismiss: close,
+        child: GestureDetector(
+          onTap: close,
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: ClipPath(
+                  clipper: _Spot(center),
+                  child: const ColoredBox(color: Color(0x88000000)),
+                ),
+              ),
+              Positioned(
+                left: center.dx - Grid.sm,
+                top: center.dy - Grid.sm,
+                child: Semantics(
+                  button: true,
+                  label: 'Inbox options',
+                  child: GestureDetector(
+                    key: const ValueKey('inbox-tip-target'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: openOptions,
+                    child: const SizedBox.square(dimension: Grid.xl),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: top - 7,
+                left: center.dx - 9,
+                child: Transform.rotate(
+                  angle: math.pi / 4,
+                  child: ColoredBox(
+                    color: colors.surface,
+                    child: const SizedBox.square(dimension: 18),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: left,
+                width: width,
+                top: top,
+                child: Material(
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(Radii.dialog),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: math.max(0, size.height - top - Grid.gutter),
+                    ),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(
+                        Grid.gutter,
+                        Grid.xs,
+                        Grid.gutter,
+                        Grid.gutter,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.primary,
+                              borderRadius: BorderRadius.circular(
+                                Radii.control,
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: Grid.xxs + Grid.quarter,
+                                vertical: Grid.half,
+                              ),
+                              child: Text(
+                                'New',
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: colors.onPrimary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: Grid.xxs + Grid.quarter),
+                          Semantics(
+                            headingLevel: 2,
+                            child: Text(
+                              'Your Inbox, your way',
+                              style: navigationBucketHeadingStyle(
+                                context,
+                              ).copyWith(color: colors.primary),
+                            ),
+                          ),
+                          const SizedBox(height: Grid.half),
+                          Text(
+                            'Tap to hide the Updates tab or filter what you see in All Activity.',
+                            style: chatBodyTextStyle.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Spot extends CustomClipper<Path> {
+  const _Spot(this.center);
+  final Offset center;
+  @override
+  Path getClip(Size size) => Path()
+    ..fillType = PathFillType.evenOdd
+    ..addRect(Offset.zero & size)
+    ..addOval(Rect.fromCircle(center: center, radius: 28));
+  @override
+  bool shouldReclip(_Spot old) => old.center != center;
 }
