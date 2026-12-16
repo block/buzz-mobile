@@ -618,6 +618,7 @@ class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
     void Function(NostrEvent) onEvent, {
     void Function(String message)? onClosed,
     required void Function(RelaySubscriptionStatus) onStatusChanged,
+    void Function(void Function() cleanup)? onRegistered,
     bool resumeSince = true,
   }) {
     final subscription = _FakeSubscription(

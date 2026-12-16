@@ -372,6 +372,7 @@ class PresenceTestRelay extends RelaySessionNotifier {
     void Function(NostrEvent) onEvent, {
     void Function(String)? onClosed,
     required void Function(RelaySubscriptionStatus) onStatusChanged,
+    void Function(void Function() cleanup)? onRegistered,
     bool resumeSince = true,
   }) async {
     if (!filter.kinds.contains(EventKind.presenceUpdate)) {
