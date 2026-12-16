@@ -27,15 +27,15 @@ struct BuzzVerifiedNameSnapshotStore {
     guard let scope = route.currentScope(containerURL: containerURL, loadPrivateKey: loadPrivateKey)
     else { return false }
     // Read once, before decoding, so a head this record already holds under the
-    // same signer isn't verified again. An unreadable record still fails the commit.
+    // same signer isn't verified again, and neither is one it has no room to add.
+    // An unreadable record still fails the commit.
     let previous = Result { try snapshot(for: scope) }
     let admitted = try? previous.get()
-    guard
-      let frame = BuzzVerifiedNameExport(
-        arguments: arguments,
-        admittedHead: { signer, subject in
-          admitted?.admittedHeadID(signer: signer, subject: subject)
-        }),
+    let admission = BuzzVerifiedNameExport.Admission(
+      heldHead: { admitted?.admittedHeadID(signer: $0, subject: $1) },
+      hasRecord: { admitted?.hasRecord(signer: $0, subject: $1) ?? false },
+      room: max(0, Self.maximumOrderingRecords - (admitted?.orderingCount ?? 0)))
+    guard let frame = BuzzVerifiedNameExport(arguments: arguments, admission: admission),
       Self.hasValidTimes(frame)
     else {
       try maskRejectedFrame(for: scope, loadPrivateKey: loadPrivateKey)

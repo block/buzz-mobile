@@ -54,6 +54,18 @@ struct BuzzVerifiedNameExport: Sendable {
   }
 
   static let maximumSubjects = 256
+
+  /// What the committed record already holds, so decoding spends a signature
+  /// check only on a head the store can use.
+  struct Admission {
+    /// The head id held for a subject under a signer. It passed the full check
+    /// when it was admitted.
+    var heldHead: (_ signer: String, _ subject: String) -> String? = { _, _ in nil }
+    /// Whether a subject has any record under a signer, a head or an absence.
+    var hasRecord: (_ signer: String, _ subject: String) -> Bool = { _, _ in false }
+    /// How many subjects without a record the store can still add, in frame order.
+    var room = Int.max
+  }
   private static let projectionKind = 30382
   private static let maximumProjectionUnits = 4096
 
@@ -65,13 +77,11 @@ struct BuzzVerifiedNameExport: Sendable {
   /// Decode on the optional writer, not the method-channel or delivery path.
   /// The app sends its already confirmed discovery provenance; this only
   /// checks that it matches the configured relay, not that discovery occurred.
-  /// `admittedHead` returns the head id the committed record already holds for
-  /// a subject under a signer. That head passed the signature check when it was
-  /// admitted, so for it only the id is checked again.
-  init?(
-    arguments: [String: Any],
-    admittedHead: (_ signer: String, _ subject: String) -> String? = { _, _ in nil }
-  ) {
+  /// `admission` describes the committed record. A head it already holds passed
+  /// the signature check when it was admitted, and a head for a subject the
+  /// store has no room to add is dropped there, so for both only the id is
+  /// checked. Every other head gets the full check.
+  init?(arguments: [String: Any], admission: Admission = Admission()) {
     guard let route = Route(arguments: arguments),
       let origin = arguments["discoveryOrigin"] as? String,
       Self.matchesHTTPSOrigin(origin, relayURL: route.relayURL),
@@ -96,6 +106,9 @@ struct BuzzVerifiedNameExport: Sendable {
     var subjects: [Subject] = []
     subjects.reserveCapacity(heads.count + absent.count)
     var seen = Set<String>()
+    // New subjects take the store's room in frame order, heads first, as
+    // `BuzzVerifiedNameSnapshot` admits them.
+    var room = admission.room
     for raw in heads {
       guard let authority,
         let fields = raw as? NSDictionary,
@@ -103,10 +116,21 @@ struct BuzzVerifiedNameExport: Sendable {
         let event = Self.projection(fields["event"], signer: authority),
         let address = event.tags.first(where: { $0.first == "d" }),
         address.count >= 2, Self.isLowerHex(address[1], length: 64),
-        seen.insert(address[1]).inserted,
-        admittedHead(authority, address[1]) == event.id
-          ? event.hasValidID() : event.hasValidIDAndSignature()
+        seen.insert(address[1]).inserted
       else { return nil }
+      let authentic: Bool
+      if admission.heldHead(authority, address[1]) == event.id {
+        authentic = event.hasValidID()
+      } else if admission.hasRecord(authority, address[1]) {
+        authentic = event.hasValidIDAndSignature()
+      } else if room > 0 {
+        room -= 1
+        authentic = event.hasValidIDAndSignature()
+      } else {
+        // The store has no room for this subject and drops its head unread.
+        authentic = event.hasValidID()
+      }
+      guard authentic else { return nil }
       subjects.append(
         Subject(pubkey: address[1], confirmedAtMilliseconds: confirmedAt,
           evidence: .head(id: event.id, createdAt: event.createdAt,

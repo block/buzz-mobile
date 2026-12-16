@@ -43,6 +43,12 @@ struct BuzzVerifiedNameSnapshot: Codable {
   func admittedHeadID(signer: String, subject: String) -> String? {
     fences[signer]?[subject]?.head?.id
   }
+
+  /// Whether this record has any entry for `subject` under `signer`, a head or
+  /// an absence. A subject without one needs room to be added.
+  func hasRecord(signer: String, subject: String) -> Bool {
+    fences[signer]?[subject] != nil
+  }
   private var latestSubjectConfirmation: Int64 {
     fences.values.reduce(0) { floor, subjects in
       subjects.values.reduce(floor) { max($0, $1.confirmedAtMilliseconds) }

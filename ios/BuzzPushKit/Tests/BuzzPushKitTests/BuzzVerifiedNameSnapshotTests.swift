@@ -163,6 +163,54 @@ struct BuzzVerifiedNameSnapshotTests {
     #expect(try fixture.label(Fixture.sender(1), scope: scope) == nil)
   }
 
+  @Test("At capacity, a head the store can't add isn't verified, and held subjects still update")
+  func fullRecordSkipsUnadmittableSignatures() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let scope = fixture.primary
+    let signer = try Fixture.Signer(1)
+    let held = Fixture.sender(0)
+    let first = try signer.head(subject: held, name: "Verified Alice", seconds: 100)
+    try fixture.commit(fixture.frame(scope, signer, found: 10, heads: [(first, 10)]))
+    let cap = BuzzVerifiedNameSnapshotStore.maximumOrderingRecords
+    for start in stride(from: 1, to: cap, by: 256) {
+      try fixture.commit(fixture.frame(scope, signer, found: 20,
+        absent: (start..<min(start + 256, cap)).map { (Fixture.sender($0), 20) }))
+    }
+    #expect(try fixture.store.snapshot(for: scope)?.orderingCount == cap)
+    func apply(heads: [([String: Any], Int64)] = [], absent: [(String, Int64)] = [], found: Int64)
+      throws -> Bool
+    {
+      try fixture.store.apply(
+        arguments: fixture.arguments(scope, signer, found: found, heads: heads, absent: absent),
+        loadPrivateKey: fixture.loadKey)
+    }
+    // Well formed, but not a signature of the event.
+    func unsigned(_ head: [String: Any]) -> [String: Any] {
+      var head = head
+      head["sig"] = String(repeating: "ab", count: 64)
+      return head
+    }
+
+    // A new subject has no room, so its head is dropped without a signature check.
+    let newcomer = Fixture.sender(cap)
+    let overflow = try signer.head(subject: newcomer, name: "New Sender", seconds: 100)
+    #expect(try apply(heads: [(unsigned(overflow), 30)], found: 30))
+    #expect(try fixture.store.snapshot(for: scope)?.orderingCount == cap)
+    #expect(try fixture.label(newcomer, scope: scope) == nil)
+
+    // A subject with a record still gets the full check, and still updates and clears.
+    let renamed = try signer.head(subject: held, name: "Renamed Alice", seconds: 101)
+    #expect(throws: BuzzVerifiedNameSnapshotStore.Failure.invalidFrame) {
+      try apply(heads: [(unsigned(renamed), 31)], found: 31)
+    }
+    #expect(try apply(heads: [(renamed, 32)], found: 32))
+    #expect(try fixture.label(held, scope: scope)?.name == "Renamed Alice")
+    #expect(try apply(absent: [(held, 33)], found: 33))
+    #expect(try fixture.label(held, scope: scope) == nil)
+    #expect(try fixture.store.snapshot(for: scope)?.orderingCount == cap)
+  }
+
   @Test("The candidate byte cap fits a full window and 1,024 signed fences")
   func encodedCapacity() throws {
     let fixture = try Fixture()
