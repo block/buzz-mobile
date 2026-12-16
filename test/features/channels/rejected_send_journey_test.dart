@@ -31,19 +31,34 @@ final _channel = Channel(
   isMember: true,
 );
 
-void main() {
-  testWidgets('a send the relay refuses keeps its text, in the composer when '
-      'it can and as a Not sent row when the composer has moved on', (
-    tester,
-  ) async {
+final _otherChannel = Channel(
+  id: '99999999-2222-4333-8444-555555555555',
+  name: 'random',
+  channelType: 'stream',
+  visibility: 'open',
+  description: 'Off topic',
+  createdBy: 'abc123',
+  createdAt: DateTime(2025),
+  memberCount: 5,
+  isMember: true,
+);
+
+/// The channel page behind a launcher, on the in-memory relay and an outbox
+/// kept in [directory], with the outbox runner running as it does in the app.
+class _Chat {
+  _Chat(this.tester);
+
+  final WidgetTester tester;
+  final relay = FakeRelay();
+  final copied = <Object?>[];
+  final channel = ValueNotifier(_channel);
+
+  Future<void> start(Directory directory) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
-    final directory = Directory.systemTemp.createTempSync('rejected-send');
-    addTearDown(() => directory.deleteSync(recursive: true));
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final copied = <Object?>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
       (call) async {
@@ -57,7 +72,6 @@ void main() {
         null,
       ),
     );
-    final relay = FakeRelay();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -76,95 +90,152 @@ void main() {
             ref.watch(textOutboxRunnerProvider);
             return MaterialApp(
               theme: AppTheme.light(),
-              home: ChannelDetailPage(channel: _channel),
+              home: Builder(
+                builder: (context) => Scaffold(
+                  body: TextButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ValueListenableBuilder(
+                          valueListenable: channel,
+                          builder: (_, channel, _) =>
+                              ChannelDetailPage(channel: channel),
+                        ),
+                      ),
+                    ),
+                    child: const Text('Open chat'),
+                  ),
+                ),
+              ),
             );
           },
         ),
       ),
     );
+    await open();
+  }
+
+  Future<void> open() async {
+    await tester.tap(find.text('Open chat'));
     await tester.pumpAndSettle();
+    // The saved sends load from disk.
+    await settle();
+  }
 
-    // The outbox reads and writes on another isolate, in real time.
-    Future<void> settle() async {
-      for (var i = 0; i < 6; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 40)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      await tester.pumpAndSettle();
-    }
+  Future<void> leave() async {
+    Navigator.of(tester.element(find.byType(ChannelDetailPage))).pop();
+    await tester.pumpAndSettle();
+  }
 
-    String draft() =>
-        tester.widget<TextField>(find.byType(TextField)).controller!.text;
-
-    Future<void> type(String text) async {
-      if (find.byType(TextField).evaluate().isEmpty) {
-        await tester.tap(find.text('Message'));
-        await tester.pumpAndSettle();
-      }
-      await tester.enterText(find.byType(TextField), text);
-      await tester.pumpAndSettle();
-    }
-
-    /// Sends [text] to a relay that answers [reason] only after the person
-    /// has started [next], when [next] is given.
-    Future<void> sendRefused(String text, String reason, {String? next}) async {
-      // The last failure's snackbar covers the send button until it leaves.
-      await tester.pump(const Duration(seconds: 10));
-      await tester.pumpAndSettle();
-      final answer = Completer<void>();
-      relay.rejectNext(
-        reason,
-        after: answer.future,
-        match: (event) =>
-            event.kind == EventKind.streamMessage && event.content == text,
+  /// The outbox reads and writes on another isolate, in real time.
+  Future<void> settle() async {
+    for (var i = 0; i < 6; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 40)),
       );
-      await type(text);
-      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-      await tester.pump();
-      expect(draft(), isEmpty, reason: 'the send cleared the composer');
-      if (next != null) {
-        // The row for the send in flight keeps animating, so it never settles.
-        await tester.enterText(find.byType(TextField), next);
-        await tester.pump();
-      }
-      answer.complete();
-      await settle();
+      await tester.pump(const Duration(milliseconds: 100));
     }
+    await tester.pumpAndSettle();
+  }
 
-    List<String> published() => [
-      for (final event in relay.published)
-        if (event.kind == EventKind.streamMessage) event.content,
-    ];
+  String draft() =>
+      tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
+  Future<void> type(String text) async {
+    if (find.byType(TextField).evaluate().isEmpty) {
+      await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+      await tester.pumpAndSettle();
+    }
+    await tester.enterText(find.byType(TextField), text);
+    await tester.pumpAndSettle();
+  }
+
+  /// Sends [text] to a relay that answers [reason] only after [meanwhile]
+  /// has run, as when the person moves on before the answer arrives.
+  Future<void> sendRefused(
+    String text,
+    String reason, {
+    Future<void> Function()? meanwhile,
+  }) async {
+    // The last failure's snackbar covers the send button until it leaves.
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    final answer = Completer<void>();
+    relay.rejectNext(
+      reason,
+      after: answer.future,
+      match: (event) =>
+          event.kind == EventKind.streamMessage && event.content == text,
+    );
+    await type(text);
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pump();
+    expect(draft(), isEmpty, reason: 'the send cleared the composer');
+    await meanwhile?.call();
+    answer.complete();
+    await settle();
+  }
+
+  /// Starts a newer draft while the send is in flight. The row for that send
+  /// keeps animating, so the page never settles until the answer arrives.
+  Future<void> typeNext(String text) async {
+    await tester.enterText(find.byType(TextField), text);
+    await tester.pump();
+  }
+
+  List<String> published() => [
+    for (final event in relay.published)
+      if (event.kind == EventKind.streamMessage) event.content,
+  ];
+}
+
+void main() {
+  late Directory directory;
+
+  setUp(() => directory = Directory.systemTemp.createTempSync('rejected-send'));
+  tearDown(() => directory.deleteSync(recursive: true));
+
+  testWidgets('a send the relay refuses keeps its text, in the composer when '
+      'it can and as a Not sent row when the composer has moved on', (
+    tester,
+  ) async {
+    final chat = _Chat(tester);
+    await chat.start(directory);
 
     // Nothing new was typed: the text goes back, and there is no second copy.
-    await sendRefused('first', 'invalid: not allowed');
-    expect(draft(), 'first');
+    await chat.sendRefused('first', 'invalid: not allowed');
+    expect(chat.draft(), 'first');
     expect(find.byType(SnackBar), findsOneWidget);
     expect(find.text('Not sent'), findsNothing);
 
     // A passing refusal is the sender's to retry: behavior is unchanged.
     await tester.enterText(find.byType(TextField), '');
-    await sendRefused('second', 'rate-limited: slow down', next: 'newer');
-    expect(draft(), 'newer');
+    await chat.sendRefused(
+      'second',
+      'rate-limited: slow down',
+      meanwhile: () => chat.typeNext('newer'),
+    );
+    expect(chat.draft(), 'newer');
     expect(find.text('Not sent'), findsNothing);
 
     // A final refusal after a newer draft would lose the text; it waits as a
     // row instead, and the newer draft stays where it is.
     await tester.enterText(find.byType(TextField), '');
-    await sendRefused('third', 'restricted: not allowed here', next: 'newest');
-    expect(draft(), 'newest');
+    await chat.sendRefused(
+      'third',
+      'restricted: not allowed here',
+      meanwhile: () => chat.typeNext('newest'),
+    );
+    expect(chat.draft(), 'newest');
     expect(find.byType(TextOutboxRows), findsOneWidget);
     expect(find.text('Not sent'), findsOneWidget);
     expect(find.text('third'), findsOneWidget);
     expect(find.bySemanticsLabel('Retry: third'), findsOneWidget);
     // Saving it did not send it again.
-    expect(published().where((c) => c == 'third'), hasLength(1));
+    expect(chat.published().where((c) => c == 'third'), hasLength(1));
 
     await tester.tap(find.text('Copy text'));
     await tester.pump();
-    expect(copied, [
+    expect(chat.copied, [
       {'text': 'third'},
     ]);
 
@@ -172,7 +243,7 @@ void main() {
     await tester.pumpAndSettle();
     // The confirmation's own button is the second Discard on screen.
     await tester.tap(find.text('Discard').last);
-    await settle();
+    await chat.settle();
     expect(find.text('Not sent'), findsNothing);
     // The confirmation took focus, and the composer folded with its draft.
     expect(
@@ -180,6 +251,53 @@ void main() {
         of: find.byKey(const ValueKey('collapsed-composer-input')),
         matching: find.textContaining('newest'),
       ),
+      findsOneWidget,
+    );
+
+    // Leaving before the answer arrives: there is no composer to give the
+    // text back to, so the row is the only copy.
+    await chat.sendRefused(
+      'fourth',
+      'restricted: not allowed here',
+      meanwhile: chat.leave,
+    );
+    expect(find.byType(ChannelDetailPage), findsNothing);
+    await chat.open();
+    expect(find.text('Not sent'), findsOneWidget);
+    expect(find.text('fourth'), findsOneWidget);
+
+    // Moving to another conversation before the answer arrives: the row stays
+    // in the one the message was written in.
+    await chat.sendRefused(
+      'fifth',
+      'restricted: not allowed here',
+      meanwhile: () async {
+        chat.channel.value = _otherChannel;
+        await tester.pump();
+      },
+    );
+    expect(find.text('Not sent'), findsNothing);
+    chat.channel.value = _channel;
+    await chat.settle();
+    expect(find.text('Not sent'), findsNWidgets(2));
+    expect(find.text('fifth'), findsOneWidget);
+  });
+
+  testWidgets('a refused send that cannot be saved says so', (tester) async {
+    // A file where the outbox's folder should be makes every write fail.
+    final blocker = File('${directory.path}/blocker')..writeAsStringSync('x');
+    final chat = _Chat(tester);
+    await chat.start(Directory('${blocker.path}/outbox'));
+
+    await chat.sendRefused(
+      'lost',
+      'restricted: not allowed here',
+      meanwhile: () => chat.typeNext('newer'),
+    );
+    expect(chat.draft(), 'newer');
+    expect(find.text('Not sent'), findsNothing);
+    expect(
+      find.textContaining('Couldn’t save this message on your device'),
       findsOneWidget,
     );
   });

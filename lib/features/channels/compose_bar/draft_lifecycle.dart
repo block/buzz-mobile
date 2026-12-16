@@ -39,6 +39,7 @@ Future<void> _sendTextOnlyDraft({
   var clearedDraftMentionsInvalid = false;
   int? clearedDraftRevision;
   List<List<String>>? sentTags;
+  final queueAtSubmit = onQueueText;
 
   bool draftChanged() =>
       draftRevision.value != submittedDraftRevision ||
@@ -66,18 +67,23 @@ Future<void> _sendTextOnlyDraft({
   }
 
   /// Keeps the text of a send the relay refused for good once a newer draft
-  /// has taken its place, as a "Not sent" row in the outbox. Does nothing
-  /// where there is no outbox, so the failure is only reported.
-  Future<void> keepRefusedSend(Object error) async {
-    final queue = onQueueText;
+  /// has taken its place, or the composer is gone, as a "Not sent" row in the
+  /// outbox. The row goes to the conversation this send was made in: the queue
+  /// action and tags are the ones this submission started with, and the action
+  /// reads nothing from this composer's widget. Does nothing where there is no
+  /// outbox, so the failure is only reported. Returns the error that kept it
+  /// from being saved, which replaces the refusal in the report.
+  Future<Object?> keepRefusedSend(Object error) async {
+    if (!_refusedForGood(error)) return null;
+    final queue = queueAtSubmit;
     final tags = sentTags;
     if (queue == null ||
         tags == null ||
-        !context.mounted ||
-        !_refusedForGood(error) ||
-        // Text that never left the editor needs no second copy.
-        (clearedDraftText == null && !draftChanged())) {
-      return;
+        // A composer that is gone cleared the draft only if the send did, and
+        // a draft it never cleared is still saved. A live one still holds the
+        // text unless the person changed it.
+        (clearedDraftText == null && (!context.mounted || !draftChanged()))) {
+      return null;
     }
     try {
       await queue(
@@ -88,9 +94,11 @@ Future<void> _sendTextOnlyDraft({
         tags,
         failed: true,
       );
-    } catch (_) {
-      // The failure is still reported below, as without an outbox.
+    } catch (storageError) {
+      debugPrint('Could not keep a refused send: ${storageError.runtimeType}');
+      return storageError;
     }
+    return null;
   }
 
   try {
@@ -170,9 +178,11 @@ Future<void> _sendTextOnlyDraft({
   } catch (error) {
     // The caller runs unawaited, so surface publish failures and restore the
     // sent draft unless the user has already started a new one.
-    if (!restoreClearedDraft()) await keepRefusedSend(error);
+    final notSaved = restoreClearedDraft()
+        ? null
+        : await keepRefusedSend(error);
     messenger?.showFeedbackSnackBar(
-      SnackBar(content: Text(_sendFailureMessage(error))),
+      SnackBar(content: Text(_sendFailureMessage(notSaved ?? error))),
       kind: ToastKind.error,
     );
   }
