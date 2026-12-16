@@ -56,7 +56,6 @@ import 'shared/auth/auth.dart';
 import 'shared/deeplink/pending_deep_link_provider.dart';
 import 'shared/emoji/emoji_burst.dart';
 import 'shared/relay/relay.dart';
-import 'shared/relay/relay_author_provider.dart';
 import 'shared/diagnostics/diagnostic_navigation_observer.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
 import 'shared/shortcuts/home_screen_shortcuts.dart';
@@ -113,11 +112,9 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
   final Future<void> Function(String channelId) _joinChannel;
   final String _relayHttpOrigin;
   final bool Function() _isScopeCurrent;
-  final Future<bool> Function(String channelId) _hasPendingJoin;
 
   /// Creates recovery from channel-loading, single-channel lookup, creation,
-  /// and join operations. [hasPendingJoin] asks the relay whether this account
-  /// already has a join the channel's membership authority hasn't decided.
+  /// and join operations.
   MobileInviteJoinRecovery({
     required Future<List<Channel>> Function() loadChannels,
     required Future<Channel?> Function(String channelId) fetchChannel,
@@ -133,14 +130,12 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
     required Future<void> Function(String channelId) joinChannel,
     required String relayHttpOrigin,
     bool Function()? isScopeCurrent,
-    Future<bool> Function(String channelId)? hasPendingJoin,
   }) : _loadChannels = loadChannels,
        _fetchChannel = fetchChannel,
        _createChannel = createChannel,
        _joinChannel = joinChannel,
        _relayHttpOrigin = relayHttpOrigin,
-       _isScopeCurrent = isScopeCurrent ?? _alwaysCurrent,
-       _hasPendingJoin = hasPendingJoin ?? ((_) async => false);
+       _isScopeCurrent = isScopeCurrent ?? _alwaysCurrent;
 
   /// Ensures memberships in the same public starter channels as desktop.
   ///
@@ -218,17 +213,6 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
 
       _ensureScopeCurrent();
       if (!channel.isMember) {
-        // A join the authority hasn't decided is still outstanding: a second
-        // one would store another request, or, at a relay's cap, be refused
-        // until the first is decided. Only the relay knows it is still there
-        // (a decided, withdrawn or dropped request is gone), so ask it. Like
-        // a join stored just now, it doesn't wait on the authority, and it
-        // doesn't open a channel the user isn't in yet.
-        if (await _confirmedPendingJoin(channel.id)) {
-          _ensureScopeCurrent();
-          continue;
-        }
-        _ensureScopeCurrent();
         try {
           await _joinChannel(channel.id);
         } on MembershipRequestPending {
@@ -246,17 +230,6 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
     }
 
     return welcomeEveryoneId;
-  }
-
-  /// Whether the relay confirms a join still waiting on [channelId]'s
-  /// authority. A check that fails answers no, so the join is sent as it
-  /// would be without the check, and a flaky read can't wedge setup.
-  Future<bool> _confirmedPendingJoin(String channelId) async {
-    try {
-      return await _hasPendingJoin(channelId);
-    } catch (_) {
-      return false;
-    }
   }
 
   static bool _alwaysCurrent() => true;
@@ -320,11 +293,6 @@ String desktopStarterChannelId({
   );
 }
 
-/// How long a starter join waits for the relay's NIP-11 to say whether it has
-/// membership authorities. A slow info endpoint must not hold up onboarding on
-/// an ordinary relay, so a late answer counts as "no" and the join is sent.
-const _supportsAuthorityDeadline = Duration(seconds: 1);
-
 /// Builds one fresh, identity-scoped invite recovery against the app container.
 InviteJoinRecovery buildMobileInviteJoinRecovery(
   Ref ref,
@@ -349,24 +317,9 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
     }
   }
 
-  // Only a relay with membership authorities (NIP-MA) keeps a join waiting,
-  // so any other relay gets the join, as before. The relay's NIP-11 is read
-  // once for the attempt, started with the channel load so the two overlap; a
-  // failed read says no.
-  Future<bool>? supportsAuthority;
-  Future<bool>? supportsAuthorityWithinDeadline;
-  bool? supportsAuthorityAnswer;
-  Future<bool> startSupportsAuthorityRead() => supportsAuthority ??= ref
-      .read(
-        relaySupportsMembershipAuthorityProvider(scope.relayHttpOrigin).future,
-      )
-      .then((supported) => supported, onError: (Object _) => false)
-      .then((supported) => supportsAuthorityAnswer = supported);
-
   return MobileInviteJoinRecovery(
     loadChannels: () async {
       ensureScopeCurrent();
-      unawaited(startSupportsAuthorityRead());
       await ref.read(activeCommunityProvider.future);
       ensureScopeCurrent();
       await _waitForInviteRelay(ref, isScopeCurrent);
@@ -402,21 +355,6 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
           ttlSeconds: ttlSeconds,
         ),
     joinChannel: channelActions.joinChannel,
-    hasPendingJoin: (channelId) async {
-      // One deadline for the attempt, counted from the first join that asks,
-      // so later starters don't each wait it out again.
-      supportsAuthorityWithinDeadline ??= startSupportsAuthorityRead().timeout(
-        _supportsAuthorityDeadline,
-        onTimeout: () => false,
-      );
-      // An answer that arrived after the deadline still counts for the
-      // starters that ask later.
-      final supported =
-          supportsAuthorityAnswer ?? await supportsAuthorityWithinDeadline!;
-      if (!supported) return false;
-      ensureScopeCurrent();
-      return channelActions.hasPendingJoin(channelId);
-    },
     relayHttpOrigin: scope.relayHttpOrigin,
     isScopeCurrent: isScopeCurrent,
   );
