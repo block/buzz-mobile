@@ -197,6 +197,7 @@ class _Chat {
     String text,
     String reason, {
     Future<void> Function()? meanwhile,
+    Finder? report,
   }) async {
     // The last failure's snackbar covers the send button until it leaves.
     await tester.pump(const Duration(seconds: 10));
@@ -216,6 +217,8 @@ class _Chat {
     answer.complete();
     // The composer reports the outcome once it has kept or saved the text.
     await waitFor(() => shown(find.byType(SnackBar)), 'the failure report');
+    // Checked before [flush] moves the clock on, while the report is up.
+    if (report != null) expect(report, findsOneWidget);
     await flush();
   }
 
@@ -476,13 +479,10 @@ void main() {
       'lost',
       'restricted: not allowed here',
       meanwhile: () => chat.typeNext('newer'),
+      report: find.textContaining('Couldn’t save this message on your device'),
     );
     expect(chat.draft(), 'newer');
     expect(find.text('Not sent'), findsNothing);
-    expect(
-      find.textContaining('Couldn’t save this message on your device'),
-      findsOneWidget,
-    );
   });
 }
 
