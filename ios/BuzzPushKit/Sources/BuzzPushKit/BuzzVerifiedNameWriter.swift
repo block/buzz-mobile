@@ -10,11 +10,17 @@ public final class BuzzVerifiedNameWriter: @unchecked Sendable {
     case committed
     /// The frame names a sign-in, receipt or key that is no longer current.
     case notCurrent
-    /// The frame failed validation. Its sign-in's stored labels were hidden.
+    /// The frame failed validation. When it named the current sign-in, that
+    /// sign-in's stored labels were hidden.
     case rejected
     /// Storage failed, including a rejected frame whose labels couldn't be hidden.
     case failed
   }
+
+  /// The largest encoded frame the writer decodes. The app caps each head's
+  /// content and tag values at 4,096 UTF-16 units, and JSON can spend six bytes
+  /// on one unit, so a frame of 256 heads stays under about 6.5 MB.
+  public static let maximumFrameBytes = 8 << 20
 
   private let containerURL: URL
   private let loadPrivateKey: @Sendable (String) -> String?
@@ -48,6 +54,34 @@ public final class BuzzVerifiedNameWriter: @unchecked Sendable {
     queue.async {
       completion(Self.outcome { try store.apply(arguments: frame.value, loadPrivateKey: loadPrivateKey) })
     }
+  }
+
+  /// Decodes one JSON-encoded frame on the writer queue, then checks and commits
+  /// it like `apply(_:completion:)`. The app encodes frames off its UI isolate,
+  /// so the method channel only copies bytes. Bytes over `maximumFrameBytes`, or
+  /// that aren't one JSON object, are `rejected` without a write: nothing in
+  /// them names a sign-in.
+  public func apply(
+    frame data: Data, completion: @escaping @Sendable (Outcome) -> Void
+  ) {
+    let store = BuzzVerifiedNameSnapshotStore(containerURL: containerURL)
+    let loadPrivateKey = self.loadPrivateKey
+    queue.async {
+      guard let arguments = Self.arguments(fromFrame: data) else {
+        completion(.rejected)
+        return
+      }
+      completion(Self.outcome { try store.apply(arguments: arguments, loadPrivateKey: loadPrivateKey) })
+    }
+  }
+
+  /// The frame's fields, decoded as the method channel would have delivered
+  /// them: dictionaries, arrays, strings, integer and boolean numbers, and null.
+  static func arguments(fromFrame data: Data) -> [String: Any]? {
+    guard data.count <= maximumFrameBytes,
+      let object = try? JSONSerialization.jsonObject(with: data)
+    else { return nil }
+    return object as? [String: Any]
   }
 
   /// Removes files for sign-ins that ended, after any frame already queued. An

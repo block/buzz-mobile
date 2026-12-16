@@ -69,6 +69,45 @@ struct BuzzVerifiedNameWriterTests {
     #expect(try fixture.slotCount() == 0)
   }
 
+  @Test("JSON frames commit like their fields; oversized or non-object bytes are rejected")
+  func encodedFrames() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let scope = try fixture.signIn()
+    let queue = DispatchQueue(label: "writer-test")
+    let writer = BuzzVerifiedNameWriter(
+      containerURL: fixture.root, loadPrivateKey: fixture.loadKey, queue: queue)
+    let outcomes = Outcomes()
+    func encoded(_ frame: [String: Any]) throws -> Data {
+      try JSONSerialization.data(withJSONObject: frame)
+    }
+    var malformed = fixture.disabledFrame(for: scope)
+    malformed["disabled"] = NSNumber(value: 1)
+    var stale = fixture.disabledFrame(for: scope)
+    stale["notificationSessionId"] = UUID().uuidString
+    // Valid but for its size: unknown fields are ignored, as the last frame shows.
+    var oversized = fixture.disabledFrame(for: scope)
+    oversized["padding"] = String(repeating: "a", count: BuzzVerifiedNameWriter.maximumFrameBytes)
+    var padded = fixture.disabledFrame(for: scope)
+    padded["padding"] = "a"
+
+    for bytes in [
+      Data("not json".utf8), Data("[]".utf8), try encoded(oversized), try encoded(malformed),
+      try encoded(stale),
+    ] {
+      writer.apply(frame: bytes) { outcomes.append($0) }
+    }
+    queue.sync {}
+    #expect(outcomes.values == [.rejected, .rejected, .rejected, .rejected, .notCurrent])
+    #expect(try fixture.slotCount() == 0)
+
+    // JSON integers, booleans and null pass the same type checks as channel values.
+    writer.apply(frame: try encoded(padded)) { outcomes.append($0) }
+    queue.sync {}
+    #expect(outcomes.values.last == .committed)
+    #expect(try fixture.slotCount() == 1)
+  }
+
   private final class Outcomes: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [BuzzVerifiedNameWriter.Outcome] = []

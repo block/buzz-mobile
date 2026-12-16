@@ -110,10 +110,13 @@ final class BuzzPushSnapshotBridge {
     return true
   }
 
-  /// Hands one verified-name frame to the optional writer. Only a committed frame
-  /// completes without an error, so the app sends anything else again. Always
-  /// claim the section: an unhandled call would look like a successful send.
+  /// Hands one verified-name frame to the optional writer. The app sends it as
+  /// JSON bytes in `frame`, encoded off its UI isolate, and the writer decodes
+  /// them on its own queue. Only a committed frame completes without an error,
+  /// so the app sends anything else again. Always claim the section: an
+  /// unhandled call would look like a successful send.
   private func syncVerifiedNames(_ arguments: [String: Any], result: @escaping FlutterResult) {
+    let frame = (arguments["frame"] as? FlutterStandardTypedData)?.data
     // Hop through `queue` so a frame sent right after a community sync is
     // admitted against the snapshot that sync wrote.
     queue.async { [weak self] in
@@ -121,7 +124,11 @@ final class BuzzPushSnapshotBridge {
         Self.complete(result, value: Self.verifiedNamesError(for: nil))
         return
       }
-      writer.apply(arguments) { outcome in
+      guard let frame else {
+        Self.complete(result, value: Self.verifiedNamesError(for: .rejected))
+        return
+      }
+      writer.apply(frame: frame) { outcome in
         Self.complete(result, value: Self.verifiedNamesError(for: outcome))
       }
     }

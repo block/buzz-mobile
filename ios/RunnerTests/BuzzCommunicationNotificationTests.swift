@@ -431,22 +431,35 @@ final class BuzzPushSnapshotEnrichmentTests: XCTestCase {
         "authorityConfirmedAt": Int64(1_797_350_000_000), "heads": [Any](), "absent": [Any](),
       ]
     }
+    // The app sends each frame's fields as JSON bytes, encoded off its UI isolate.
+    func encoded(_ fields: [String: Any]) throws -> [String: Any] {
+      let bytes = try JSONSerialization.data(withJSONObject: fields)
+      return ["section": "verifiedNames", "frame": FlutterStandardTypedData(bytes: bytes)]
+    }
 
-    XCTAssertNil(send(sut, frame(session: session)), "Only a committed frame completes cleanly")
+    XCTAssertNil(
+      send(sut, try encoded(frame(session: session))), "Only a committed frame completes cleanly")
     XCTAssertEqual(try slotCount(), 1)
-    XCTAssertEqual(code(send(sut, frame(session: UUID().uuidString))), "verified_names_not_current")
     XCTAssertEqual(
-      code(send(sut, frame(session: session, disabled: NSNumber(value: 1)))),
+      code(send(sut, try encoded(frame(session: UUID().uuidString)))), "verified_names_not_current")
+    XCTAssertEqual(
+      code(send(sut, try encoded(frame(session: session, disabled: NSNumber(value: 1))))),
       "verified_names_rejected")
     XCTAssertEqual(code(send(sut, ["section": "verifiedNames"])), "verified_names_rejected")
     XCTAssertEqual(
-      code(send(bridge(at: nil), frame(session: session))), "verified_names_unavailable")
+      code(send(sut, frame(session: session))), "verified_names_rejected",
+      "Fields without encoded bytes are not a frame")
+    XCTAssertEqual(try slotCount(), 1)
+    XCTAssertEqual(
+      code(send(bridge(at: nil), try encoded(frame(session: session)))),
+      "verified_names_unavailable")
 
     // Signing out queues a sweep behind earlier frames; the next frame's reply follows it.
     XCTAssertEqual(send(sut, [
       "section": "communities", "communities": [[String: Any]](), "signingKeys": [String: String](),
     ]) as? [String: String], [:])
-    XCTAssertEqual(code(send(sut, frame(session: session))), "verified_names_not_current")
+    XCTAssertEqual(
+      code(send(sut, try encoded(frame(session: session)))), "verified_names_not_current")
     XCTAssertEqual(try slotCount(), 0)
   }
 
