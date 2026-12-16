@@ -382,8 +382,10 @@ class ActivityPage extends HookConsumerWidget {
     // on release so a late, older event cannot be read by accident.
     String? readFrontier(InboxItem item, String id, Map<String, int> marks) {
       final directory = ref.read(channelsProvider.notifier);
+      final feed = ref.read(activityProvider);
       if (!directory.hasCompleteUnreadWindow(id) ||
-          ref.read(activityProvider).asData?.value.complete != true) {
+          feed.isLoading ||
+          feed.asData?.value.complete != true) {
         return null;
       }
       final current = ref.read(attentionGroups!);

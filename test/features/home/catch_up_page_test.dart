@@ -24,6 +24,7 @@ import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/emoji/emoji_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
@@ -417,6 +418,155 @@ void main() {
     },
   );
 
+  final manualDm = Channel(
+    id: 'manual-dm',
+    name: 'DM',
+    channelType: 'dm',
+    visibility: 'private',
+    description: '',
+    createdBy: author,
+    createdAt: DateTime(2026),
+    memberCount: 2,
+    isMember: true,
+  );
+
+  testWidgets(
+    'All Activity keeps manual and Solo rows during refresh and partial history',
+    (tester) async {
+      final ready = ValueNotifier(true);
+      addTearDown(ready.dispose);
+      final pending = Completer<HomeFeedResponse>();
+      HomeFeedResponse feed(bool complete) => HomeFeedResponse(
+        mentions: [],
+        needsAction: [],
+        activity: [],
+        agentActivity: [],
+        complete: complete,
+      );
+      var refresh = false;
+      await _openHome(
+        tester,
+        inbox: const [],
+        liveReady: ready,
+        reads: () => _Reads(
+          initial: const ReadStateState(
+            isReady: true,
+            pubkey: 'reader',
+            contexts: {},
+            version: 0,
+            forcedUnreadContexts: {'manual-dm': 'manual-dm'},
+          ),
+        ),
+        activityLoad: () async => refresh ? pending.future : feed(true),
+        page: ActivityPage(
+          attentionGroups: attentionGroupsProvider,
+          manualChannels: manualInboxChannelsProvider,
+        ),
+      );
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ActivityPage)),
+      );
+      final directory = scope.read(channelsProvider.notifier) as _Channels;
+      directory.loaded([
+        ...scope.read(channelsProvider).requireValue,
+        manualDm,
+      ]);
+      await tester.pumpAndSettle();
+      await scope.read(authProvider.future);
+      void checkRows() {
+        expect(scope.read(attentionBadgeProvider), 2);
+        expect(find.text('Marked unread'), findsOneWidget);
+        expect(
+          find.textContaining('Update in Walkthrough prep'),
+          findsOneWidget,
+        );
+      }
+
+      checkRows();
+      ready.value = false;
+      refresh = true;
+      scope.invalidate(activityProvider);
+      await tester.pump();
+      expect(scope.read(activityProvider).isRefreshing, isTrue);
+      checkRows();
+      pending.complete(feed(false));
+      await tester.pumpAndSettle();
+      expect(scope.read(activityProvider).requireValue.complete, isFalse);
+      checkRows();
+
+      // A partial view may only mark the messages it actually shows.
+      await tester.drag(
+        find.byKey(const ValueKey('inbox-row-Walkthrough prep')),
+        const Offset(-600, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(scope.read(readStateProvider).contexts, {
+        'msg:earlier': 90,
+        'msg:Walkthrough prep': 100,
+      });
+    },
+  );
+
+  testWidgets('a joined DM refresh keeps the pending approval and Solo badge', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    await _openHome(
+      tester,
+      relay: relay,
+      relayUrl: 'wss://one.example.org',
+      historyReady: false,
+      observedRows: const [],
+      inbox: buildInboxItems([
+        FeedItem(
+          id: 'approval',
+          kind: 46010,
+          pubkey: author,
+          content: 'Approve',
+          createdAt: 101,
+          channelId: null,
+          channelName: '',
+          tags: const [],
+          category: 'needs_action',
+        ),
+      ]),
+      page: Consumer(
+        builder: (context, ref, _) =>
+            Text('Badge ${ref.watch(attentionBadgeProvider)}'),
+      ),
+    );
+    final scope = ProviderScope.containerOf(
+      tester.element(find.text('Badge 2')),
+    );
+    final directory = scope.read(channelsProvider.notifier) as _Channels;
+    final pending = Completer<List<NostrEvent>>();
+    relay.activityResponse = pending.future;
+    directory.loaded([...scope.read(channelsProvider).requireValue, manualDm]);
+    await tester.pump();
+    expect(scope.read(activityProvider).isLoading, isTrue);
+    expect(scope.read(attentionBadgeProvider), 2);
+    expect(scope.read(catchUpCountProvider), 2);
+    pending.complete([]);
+    await tester.pumpAndSettle();
+    expect(scope.read(attentionBadgeProvider), 2);
+
+    // A second DM-list update during a relay switch must not restore the old approval.
+    final next = Completer<List<NostrEvent>>();
+    relay.activityResponse = next.future;
+    scope
+        .read(relayConfigProvider.notifier)
+        .update(baseUrl: 'wss://two.example.org');
+    await tester.pump();
+    expect(scope.read(attentionBadgeProvider), 1);
+    directory.loaded(
+      scope.read(channelsProvider).requireValue.where((c) => !c.isDm).toList(),
+    );
+    await tester.pump();
+    expect(scope.read(attentionBadgeProvider), 1);
+    next.complete([]);
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('reconnect keeps cards and badge until a community change', (
     tester,
   ) async {
@@ -593,6 +743,10 @@ void main() {
     final cached = ProviderContainer(
       overrides: [
         homeCachedFeedProvider.overrideWithValue([reply]),
+        activityProvider.overrideWithBuild(
+          (ref, notifier) => Completer<HomeFeedResponse>().future,
+        ),
+        observedInboxItemsProvider.overrideWithValue([]),
         catchUpCountReadyProvider.overrideWithValue(false),
         inboxItemsProvider.overrideWithValue([]),
       ],

@@ -31,6 +31,7 @@ class _ReactionRelay extends RelaySessionNotifier {
   });
   final bool serveThreadWindow;
   final SessionStatus initialStatus;
+  Future<List<NostrEvent>>? activityResponse;
   Future<int>? nextDescendantCount;
   Future<List<NostrEvent>>? parentResponse;
 
@@ -62,6 +63,10 @@ class _ReactionRelay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queries.add(filters);
+    if (activityResponse != null &&
+        filters.any((f) => f.kinds.contains(46010))) {
+      return activityResponse!;
+    }
     final filter = filters.first;
     if (serveThreadWindow &&
         filter.extensions['include_summaries'] == true &&

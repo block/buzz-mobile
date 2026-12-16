@@ -1,5 +1,19 @@
 part of 'catch_up_feed.dart';
 
+// Current-account rows can be displayed before every history query succeeds.
+// Initialization can finish before a timed-out first read snapshot retries.
+final _attentionSourcesReadyProvider = Provider((ref) {
+  final readsReady = ref.watch(
+    readStateProvider.select((reads) => reads.isReady && !reads.loadPending),
+  );
+  final channelsReady = ref.watch(
+    channelsProvider.select(
+      (channels) => !channels.isLoading && channels.asData != null,
+    ),
+  );
+  return readsReady && channelsReady && ref.watch(myPubkeyProvider) != null;
+});
+
 /// Publish known updates after read sync. Only a complete window can clear the icon.
 final attentionBadgeProvider = Provider<int?>((ref) {
   final auth = ref.watch(authProvider);
@@ -8,19 +22,7 @@ final attentionBadgeProvider = Provider<int?>((ref) {
     case AuthStatus.unauthenticated:
       return 0;
     case AuthStatus.authenticated:
-      // Initialization can finish before a timed-out first snapshot retries.
-      final readsReady = ref.watch(
-        readStateProvider.select(
-          (reads) => reads.isReady && !reads.loadPending,
-        ),
-      );
-      if (!readsReady) return null;
-      final channelsReady = ref.watch(
-        channelsProvider.select(
-          (channels) => !channels.isLoading && channels.asData != null,
-        ),
-      );
-      if (!channelsReady || ref.watch(myPubkeyProvider) == null) return null;
+      if (!ref.watch(_attentionSourcesReadyProvider)) return null;
       // A cached recap can contain rows from the previous community.
       final count = ref.watch(_activityAvailableProvider)
           ? ref.watch(catchUpCountProvider)
@@ -44,15 +46,12 @@ final attentionDotProvider = Provider<bool>((ref) {
 final attentionGroupsProvider = Provider.autoDispose<List<AttentionGroup>?>((
   ref,
 ) {
-  if (!ref.watch(catchUpCountReadyProvider) &&
-      ref.watch(homeCachedFeedProvider) == null) {
-    return null;
-  }
   final cached = ref.watch(homeCachedFeedProvider);
+  if (cached == null && !ref.watch(_attentionSourcesReadyProvider)) return null;
   final live = cached == null ? ref.watch(_catchUpGroupsProvider) : null;
   final entries = cached ?? live!.entries;
   final original = {
-    for (final row in ref.watch(inboxItemsProvider))
+    for (final row in ref.watch(_homeInboxProvider))
       for (final event in row.groupItems) event.id: event,
   };
   return [
@@ -235,7 +234,7 @@ final _attentionInventoryProvider = Provider((ref) {
 });
 
 final manualInboxChannelsProvider = Provider.autoDispose<List<Channel>>(
-  (ref) => ref.watch(catchUpCountReadyProvider)
+  (ref) => ref.watch(_attentionSourcesReadyProvider)
       ? ref.watch(_attentionInventoryProvider).manual
       : const [],
 );
