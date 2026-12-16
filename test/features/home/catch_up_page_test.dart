@@ -1418,6 +1418,66 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('Keyboard focus on a clipped control expands the Home card', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(500, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _openHome(
+      tester,
+      viewer: author,
+      mentionBody: [
+        ...List.filled(6, 'Long message line'),
+        '```',
+        'final copied = true;',
+        '```',
+      ].join('\n'),
+    );
+    final card = find.byKey(const ValueKey('mention'));
+    final copy = find.descendant(
+      of: card,
+      matching: find.byTooltip('Copy code'),
+    );
+    final preview = find
+        .ancestor(of: find.text('See more'), matching: _previewLayout)
+        .first;
+    // The code block sits under the clip, below the fourth line.
+    expect(
+      tester.getTopLeft(copy).dy,
+      greaterThan(tester.getTopLeft(preview).dy + 4 * 21.0),
+    );
+    bool copyFocused() {
+      final focused = FocusManager.instance.primaryFocus?.context;
+      if (focused == null) return false;
+      var found = false;
+      focused.visitAncestorElements((element) {
+        final widget = element.widget;
+        found = widget is Tooltip && widget.message == 'Copy code';
+        return !found;
+      });
+      return found;
+    }
+
+    for (var step = 0; !copyFocused(); step++) {
+      expect(step, lessThan(100), reason: 'Tab never reached Copy code');
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(copyFocused(), isTrue);
+    expect(find.text('See more'), findsNothing);
+    final less = find.ancestor(
+      of: find.text('Show less'),
+      matching: find.byType(TextButton),
+    );
+    expect(less, findsOneWidget);
+    // Copy is now above the button row, inside the shown preview.
+    expect(
+      tester.getBottomLeft(copy).dy,
+      lessThanOrEqualTo(tester.getTopLeft(less).dy),
+    );
+  });
+
   for (final (name, features, platform) in [
     ('default motion', null, TargetPlatform.android),
     (

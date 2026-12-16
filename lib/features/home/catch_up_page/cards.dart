@@ -44,13 +44,40 @@ class _ExpandableHomeCard extends HookWidget {
         wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
       ),
     );
+    // The clip hides controls below the limit from sight but not from focus
+    // traversal, so focusing one (Tab onto a code block's Copy button) expands
+    // the preview to show it.
+    final body = useFocusNode(skipTraversal: true, canRequestFocus: false);
+    final reveal = useRef<VoidCallback>(() {});
+    reveal.value = () {
+      final focused = FocusManager.instance.primaryFocus;
+      if (expanded.value ||
+          focused == null ||
+          !focused.ancestors.contains(body)) {
+        return;
+      }
+      final target = focused.context?.findRenderObject();
+      final box = body.context?.findRenderObject();
+      if (target is! RenderBox || box is! RenderBox) return;
+      final bottom = target
+          .localToGlobal(target.size.bottomLeft(Offset.zero), ancestor: box)
+          .dy;
+      if (bottom <= limit) return;
+      expanded.value = true;
+      onExpansionChanged?.call(true);
+    };
+    useEffect(() {
+      void listener() => reveal.value();
+      FocusManager.instance.addListener(listener);
+      return () => FocusManager.instance.removeListener(listener);
+    }, const []);
     final layout = _PreviewLayout(
       limit: limit,
       expanded: expanded.value,
       fadeColor: color,
       labelStyle: labelStyle,
       textScaler: MediaQuery.textScalerOf(context),
-      body: child,
+      body: Focus(focusNode: body, includeSemantics: false, child: child),
       // Built during layout, and only once the body is known to overflow.
       button: LayoutBuilder(
         builder: (_, constraints) => constraints.maxHeight == 0
