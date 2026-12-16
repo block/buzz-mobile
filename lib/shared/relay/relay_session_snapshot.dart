@@ -144,3 +144,22 @@ extension on RelaySessionNotifier {
     _rateLimitGate.activate(parseRateLimitRetrySeconds(message));
   }
 }
+
+extension RelaySessionHeldReads on RelaySessionNotifier {
+  /// Whether a socket read asked for now
+  /// ([RelaySessionNotifier.fetchHistory]) would be held, not sent. The
+  /// session holds one for either of two reasons, and its caller cannot take
+  /// a held read back:
+  ///
+  /// - The relay's rate limit is pausing the session. The read is sent when
+  ///   the pause ends, up to [RelayRateLimitGate.maxRetrySeconds] later.
+  /// - The socket is not connected and authenticated. The read is sent when
+  ///   the next connection authenticates, if that is inside the read's own
+  ///   timeout.
+  ///
+  /// A caller that would not wait asks this first, and sends nothing. The
+  /// socket is asked about by the flag `fetchHistory` tests, not the
+  /// session's status: a reconnect clears the flag while the status still
+  /// says connected.
+  bool get holdsReads => _rateLimitGate.isActive || !_socketConnected;
+}
