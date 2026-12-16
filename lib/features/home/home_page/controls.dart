@@ -546,8 +546,11 @@ class _InboxTipAnchor extends HookConsumerWidget {
       () => adjacent?.selectedId != null,
     );
     final topInset = MediaQuery.viewPaddingOf(context).top;
-    // Restart the pause after
-    // both the drag and any ballistic motion have ended.
+    // UIKit can reserve a usable row beside the status indicators.
+    final header = defaultTargetPlatform == TargetPlatform.iOS
+        ? IosNavigationMetrics.of(context).portraitHeaderFor(size)
+        : null;
+    // Restart the pause after both the drag and any ballistic motion end.
     final scrolling =
         ActivityScrollScaffold.pinnedScrollingOf(context) ??
         Scrollable.maybeOf(
@@ -570,6 +573,7 @@ class _InboxTipAnchor extends HookConsumerWidget {
       prefs,
       size,
       topInset,
+      header,
       scrolling,
       adjacent,
     ];
@@ -629,8 +633,14 @@ class _InboxTipAnchor extends HookConsumerWidget {
         final box = context.findRenderObject() as RenderBox?;
         if (box == null || !box.hasSize) return;
         final center = box.localToGlobal(box.size.center(Offset.zero));
+        final button = Rect.fromCenter(
+          center: center,
+          width: box.size.width,
+          height: box.size.height,
+        );
+        final inHeader = header != null && header.intersect(button) == button;
         if (!(Offset.zero & size).contains(center) ||
-            center.dy - box.size.height / 2 < topInset) {
+            (button.top < topInset && !inHeader)) {
           return;
         }
         // A separate entry isolates semantics from the toolbar without
