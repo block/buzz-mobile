@@ -1,5 +1,6 @@
-import 'dart:io';
+import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -13,35 +14,58 @@ class BuzzSwitch extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!Platform.isIOS) {
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
       return Switch.adaptive(value: value, onChanged: onChanged);
     }
     final channel = useState<MethodChannel?>(null);
+    final hasFocus = useState(false);
+    final highlightMode = useState(FocusManager.instance.highlightMode);
+    useEffect(() {
+      void listener(FocusHighlightMode mode) => highlightMode.value = mode;
+      FocusManager.instance.addHighlightModeListener(listener);
+      return () => FocusManager.instance.removeHighlightModeListener(listener);
+    }, const []);
     final enabled = onChanged != null;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final options = {'value': value, 'enabled': enabled, 'dark': dark};
+    // The hidden Flutter switch paints no focus ring, so UIKit draws one.
+    final focused =
+        hasFocus.value && highlightMode.value == FocusHighlightMode.traditional;
+    final options = {
+      'value': value,
+      'enabled': enabled,
+      'dark': dark,
+      'focused': focused,
+    };
     final current = channel.value;
     useEffect(() {
-      current?.invokeMethod<void>('update', options);
+      if (current != null) {
+        unawaited(
+          current
+              .invokeMethod<void>('update', options)
+              .onError<MissingPluginException>((_, _) {}),
+        );
+      }
       return null;
-    }, [current, value, enabled, dark]);
+    }, [current, value, enabled, dark, focused]);
 
     return SizedBox(
       width: 64,
-      height: 44,
+      height: 48,
       child: Stack(
         fit: StackFit.expand,
         children: [
           ExcludeSemantics(
-            child: UiKitView(
-              viewType: 'buzz/switch',
-              creationParams: options,
-              creationParamsCodec: const StandardMessageCodec(),
-              onPlatformViewCreated: (id) {
-                if (context.mounted) {
-                  channel.value = MethodChannel('buzz/switch/$id');
-                }
-              },
+            child: ExcludeFocus(
+              child: UiKitView(
+                viewType: 'buzz/switch',
+                creationParams: options,
+                creationParamsCodec: const StandardMessageCodec(),
+                onPlatformViewCreated: (id) {
+                  if (context.mounted) {
+                    channel.value = MethodChannel('buzz/switch/$id');
+                  }
+                },
+              ),
             ),
           ),
           // Keep the existing adaptive switch's gestures, keyboard handling
@@ -49,7 +73,11 @@ class BuzzSwitch extends HookWidget {
           Opacity(
             opacity: 0,
             alwaysIncludeSemantics: true,
-            child: Switch.adaptive(value: value, onChanged: onChanged),
+            child: Switch.adaptive(
+              value: value,
+              onChanged: onChanged,
+              onFocusChange: (focus) => hasFocus.value = focus,
+            ),
           ),
         ],
       ),
