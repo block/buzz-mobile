@@ -565,10 +565,19 @@ class _FeedCard extends HookConsumerWidget {
           id: item.id,
           onAction: () {
             // The last laid-out height; a card resizing right now still has one.
+            // A card already scrolled above the screen leaves no gap to close:
+            // the feed holds its position when that card goes.
             final box = context.findRenderObject();
-            onSwipedRead?.call(
-              box is RenderBox && box.hasSize ? box.size.height : 0,
-            );
+            var height = 0.0;
+            if (box is RenderBox && box.hasSize && box.attached) {
+              final Object? viewport = RenderAbstractViewport.maybeOf(box);
+              final top = viewport is RenderBox
+                  ? viewport.localToGlobal(Offset.zero).dy
+                  : 0.0;
+              final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+              if (bottom > top) height = box.size.height;
+            }
+            onSwipedRead?.call(height);
             markRead(item);
           },
           child: Card(
