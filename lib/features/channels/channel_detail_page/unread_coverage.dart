@@ -1,6 +1,40 @@
 part of '../channel_detail_page.dart';
 
 extension on _MessageList {
+  bool get _hasKnownUnreadTarget =>
+      initialOldestOrdinaryUnreadMessageId != null ||
+      initialForcedUnreadMessageIds.isNotEmpty;
+
+  bool _hasLoadedUnreadTarget() {
+    final ordinaryTarget = initialOldestOrdinaryUnreadMessageId;
+    return entries.any((entry) {
+      final id = entry.message.id;
+      return ordinaryTarget != null
+          ? id == ordinaryTarget
+          : initialForcedUnreadMessageIds.contains(id);
+    });
+  }
+
+  String? _loadedUnreadBoundary() {
+    final ordinary = entries
+        .where(
+          (entry) => initialOrdinaryUnreadMessageIds.contains(entry.message.id),
+        )
+        .firstOrNull
+        ?.message;
+    final forced = entries
+        .where(
+          (entry) => initialForcedUnreadMessageIds.contains(entry.message.id),
+        )
+        .firstOrNull
+        ?.message;
+    if (ordinary == null ||
+        (forced != null && forced.createdAt < ordinary.createdAt)) {
+      return forced?.id;
+    }
+    return ordinary.id;
+  }
+
   /// Whether [visible] holds every row newer than the channel's read
   /// position. Before relay history loads the list shows a saved page, whose
   /// bottom reads the rows above it only when they were all seen, and only

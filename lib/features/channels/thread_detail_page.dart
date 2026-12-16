@@ -709,6 +709,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       ],
     );
     final appInUse = isAppInUse(useAppLifecycleState());
+    final unreadDividerLayout = useMemoized(UnreadDividerLayout.new);
     final (readStateReady, unreadBoundary) = useThreadUnreadDivider(
       ref,
       (scope: repliesArgs, headId: threadHead.id),
@@ -756,6 +757,12 @@ class _ThreadDetailView extends HookConsumerWidget {
             : replyIndex < 0 || replyIndex >= replies.length
             ? null
             : replies[replyIndex];
+        final dividerExtent =
+            unreadBoundary != null && message?.id == unreadBoundary.replyId
+            ? unreadDividerLayout.viewportFraction(viewportHeight())
+            : 0.0;
+        final dividerBeforeSummary =
+            unreadBoundary?.beforeNestedSummary ?? false;
         if (message != null &&
             !savedOnlyIds.contains(message.id) &&
             isReadableRow(
@@ -763,6 +770,8 @@ class _ThreadDetailView extends HookConsumerWidget {
               start: topEdge,
               end: bottomEdge,
               linked: message.id == initialMessageId,
+              leadingInset: dividerBeforeSummary ? 0 : dividerExtent,
+              trailingInset: dividerBeforeSummary ? dividerExtent : 0,
             )) {
           visible.add(message);
         }
@@ -815,7 +824,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       positions: _useDwellInputs(itemPositionsListener, geometry),
       active: readingActive,
       onDwell: readVisibleReplies,
-      keys: [threadHead.id, liveContentKey],
+      keys: [threadHead.id, liveContentKey, unreadBoundary],
     );
 
     // Thread-scoped typing indicators (exclude self).
@@ -1078,6 +1087,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                       itemPositionsListener: itemPositionsListener,
                       replies: replies,
                       unreadBoundary: unreadBoundary,
+                      unreadDividerLayout: unreadDividerLayout,
                       knownAgents: threadTyping.isEmpty
                           ? const {}
                           : ref.watch(meAgentInventoryProvider).value ??
