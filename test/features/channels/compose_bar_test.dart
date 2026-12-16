@@ -590,11 +590,15 @@ class _RecordingRelaySocket extends RelaySocket {
   /// a community switch) between two relay round trips.
   final void Function(Map<String, dynamic> event)? onEventAcknowledged;
 
+  /// The message of each event's `OK true`; empty (an ordinary OK) by default.
+  final String Function(Map<String, dynamic> event)? okMessage;
+
   _RecordingRelaySocket(
     this.events,
     this.handleMessage, {
     this.beforeAcknowledged,
     this.onEventAcknowledged,
+    this.okMessage,
   }) : super(
          wsUrl: 'ws://localhost',
          nsec: null,
@@ -611,14 +615,15 @@ class _RecordingRelaySocket extends RelaySocket {
     if (payload case ['EVENT', final Map<String, dynamic> event]) {
       events.add(event);
       final id = event['id'] as String;
+      final message = okMessage?.call(event) ?? '';
       final pending = beforeAcknowledged?.call(event);
       if (pending == null) {
-        super.debugHandleOkForTest(['OK', id, true, '']);
+        super.debugHandleOkForTest(['OK', id, true, message]);
         onEventAcknowledged?.call(event);
       } else {
         unawaited(
           pending.then((_) {
-            super.debugHandleOkForTest(['OK', id, true, '']);
+            super.debugHandleOkForTest(['OK', id, true, message]);
             onEventAcknowledged?.call(event);
           }),
         );
@@ -7268,6 +7273,95 @@ void main() {
         ['role', 'bot'],
       ]);
     });
+
+    testWidgets(
+      'keeps the mention of an agent whose add got an ordinary OK when '
+      'another add in the batch is stored as a request',
+      (tester) async {
+        // A target already listed at the requested role gets an ordinary OK
+        // (NIP-MA), so it is a member and must still be notified; only the
+        // add stored as a request is demoted to a display-only mention.
+        final listedAgent = 'c' * 64;
+        final requestedAgent = 'd' * 64;
+        final signer = nostr.Keys.generate();
+        final publishedEvents = <Map<String, dynamic>>[];
+        List<String>? sentMentionPubkeys;
+
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _testUploadService(signer.nsec),
+            currentPubkey: signer.public,
+            relayAgents: [
+              AgentDirectoryEntry(
+                pubkey: listedAgent,
+                displayName: 'Helper Bot',
+                respondTo: 'anyone',
+                channelIds: const ['shared-channel'],
+              ),
+              AgentDirectoryEntry(
+                pubkey: requestedAgent,
+                displayName: 'Second Bot',
+                respondTo: 'anyone',
+                channelIds: const ['shared-channel'],
+              ),
+            ],
+            channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
+            onSend:
+                (
+                  content,
+                  mentionPubkeys, {
+                  mediaTags = const <List<String>>[],
+                }) async {
+                  sentMentionPubkeys = mentionPubkeys;
+                },
+          ),
+        );
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ComposeBar)),
+        );
+        final session = container.read(relaySessionProvider.notifier);
+        session.debugAttachSocketForTest(
+          _RecordingRelaySocket(
+            publishedEvents,
+            session.debugHandleSocketMessageForTest,
+            okMessage: (event) {
+              final tags = (event['tags'] as List).cast<List<dynamic>>();
+              final isRequestedAdd =
+                  event['kind'] == 9000 &&
+                  tags.any((tag) => tag[0] == 'p' && tag[1] == requestedAgent);
+              return isRequestedAdd ? 'pending: stored for the authority' : '';
+            },
+          ),
+        );
+
+        await _expandComposer(tester);
+        await tester.enterText(find.byType(TextField), 'hello @hel');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Helper Bot'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byType(TextField),
+          'hello @Helper Bot @sec',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Second Bot'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('composer-agent-mention-chip')),
+          findsNWidgets(2),
+        );
+        await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+        await _inviteOutside(tester);
+        await tester.pumpAndSettle();
+
+        expect(
+          publishedEvents.where((event) => event['kind'] == 9000),
+          hasLength(2),
+        );
+        expect(sentMentionPubkeys, [listedAgent]);
+      },
+    );
 
     testWidgets('keeps edits made while a mentioned agent is being added', (
       tester,

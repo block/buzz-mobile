@@ -826,7 +826,7 @@ Future<_NonMemberAddOutcome> _addMentionedNonMembers(
     } on StateError {
       rethrow;
     } on MembershipRequestPending catch (request) {
-      notAdded.addAll(pubkeys);
+      notAdded.addAll(request.requested);
       requests.add(request.message);
     } catch (error) {
       if (error is AddMembersException) {
