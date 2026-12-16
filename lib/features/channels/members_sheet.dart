@@ -7,7 +7,6 @@ import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/buzz_toast.dart';
-import '../../shared/widgets/feedback_snackbar.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
@@ -339,23 +338,16 @@ class _MemberTile extends ConsumerWidget {
         : ref
               .read(channelIdentityNamesProvider(channelId))
               .labelFor(member.pubkey);
-    // The members sheet can still be open under the notice, so say what
-    // happened above it.
-    // If the members sheet is dismissed while the change is in flight, this
-    // tile unmounts; the page's messenger, no longer covered, says it instead.
-    final messenger = ScaffoldMessenger.maybeOf(context);
+    // The notice follows a relay round trip, and this row may unmount first:
+    // the lazy roster recycles it, or the members sheet closes. The root
+    // overlay outlives both, and shows above every sheet.
+    final overlay = Overlay.of(context, rootOverlay: true);
     Future<void> change(Future<void> Function() send) async {
       try {
         await send();
       } on MembershipRequestPending catch (request) {
-        if (context.mounted) {
-          showBuzzToast(context, request.message, kind: ToastKind.generic);
-        } else if (messenger != null && messenger.mounted) {
-          messenger.showFeedbackSnackBar(
-            SnackBar(content: Text(request.message)),
-            kind: ToastKind.generic,
-          );
-        }
+        if (!overlay.mounted) return;
+        showBuzzToastOn(overlay, request.message, kind: ToastKind.generic);
       }
     }
 

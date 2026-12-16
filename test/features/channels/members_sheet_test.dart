@@ -301,11 +301,12 @@ void main() {
   });
 
   testWidgets('a role change or removal stored as a request says so above '
-      'the open sheet', (tester) async {
+      'the open sheet, even after its row is gone', (tester) async {
     // NIP-MA: the channel's membership authority decides.
     final relay = FakeRelay()
       ..storeAsRequests((event) => event.kind == 9000 || event.kind == 9001);
-    final roster = _roster(2, 0);
+    // Long enough that the lazy roster unmounts a row scrolled far away.
+    final roster = _roster(80, 0);
     roster[0] = ChannelMember(
       pubkey: relay.pubkey,
       role: 'owner',
@@ -324,6 +325,7 @@ void main() {
       tester.element(find.byType(MembersSheet)),
     ).listen(relaySessionProvider, (_, _) {});
     await tester.pump(const Duration(milliseconds: 50));
+    final list = find.byKey(const ValueKey('members-sheet-list'));
 
     Future<void> openPerson() async {
       final row = find.ancestor(
@@ -336,11 +338,10 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    // The page's snackbar sits behind the open sheet, so a notice must come
+    // The page's snackbar sits behind an open sheet, so a notice must come
     // from above it: a screen reader only reaches what the sheet doesn't cover,
     // and it is announced.
-    void expectNoticeAboveSheet(String notice) {
-      expect(find.byType(MembersSheet), findsOneWidget);
+    void expectNotice(String notice) {
       expect(find.text(notice), findsOneWidget);
       expect(find.byType(SnackBar), findsNothing);
       final label = find.bySemanticsLabel(notice);
@@ -348,28 +349,47 @@ void main() {
       expect(tester.getSemantics(label).flagsCollection.isLiveRegion, isTrue);
     }
 
+    Future<void> dismissNotice() async {
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    }
+
+    // The relay answers after the row that asked has been scrolled out of the
+    // lazy roster and unmounted.
+    var reply = relay.holdOk();
     await openPerson();
     await tester.tap(find.text('Admin'));
     await tester.pumpAndSettle();
     expect(relay.published.single.kind, 9000);
-    expectNoticeAboveSheet(
+    await tester.drag(list, const Offset(0, -6000));
+    await tester.pumpAndSettle();
+    expect(find.text('Person 1'), findsNothing, reason: 'the row unmounted');
+    expect(find.byType(MembersSheet), findsOneWidget);
+    reply.complete();
+    await tester.pumpAndSettle();
+    expectNotice(
       'Role change requested. The membership authority will decide.',
     );
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpAndSettle();
+    await dismissNotice();
 
+    // Or after the Members sheet itself is closed.
+    await tester.drag(list, const Offset(0, 6000));
+    await tester.pumpAndSettle();
+    reply = relay.holdOk();
     await openPerson();
     await tester.tap(find.text('Remove from conversation'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
     await tester.pumpAndSettle();
     expect(relay.published.last.kind, 9001);
-    expectNoticeAboveSheet(
-      'Removal requested. The membership authority will decide.',
-    );
-    expect(tester.takeException(), isNull);
-    await tester.pump(const Duration(seconds: 5));
+    Navigator.of(tester.element(find.byType(MembersSheet))).pop();
     await tester.pumpAndSettle();
+    expect(find.byType(MembersSheet), findsNothing);
+    reply.complete();
+    await tester.pumpAndSettle();
+    expectNotice('Removal requested. The membership authority will decide.');
+    expect(tester.takeException(), isNull);
+    await dismissNotice();
     semantics.dispose();
   });
 
