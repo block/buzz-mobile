@@ -49,7 +49,7 @@ class _SummaryRelay extends _ReactionRelay {
   }
 }
 
-FeedItem _loopReply(int i) => FeedItem(
+FeedItem _loopReply(int i, {String thread = root}) => FeedItem(
   id: 'loop-reply-$i',
   kind: 9,
   pubkey: i == 2 ? 'other' : author,
@@ -57,9 +57,9 @@ FeedItem _loopReply(int i) => FeedItem(
   createdAt: 100 + i,
   channelId: 'mobile',
   channelName: 'mobile',
-  tags: const [
+  tags: [
     ['h', 'mobile'],
-    ['e', root, '', 'reply'],
+    ['e', thread, '', 'reply'],
   ],
   category: 'activity',
 );
@@ -72,6 +72,79 @@ Future<void> _openThreadReplies(WidgetTester tester) async {
 }
 
 void _threadLoopTests() {
+  testWidgets(
+    'expanded thread messages survive the reply link and a move to first place',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(500, 2000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final rows = [
+        _loopReply(9, thread: nestedParentId),
+        for (var i = 0; i < 3; i++) _loopReply(i),
+      ];
+      final live = ValueNotifier(buildInboxItems(rows));
+      addTearDown(live.dispose);
+      await _openHome(
+        tester,
+        viewer: 'observer',
+        relay: _SummaryRelay(3),
+        openerBody: 'One\ntwo\nthree\nfour\nfive',
+        inbox: const [],
+        liveInbox: live,
+        // Leave only the two threads so a reorder crosses the first-card boundary.
+        reads: () => _Reads(
+          initial: const ReadStateState(
+            isReady: true,
+            pubkey: 'observer',
+            contexts: {'Walkthrough prep': 100},
+            version: 0,
+          ),
+        ),
+      );
+      await _openThreadReplies(tester);
+      final other = find.byKey(
+        const ValueKey(('unread-reply', 'loop-reply-9')),
+      );
+      final thread = find.ancestor(
+        of: find.text('Loop reply 2'),
+        matching: find.byType(Card),
+      );
+      Finder inThread(String label) =>
+          find.descendant(of: thread, matching: find.text(label));
+      expect(find.byType(Card), findsNWidgets(2));
+      expect(inThread('See all replies'), findsNothing);
+      await tester.tap(inThread('See more'));
+      await tester.pumpAndSettle();
+      expect(inThread('Show less'), findsOneWidget);
+
+      live.value = buildInboxItems([...rows, _loopReply(4)]);
+      await tester.pumpAndSettle();
+      expect(inThread('See all replies'), findsOneWidget);
+      expect(inThread('Show less'), findsOneWidget);
+      expect(
+        tester.getTopLeft(other).dy,
+        lessThan(tester.getTopLeft(thread).dy),
+      );
+      await tester.tap(inThread('See more'));
+      await tester.pumpAndSettle();
+      expect(inThread('Show less'), findsNWidgets(2));
+
+      live.value = buildInboxItems([...rows, _loopReply(4), _loopReply(10)]);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(thread).dy,
+        lessThan(tester.getTopLeft(other).dy),
+      );
+      expect(inThread('Show less'), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey(('unread-reply', 'loop-reply-10'))),
+          matching: find.text('See more'),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('a card that already omits unread replies skips the summary', (
     tester,
   ) async {

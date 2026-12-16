@@ -5,6 +5,7 @@ class _FeedCard extends HookConsumerWidget {
     required super.key,
     required this.item,
     this.openOnStack = false,
+    this.expandedMessages,
     required this.strokeColor,
     required this.cardColor,
   });
@@ -14,6 +15,7 @@ class _FeedCard extends HookConsumerWidget {
   final CatchUpEntry? item;
   final Color strokeColor, cardColor;
   final bool openOnStack;
+  final Map<String, String>? expandedMessages;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final duoRoute =
@@ -483,6 +485,7 @@ class _FeedCard extends HookConsumerWidget {
           exchange: threadCard && item.channelMessages.isNotEmpty
               ? _UnreadThreadExchange(
                   replies: messages,
+                  expansion: expandedMessages,
                   cachedPreview: openOnStack,
                   item: item,
                   avatar: senderAvatar,
