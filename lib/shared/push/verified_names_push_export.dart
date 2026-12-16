@@ -169,7 +169,8 @@ typedef _FarewellState = ({
   int through,
 });
 
-/// A farewell whose write failed, sent again ahead of the next share.
+/// A farewell whose write failed, sent again ahead of the next share or the
+/// next farewell to its community, whichever comes first.
 typedef _Retry = ({
   _Target leaving,
   VerifiedProfileExport? export,
@@ -321,8 +322,9 @@ _SentName _sentName(
 /// received, since the extension keeps showing that community's names: a
 /// signer change even with no names yet, and a confirmed signer change or
 /// disable even while discovery is unavailable. A failed farewell goes again
-/// ahead of the next share. Once its community is active again, a failure
-/// drops it, so it never follows that sign-in's newer names.
+/// ahead of the next share, or ahead of a newer farewell to its community,
+/// and a newer write to that sign-in drops it. Once its community is active
+/// again, a failure drops it, so it never follows that sign-in's newer names.
 final verifiedNamesPushExportProvider = Provider<void>((ref) {
   Timer? pending;
   var tail = Future<void>.value();
@@ -341,7 +343,7 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
   // The last target shared with under [bound], where a farewell goes.
   _Target? boundTarget;
   // Farewells whose write failed, per community left, sent again ahead of
-  // the next share.
+  // the next share or the next farewell to that community.
   final retries = <String, _Retry>{};
 
   _Target? target() {
@@ -380,8 +382,9 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
   /// thing it was confirmed, or null when discovery was unavailable: a
   /// pending signer change first, then the names, when they are news. Another
   /// community is active by then, so this writes only to that sign-in, and
-  /// only while the extension still holds it. A failed write is kept for the
-  /// next share to send again.
+  /// only while the extension still holds it. A failed write is kept to go
+  /// again ahead of the next share or farewell to that community, and a
+  /// later write to that sign-in drops it.
   Future<void> farewell(
     _Target leaving,
     VerifiedProfileExport? export,
@@ -436,6 +439,9 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
         }
         return;
       }
+      // A failed farewell still kept for this community is older than what
+      // just went out, so it is never sent after it.
+      retries.remove(id);
       told = true;
       last = next.authority;
       sent = _sentBy(next, sent);
@@ -480,7 +486,15 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
           sent: lastSent[id],
           through: observed,
         );
-        tail = tail.then((_) => farewell(leaving, export, state));
+        // A failed farewell to this community still waiting for a share goes
+        // first, so it never lands after this newer one.
+        final kept = retries.remove(id);
+        tail = tail.then((_) async {
+          if (kept != null) {
+            await farewell(kept.leaving, kept.export, kept.state);
+          }
+          await farewell(leaving, export, state);
+        });
       }
       bound = binding;
       boundTarget = null;

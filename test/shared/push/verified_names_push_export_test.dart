@@ -599,6 +599,60 @@ void main() {
     ];
     expect(heads, isEmpty, reason: 'nothing is confirmed since A withdrew');
     gate.complete();
+    h.settle(const Duration(minutes: 5));
+
+    // A renames, and the farewell telling this sign-in fails. The user comes
+    // back within the debounce, a new connection confirms A's next name at
+    // once, and the user leaves again before any share, so a newer farewell
+    // goes while the failed one is still kept. The kept one goes first, and
+    // if it fails again, the newer write drops it: it never lands after the
+    // newer names.
+    final elsewhere = Community(
+      id: 'community-2',
+      name: 'Other',
+      relayUrl: 'https://other.test',
+      nsec: relayKeysOther().nsec,
+      pushNotificationsEnabled: true,
+      addedAt: DateTime.utc(2026),
+    );
+    for (final (:failures, :renamed, :delivered) in [
+      (failures: 1, renamed: 2300, delivered: [2300, 2400]),
+      (failures: 2, renamed: 2500, delivered: [2600]),
+    ]) {
+      h.switchTo(h.community);
+      unawaited(h.relay.session.reconnect());
+      h.settle(const Duration(minutes: 5));
+      h.relay.deliver(
+        signedProjection(
+          profileTags(subjectA, name: 'Ada $renamed'),
+          createdAt: renamed,
+        ),
+      );
+      h.settle();
+      final from = h.sent.length;
+      h.failures = failures;
+      h.switchTo(elsewhere);
+      h.relay.seed([
+        signedProjection(
+          profileTags(subjectA, name: 'Ada ${renamed + 100}'),
+          createdAt: renamed + 100,
+        ),
+      ]);
+      h.switchTo(h.community);
+      unawaited(h.relay.session.reconnect());
+      h.settle();
+      h.switchTo(elsewhere);
+      h.settle(verifiedNamesPushExportDebounce * 2);
+      expect(
+        [
+          for (final payload in h.sent.skip(from))
+            for (final head in payload['heads']! as List)
+              ((head as Map)['event'] as Map)['created_at'],
+        ],
+        delivered,
+        reason: 'a kept farewell never lands after newer names',
+      );
+    }
   });
 
   _exportTest('a farewell goes only to a sign-in the extension still holds', (
