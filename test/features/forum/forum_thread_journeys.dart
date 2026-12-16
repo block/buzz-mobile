@@ -8,8 +8,8 @@ class _ThreadRelay extends RelaySessionNotifier {
 
   final List<NostrEvent> stored;
 
-  /// What the read of agent replies fails with.
-  final Object? agentRepliesError;
+  /// What the read of agent replies fails with, while set.
+  Object? agentRepliesError;
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -96,7 +96,125 @@ Future<void> _openThread(WidgetTester tester, _ThreadRelay relay) async {
   await tester.pump(const Duration(milliseconds: 100));
 }
 
+/// A forum post with a desktop, a forum and an agent reply, oldest first.
+List<NostrEvent> _shortThread() => [
+  _mobilePost(1, 'Opening post', createdAt: 100),
+  _listEvent(
+    2,
+    'Desktop reply',
+    kind: EventKind.streamMessage,
+    createdAt: 200,
+    replyTo: 1,
+  ),
+  _listEvent(
+    3,
+    'Forum reply',
+    kind: EventKind.forumComment,
+    createdAt: 300,
+    replyTo: 1,
+  ),
+  _listEvent(
+    4,
+    'Agent reply',
+    kind: EventKind.streamMessageV2,
+    createdAt: 400,
+    replyTo: 1,
+  ),
+];
+
 void _forumThreadJourneys() {
+  const notice = 'Couldn’t load agent replies';
+
+  group('forum thread whose agent read fails on a poll', () {
+    const replies = ['Desktop reply', 'Forum reply', 'Agent reply'];
+    List<Rect> places(WidgetTester tester) => [
+      for (final reply in replies) tester.getRect(find.text(reply)),
+    ];
+
+    testWidgets('keeps the agent replies it showed, and moves no reply as '
+        'the notice comes and goes', (tester) async {
+      final relay = _ThreadRelay(_shortThread());
+      await _openThread(tester, relay);
+      expect(find.text('3 replies'), findsOneWidget);
+      expect(find.text(notice), findsNothing);
+      final before = places(tester);
+
+      // The next poll's agent read fails, and a new forum reply arrives.
+      relay
+        ..agentRepliesError = _bridgeDown
+        ..stored.add(
+          _listEvent(
+            5,
+            'Newer forum reply',
+            kind: EventKind.forumComment,
+            createdAt: 500,
+            replyTo: 1,
+          ),
+        );
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(find.text(notice), findsOneWidget);
+      expect(find.text('4 replies'), findsOneWidget);
+      expect(find.text('Newer forum reply'), findsOneWidget);
+      expect(places(tester), before);
+      // The notice is over the list, not a row of it.
+      expect(
+        find.descendant(of: find.byType(ListView), matching: find.text(notice)),
+        findsNothing,
+      );
+
+      relay.agentRepliesError = null;
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(find.text(notice), findsNothing);
+      expect(places(tester), before);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a press that the notice arrives in acts on the reply it '
+        'began on', (tester) async {
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final relay = _ThreadRelay(_shortThread());
+      await _openThread(tester, relay);
+      // Just before the poll, ten seconds after the thread opened.
+      await tester.pump(const Duration(milliseconds: 9800));
+      relay.agentRepliesError = _bridgeDown;
+
+      // The second reply's actions.
+      final actions = find.byTooltip('Reply actions').at(1);
+      final place = tester.getRect(actions);
+      final press = await tester.startGesture(place.center);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+      expect(find.text(notice), findsOneWidget);
+      expect(tester.getRect(actions), place);
+
+      await press.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.text('Copy text'));
+      await tester.pump();
+      expect(copied, 'Forum reply');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
   group('forum thread replies', () {
     testWidgets('newer agent replies take no place from the hundred desktop '
         'and forum replies', (tester) async {
@@ -105,7 +223,7 @@ void _forumThreadJourneys() {
       expect(find.text('105 replies'), findsOneWidget);
       // The oldest reply is the first under the post.
       expect(find.text('Reply 1'), findsOneWidget);
-      expect(find.text('Couldn’t load agent replies'), findsNothing);
+      expect(find.text(notice), findsNothing);
       await tester.scrollUntilVisible(
         find.text('Agent reply 5'),
         2000,
@@ -125,7 +243,7 @@ void _forumThreadJourneys() {
 
       expect(find.text('100 replies'), findsOneWidget);
       expect(find.text('Reply 1'), findsOneWidget);
-      expect(find.text('Couldn’t load agent replies'), findsOneWidget);
+      expect(find.text(notice), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
   });

@@ -268,84 +268,28 @@ class _ThreadContent extends HookConsumerWidget {
       return null;
     }, [allPubkeysKey]);
 
+    // Without a composer, the last reply clears the safe area, which can
+    // include a tab bar.
+    final bottomInset = isMember && !isArchived
+        ? 0.0
+        : MediaQuery.viewPaddingOf(context).bottom;
+
     return Column(
       children: [
         Expanded(
-          child: ListView(
-            padding: EdgeInsets.only(
-              top: frostedAppBarHeight(context),
-              // Without a composer, the last reply clears the safe area,
-              // which can include a tab bar.
-              bottom:
-                  (isMember && !isArchived
-                      ? 0
-                      : MediaQuery.viewPaddingOf(context).bottom) +
-                  Grid.xs,
-            ),
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              _OriginalPost(post: post),
-
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Grid.gutter,
-                  vertical: Grid.xxs,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      BuzzIcons.messageSquare,
-                      size: 16,
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: Grid.half),
-                    Text(
-                      '${replies.length} ${replies.length == 1 ? 'reply' : 'replies'}',
-                      style: context.textTheme.labelMedium?.copyWith(
-                        color: context.colors.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
+              _replyList(context, bottomInset),
+              // Over the list, not a row of it: the notice comes and goes
+              // with each poll without moving a reply.
               if (thread.agentRepliesUnavailable)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Grid.gutter,
-                    vertical: Grid.half,
-                  ),
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      'Couldn’t load agent replies',
-                      style: context.textTheme.bodySmall?.copyWith(
-                        color: context.colors.error,
-                      ),
-                    ),
-                  ),
+                Positioned(
+                  left: Grid.gutter,
+                  right: Grid.gutter,
+                  bottom: bottomInset + Grid.xxs,
+                  child: const _AgentRepliesNotice(),
                 ),
-
-              // Reply list
-              if (replies.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(Grid.sm),
-                  child: Text(
-                    'No replies yet. Be the first to respond.',
-                    style: context.textTheme.bodyMedium?.copyWith(
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                )
-              else
-                for (final reply in replies)
-                  _ReplyRow(
-                    reply: reply,
-                    currentPubkey: currentPubkey,
-                    channelId: channelId,
-                    rootEventId: post.eventId,
-                  ),
             ],
           ),
         ),
@@ -374,6 +318,108 @@ class _ThreadContent extends HookConsumerWidget {
       ],
     );
   }
+
+  /// The post, the count of replies and the replies. The room under the
+  /// last reply for [_AgentRepliesNotice] is there whether or not the notice
+  /// shows, so the list is the same length either way.
+  Widget _replyList(BuildContext context, double bottomInset) {
+    final post = thread.post;
+    final replies = thread.replies;
+    return ListView(
+      padding: EdgeInsets.only(
+        top: frostedAppBarHeight(context),
+        bottom: bottomInset + Grid.xs + _agentRepliesNoticeRoom,
+      ),
+      children: [
+        _OriginalPost(post: post),
+
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.gutter,
+            vertical: Grid.xxs,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                BuzzIcons.messageSquare,
+                size: 16,
+                color: context.colors.onSurfaceVariant,
+              ),
+              const SizedBox(width: Grid.half),
+              Text(
+                '${replies.length} ${replies.length == 1 ? 'reply' : 'replies'}',
+                style: context.textTheme.labelMedium?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Reply list
+        if (replies.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(Grid.sm),
+            child: Text(
+              'No replies yet. Be the first to respond.',
+              style: context.textTheme.bodyMedium?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          )
+        else
+          for (final reply in replies)
+            _ReplyRow(
+              reply: reply,
+              currentPubkey: currentPubkey,
+              channelId: channelId,
+              rootEventId: post.eventId,
+            ),
+      ],
+    );
+  }
+}
+
+/// The height [_AgentRepliesNotice] has at the default text size, and the
+/// gap between it and the bottom of the list.
+const _agentRepliesNoticeRoom = Grid.md + Grid.xxs;
+
+/// Says that the last request for agent replies failed. The agent replies
+/// shown are the ones loaded before it.
+class _AgentRepliesNotice extends StatelessWidget {
+  const _AgentRepliesNotice();
+
+  @override
+  Widget build(BuildContext context) => Material(
+    key: const ValueKey('forum-thread-agent-replies-notice'),
+    color: context.colors.surfaceContainerHighest,
+    elevation: 2,
+    borderRadius: BorderRadius.circular(Radii.row),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: Grid.md),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Grid.xs,
+          vertical: Grid.half,
+        ),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          heightFactor: 1,
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              'Couldn’t load agent replies',
+              style: context.textTheme.bodySmall?.copyWith(
+                color: context.colors.error,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class _OriginalPost extends ConsumerWidget {
