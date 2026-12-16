@@ -60,17 +60,28 @@ class ForumPostsView extends HookConsumerWidget {
     final forumDelivery = ForumEventDelivery.capture(providerContainer);
 
     final paneShown = ConversationPaneScope.isShownOf(context);
-    // Periodic refresh of the forum posts (every 15s, matching desktop).
+    // False while an opaque route covers the forum. Riverpod pauses what this
+    // view and the channel page watch for as long. A read from the timer
+    // would then resume the channel's provider, which requests its history
+    // again when its live subscription was closed or refused.
+    final routeShown = TickerMode.valuesOf(context).enabled;
+    // The forum posts are read again every 15 seconds, matching desktop.
     // Desktop and agent posts arrive on the channel's live subscription and
-    // are not polled. A settled deadline pauses polling, and so does a
-    // refusal of access. The Retry button and reopening the forum are the
-    // explicit retries.
+    // are not polled.
+    //
+    // Polling pauses while another tab hides the conversation, while a route
+    // covers the forum, while either source is refused access, and after the
+    // forum-post read settled on a relay deadline. The Retry button reads
+    // again.
+    //
+    // Opening the forum again, or coming back to it from another tab or from
+    // under a route, retries the forum-post read once when either source is
+    // refused or that read settled on a deadline. It requests nothing of the
+    // channel. A first load that fails while the forum is on screen is not
+    // retried here.
     useEffect(() {
-      // A conversation hidden behind another tab doesn't poll.
-      if (!paneShown) return null;
-      // Only a refusal or a deadline already settled when this surface
-      // mounts is a reopen; a first load that fails after mounting is not
-      // retried. Hooks run effects during build, so defer the read past it.
+      if (!paneShown || !routeShown) return null;
+      // Hooks run effects during build, so defer the read past it.
       if (ref.read(statusProvider).hidesPosts ||
           isSettledRelayDeadline(ref.read(postsProvider))) {
         Future.microtask(() {
@@ -84,7 +95,7 @@ class ForumPostsView extends HookConsumerWidget {
         }
       });
       return timer.cancel;
-    }, [channel.id, paneShown]);
+    }, [channel.id, paneShown, routeShown]);
 
     // The forum posts are read again when the connection comes back after
     // a read failed, as the channel reads its messages again.

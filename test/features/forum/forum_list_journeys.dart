@@ -776,6 +776,86 @@ void _forumListJourneys() {
     }
   });
 
+  group('forum list under a route that covers it', () {
+    // What the channel answers once the route is over the list, and what the
+    // list shows when the route is gone.
+    final cases = <String, (Object, void Function(WidgetTester))>{
+      'is refused access': (
+        _notAMember,
+        (tester) {
+          expect(find.byType(ForumPostCard), findsNothing);
+          expect(find.text(failed), findsOneWidget);
+        },
+      ),
+      'fails': (
+        _bridgeDown,
+        (tester) {
+          expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+          expect(find.text(partlyFailed), findsOneWidget);
+          expect(retryStatus, findsOneWidget);
+        },
+      ),
+      'answers': (
+        [_desktopPost(2, 'Desktop post', createdAt: 300), _windowEnd()],
+        (tester) {
+          expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+          expect(find.text(partlyFailed), findsNothing);
+        },
+      ),
+    };
+    for (final MapEntry(key: channel, value: (answer, shows))
+        in cases.entries) {
+      testWidgets('sends no request while the channel $channel, and one read '
+          'of the channel when the route is gone', (tester) async {
+        final relay = _ForumRelay()
+          ..posts = [_mobilePost(1, 'Mobile post', createdAt: 200)]
+          ..window = [
+            _desktopPost(2, 'Desktop post', createdAt: 300),
+            _windowEnd(),
+          ];
+        await tester.pumpWidget(_buildForumList(relay));
+        await _settle(tester);
+        final navigator = Navigator.of(
+          tester.element(find.byType(ForumPostsView)),
+        );
+        unawaited(
+          navigator.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('Covering route')),
+            ),
+          ),
+        );
+        await _elapse(tester, seconds: 1);
+        expect(find.text('Covering route'), findsOneWidget);
+
+        // The connection drops and returns under the route.
+        relay.window = answer;
+        relay.dropAndReturn();
+        await _settle(tester);
+        final messageRequests = relay.messageRequests.length;
+        final postReads = relay.postReads.length;
+        final windowReads = relay.windowReads.length;
+        // Five minutes: long enough for the channel to close its live
+        // subscription and for twenty turns of the forum's timer.
+        await _elapse(tester, seconds: 300);
+        expect(relay.messageRequests, hasLength(messageRequests));
+        expect(relay.postReads, hasLength(postReads));
+
+        navigator.pop();
+        await _elapse(tester, seconds: 1);
+        shows(tester);
+        // The channel reads again once, as it does under any channel page
+        // that comes back, and a failure is not read again by itself.
+        final afterReturn = relay.windowReads.length;
+        expect(afterReturn, lessThanOrEqualTo(windowReads + 1));
+        await _elapse(tester, seconds: 120);
+        expect(relay.windowReads, hasLength(afterReturn));
+        shows(tester);
+        await _unmount(tester);
+      });
+    }
+  });
+
   group('forum list after another account signs in on the same relay', () {
     const firstAccount = 'First account';
 
