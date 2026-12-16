@@ -4546,6 +4546,9 @@ void main() {
       expect(active.membershipAuthority, 'b' * 64);
       expect(Channel.fromJson(active.toJson()).membershipAuthority, 'b' * 64);
       expect(expired.membershipAuthority, isNull);
+      // Channels without an authority save the same bytes as before, so the
+      // saved list doesn't grow toward its size cap.
+      expect(expired.toJson().containsKey('membership_authority'), isFalse);
     },
   );
 

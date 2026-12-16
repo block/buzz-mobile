@@ -146,7 +146,7 @@ class Channel {
     'ttl_deadline': ttlDeadline?.toIso8601String(),
     'unlisted': isUnlisted,
     'joins_as_guest': joinsAsGuest,
-    'membership_authority': membershipAuthority,
+    'membership_authority': ?membershipAuthority,
   };
 
   bool get isEphemeral => ttlSeconds != null || ttlDeadline != null;
