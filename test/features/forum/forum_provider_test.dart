@@ -3,6 +3,7 @@ import 'package:buzz/features/forum/forum_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
 
 const _forum = 'forum-1';
 
@@ -39,8 +40,8 @@ class _FakeRelaySession extends RelaySessionNotifier {
 
   final List<NostrEvent> stored;
 
-  /// What the read of agent replies fails with.
-  final Object? agentRepliesError;
+  /// What the read of agent replies fails with, while set.
+  Object? agentRepliesError;
 
   final historyFilters = <NostrFilter>[];
 
@@ -80,18 +81,30 @@ int _newestFirst(NostrEvent a, NostrEvent b) => a.createdAt != b.createdAt
     ? b.createdAt.compareTo(a.createdAt)
     : a.id.compareTo(b.id);
 
-/// Reads the thread of event 1 from [session]'s relay.
-Future<ForumThreadResponse> _readThread(_FakeRelaySession session) {
+final _thread = forumThreadProvider((channelId: _forum, eventId: _id(1)));
+
+/// A container over [session]'s relay, signed in to one account.
+ProviderContainer _container(_FakeRelaySession session) {
   final container = ProviderContainer(
     // A failed read stays failed, so a test can read the error.
     retry: (_, _) => null,
-    overrides: [relaySessionProvider.overrideWith(() => session)],
+    overrides: [
+      relaySessionProvider.overrideWith(() => session),
+      relayConfigProvider.overrideWithBuild(
+        (_, _) => RelayConfig(
+          baseUrl: 'https://relay.example.org',
+          nsec: nostr.Keys.generate().nsec,
+        ),
+      ),
+    ],
   );
   addTearDown(container.dispose);
-  return container.read(
-    forumThreadProvider((channelId: _forum, eventId: _id(1))).future,
-  );
+  return container;
 }
+
+/// Reads the thread of event 1 from [session]'s relay.
+Future<ForumThreadResponse> _readThread(_FakeRelaySession session) =>
+    _container(session).read(_thread.future);
 
 List<String> _replyIds(ForumThreadResponse thread) => [
   for (final reply in thread.replies) reply.eventId,
@@ -195,6 +208,100 @@ void main() {
 
       expect(_replyIds(thread), [_id(4), _id(2)]);
       expect(thread.agentRepliesUnavailable, isTrue);
+    });
+
+    group('after its agent read fails in an ordinary way on a later read', () {
+      final bridgeDown = RelayQueryException(
+        500,
+        '{"error":"internal server error"}',
+      );
+      final agentReply = _event(
+        3,
+        kind: _agentMessage,
+        createdAt: 300,
+        replyTo: 1,
+      );
+
+      /// A thread read once with [agentReply], whose agent read then fails
+      /// while a new forum reply arrives.
+      Future<(_FakeRelaySession, ProviderContainer)>
+      failedAfterSuccess() async {
+        final session = _FakeRelaySession([
+          _event(1, kind: _forumPost, createdAt: 100),
+          _event(2, kind: _forumComment, createdAt: 200, replyTo: 1),
+          agentReply,
+        ]);
+        final container = _container(session);
+        expect(_replyIds(await container.read(_thread.future)), [
+          _id(2),
+          _id(3),
+        ]);
+
+        session
+          ..agentRepliesError = bridgeDown
+          ..stored.add(
+            _event(4, kind: _forumComment, createdAt: 400, replyTo: 1),
+          );
+        return (session, container);
+      }
+
+      test('keeps the agent replies it had beside the other replies as just '
+          'read, then takes the agent replies of the next read', () async {
+        final (session, container) = await failedAfterSuccess();
+
+        final failed = await container.refresh(_thread.future);
+        expect(_replyIds(failed), [_id(2), _id(3), _id(4)]);
+        expect(failed.agentRepliesUnavailable, isTrue);
+
+        session
+          ..agentRepliesError = null
+          ..stored.add(
+            _event(5, kind: _agentMessage, createdAt: 500, replyTo: 1),
+          );
+        final recovered = await container.refresh(_thread.future);
+        expect(_replyIds(recovered), [_id(2), _id(3), _id(4), _id(5)]);
+        expect(recovered.agentRepliesUnavailable, isFalse);
+      });
+
+      test(
+        'shows no agent reply once the agent read succeeds with none',
+        () async {
+          final (session, container) = await failedAfterSuccess();
+          expect(
+            _replyIds(await container.refresh(_thread.future)),
+            contains(_id(3)),
+          );
+
+          session
+            ..agentRepliesError = null
+            ..stored.remove(agentReply);
+          final emptied = await container.refresh(_thread.future);
+          expect(_replyIds(emptied), [_id(2), _id(4)]);
+          expect(emptied.agentRepliesUnavailable, isFalse);
+
+          // A failure after that has no agent reply to keep.
+          session.agentRepliesError = bridgeDown;
+          expect(_replyIds(await container.refresh(_thread.future)), [
+            _id(2),
+            _id(4),
+          ]);
+        },
+      );
+
+      test('keeps no agent reply of an account for the account that signs in '
+          'next', () async {
+        final (_, container) = await failedAfterSuccess();
+
+        container
+            .read(relayConfigProvider.notifier)
+            .update(
+              baseUrl: 'https://relay.example.org',
+              nsec: nostr.Keys.generate().nsec,
+            );
+        final next = await container.read(_thread.future);
+        expect(_replyIds(next), [_id(2), _id(4)]);
+        expect(next.agentRepliesUnavailable, isTrue);
+      });
     });
 
     test('fails when the agent read is refused access or meets the relay '

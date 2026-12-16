@@ -304,7 +304,9 @@ class ForumThreadResponse {
   final int totalReplies;
   final String? nextCursor;
 
-  /// Whether the read of agent replies failed, so [replies] may lack them.
+  /// Whether the last request for agent replies failed. [replies] then has
+  /// the agent replies of the last request that succeeded, if one did, and
+  /// may lack newer ones.
   final bool agentRepliesUnavailable;
 
   const ForumThreadResponse({

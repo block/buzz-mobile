@@ -101,13 +101,13 @@ class _ForumReads {
   bool discardPreviousPostsResult;
 }
 
-/// Whether one run of the forum-post read is still the one its provider
-/// listens to.
+/// Whether one run of a forum read is still the one its provider listens
+/// to.
 ///
 /// Invalidating or rebuilding a provider starts a new read while an earlier
 /// one may still be waiting for the relay. The provider drops the earlier
 /// read's result, and that read must not write what it found to
-/// [_ForumReads] either.
+/// [_ForumReads] or [_LastAgentReplies] either.
 class _ReadLifetime {
   _ReadLifetime(Ref ref) {
     ref.onDispose(() => isCurrent = false);
@@ -157,19 +157,31 @@ class _ForumPostList extends Notifier<List<ForumPost>> {
   }
 }
 
-/// Fetches a forum thread (root post + replies) from the relay.
+/// Fetches a forum thread from the relay: the root post, then its replies
+/// oldest first.
 ///
-/// Agent replies (kind:40002) have a read of their own, so they take none of
-/// the hundred places the read of desktop and forum replies has. When only
-/// the agent read fails, the thread shows the other replies and says that
-/// agent replies are missing
-/// ([ForumThreadResponse.agentRepliesUnavailable]).
+/// Two requests read the replies, each with the filter's default limit of a
+/// hundred: one for desktop (kind:9) and forum (kind:45003) replies, one for
+/// agent replies (kind:40002). Agent replies so take none of the hundred
+/// places the other replies have.
+///
+/// When the agent request fails in an ordinary way, the thread still loads:
+/// it has the other replies as just read, the agent replies of the last
+/// agent request that succeeded for this thread, and
+/// [ForumThreadResponse.agentRepliesUnavailable] set. An agent request that
+/// succeeds with no replies leaves none. A change of relay configuration
+/// (the account or the community) drops the agent replies kept.
+///
+/// A refusal of access to the channel or a relay deadline from the agent
+/// request fails the whole load, as either does from the other requests.
 final forumThreadProvider =
     FutureProvider.family<
       ForumThreadResponse,
       ({String channelId, String eventId})
     >((ref, args) async {
       final session = ref.watch(relaySessionProvider.notifier);
+      final lastAgentReplies = ref.watch(_lastAgentRepliesProvider(args));
+      final readLifetime = _ReadLifetime(ref);
 
       final results = await Future.wait<List<NostrEvent>?>([
         // Root event lookup by id.
@@ -192,14 +204,34 @@ final forumThreadProvider =
       if (rootEvents.isEmpty) {
         throw Exception('Forum thread not found: ${args.eventId}');
       }
+      if (agentReplies != null && readLifetime.isCurrent) {
+        lastAgentReplies.events = agentReplies;
+      }
       return ForumThreadResponse.fromEvents(
         root: rootEvents.first,
-        replies: [...results[1]!, ...?agentReplies],
+        replies: [...results[1]!, ...agentReplies ?? lastAgentReplies.events],
         agentRepliesUnavailable: agentReplies == null,
       );
     });
 
-/// The agent replies of a forum thread, or null when the read fails.
+/// The agent replies of one thread as its last agent request that succeeded
+/// gave them, for the relay configuration in use. A change of it starts
+/// with none.
+final _lastAgentRepliesProvider =
+    Provider.family<_LastAgentReplies, ({String channelId, String eventId})>((
+      ref,
+      thread,
+    ) {
+      ref.watch(relayConfigProvider);
+      return _LastAgentReplies();
+    });
+
+class _LastAgentReplies {
+  List<NostrEvent> events = const [];
+}
+
+/// The agent replies of a forum thread, or null when the request fails in
+/// an ordinary way.
 ///
 /// A refusal of access to the channel and a relay deadline are rethrown and
 /// fail the thread: the thread page stops polling after a deadline, and a
