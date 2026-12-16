@@ -135,31 +135,33 @@ List<Widget> activityHeaderSlivers(
       // status inset beside the row without pushing the toolbar down.
       child: header == null || edge == top
           ? _statusEdge(edge)
-          : Stack(
-              clipBehavior: Clip.none,
-              children: [
-                SizedBox(height: edge, width: double.infinity),
-                Positioned(
-                  left: header.left,
-                  top: 0,
-                  width: header.width,
-                  child: _statusEdge(edge),
-                ),
-                if (header.left > 0)
+          : _FixedDuringSwipe(
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  SizedBox(height: edge, width: double.infinity),
                   Positioned(
-                    left: 0,
+                    left: header.left,
                     top: 0,
-                    width: header.left,
-                    child: _statusEdge(top),
+                    width: header.width,
+                    child: _statusEdge(edge),
                   ),
-                if (header.right < MediaQuery.sizeOf(context).width)
-                  Positioned(
-                    left: header.right,
-                    top: 0,
-                    right: 0,
-                    child: _statusEdge(top),
-                  ),
-              ],
+                  if (header.left > 0)
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      width: header.left,
+                      child: _statusEdge(top),
+                    ),
+                  if (header.right < MediaQuery.sizeOf(context).width)
+                    Positioned(
+                      left: header.right,
+                      top: 0,
+                      right: 0,
+                      child: _statusEdge(top),
+                    ),
+                ],
+              ),
             ),
     ),
     if (scrollingToolbar != null)

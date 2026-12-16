@@ -4778,6 +4778,26 @@ void main() {
             fades().any((rect) => rect.contains(const Offset(441, 48))),
             isFalse,
           );
+          if (!lateHeader) {
+            void expectPinnedFade() {
+              final x = tester.getTopLeft(find.byType(ActivityPage)).dx;
+              expect(x, inExclusiveRange(0, 535));
+              expect(fades(), contains(const Rect.fromLTRB(535, 0, 669, 82)));
+            }
+
+            final swipe = await tester.startGesture(const Offset(120, 12));
+            await swipe.moveBy(const Offset(25, 0));
+            await swipe.moveBy(const Offset(310, 0));
+            await tester.pump();
+            expectPinnedFade();
+            await swipe.up();
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('All Activity'));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 120));
+            expectPinnedFade();
+            await tester.pumpAndSettle();
+          }
         }
       }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
     }
