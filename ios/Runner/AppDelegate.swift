@@ -172,6 +172,9 @@ import os.log
     }
     engine.registrar(forPlugin: "BuzzToastLayer")?.register(
       ToastLayerFactory(), withId: "buzz/toast_layer")
+    if let registrar = engine.registrar(forPlugin: "BuzzSwitch") {
+      registrar.register(BuzzSwitchFactory(messenger: registrar.messenger()), withId: "buzz/switch")
+    }
     if let registrar = engine.registrar(forPlugin: "ActiveDaysWheel") {
       registrar.register(ActiveDaysWheelFactory(messenger: registrar.messenger()), withId: "buzz/active_days_wheel")
     }
