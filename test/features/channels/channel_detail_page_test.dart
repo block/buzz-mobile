@@ -350,7 +350,7 @@ Widget _buildTestable({
   Set<String>? huddleRecordAgentPubkeys,
   Set<String> Function()? readHuddleRecordAgentPubkeys,
   Channel? channel,
-  ChannelDetails Function()? channelDetails,
+  FutureOr<ChannelDetails> Function()? channelDetails,
   List<Channel>? channels,
   _FakeChannelsNotifier? channelsNotifier,
   List<NavigatorObserver> navigatorObservers = const [],
@@ -505,7 +505,7 @@ Widget _buildTestable({
       if (!useRealChannelProviders)
         channelDetailsProvider(_channelId).overrideWith(
           (ref) async =>
-              channelDetails?.call() ??
+              await channelDetails?.call() ??
               ChannelDetails.fromChannel(resolvedChannel),
         ),
       channelCanvasProvider(_channelId).overrideWith(
@@ -7293,24 +7293,45 @@ void main() {
           const ValueKey('channel-details-membership-authority-row'),
         );
         await _scrollDetailsTo(tester, row);
-        expect(find.text('Members managed by Old manager'), findsOneWidget);
+        Future<void> expectRow(String? name, String? opens) async {
+          if (name == null) {
+            expect(row, findsNothing);
+            return;
+          }
+          expect(
+            find.descendant(
+              of: row,
+              matching: find.text('Members managed by $name'),
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(row);
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<UserProfileSheet>(find.byType(UserProfileSheet))
+                .pubkey,
+            opens,
+          );
+          await tester.tapAt(const Offset(10, 10));
+          await tester.pumpAndSettle();
+        }
 
+        await expectRow('Old manager', a);
+
+        // Each list refresh rebuilds from the latest kind:39000: a handoff,
+        // a removal, then a manager named again.
         channels.setChannels([managedBy(b)]);
         await tester.pumpAndSettle();
-        expect(find.text('Members managed by New manager'), findsOneWidget);
-        expect(find.text('Members managed by Old manager'), findsNothing);
-        await tester.tap(row);
-        await tester.pumpAndSettle();
-        expect(
-          tester.widget<UserProfileSheet>(find.byType(UserProfileSheet)).pubkey,
-          b,
-        );
-        await tester.tapAt(const Offset(10, 10));
-        await tester.pumpAndSettle();
+        await expectRow('New manager', b);
 
         channels.setChannels([managedBy(null)]);
         await tester.pumpAndSettle();
-        expect(row, findsNothing);
+        await expectRow(null, null);
+
+        channels.setChannels([managedBy(a)]);
+        await tester.pumpAndSettle();
+        await expectRow('Old manager', a);
       },
     );
 
