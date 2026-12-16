@@ -491,6 +491,40 @@ Widget _workspaceList(
   );
 }
 
+const _inboxTipKey = 'inbox.optionsTip.v2';
+
+/// A held pointer can still start a drag even when ScrollPosition is idle.
+/// Track the whole gesture across header rebuilds and segment changes.
+class _InboxTouchGuard extends HookConsumerWidget {
+  const _InboxTouchGuard({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final prefs = ref.watch(savedPrefsProvider);
+    final pointers = useMemoized(() => <int>{});
+    final held = useValueNotifier(false);
+    void release(PointerEvent event) {
+      if (pointers.remove(event.pointer)) held.value = pointers.isNotEmpty;
+    }
+
+    return Listener(
+      onPointerDown: (event) {
+        if (prefs.containsKey(_inboxTipKey)) return;
+        pointers.add(event.pointer);
+        held.value = true;
+      },
+      onPointerCancel: release,
+      onPointerUp: release,
+      child: _InboxTouchScope(notifier: held, child: child),
+    );
+  }
+}
+
+class _InboxTouchScope extends InheritedNotifier<ValueNotifier<bool>> {
+  const _InboxTouchScope({required super.notifier, required super.child});
+}
+
 class _InboxTipAnchor extends HookConsumerWidget {
   const _InboxTipAnchor(this.adjacent, this.mayCover, this.openOptions);
   final ConversationPaneController? adjacent;
@@ -499,7 +533,10 @@ class _InboxTipAnchor extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final prefs = ref.watch(savedPrefsProvider);
-    const key = 'inbox.optionsTip.v2';
+    const key = _inboxTipKey;
+    final held = context
+        .dependOnInheritedWidgetOfExactType<_InboxTouchScope>()!
+        .notifier!;
     final entry = useRef<OverlayEntry?>(null);
     final size = MediaQuery.sizeOf(context);
     final reduced = reduceMotionOf(context);
@@ -520,6 +557,7 @@ class _InboxTipAnchor extends HookConsumerWidget {
     );
     final active =
         !chatOpen &&
+        !held.value &&
         !moving &&
         ModalRoute.isCurrentOf(context) == true &&
         TickerMode.valuesOf(context).enabled;
@@ -559,6 +597,7 @@ class _InboxTipAnchor extends HookConsumerWidget {
         reveal.removeListener(present);
         if (cancelled ||
             !context.mounted ||
+            held.value ||
             adjacent?.selectedId != null ||
             scrolling?.value == true ||
             prefs.containsKey(key) ||

@@ -4521,11 +4521,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 320));
     final prefs = await SharedPreferences.getInstance();
     final drag = await tester.startGesture(const Offset(185, 500));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(prefs.containsKey('inbox.optionsTip.v2'), isFalse);
+    await drag.moveBy(const Offset(0, -70));
     await drag.moveBy(const Offset(0, -70));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Your Inbox, your way'), findsNothing);
     expect(prefs.containsKey('inbox.optionsTip.v2'), isFalse);
-    await drag.moveBy(const Offset(0, 100));
+    await drag.moveBy(const Offset(0, 180));
     await tester.pump(const Duration(milliseconds: 200));
     await drag.up();
     await tester.pumpAndSettle();
@@ -4534,6 +4537,25 @@ void main() {
       tester.getCenter(find.byKey(const ValueKey('inbox-tip-target'))),
       tester.getCenter(find.byTooltip('Inbox options')),
     );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Inbox waits for the last held pointer to cancel', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    final first = await tester.startGesture(const Offset(180, 500));
+    final second = await tester.startGesture(const Offset(200, 500));
+    await first.cancel();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Your Inbox, your way'), findsNothing);
+    await second.cancel();
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('Inbox tip fades in over Updates', (tester) async {
