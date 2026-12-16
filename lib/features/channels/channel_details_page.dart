@@ -247,24 +247,39 @@ class ChannelDetailsPage extends HookConsumerWidget {
       resolvedChannel.id,
       previewMembers.map((member) => member.pubkey),
     );
-    // NIP-MA: the key the relay says signs this channel's member list. Read
-    // from the latest metadata, so a handoff or removal that arrives while
-    // settings is open updates the row; the opening snapshot covers only the
-    // wait for the first answer.
-    final latestAuthority = regularChannel
+    // NIP-MA: the key the relay says signs this channel's member list. A
+    // settled metadata answer wins. While a newer read is pending or has
+    // failed, Riverpod still holds the previous answer, so the row uses the
+    // channel list instead (it changes first on a handoff or removal), then
+    // the opening snapshot if the list doesn't carry the channel.
+    final settledAuthority = regularChannel
         ? ref.watch(
             channelDetailsProvider(resolvedChannel.id).select(
-              (details) => details.hasValue
+              (details) =>
+                  details.hasValue && !details.isLoading && !details.hasError
                   ? (details.requireValue.membershipAuthority,)
                   : null,
             ),
           )
         : null;
+    final listedAuthority = regularChannel && settledAuthority == null
+        ? ref.watch(
+            channelsProvider.select((channels) {
+              for (final listed in channels.value ?? const <Channel>[]) {
+                if (listed.id == resolvedChannel.id) {
+                  return (listed.membershipAuthority,);
+                }
+              }
+              return null;
+            }),
+          )
+        : null;
     final authority = !regularChannel
         ? null
-        : latestAuthority != null
-        ? latestAuthority.$1
-        : resolvedChannel.membershipAuthority;
+        : (settledAuthority ??
+                  listedAuthority ??
+                  (resolvedChannel.membershipAuthority,))
+              .$1;
     if (authority != null) requestLinkedProfiles(ref, {authority});
     final authorityLabel = authority == null
         ? null
