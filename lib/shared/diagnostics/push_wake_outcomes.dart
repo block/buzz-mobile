@@ -64,7 +64,7 @@ final pushWakeOutcomeReportingProvider = Provider<void>((ref) {
 /// A file is deleted before it is counted, so an app ended between the two
 /// loses that count rather than counting it again on the next open. A file
 /// that can't be read as an outcome is reported as unreadable saved data and
-/// deleted too.
+/// deleted too, and the pass goes on to the next file.
 Future<void> countPushWakeOutcomes(
   Directory directory, {
   required DiagnosticReporter reporter,
@@ -76,17 +76,31 @@ Future<void> countPushWakeOutcomes(
       if (entry is File && entry.path.endsWith('.json')) entry,
   ]..sort((a, b) => a.path.compareTo(b.path));
   for (final file in files) {
-    final String text;
+    List<int>? bytes;
     try {
-      text = await file.readAsString();
+      bytes = await file.readAsBytes();
       await file.delete();
-    } on FileSystemException {
+    } on PathNotFoundException {
       // The extension dropped it as one of the oldest while this pass ran.
-      if (!await file.exists()) continue;
-      rethrow;
+      continue;
+    } on FileSystemException catch (error, stackTrace) {
+      // One file that can't be read or deleted leaves the rest counted. Not
+      // deleted, it isn't counted either, or the next pass would count it
+      // again.
+      reporter.reportError(
+        error,
+        stackTrace,
+        operation: DiagnosticOperation.storedData,
+      );
+      if (bytes == null) {
+        await file.delete().then<void>((_) {}, onError: (Object _) {});
+      }
+      continue;
     }
     try {
-      reporter.countPushWake(parsePushWakeOutcome(text, now: now()));
+      reporter.countPushWake(
+        parsePushWakeOutcome(utf8.decode(bytes), now: now()),
+      );
     } on FormatException catch (error, stackTrace) {
       reporter.reportError(
         error,

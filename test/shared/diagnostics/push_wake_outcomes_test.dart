@@ -136,6 +136,10 @@ void main() {
       write('0001797000000002-b.json', _record(reason: 'expired'));
       write('0001797000000001-a.json', _record(outcome: 'shown', reason: null));
       write('0001797000000003-c.json', 'half a reco');
+      // Not text at all: it must not hold up the newer records.
+      File(
+        '${directory.path}/0001797000000003-cc.json',
+      ).writeAsBytesSync([0xff, 0xfe, 0x7b]);
       write(
         '0001797000000004-d.json',
         _record(reason: 'relayFailed', failure: 'authRefused'),
@@ -161,6 +165,7 @@ void main() {
         PushWakeReason.relayFailed,
       ]);
       expect(reporter.errors, [
+        (FormatException, DiagnosticOperation.storedData),
         (FormatException, DiagnosticOperation.storedData),
       ]);
       expect(directory.listSync().map((entry) => entry.uri.pathSegments.last), [
