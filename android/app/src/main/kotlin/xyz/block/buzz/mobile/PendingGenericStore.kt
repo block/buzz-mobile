@@ -35,7 +35,41 @@ internal data class PendingGeneric(
     /** This record waiting on [waiting] in place of [failedCommunityIds]. */
     private fun waitingOn(waiting: Set<String>): PendingGeneric = copy(failedCommunityIds = waiting)
 
+    /**
+     * The record once the app has been on screen and connected to
+     * [communityId], or null once it has nothing left to wait for. The app
+     * takes over the generic cue there; it need not have loaded unread history.
+     *
+     * The report changes the record and nothing else. It withholds no
+     * message from a later wake: one that reads this community notifies
+     * for what it finds there, unless the app received it while it was
+     * connected. The time of the report says nothing of which messages the
+     * app had, since one sent before it can reach the relay after it.
+     */
+    fun afterSeenInForeground(communityId: String): PendingGeneric? {
+        val waiting = failedCommunityIds - communityId
+        return if (waiting.isEmpty()) null else waitingOn(waiting)
+    }
+
     companion object {
+        /** No generic post survives a report during this wake, whatever failed. */
+        fun standInAfter(seenInForeground: Boolean, postedThisWake: Boolean): WakeStandIn = when {
+            seenInForeground -> WakeStandIn.REMOVE
+            postedThisWake -> WakeStandIn.NAME
+            else -> WakeStandIn.POST
+        }
+
+        /**
+         * Remove this wake's own card without consulting Android's asynchronous
+         * notification list. If it posted none, settle the earlier record by
+         * the normal wake rule: a report for A does not end B's failed record.
+         */
+        fun afterForegroundWake(
+            current: PendingGeneric?,
+            postedThisWake: Boolean,
+            failed: Set<String>?,
+        ): PendingGeneric? = if (postedThisWake) null else current?.afterWake(failed)
+
         /**
          * The record after a wake that left the notification standing, having
          * failed to read [failed]: those are what it waits on from now, in
@@ -75,6 +109,9 @@ internal data class PendingGeneric(
     }
 }
 
+/** A wake either posts, names its existing card, or yields to the foreground app. */
+internal enum class WakeStandIn { POST, NAME, REMOVE }
+
 /**
  * The record of the generic notification: when it was first posted, which
  * communities it waits on.
@@ -83,7 +120,8 @@ internal data class PendingGeneric(
  * notification: a later wake runs in another. It is not backed up: it
  * describes a notification on this phone.
  *
- * Every change goes through [recordFailure], [recordWake] or [clear].
+ * Every change goes through [recordFailure], [recordWake],
+ * [recordSeenInForeground] or [clear].
  *
  * [preferences] is where the record is saved, and [now] the clock a new
  * notification's first post time is read from.
@@ -147,6 +185,19 @@ internal class PendingGenericStore(
     fun recordWake(failedCommunityIds: Set<String>?): PendingGeneric? =
         update { it.afterWake(failedCommunityIds) }
 
+    /**
+     * Records that the app has been on screen and connected to
+     * [communityId] (see [PendingGeneric.afterSeenInForeground]). Returns
+     * the record that is left, or null when there is none. With no record
+     * it writes nothing, and nothing but the record is saved.
+     */
+    fun recordSeenInForeground(communityId: String): PendingGeneric? =
+        update { it.afterSeenInForeground(communityId) }
+
+    /** Applies the running wake's hand-off without adding any saved state. */
+    fun recordForegroundWake(postedThisWake: Boolean, failed: Set<String>?): PendingGeneric? =
+        update { PendingGeneric.afterForegroundWake(it, postedThisWake, failed) }
+
     private fun update(change: (PendingGeneric) -> PendingGeneric?): PendingGeneric? = synchronized(lock) {
         val current = read() ?: return null
         val next = change(current)
@@ -175,7 +226,7 @@ internal class PendingGenericStore(
 
     // Saved with `apply()`, which changes the preferences in memory before
     // it returns and leaves the file to Android, off the caller's thread.
-    // That is the main thread for a wake's callbacks.
+    // That is the main thread for the app's report and a wake's callbacks.
     // The next read sees the record at once, and Android writes the file
     // before it lets the wake's service stop. A write that fails is not
     // reported.

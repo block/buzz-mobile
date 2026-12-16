@@ -4,12 +4,16 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * What the generic notification waits on after each kind of wake.
+ * What the generic notification waits on after each kind of wake and once
+ * the app has been open and connected to a community, and what a wake does
+ * with it once the app has taken it over while the wake ran. Named records
+ * keep waiting on other communities; unnamed records save no distinction
+ * between an unknown failure and a lost message.
  */
 class PendingGenericTest {
     private val waiting = PendingGeneric(firstPostedAtMillis = 1_000, failedCommunityIds = setOf("a", "b"))
 
-    // One that could not say which communities it waited on.
+    // The same unnamed record represents an unknown failure or a lost message.
     private val namesNone = waiting.copy(failedCommunityIds = emptySet())
 
     private class Failure(
@@ -96,6 +100,100 @@ class PendingGenericTest {
         )
         for (row in rows) {
             assertEquals(row.expected, row.current.afterWake(row.failed), row.why)
+        }
+    }
+
+    private class Seen(
+        val why: String,
+        val current: PendingGeneric,
+        val communityId: String,
+        val expected: PendingGeneric?,
+    )
+
+    @Test
+    fun theNotificationStopsWaitingOnACommunityTheAppHasBeenOpenAndConnectedTo() {
+        val rows = listOf(
+            Seen("one of the two it waits on", waiting, "a", waiting.copy(failedCommunityIds = setOf("b"))),
+            Seen("the only one it waits on", waiting.copy(failedCommunityIds = setOf("b")), "b", null),
+            Seen("one it was not waiting on", waiting, "c", waiting),
+            Seen("unnamed unknown failure: any community report removes it", namesNone, "a", null),
+            Seen("unnamed lost message: any community report removes it too", namesNone, "c", null),
+        )
+        for (row in rows) {
+            assertEquals(row.expected, row.current.afterSeenInForeground(row.communityId), row.why)
+        }
+    }
+
+    private class StandIn(
+        val why: String,
+        val seenInForeground: Boolean,
+        val postedThisWake: Boolean,
+        val expected: WakeStandIn,
+    )
+
+    @Test
+    fun anyForegroundReportPreventsTheWakeFromPostingOrNamingItsCard() {
+        val rows = listOf(
+            StandIn("no report and no own post: post", false, false, WakeStandIn.POST),
+            StandIn("no report and an own post: name", false, true, WakeStandIn.NAME),
+            StandIn("a report before any own post: remove", true, false, WakeStandIn.REMOVE),
+            StandIn("a report after an own post: remove", true, true, WakeStandIn.REMOVE),
+        )
+        for (row in rows) {
+            assertEquals(
+                row.expected,
+                PendingGeneric.standInAfter(row.seenInForeground, row.postedThisWake),
+                row.why,
+            )
+        }
+    }
+
+    private class ForegroundWake(
+        val why: String,
+        val current: PendingGeneric?,
+        val postedThisWake: Boolean,
+        val failed: Set<String>?,
+        val expected: PendingGeneric?,
+    )
+
+    @Test
+    fun aForegroundWakeRemovesItsOwnCardButSettlesAnEarlierRecordNormally() {
+        // An earlier B card survives A's unrelated report, even after the
+        // running wake refreshed it. Only a card it created belongs to it.
+        // A later wake's 2-second refresh preserves the earlier record. It
+        // did not create the card, so A's report must not erase B at result.
+        val original = waiting.copy(failedCommunityIds = setOf("b"))
+        val refreshed = PendingGeneric.afterFailure(original, null, NOW)
+        assertEquals(original, refreshed)
+        val earlier = refreshed.afterSeenInForeground("a")
+        assertEquals(PendingGeneric(1_000, setOf("b")), earlier)
+        val b = setOf("b")
+        val c = setOf("c")
+        val none = emptySet<String>()
+        val rows = listOf(
+            ForegroundWake("earlier B still fails after A's report", earlier, false, b, earlier),
+            ForegroundWake("earlier B answered; only C fails", earlier, false, c, null),
+            ForegroundWake("unknown failures keep earlier B", earlier, false, null, earlier),
+            ForegroundWake("every community answered: earlier B ends", earlier, false, none, null),
+            ForegroundWake("own post ends even when B fails", earlier, true, b, null),
+            ForegroundWake("own post ends even when C fails", earlier, true, c, null),
+            ForegroundWake("own post ends even with unknown failures", earlier, true, null, null),
+            ForegroundWake("own post ends when all answered", earlier, true, none, null),
+            ForegroundWake("no record and own post: B fails", null, true, b, null),
+            ForegroundWake("no record and own post: C fails", null, true, c, null),
+            ForegroundWake("no record and own post: unknown failures", null, true, null, null),
+            ForegroundWake("no record and own post: all answered", null, true, none, null),
+            ForegroundWake("no record and no own post: B fails", null, false, b, null),
+            ForegroundWake("no record and no own post: C fails", null, false, c, null),
+            ForegroundWake("no record and no own post: unknown failures", null, false, null, null),
+            ForegroundWake("no record and no own post: all answered", null, false, none, null),
+        )
+        for (row in rows) {
+            assertEquals(
+                row.expected,
+                PendingGeneric.afterForegroundWake(row.current, row.postedThisWake, row.failed),
+                row.why,
+            )
         }
     }
 
