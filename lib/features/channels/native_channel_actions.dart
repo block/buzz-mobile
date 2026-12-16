@@ -150,7 +150,12 @@ class _NativeChannelActions extends HookConsumerWidget {
         ]);
       } else if (group is SheetActionSection) {
         final rows = <Map<String, Object>>[];
-        for (final row in group.children) {
+        for (final child in group.children) {
+          // A row wrapped in Semantics for its role (the membership authority
+          // row) still crosses the bridge, carrying that role with it.
+          final wrapped = child is Semantics && child.child is AppListRow;
+          final buttonRole = wrapped && child.properties.button == true;
+          final row = wrapped ? child.child! : child;
           if (row is _ChannelMemberPreviewRow) {
             rows.add({
               ...entry(
@@ -179,11 +184,14 @@ class _NativeChannelActions extends HookConsumerWidget {
                     ? 'workspace'
                     : row.icon == BuzzIcons.headphones
                     ? 'huddle'
+                    : row.icon == BuzzIcons.shieldCheck
+                    ? 'membership-authority'
                     : row.title,
                 destructive: row.titleColor == colors.error,
               ),
               if (row.subtitle != null) 'subtitle': row.subtitle!,
-              if (row.subtitle != null && settings != null)
+              if (buttonRole) 'button': true,
+              if (row.subtitle != null && settings != null && !buttonRole)
                 'agent': {
                   'avatarUrl': imageSource(settings!.agentAvatarUrl),
                   'initial': settings!.agentInitial,
@@ -344,5 +352,6 @@ String _channelActionSymbol(IconData? icon) => switch (icon) {
   BuzzIcons.archive => 'archivebox',
   BuzzIcons.archiveRestore => 'archiveRestore',
   BuzzIcons.trash2 => 'trash',
+  BuzzIcons.shieldCheck => 'checkmark.shield',
   _ => 'ellipsis',
 };
