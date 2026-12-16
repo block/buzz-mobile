@@ -315,6 +315,47 @@ void main() {
       expect(sent, ['general', 'welcome-everyone']);
     });
   });
+  test(
+    'a NIP-11 answer after the deadline still counts for later starters',
+    () {
+      fakeAsync((async) {
+        channels.joined.clear();
+        container.read(activeCommunityProvider.future);
+        async.flushMicrotasks();
+        setStatus(SessionStatus.connected);
+        final asked = <String>[];
+        final sent = <String>[];
+        hasPendingJoin = (channelId) async {
+          asked.add(channelId);
+          return false;
+        };
+        // The info endpoint answers after the deadline, while general's join is
+        // still in flight.
+        relayInformation = () => Future.delayed(
+          const Duration(milliseconds: 1500),
+          () => {
+            'supported_extensions': ['buzz-membership-authority'],
+          },
+        );
+        join = (channelId) async {
+          sent.add(channelId);
+          await Future<void>.delayed(const Duration(seconds: 1));
+          channels.joined.add(channelId);
+        };
+
+        String? result;
+        attempt().then((value) => result = value);
+        async.elapse(const Duration(seconds: 3));
+        async.flushMicrotasks();
+
+        expect(result, 'welcome-everyone');
+        expect(sent, ['general', 'welcome-everyone']);
+        // general asked before the answer and went ahead; welcome-everyone
+        // asked after it, so the relay was checked.
+        expect(asked, ['welcome-everyone']);
+      });
+    },
+  );
 }
 
 class _JoinActions extends ChannelActions {
