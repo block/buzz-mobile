@@ -300,6 +300,13 @@ void main() {
       find.textContaining('Couldn’t save this message on your device'),
       findsOneWidget,
     );
+    // With no other copy left, the report carries one. The newer draft stays.
+    await tester.tap(find.text('Copy text'));
+    await tester.pump();
+    expect(chat.copied, [
+      {'text': 'lost'},
+    ]);
+    expect(chat.draft(), 'newer');
   });
 }
 

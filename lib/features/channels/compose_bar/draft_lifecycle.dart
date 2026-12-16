@@ -182,7 +182,22 @@ Future<void> _sendTextOnlyDraft({
         ? null
         : await keepRefusedSend(error);
     messenger?.showFeedbackSnackBar(
-      SnackBar(content: Text(_sendFailureMessage(notSaved ?? error))),
+      SnackBar(
+        content: Text(_sendFailureMessage(notSaved ?? error)),
+        // Neither the editor nor the outbox holds this text now, so the
+        // report carries the way to keep it. It leaves the newer draft alone.
+        duration: notSaved == null
+            ? const Duration(milliseconds: 4000)
+            : const Duration(seconds: 10),
+        action: notSaved == null
+            ? null
+            : SnackBarAction(
+                label: 'Copy text',
+                onPressed: () => unawaited(
+                  Clipboard.setData(ClipboardData(text: submittedText)),
+                ),
+              ),
+      ),
       kind: ToastKind.error,
     );
   }
