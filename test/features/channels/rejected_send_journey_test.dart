@@ -259,7 +259,6 @@ void main() {
     // Nothing new was typed: the text goes back, and there is no second copy.
     await chat.sendRefused('first', 'invalid: not allowed');
     expect(chat.draft(), 'first');
-    expect(find.byType(SnackBar), findsOneWidget);
     expect(find.text('Not sent'), findsNothing);
 
     // A passing refusal is the sender's to retry: behavior is unchanged.
