@@ -517,7 +517,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }
 
   /// Whether a profile event replaces the stored one: it is newer, or it is
-  /// the same event revalidating a snapshot or supplying missing evidence.
+  /// the same event filling missing profile fields, owner evidence or an
+  /// unknown agent declaration in a restored snapshot.
   bool _admits(
     String pubkey,
     int createdAt,
@@ -527,7 +528,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _isNewer(pubkey, createdAt, eventId) ||
       (_profileEventOrders[pubkey]?.eventId == eventId &&
           (_legacyProfiles.contains(pubkey) ||
-              (evidence && state[pubkey]?.ownerEvidence == null)));
+              (evidence && state[pubkey]?.ownerEvidence == null) ||
+              state[pubkey]?.declaresAgent == null));
 
   bool _cacheProfileEvent(NostrEvent event, Map<String, UserProfile> profiles) {
     if (event.kind != 0) return false;

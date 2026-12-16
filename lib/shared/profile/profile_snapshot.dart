@@ -194,6 +194,9 @@ class ProfileSnapshotStorage {
       'tz': ?profile.timeZone,
       'nip05': ?profile.nip05Handle,
       'owner': ?profile.ownerPubkey,
+      // Written both ways, so an entry without it marks older data. One
+      // still unknown stays unwritten until its profile is read again.
+      'agent': ?profile.declaresAgent,
     };
   }
 
@@ -203,26 +206,25 @@ class ProfileSnapshotStorage {
     final pubkey = (json['pubkey'] as String).toLowerCase();
     final createdAt = json['created_at'] as int;
     final eventId = json['event_id'] as String;
-    return (
-      profile: UserProfile(
+    final profile = UserProfile(
+      pubkey: pubkey,
+      name: json['name'] as String?,
+      displayName: json['display_name'] as String?,
+      avatarUrl: json['avatar_url'] as String?,
+      about: json['about'] as String?,
+      timeZone: json['tz'] as String?,
+      nip05Handle: json['nip05'] as String?,
+      ownerPubkey: json['owner'] as String?,
+      // An entry written without it, as by main, leaves it unknown.
+      declaresAgent: json.containsKey('agent') ? json['agent'] == true : null,
+      ownerEvidence: _decodeEvidence(
+        json['signed'],
         pubkey: pubkey,
-        name: json['name'] as String?,
-        displayName: json['display_name'] as String?,
-        avatarUrl: json['avatar_url'] as String?,
-        about: json['about'] as String?,
-        timeZone: json['tz'] as String?,
-        nip05Handle: json['nip05'] as String?,
-        ownerPubkey: json['owner'] as String?,
-        ownerEvidence: _decodeEvidence(
-          json['signed'],
-          pubkey: pubkey,
-          createdAt: createdAt,
-          eventId: eventId,
-        ),
+        createdAt: createdAt,
+        eventId: eventId,
       ),
-      createdAt: createdAt,
-      eventId: eventId,
     );
+    return (profile: profile, createdAt: createdAt, eventId: eventId);
   }
 
   /// An entry stored as its signed event. Its display fields are read from
@@ -242,6 +244,7 @@ class ProfileSnapshotStorage {
         nip05Handle: data.nip05,
         ownerPubkey: json['owner'] as String?,
         ownerEvidence: event,
+        declaresAgent: data.declaresAgent,
       ),
       createdAt: event.createdAt,
       eventId: event.id,
