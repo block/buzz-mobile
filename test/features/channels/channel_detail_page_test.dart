@@ -7243,6 +7243,10 @@ void main() {
         ),
         findsOneWidget,
       );
+      expect(
+        tester.getSemantics(row),
+        isSemantics(isButton: true, hasTapAction: true),
+      );
       await tester.tap(row);
       await tester.pumpAndSettle();
       expect(
@@ -7250,6 +7254,69 @@ void main() {
         authority,
       );
     });
+
+    testWidgets(
+      'the authority row follows metadata that lands after it opens',
+      (tester) async {
+        final a = 'a' * 64;
+        final b = 'b' * 64;
+        Channel managedBy(String? key) => Channel.fromJson({
+          ..._testChannel.toJson(),
+          'membership_authority': key,
+        });
+        final opening = managedBy(a);
+        var current = opening;
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            channel: opening,
+            channelsNotifier: _FakeChannelsNotifier([opening]),
+            channelDetails: () => ChannelDetails.fromChannel(current),
+            userCacheNotifier: _FakeUserCacheNotifier({
+              a: UserProfile(pubkey: a, displayName: 'Old manager'),
+              b: UserProfile(pubkey: b, displayName: 'New manager'),
+            }),
+            members: [
+              ChannelMember(
+                pubkey: 'self',
+                role: 'member',
+                joinedAt: DateTime(2025),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('channel-header-settings-trigger')),
+        );
+        await tester.pumpAndSettle();
+        final row = find.byKey(
+          const ValueKey('channel-details-membership-authority-row'),
+        );
+        await _scrollDetailsTo(tester, row);
+        expect(find.text('Members managed by Old manager'), findsOneWidget);
+
+        final container = ProviderScope.containerOf(tester.element(row));
+        current = managedBy(b);
+        container.invalidate(channelDetailsProvider(_channelId));
+        await tester.pumpAndSettle();
+        expect(find.text('Members managed by New manager'), findsOneWidget);
+        expect(find.text('Members managed by Old manager'), findsNothing);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<UserProfileSheet>(find.byType(UserProfileSheet)).pubkey,
+          b,
+        );
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+
+        current = managedBy(null);
+        container.invalidate(channelDetailsProvider(_channelId));
+        await tester.pumpAndSettle();
+        expect(row, findsNothing);
+      },
+    );
 
     testWidgets('Leave lives on the detail page instead of Manage', (
       tester,

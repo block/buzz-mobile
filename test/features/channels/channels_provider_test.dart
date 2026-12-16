@@ -4614,6 +4614,46 @@ void main() {
   );
 
   test(
+    'a membership authority change invalidates cached channelDetailsProvider',
+    () async {
+      // Star Lord on #223: an authority-only change kept the cached details,
+      // so reopening the conversation merged the old authority over the list.
+      final a = 'a' * 64;
+      final b = 'b' * 64;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [
+          _meta(id: _channelA, name: 'managed', membershipAuthority: a),
+        ],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      final primed = await container.read(
+        channelDetailsProvider(_channelA).future,
+      );
+      expect(primed.membershipAuthority, a);
+
+      for (final next in [b, null]) {
+        session.metadata
+          ..clear()
+          ..add(
+            _meta(id: _channelA, name: 'managed', membershipAuthority: next),
+          );
+        await container.read(channelsProvider.notifier).refresh();
+        expect(
+          container.read(channelsProvider).value!.single.membershipAuthority,
+          next,
+        );
+        final details = await container.read(
+          channelDetailsProvider(_channelA).future,
+        );
+        expect(details.membershipAuthority, next);
+      }
+    },
+  );
+
+  test(
     'keeps cached channels and live subscriptions during reconnect',
     () async {
       final session = _FakeRelaySession(
