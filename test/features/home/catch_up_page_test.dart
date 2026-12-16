@@ -8,6 +8,7 @@ import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/home/home_feed_snapshot_storage.dart';
 import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
@@ -363,6 +364,10 @@ Future<void> _scrollToCard(WidgetTester tester, String section) async {
   }
   await Scrollable.ensureVisible(tester.element(card), alignment: .12);
 }
+
+final _previewLayout = find.byWidgetPredicate(
+  (widget) => widget.runtimeType.toString() == '_PreviewLayout',
+);
 
 void main() {
   testWidgets(
@@ -1304,6 +1309,7 @@ void main() {
   testWidgets('A long Home card expands and collapses in place', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
     await tester.binding.setSurfaceSize(const Size(500, 1200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await _openHome(
@@ -1314,14 +1320,38 @@ void main() {
         'Second',
         '[Help](mailto:help@example.org)',
         '[Info](mailto:info@example.org)',
-        ...List.filled(86, 'Long message line'),
+        'Long message line',
+        '[Docs](mailto:docs@example.org)',
+        ...List.filled(84, 'Long message line'),
       ].join('\n'),
     );
+    // A link below the fourth line stays out of reach until expanded.
+    bool docsHidden() => find.semantics
+        .byLabel('Docs')
+        .evaluate()
+        .single
+        .getSemanticsData()
+        .flagsCollection
+        .isHidden;
+
+    expect(docsHidden(), isTrue);
     final more = find.text('See more');
     expect(more, findsOneWidget);
     final card = find.byKey(const ValueKey('mention'));
     final cardElement = tester.element(card);
     final collapsedHeight = tester.getSize(card).height;
+    const lines = 4 * 21.0; // Four chat lines.
+    const limit = lines + 48; // Plus the button row.
+    final preview = find.ancestor(of: more, matching: _previewLayout).first;
+    expect(tester.getSize(preview).height, closeTo(limit, 1));
+    final previewBox = tester.renderObject<RenderBox>(preview);
+    // The last line fades into the card.
+    expect(
+      previewBox,
+      paints
+        ..clipRect(rect: Offset.zero & Size(previewBox.size.width, lines))
+        ..rect(rect: Rect.fromLTWH(0, lines - 21, previewBox.size.width, 21)),
+    );
     // Exercise both a visible link and one underneath the last-line fade.
     for (final label in ['Help', 'Info']) {
       await tester.tapAt(linkCenter(tester, label));
@@ -1335,6 +1365,8 @@ void main() {
       expect(more, findsOneWidget);
     }
     final button = find.ancestor(of: more, matching: find.byType(TextButton));
+    expect(tester.getSize(button).height, 48);
+    expect(tester.getBottomLeft(button).dy, tester.getBottomLeft(preview).dy);
     expect(
       tester.getTopLeft(button).dy -
           tester.getTopLeft(findLinkParagraph('Help')).dy,
@@ -1359,6 +1391,20 @@ void main() {
     expect(more, findsNothing);
     expect(cardElement.size!.height, greaterThan(collapsedHeight));
     final less = find.text('Show less');
+    expect(docsHidden(), isFalse);
+    final lessButton = find.ancestor(
+      of: less,
+      matching: find.byType(TextButton),
+    );
+    expect(tester.getSize(lessButton).height, 48);
+    expect(
+      tester.getBottomLeft(lessButton).dy,
+      tester
+          .getBottomLeft(
+            find.ancestor(of: less, matching: _previewLayout).first,
+          )
+          .dy,
+    );
     await Scrollable.ensureVisible(tester.element(less), alignment: 0.5);
     await tester.pumpAndSettle();
     await tester.tap(less);
@@ -1366,8 +1412,267 @@ void main() {
     expect(less, findsNothing);
     expect(more, findsOneWidget);
     expect(cardElement.size!.height, collapsedHeight);
+    expect(tester.getSize(preview).height, closeTo(limit, 1));
+    expect(docsHidden(), isTrue);
     expect(find.byType(CatchUpPage), findsOneWidget);
+    semantics.dispose();
   });
+
+  for (final (name, features, platform) in [
+    ('default motion', null, TargetPlatform.android),
+    (
+      'disabled animations',
+      const FakeAccessibilityFeatures(disableAnimations: true),
+      TargetPlatform.android,
+    ),
+    (
+      'iOS Reduce Motion',
+      const FakeAccessibilityFeatures(reduceMotion: true),
+      TargetPlatform.iOS,
+    ),
+  ]) {
+    testWidgets('A long Home card has its final height on its first frame '
+        'with $name', (tester) async {
+      if (features != null) {
+        tester.platformDispatcher.accessibilityFeaturesTestValue = features;
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+      }
+      await tester.binding.setSurfaceSize(const Size(500, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _openHome(
+        tester,
+        viewer: author,
+        mentionBody: List.filled(6, 'Long message line').join('\n'),
+        settle: false,
+      );
+      final card = find.byKey(const ValueKey('mention'));
+      for (var frame = 0; card.evaluate().isEmpty; frame++) {
+        expect(frame, lessThan(100));
+        await tester.pump();
+      }
+      final first = tester.getSize(card).height;
+      expect(find.text('See more'), findsOneWidget);
+      // The button box and the card match the themed button's settled layout.
+      final button = find.ancestor(
+        of: find.text('See more'),
+        matching: find.byType(TextButton),
+      );
+      expect(tester.getSize(button), const Size(144, 48));
+      expect(first, 440);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(card).height, first);
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
+  FeedItem threadReply(String id, String body, {String who = author}) =>
+      FeedItem(
+        id: id,
+        kind: 9,
+        pubkey: who,
+        content: body,
+        createdAt: 100 + int.parse(id.substring(1)),
+        channelId: 'mobile',
+        channelName: 'mobile',
+        tags: [
+          ['h', 'mobile'],
+          if (who != author) ['p', author],
+          ['e', root, '', 'reply'],
+        ],
+        category: 'activity',
+      );
+  Finder replyRow(String id) => find.byKey(ValueKey(('unread-reply', id)));
+  Future<void> openReplies(
+    WidgetTester tester,
+    List<FeedItem> replies, {
+    double width = 390,
+  }) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = Size(width, 1000);
+    addTearDown(tester.view.reset);
+    await _openHome(
+      tester,
+      viewer: 'observer',
+      relay: _SummaryRelay(10),
+      inbox: buildInboxItems(replies),
+    );
+    await _scrollToCard(tester, 'Thread replies');
+    await tester.pumpAndSettle();
+  }
+
+  // Dry layout and intrinsics agree with the laid-out preview around [label].
+  void expectMeasuredSize(WidgetTester tester, Finder label) {
+    final preview = tester.renderObject<RenderBox>(
+      find.ancestor(of: label, matching: _previewLayout).first,
+    );
+    final constraints = preview.constraints;
+    expect(preview.getDryLayout(constraints), preview.size);
+    expect(
+      preview.getMaxIntrinsicHeight(preview.size.width),
+      closeTo(preview.size.height, .01),
+    );
+  }
+
+  // Whether a label paints all of its text inside its button, wrapping only
+  // when [oneLine] is false.
+  void expectLabelFits(
+    WidgetTester tester,
+    Finder label, {
+    bool oneLine = false,
+  }) {
+    final text = tester.renderObject<RenderParagraph>(
+      find.descendant(of: label, matching: find.byType(RichText)),
+    );
+    final widest = oneLine
+        ? text.getMaxIntrinsicWidth(double.infinity)
+        : text.getMinIntrinsicWidth(double.infinity);
+    expect(text.size.width, greaterThanOrEqualTo(widest - 0.01));
+    // Every word lies inside the paragraph, so nothing is clipped. (A space
+    // left at the end of a wrapped line may hang past it.)
+    final words = RegExp(r'\S+').allMatches(text.text.toPlainText());
+    for (final word in words) {
+      for (final box in text.getBoxesForSelection(
+        TextSelection(baseOffset: word.start, extentOffset: word.end),
+      )) {
+        expect(box.left, greaterThanOrEqualTo(-0.01));
+        expect(box.right, lessThanOrEqualTo(text.size.width + 0.01));
+        expect(box.bottom, lessThanOrEqualTo(text.size.height + 0.01));
+      }
+    }
+    expect(
+      text.size.height,
+      greaterThanOrEqualTo(text.getMinIntrinsicHeight(text.size.width) - .01),
+    );
+    if (oneLine) {
+      expect(
+        text.size.height,
+        closeTo(text.getMinIntrinsicHeight(double.infinity), 0.01),
+      );
+    }
+    final button = find.ancestor(of: label, matching: find.byType(TextButton));
+    final bounds = tester.getRect(button);
+    final rect = tester.getRect(label);
+    expect(bounds.left, lessThanOrEqualTo(rect.left + 0.01));
+    expect(bounds.right, greaterThanOrEqualTo(rect.right - 0.01));
+    expect(bounds.top, lessThanOrEqualTo(rect.top + 0.01));
+    expect(bounds.bottom, greaterThanOrEqualTo(rect.bottom - 0.01));
+    expect(bounds.width, greaterThanOrEqualTo(44));
+    expectMeasuredSize(tester, label);
+  }
+
+  testWidgets('A mention in a clipped thread reply keeps its tap', (
+    tester,
+  ) async {
+    const content = 'Attention\nPeople\n@Honey\nFinal note\nOne more';
+    await openReplies(tester, [threadReply('r0', content, who: 'peer')]);
+    final more = find.descendant(
+      of: replyRow('r0'),
+      matching: find.text('See more'),
+    );
+    expect(more, findsOneWidget);
+    final chip = find.descendant(
+      of: replyRow('r0'),
+      matching: find.byType(MessageMentionPill),
+    );
+    await tester.tapAt(tester.getCenter(chip));
+    await tester.pumpAndSettle();
+    final sheet = find.byWidgetPredicate(
+      (widget) => widget.runtimeType.toString() == 'UserProfileSheet',
+    );
+    expect(sheet, findsOneWidget);
+    expect(more, findsOneWidget);
+    await Navigator.of(tester.element(sheet)).maybePop();
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: replyRow('r0'), matching: find.text('Show less')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('A narrow clipped reply keeps its expansion label on one line', (
+    tester,
+  ) async {
+    await openReplies(tester, [threadReply('r0', '1\n2\n3\n4\n5')]);
+    final more = find.descendant(
+      of: replyRow('r0'),
+      matching: find.text('See more'),
+    );
+    expectLabelFits(tester, more, oneLine: true);
+  });
+
+  for (final (name, scale, width, bold) in [
+    ("iOS's largest text size", 53 / 17, 375.0, false),
+    ('text scale 3 on a compact phone', 3.0, 320.0, false),
+    // Text applies Bold Text after resolving its style.
+    ('the default text size with Bold Text', 1.0, 390.0, true),
+  ]) {
+    testWidgets('Expansion labels fit at $name', (tester) async {
+      await tester.runAsync(
+        () => (FontLoader(
+          'Inter',
+        )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+      );
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(boldText: bold);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await openReplies(tester, [
+        threadReply('r0', 'A\nB\nC\nD\nE\nF'),
+      ], width: width);
+      expect(tester.takeException(), isNull);
+      final more = find.descendant(
+        of: replyRow('r0'),
+        matching: find.text('See more'),
+      );
+      await Scrollable.ensureVisible(tester.element(more), alignment: .5);
+      await tester.pumpAndSettle();
+      expectLabelFits(tester, more, oneLine: bold);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final less = find.descendant(
+        of: replyRow('r0'),
+        matching: find.text('Show less'),
+      );
+      expectLabelFits(tester, less, oneLine: bold);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets('With iOS Reduce Motion, an expanded reply never overlaps the '
+      'next one', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final long = List.filled(10, 'Just some ordinary text').join('\n');
+    await openReplies(tester, [
+      threadReply('r0', long),
+      threadReply('r1', 'next', who: 'peer'),
+    ]);
+    final more = find.descendant(
+      of: replyRow('r0'),
+      matching: find.text('See more'),
+    );
+    await Scrollable.ensureVisible(tester.element(more), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getTopLeft(replyRow('r1')).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(find.text(long)).dy),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('mention card renders emphasis and a signed mention chip', (
     tester,

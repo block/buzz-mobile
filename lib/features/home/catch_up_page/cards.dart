@@ -25,85 +25,390 @@ class _ExpandableHomeCard extends HookWidget {
   @override
   Widget build(BuildContext context) {
     final expanded = useState(initiallyExpanded);
-    final overflows = useState(initiallyExpanded);
-    final lineHeight =
+    final limit =
+        4 *
         MediaQuery.textScalerOf(context).scale(chatBodyTextStyle.fontSize!) *
         chatBodyTextStyle.height!;
-    return AnimatedSize(
-      duration: reduceMotionOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Stack(
-            children: [
-              NotificationListener<ScrollMetricsNotification>(
-                onNotification: (event) {
-                  if (event.depth == 0 && !expanded.value) {
-                    final clipped = event.metrics.maxScrollExtent > 0;
-                    if (clipped != overflows.value) overflows.value = clipped;
-                  }
-                  return false;
-                },
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: expanded.value
-                        ? double.infinity
-                        : 4 * lineHeight,
-                  ),
-                  child: SingleChildScrollView(
-                    primary: false,
-                    physics: const NeverScrollableScrollPhysics(),
-                    child: child,
-                  ),
-                ),
-              ),
-              if (overflows.value && !expanded.value)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  height: lineHeight,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [color.withValues(alpha: 0), color],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          if (overflows.value)
-            TextButton(
-              onPressed: () {
-                expanded.value = !expanded.value;
-                onExpansionChanged?.call(expanded.value);
-                if (!expanded.value) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (context.mounted) {
-                      Scrollable.ensureVisible(
-                        context,
-                        alignmentPolicy:
-                            ScrollPositionAlignmentPolicy.keepVisibleAtStart,
-                      );
-                    }
-                  });
-                }
-              },
-              style: TextButton.styleFrom(foregroundColor: foreground),
-              child: Text(expanded.value ? 'Show less' : 'See more'),
-            ),
-        ],
+    final themeLabel =
+        TextButtonTheme.of(context).style?.textStyle?.resolve(const {}) ??
+        Theme.of(context).textTheme.labelLarge!;
+    // Text applies Bold Text and the spacing overrides itself; resolve them
+    // here too so the measured label matches the built one.
+    final labelStyle = themeLabel.merge(
+      TextStyle(
+        fontWeight: MediaQuery.boldTextOf(context) ? FontWeight.bold : null,
+        height: MediaQuery.maybeLineHeightScaleFactorOverrideOf(context),
+        letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(context),
+        wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
       ),
     );
+    final layout = _PreviewLayout(
+      limit: limit,
+      expanded: expanded.value,
+      fadeColor: color,
+      labelStyle: labelStyle,
+      textScaler: MediaQuery.textScalerOf(context),
+      body: child,
+      // Built during layout, and only once the body is known to overflow.
+      button: LayoutBuilder(
+        builder: (_, constraints) => constraints.maxHeight == 0
+            ? const SizedBox.shrink()
+            : TextButton(
+                onPressed: () {
+                  expanded.value = !expanded.value;
+                  onExpansionChanged?.call(expanded.value);
+                  if (!expanded.value) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (context.mounted) {
+                        Scrollable.ensureVisible(
+                          context,
+                          alignmentPolicy:
+                              ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+                        );
+                      }
+                    });
+                  }
+                },
+                style: TextButton.styleFrom(
+                  foregroundColor: foreground,
+                  textStyle: labelStyle,
+                  minimumSize: _PreviewButton.minimum,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.standard,
+                  padding: _PreviewButton.padding,
+                ),
+                child: Text(
+                  _PreviewButton.label(expanded.value),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+      ),
+    );
+    // A zero-duration AnimatedSize still resizes from inside its own layout,
+    // which asserts in debug, so reduced motion skips it entirely.
+    if (reduceMotionOf(context)) return layout;
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: layout,
+    );
+  }
+}
+
+enum _PreviewSlot { body, button }
+
+/// The expansion control's fixed geometry, shared by the button and by the
+/// layout's dry and intrinsic sizing.
+abstract final class _PreviewButton {
+  static const padding = EdgeInsets.symmetric(horizontal: 16, vertical: 8);
+  static String label(bool expanded) => expanded ? 'Show less' : 'See more';
+  static const minimum = Size(48, 48);
+}
+
+/// Shows [body] clipped to [limit] with a fade and a button row below it,
+/// deciding whether the body overflows during layout so the size is right on
+/// the first frame. [button] gets zero constraints unless the body overflows,
+/// so a [LayoutBuilder] there builds the control only when it is needed. Dry
+/// layout and intrinsics measure the button from its label instead.
+class _PreviewLayout
+    extends SlottedMultiChildRenderObjectWidget<_PreviewSlot, RenderBox> {
+  const _PreviewLayout({
+    required this.limit,
+    required this.expanded,
+    required this.fadeColor,
+    required this.labelStyle,
+    required this.textScaler,
+    required this.body,
+    required this.button,
+  });
+  final double limit;
+  final bool expanded;
+  final Color fadeColor;
+  final TextStyle labelStyle;
+  final TextScaler textScaler;
+  final Widget body, button;
+
+  @override
+  Iterable<_PreviewSlot> get slots => _PreviewSlot.values;
+
+  @override
+  Widget childForSlot(_PreviewSlot slot) => switch (slot) {
+    _PreviewSlot.body => body,
+    _PreviewSlot.button => button,
+  };
+
+  @override
+  _RenderPreview createRenderObject(BuildContext context) => _RenderPreview(
+    limit,
+    expanded,
+    fadeColor,
+    labelStyle,
+    textScaler,
+    Directionality.of(context),
+  );
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderPreview renderObject) {
+    renderObject
+      ..limit = limit
+      ..expanded = expanded
+      ..fadeColor = fadeColor
+      ..labelStyle = labelStyle
+      ..textScaler = textScaler
+      ..textDirection = Directionality.of(context);
+  }
+}
+
+class _RenderPreview extends RenderBox
+    with SlottedContainerRenderObjectMixin<_PreviewSlot, RenderBox> {
+  _RenderPreview(
+    this._limit,
+    this._expanded,
+    this._fadeColor,
+    this._labelStyle,
+    this._textScaler,
+    this._textDirection,
+  );
+
+  double get limit => _limit;
+  double _limit;
+  set limit(double value) {
+    if (value == _limit) return;
+    _limit = value;
+    markNeedsLayout();
+  }
+
+  bool get expanded => _expanded;
+  bool _expanded;
+  set expanded(bool value) {
+    if (value == _expanded) return;
+    _expanded = value;
+    markNeedsLayout();
+  }
+
+  Color get fadeColor => _fadeColor;
+  Color _fadeColor;
+  set fadeColor(Color value) {
+    if (value == _fadeColor) return;
+    _fadeColor = value;
+    markNeedsPaint();
+  }
+
+  TextStyle get labelStyle => _labelStyle;
+  TextStyle _labelStyle;
+  set labelStyle(TextStyle value) {
+    if (value == _labelStyle) return;
+    _labelStyle = value;
+    markNeedsLayout();
+  }
+
+  TextScaler get textScaler => _textScaler;
+  TextScaler _textScaler;
+  set textScaler(TextScaler value) {
+    if (value == _textScaler) return;
+    _textScaler = value;
+    markNeedsLayout();
+  }
+
+  TextDirection get textDirection => _textDirection;
+  TextDirection _textDirection;
+  set textDirection(TextDirection value) {
+    if (value == _textDirection) return;
+    _textDirection = value;
+    markNeedsLayout();
+  }
+
+  /// The size the expansion button takes within [maxWidth], measured without
+  /// building it: its label, wrapped to the width left inside its padding,
+  /// plus that padding and its minimum size.
+  Size _buttonSize(double maxWidth) {
+    final label =
+        TextPainter(
+          text: TextSpan(
+            text: _PreviewButton.label(_expanded),
+            style: labelStyle,
+          ),
+          textAlign: TextAlign.center,
+          textDirection: textDirection,
+          textScaler: textScaler,
+        )..layout(
+          maxWidth: math.max(0, maxWidth - _PreviewButton.padding.horizontal),
+        );
+    const minimum = _PreviewButton.minimum;
+    final size = Size(
+      math.min(
+        maxWidth,
+        math.max(
+          minimum.width,
+          label.width + _PreviewButton.padding.horizontal,
+        ),
+      ),
+      math.max(minimum.height, label.height + _PreviewButton.padding.vertical),
+    );
+    label.dispose();
+    return size;
+  }
+
+  Size _overflowingSize(Size body, Size button) => Size(
+    math.max(body.width, button.width),
+    (_expanded ? body.height : limit) + button.height,
+  );
+
+  RenderBox get _body => childForSlot(_PreviewSlot.body)!;
+  RenderBox get _button => childForSlot(_PreviewSlot.button)!;
+
+  bool _overflows = false;
+  bool get _clipped => _overflows && !_expanded;
+  final _clip = LayerHandle<ClipRectLayer>();
+
+  BoxConstraints _bodyConstraints(BoxConstraints constraints) => BoxConstraints(
+    minWidth: constraints.minWidth,
+    maxWidth: constraints.maxWidth,
+  );
+
+  BoxConstraints _buttonConstraints(BoxConstraints constraints) =>
+      BoxConstraints(maxWidth: constraints.maxWidth);
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final body = _body.getDryLayout(_bodyConstraints(constraints));
+    if (body.height <= limit) return constraints.constrain(body);
+    return constraints.constrain(
+      _overflowingSize(body, _buttonSize(constraints.maxWidth)),
+    );
+  }
+
+  @override
+  void performLayout() {
+    final body = _body
+      ..layout(_bodyConstraints(constraints), parentUsesSize: true);
+    _overflows = body.size.height > limit;
+    if (!_overflows) {
+      _button.layout(const BoxConstraints.tightFor(width: 0, height: 0));
+      size = constraints.constrain(body.size);
+      return;
+    }
+    _button.layout(_buttonConstraints(constraints), parentUsesSize: true);
+    assert(() {
+      final measured = _buttonSize(constraints.maxWidth);
+      final built = _button.size;
+      if ((measured.width - built.width).abs() > .01 ||
+          (measured.height - built.height).abs() > .01) {
+        throw FlutterError(
+          'The Inbox preview measured its button at $measured, but it laid '
+          'out at $built. Keep _buttonSize in step with the button style.',
+        );
+      }
+      return true;
+    }());
+    final top = _expanded ? body.size.height : limit;
+    size = constraints.constrain(_overflowingSize(body.size, _button.size));
+    (_button.parentData! as BoxParentData).offset = Offset(
+      (size.width - _button.size.width) / 2,
+      top,
+    );
+  }
+
+  double _intrinsicWidth(double body) =>
+      _body.getMaxIntrinsicHeight(body) > limit
+      ? math.max(body, _buttonSize(double.infinity).width)
+      : body;
+
+  double _intrinsicHeight(double width, double body) => body > limit
+      ? _overflowingSize(Size(0, body), _buttonSize(width)).height
+      : body;
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      _intrinsicWidth(_body.getMinIntrinsicWidth(height));
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      _intrinsicWidth(_body.getMaxIntrinsicWidth(height));
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      _intrinsicHeight(width, _body.getMinIntrinsicHeight(width));
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      _intrinsicHeight(width, _body.getMaxIntrinsicHeight(width));
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) =>
+      _body.getDistanceToActualBaseline(baseline);
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_clipped) {
+      _clip.layer = context.pushClipRect(
+        needsCompositing,
+        offset,
+        Offset.zero & Size(size.width, limit),
+        (context, offset) => context.paintChild(_body, offset),
+        oldLayer: _clip.layer,
+      );
+      // The limit is four lines; the last one fades into the card.
+      final line = limit / 4;
+      final fade = Rect.fromLTWH(
+        offset.dx,
+        offset.dy + limit - line,
+        size.width,
+        line,
+      );
+      context.canvas.drawRect(
+        fade,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [fadeColor.withValues(alpha: 0), fadeColor],
+          ).createShader(fade),
+      );
+    } else {
+      _clip.layer = null;
+      context.paintChild(_body, offset);
+    }
+    if (_overflows) {
+      context.paintChild(
+        _button,
+        offset + (_button.parentData! as BoxParentData).offset,
+      );
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    if (_overflows) {
+      final hit = result.addWithPaintOffset(
+        offset: (_button.parentData! as BoxParentData).offset,
+        position: position,
+        hitTest: (result, position) =>
+            _button.hitTest(result, position: position),
+      );
+      if (hit) return true;
+      if (_clipped && position.dy >= limit) return false;
+    }
+    return _body.hitTest(result, position: position);
+  }
+
+  // Keeps the clipped part of the body, such as a link below the fourth line,
+  // out of the semantics tree until the preview expands.
+  @override
+  Rect? describeApproximatePaintClip(RenderObject child) =>
+      child == _body && _clipped ? Offset.zero & Size(size.width, limit) : null;
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    visitor(_body);
+    if (_overflows) visitor(_button);
+  }
+
+  @override
+  void dispose() {
+    _clip.layer = null;
+    super.dispose();
   }
 }
 
@@ -325,7 +630,7 @@ class _ReactionBubble extends HookConsumerWidget {
     final footer = MessageFooterLayout(
       trailing: own ? trailing : null,
       footerEndPadding: own ? avatarGutter + Grid.xxs : 0,
-      animateSize: entrance == null,
+      animateSize: entrance == null && !reduceMotionOf(context),
       overlap: Grid.xs * space,
       footer: reactions.isEmpty
           ? const SizedBox.shrink()
