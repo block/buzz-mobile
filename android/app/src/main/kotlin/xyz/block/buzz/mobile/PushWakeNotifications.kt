@@ -1,11 +1,13 @@
 package xyz.block.buzz.mobile
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationChannelCompat
@@ -103,6 +105,13 @@ internal data class WakeNotification(
 }
 
 /**
+ * What a step of a wake left of the generic notification: whether the wake
+ * has it [posted], and whether a post that step made [alerted]. One made
+ * silently, or in a channel that does not alert, did not.
+ */
+internal data class GenericPost(val posted: Boolean, val alerted: Boolean)
+
+/**
  * Posts what a push wake found: one `MessagingStyle` notification per
  * conversation, and the generic one for a wake that found nothing in time.
  * What the generic one waits on is kept in [pending], since it has to
@@ -171,20 +180,27 @@ internal class WakeNotifier(
     /**
      * Posts each conversation's messages, added to what its notification
      * already shows, with the senders' [avatars] (PNGs by sender key). [silent]
-     * keeps them from alerting, for a result that replaces the generic
-     * notification, which already did.
+     * keeps them from alerting, for a result that replaces a generic
+     * notification its wake posted with an alert.
+     *
+     * With [checkAlerts], returns whether any conversation was posted to a
+     * channel that can alert. Only a result with an unreported message needs
+     * that check; other results avoid the platform channel lookups.
      */
     fun postConversations(
         notifications: List<WakeNotification>,
         avatars: Map<String, ByteArray>,
         silent: Boolean,
-    ) {
+        checkAlerts: Boolean = false,
+    ): Boolean {
         // Each sender's avatar is decoded once per post, however many messages
         // they sent.
         val icons = mutableMapOf<String, IconCompat?>()
         fun icon(key: String): IconCompat? = icons.getOrPut(key) {
             avatars[key]?.let { png -> decodeAvatar(png)?.let { IconCompat.createWithBitmap(it) } }
         }
+        val channelAlerts = mutableMapOf<String, Boolean>()
+        var alerted = false
         for ((conversationId, messages) in notifications.groupBy { it.conversationId }) {
             val oldestFirst = messages.sortedWith(compareBy({ it.createdAtMillis }, { it.eventId }))
             val newest = oldestFirst.last()
@@ -225,8 +241,17 @@ internal class WakeNotifier(
                     if (silent) NotificationCompat.GROUP_ALERT_SUMMARY else NotificationCompat.GROUP_ALERT_ALL,
                 )
                 .build()
-            AgeRestriction.unlessRestricted { manager.notify(tag, CONVERSATION_ID, notification) }
+            AgeRestriction.unlessRestricted {
+                manager.notify(tag, CONVERSATION_ID, notification)
+                if (checkAlerts && !silent) {
+                    val canAlert = channelAlerts.getOrPut(newest.category.channelId) {
+                        channelCanAlert(newest.category.channelId)
+                    }
+                    if (canAlert) alerted = true
+                }
+            }
         }
+        return alerted
     }
 
     /**
@@ -286,13 +311,18 @@ internal class WakeNotifier(
      * the notification waits on from now, or null when the wake can't say
      * which it missed. One posted while none is showing is a new
      * notification, with a new record (see [PendingGeneric.afterNewPost]).
+     *
+     * Returns whether the post could alert (see [channelCanAlert]). Nothing
+     * alerted when the post was [silent] or the age restriction stopped it.
      */
     fun postGeneric(
         silent: Boolean = false,
         lost: Boolean = false,
         failedCommunityIds: Set<String>? = null,
-    ) {
+    ): Boolean {
         val showing = activeGeneric()
+        val alerts = !silent && channelCanAlert(OTHER_CHANNEL)
+        var alerted = false
         val tap = PendingIntent.getActivity(
             context,
             GENERIC_ID,
@@ -312,7 +342,39 @@ internal class WakeNotifier(
         AgeRestriction.unlessRestricted {
             pending.recordFailure(failedCommunityIds, newNotification = showing == null)
             manager.notify(GENERIC_TAG, GENERIC_ID, builder.build())
+            alerted = alerts
         }
+        return alerted
+    }
+
+    /**
+     * Whether this message channel can make a sound or vibrate. Priority DND
+     * counts only known message allowances or, before API 35, channel bypass.
+     * Newer modes can block bypass channels without exposing that decision.
+     * The ringer and device volume are not evidence of a channel preference.
+     */
+    internal fun channelCanAlert(channelId: String): Boolean {
+        val channel = manager.getNotificationChannelCompat(channelId)
+        val system = context.getSystemService(NotificationManager::class.java)
+        val filter = system.currentInterruptionFilter
+        val policy = if (filter == NotificationManager.INTERRUPTION_FILTER_PRIORITY && Build.VERSION.SDK_INT >= 30) {
+            system.consolidatedNotificationPolicy
+        } else null
+        val messagesFromAnyone = policy != null &&
+            policy.priorityCategories and NotificationManager.Policy.PRIORITY_CATEGORY_MESSAGES != 0 &&
+            policy.priorityMessageSenders == NotificationManager.Policy.PRIORITY_SENDERS_ANY
+        return WakeAlertPolicy.canAlert(
+            notificationsEnabled = manager.areNotificationsEnabled(),
+            importance = channel?.importance ?: NotificationManagerCompat.IMPORTANCE_NONE,
+            hasSound = channel?.sound?.let { it != Uri.EMPTY } == true,
+            vibrates = channel?.shouldVibrate() == true,
+            interruptionsAllowed = WakeAlertPolicy.interruptionsAllowed(
+                sdk = Build.VERSION.SDK_INT,
+                filter = filter,
+                messagesFromAnyone = messagesFromAnyone,
+                bypassesDnd = channel?.canBypassDnd() == true,
+            ),
+        )
     }
 
     /**
@@ -342,17 +404,18 @@ internal class WakeNotifier(
     /**
      * Posts the generic notification marked lost, so later wakes leave it. A
      * card this wake already showed ([shownThisWake]), and the user has since
-     * cleared, stays cleared. Returns whether it is showing.
+     * cleared, stays cleared. Returns whether it is showing, and whether
+     * this call posted it with an alert.
      * [failedCommunityIds] is as for [postGeneric].
      */
     fun keepGeneric(
         shownThisWake: Boolean,
         silent: Boolean,
         failedCommunityIds: Set<String>? = null,
-    ): Boolean {
-        if (shownThisWake && activeGeneric() == null) return false
-        postGeneric(silent, lost = true, failedCommunityIds = failedCommunityIds)
-        return true
+    ): GenericPost {
+        if (shownThisWake && activeGeneric() == null) return GenericPost(posted = false, alerted = false)
+        val alerted = postGeneric(silent, lost = true, failedCommunityIds = failedCommunityIds)
+        return GenericPost(posted = true, alerted = alerted)
     }
 
     private fun isLost(generic: StatusBarNotification?): Boolean =
