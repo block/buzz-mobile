@@ -77,10 +77,11 @@ class ForumPost {
         return newestFirst != 0 ? newestFirst : a.eventId.compareTo(b.eventId);
       });
 
-  /// [next], with each post that shows what a post of [previous] shows
-  /// replaced by that post, and [previous] itself when the two lists show
-  /// the same. A read gives new objects for posts that did not change, and
-  /// a card is built again only for a post that is a different object.
+  /// Returns posts in [next] order. Reuses a post from [previous] when its
+  /// event ID, author, content, kind, timestamp, channel, tags and reply
+  /// summary all match. Returns [previous] itself when every post matches
+  /// and the order is unchanged. The forum view uses list identity to skip
+  /// rebuilding cards after an unchanged refresh.
   static List<ForumPost> keepUnchanged(
     List<ForumPost> previous,
     List<ForumPost> next,

@@ -27,10 +27,11 @@ part 'forum_posts_view/status_views.dart';
 /// the button, its margin and a gap.
 const _newPostButtonExtent = kFloatingActionButtonMargin + 56.0 + Grid.xxs;
 
-/// Main forum view — replaces the old _ForumPlaceholder.
+/// The body of a forum channel: its posts, newest first, with the state of
+/// the reads they come from.
 ///
-/// Shows a list of forum posts for the channel with a FAB to open the compose
-/// bar, and navigates to [ForumThreadPage] when a post is tapped.
+/// The New post button opens the composer, and a tap on a post opens its
+/// thread in [ForumThreadPage].
 class ForumPostsView extends HookConsumerWidget {
   final Channel channel;
   final String? currentPubkey;

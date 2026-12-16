@@ -120,9 +120,9 @@ class _ReadLifetime {
 /// posts ([forumPostsProvider]) and its desktop and agent posts
 /// ([forumChannelPostsProvider]), merged from whichever of the two has posts.
 ///
-/// A post whose content did not change keeps its object from one list to the
-/// next, and a merge that shows the same posts gives the same list, so an
-/// unchanged poll builds no card again.
+/// The list is made with [ForumPost.keepUnchanged], so a merge that shows
+/// the same posts in the same order gives the same list object. The forum
+/// view builds its cards again only when the list is a different object.
 ///
 /// The forum view hides this list while either source is refused access to
 /// the channel.

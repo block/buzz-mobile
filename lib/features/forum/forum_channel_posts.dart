@@ -36,11 +36,20 @@ typedef ForumChannelPosts = ({
 /// The desktop (kind:9) and agent (kind:40002) posts of forum [channelId],
 /// newest first.
 ///
-/// They come from [channelMessagesProvider], which the channel page reads
-/// once and keeps live for every channel it shows. Nothing here asks the
-/// relay for history, so opening, polling and refreshing a forum add no read
-/// of these posts. The channel's read shares its fifty rows with other kinds
-/// of message, so it can hold fewer than fifty posts.
+/// They come from [channelMessagesProvider], whose history the channel page
+/// requests and keeps live for every channel it shows. Opening, polling and
+/// pulling to refresh a forum add no separate history request for these
+/// posts. The channel's first history request shares its fifty rows with
+/// other kinds of message, so a forum can start with fewer than fifty of
+/// them, and nothing pages to fill the list.
+///
+/// Watching this watches [channelMessagesProvider], and the first listener
+/// of that provider starts its history request. On the channel page the
+/// page is already listening. Reading this while nothing listens to the
+/// channel, as under a route that covers the page, resumes the channel,
+/// which requests its history again when its live subscription was closed
+/// or refused. The forum view therefore reads nothing here from a timer
+/// while it is covered.
 ///
 /// A post shows as the channel timeline would show it: [TimelineFormatter]
 /// applies the edits it accepts and leaves out a post that a deletion event
@@ -92,8 +101,9 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     return (posts: _posts, history: _history);
   }
 
-  /// Reads the channel's history again after a failure or a refusal, as the
-  /// channel page's own Retry does. Does nothing while a read is running.
+  /// Requests the channel's history again after a failure or a refusal, as
+  /// the channel page's own Retry does. Does nothing while a request for it
+  /// is running.
   void retry() {
     final provider = channelMessagesProvider(channelId);
     final channel = ref.read(provider.notifier);
