@@ -355,11 +355,13 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
   // failed read says no.
   Future<bool>? supportsAuthority;
   Future<bool>? supportsAuthorityWithinDeadline;
+  bool? supportsAuthorityAnswer;
   Future<bool> startSupportsAuthorityRead() => supportsAuthority ??= ref
       .read(
         relaySupportsMembershipAuthorityProvider(scope.relayHttpOrigin).future,
       )
-      .then((supported) => supported, onError: (Object _) => false);
+      .then((supported) => supported, onError: (Object _) => false)
+      .then((supported) => supportsAuthorityAnswer = supported);
 
   return MobileInviteJoinRecovery(
     loadChannels: () async {
@@ -407,7 +409,11 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
         _supportsAuthorityDeadline,
         onTimeout: () => false,
       );
-      if (!await supportsAuthorityWithinDeadline!) return false;
+      // An answer that arrived after the deadline still counts for the
+      // starters that ask later.
+      final supported =
+          supportsAuthorityAnswer ?? await supportsAuthorityWithinDeadline!;
+      if (!supported) return false;
       ensureScopeCurrent();
       return channelActions.hasPendingJoin(channelId);
     },
