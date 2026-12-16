@@ -158,6 +158,12 @@ class _ForumPostList extends Notifier<List<ForumPost>> {
 }
 
 /// Fetches a forum thread (root post + replies) from the relay.
+///
+/// Agent replies (kind:40002) have a read of their own, so they take none of
+/// the hundred places the read of desktop and forum replies has. When only
+/// the agent read fails, the thread shows the other replies and says that
+/// agent replies are missing
+/// ([ForumThreadResponse.agentRepliesUnavailable]).
 final forumThreadProvider =
     FutureProvider.family<
       ForumThreadResponse,
@@ -165,7 +171,7 @@ final forumThreadProvider =
     >((ref, args) async {
       final session = ref.watch(relaySessionProvider.notifier);
 
-      final results = await Future.wait([
+      final results = await Future.wait<List<NostrEvent>?>([
         // Root event lookup by id.
         session.fetchHistory(
           NostrFilter(
@@ -174,22 +180,47 @@ final forumThreadProvider =
             limit: 1,
           ),
         ),
-        // Replies pointing at this root.
+        // Desktop and forum replies pointing at this root.
         session.fetchHistory(
           NostrFilters.forumThread(args.eventId, args.channelId),
         ),
+        _fetchAgentReplies(session, args.eventId, args.channelId),
       ]);
 
-      final rootEvents = results[0];
-      final replyEvents = results[1];
+      final rootEvents = results[0]!;
+      final agentReplies = results[2];
       if (rootEvents.isEmpty) {
         throw Exception('Forum thread not found: ${args.eventId}');
       }
       return ForumThreadResponse.fromEvents(
         root: rootEvents.first,
-        replies: replyEvents,
+        replies: [...results[1]!, ...?agentReplies],
+        agentRepliesUnavailable: agentReplies == null,
       );
     });
+
+/// The agent replies of a forum thread, or null when the read fails.
+///
+/// A refusal of access to the channel and a relay deadline are rethrown and
+/// fail the thread: the thread page stops polling after a deadline, and a
+/// refusal is not something to show replies beside.
+Future<List<NostrEvent>?> _fetchAgentReplies(
+  RelaySessionNotifier session,
+  String rootId,
+  String channelId,
+) async {
+  try {
+    return await session.fetchHistory(
+      NostrFilters.forumThreadAgentReplies(rootId, channelId),
+    );
+  } catch (error) {
+    if (isRelayChannelAccessDenied(error) || isRelayDeadlineError(error)) {
+      rethrow;
+    }
+    debugPrint('[forumThreadProvider] agent replies unavailable: $error');
+    return null;
+  }
+}
 
 /// A forum event delivery bound to the community where composition began.
 ///

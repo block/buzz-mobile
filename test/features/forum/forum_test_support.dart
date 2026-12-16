@@ -177,8 +177,10 @@ class _CountingForumSession extends RelaySessionNotifier {
   int fetchCount = 0;
   Completer<void>? park;
 
-  /// Forum-surface attempts only: the posts list (45001) or thread replies
-  /// (`#e`), excluding shared sub-providers such as profiles and emoji.
+  /// Forum-surface attempts only: the posts list (45001) or the thread's
+  /// desktop and forum replies (`#e`), excluding shared sub-providers such as
+  /// profiles and emoji. A thread's read of agent replies runs beside its
+  /// other reply read and is not counted again.
   int forumAttempts = 0;
 
   final List<NostrFilter> profileFilters = [];
@@ -199,7 +201,7 @@ class _CountingForumSession extends RelaySessionNotifier {
     if (filter.kinds.contains(0)) profileFilters.add(filter);
     if (filter.ids == null &&
         (filter.kinds.contains(45001) || filter.tags.containsKey('#e'))) {
-      forumAttempts++;
+      if (!filter.kinds.contains(EventKind.streamMessageV2)) forumAttempts++;
       if (park case final park?) await park.future;
     }
     if (error case final error?) throw error;

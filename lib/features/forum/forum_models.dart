@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../shared/mentions/mention_tags.dart';
+import '../../shared/relay/channel_event_order.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/thread_reference.dart';
 
@@ -303,11 +304,15 @@ class ForumThreadResponse {
   final int totalReplies;
   final String? nextCursor;
 
+  /// Whether the read of agent replies failed, so [replies] may lack them.
+  final bool agentRepliesUnavailable;
+
   const ForumThreadResponse({
     required this.post,
     required this.replies,
     required this.totalReplies,
     this.nextCursor,
+    this.agentRepliesUnavailable = false,
   });
 
   factory ForumThreadResponse.fromJson(Map<String, dynamic> json) {
@@ -323,19 +328,23 @@ class ForumThreadResponse {
     );
   }
 
-  /// Build from a root event and a list of reply events. Replies are sorted
-  /// oldest-first so the UI can render them top-down.
+  /// Build from a root event and the reply events of one read or several.
+  /// A reply that appears twice is one reply. Replies are in thread order,
+  /// oldest first, so the UI can render them top-down.
   factory ForumThreadResponse.fromEvents({
     required NostrEvent root,
     required List<NostrEvent> replies,
+    bool agentRepliesUnavailable = false,
   }) {
-    final sortedReplies = replies.map(ThreadReply.fromEvent).toList()
-      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final repliesById = {for (final reply in replies) reply.id: reply};
+    final sortedReplies = repliesById.values.toList()
+      ..sort(compareThreadRepliesChronologically);
     return ForumThreadResponse(
       post: ForumPost.fromEvent(root),
-      replies: sortedReplies,
+      replies: sortedReplies.map(ThreadReply.fromEvent).toList(),
       totalReplies: sortedReplies.length,
       nextCursor: null,
+      agentRepliesUnavailable: agentRepliesUnavailable,
     );
   }
 }

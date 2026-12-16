@@ -149,10 +149,22 @@ abstract final class NostrFilters {
     until: until,
   );
 
-  /// Replies in a forum thread (root event id + channel scope).
+  /// Desktop and forum replies in a forum thread (root event id + channel
+  /// scope).
   static NostrFilter forumThread(String rootId, String channelId) =>
       NostrFilter(
-        kinds: [9, 40002, 45003],
+        kinds: [9, 45003],
+        tags: {
+          '#e': [rootId],
+          '#h': [channelId],
+        },
+      );
+
+  /// Agent replies (kind 40002) in a forum thread. A read of its own, so
+  /// agent replies take none of the places [forumThread] has for the rest.
+  static NostrFilter forumThreadAgentReplies(String rootId, String channelId) =>
+      NostrFilter(
+        kinds: [40002],
         tags: {
           '#e': [rootId],
           '#h': [channelId],

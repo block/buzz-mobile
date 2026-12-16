@@ -29,6 +29,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 part 'forum_list_journeys.dart';
 part 'forum_reply_draft.dart';
 part 'forum_test_support.dart';
+part 'forum_thread_journeys.dart';
 
 void main() {
   setUp(() async {
@@ -189,6 +190,7 @@ void main() {
   });
 
   _forumListJourneys();
+  _forumThreadJourneys();
 
   group('ForumPostCard', () {
     testWidgets('renders author name and content', (tester) async {

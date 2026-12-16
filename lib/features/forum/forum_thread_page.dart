@@ -309,6 +309,23 @@ class _ThreadContent extends HookConsumerWidget {
                 ),
               ),
 
+              if (thread.agentRepliesUnavailable)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Grid.gutter,
+                    vertical: Grid.half,
+                  ),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      'Couldn’t load agent replies',
+                      style: context.textTheme.bodySmall?.copyWith(
+                        color: context.colors.error,
+                      ),
+                    ),
+                  ),
+                ),
+
               // Reply list
               if (replies.isEmpty)
                 Padding(
