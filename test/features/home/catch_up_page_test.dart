@@ -314,7 +314,10 @@ Future<void> _openHome(
         readStateProvider.overrideWith(reads ?? _Reads.new),
         userCacheProvider.overrideWith(_Profiles.new),
         if (activityLoad != null)
-          activityProvider.overrideWithBuild((ref, notifier) => activityLoad()),
+          activityProvider.overrideWithBuild((ref, notifier) {
+            ref.watch(relayConfigProvider);
+            return activityLoad();
+          }),
         observedInboxItemsProvider.overrideWith(
           observedRows == null ? readInbox : (_) => observedRows,
         ),
@@ -414,46 +417,63 @@ void main() {
     },
   );
 
-  testWidgets(
-    'badge waits for channels and ignores stale Activity during reload',
-    (tester) async {
-      final response = HomeFeedResponse(
-        mentions: [],
-        needsAction: [],
-        activity: [],
-        agentActivity: [],
-      );
-      final pending = Completer<HomeFeedResponse>();
-      var reload = false;
-      await _openHome(
-        tester,
-        includeDm: true,
-        historyReady: false,
-        activityLoad: () async => reload ? pending.future : response,
-        observedRows: inboxRows('Observed mention'),
-        page: Consumer(
-          builder: (context, ref, _) =>
-              Text('Badge ${ref.watch(attentionBadgeProvider)}'),
-        ),
-      );
-      final scope = ProviderScope.containerOf(
-        tester.element(find.text('Badge 5')),
-      );
-      final directory = scope.read(channelsProvider.notifier) as _Channels;
-      final channels = scope.read(channelsProvider).requireValue;
-      directory.reload();
-      await tester.pump();
-      expect(scope.read(attentionBadgeProvider), isNull);
-      reload = true;
-      scope.invalidate(activityProvider);
-      directory.loaded(channels);
-      await tester.pump();
-      expect(scope.read(attentionBadgeProvider), 3);
-      pending.complete(response);
-      await tester.pumpAndSettle();
-      expect(scope.read(attentionBadgeProvider), 5);
-    },
-  );
+  testWidgets('reconnect keeps cards and badge until a community change', (
+    tester,
+  ) async {
+    final response = HomeFeedResponse(
+      mentions: [],
+      needsAction: [],
+      activity: [],
+      agentActivity: [],
+    );
+    final pending = Completer<HomeFeedResponse>();
+    var reload = false;
+    await _openHome(
+      tester,
+      relayUrl: 'wss://one.example.org',
+      historyReady: false,
+      activityLoad: () async => reload ? pending.future : response,
+      observedRows: const [],
+      page: Consumer(
+        builder: (context, ref, _) =>
+            Text('Badge ${ref.watch(attentionBadgeProvider)}'),
+      ),
+    );
+    final scope = ProviderScope.containerOf(
+      tester.element(find.text('Badge 3')),
+    );
+    final directory = scope.read(channelsProvider.notifier) as _Channels;
+    final channels = scope.read(channelsProvider).requireValue;
+    final cards = scope.listen(catchUpFeedProvider, (_, _) {});
+    addTearDown(cards.close);
+    final before = cards.read().map((entry) => entry.id).toList();
+    expect(before, hasLength(3));
+
+    // Reconnecting refreshes Activity without changing the relay.
+    reload = true;
+    scope.invalidate(activityProvider);
+    await tester.pump();
+    expect(scope.read(activityProvider).isRefreshing, isTrue);
+    expect(scope.read(attentionBadgeProvider), 3);
+    expect(scope.read(catchUpCountProvider), 3);
+    expect(cards.read().map((entry) => entry.id), before);
+
+    directory.reload();
+    await tester.pump();
+    expect(scope.read(attentionBadgeProvider), isNull);
+    scope
+        .read(relayConfigProvider.notifier)
+        .update(baseUrl: 'wss://two.example.org');
+    directory.loaded(channels);
+    await tester.pump();
+    expect(scope.read(activityProvider).isReloading, isTrue);
+    expect(scope.read(attentionBadgeProvider), 1);
+    expect(scope.read(catchUpCountProvider), 1);
+    expect(cards.read().single.section, 'Solo');
+    pending.complete(response);
+    await tester.pumpAndSettle();
+    expect(scope.read(attentionBadgeProvider), 3);
+  });
 
   testWidgets(
     'partial counts publish all known updates and defer only the clear',

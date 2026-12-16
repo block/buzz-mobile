@@ -549,10 +549,10 @@ final catchUpCountProvider = Provider<int?>((ref) {
   return ref.watch(_attentionInventoryProvider).count;
 });
 
+// Reconnect refreshes retain AsyncData. A relay change reloads the
+// dependency as AsyncLoading, whose previous value belongs to the old relay.
 final _activityAvailableProvider = Provider(
-  (ref) => ref.watch(
-    activityProvider.select((feed) => !feed.isLoading && feed.asData != null),
-  ),
+  (ref) => ref.watch(activityProvider.select((feed) => feed.asData != null)),
 );
 
 final _homeInboxProvider = Provider(
