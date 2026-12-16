@@ -506,11 +506,12 @@ class ChannelActions {
   /// A join request stays readable to its author until a kind:9023 decision
   /// names it (an `e` tag marked `request`). A decided, withdrawn, dropped or
   /// taken-down request is gone, so the relay is the only judge of whether one
-  /// still waits. A join older than this account's newest leave (kind:9022)
-  /// there doesn't count: in a channel without an authority it was applied,
-  /// and never gets a decision. A removal by someone else isn't visible here,
-  /// so a join that preceded one still reads as waiting. Throws when the
-  /// relay can't be read.
+  /// still waits. A join older than this account's newest leave (kind:9022) or
+  /// removal (kind:9001 naming it) doesn't count: in a channel without an
+  /// authority it was applied, and never gets a decision. Only a relay that
+  /// lists `buzz-membership-authority` in its NIP-11 `supported_extensions`
+  /// keeps joins waiting; the caller asks only there. Throws when the relay
+  /// can't be read.
   Future<bool> hasPendingJoin(String channelId) async {
     final pubkey = _currentPubkey;
     if (pubkey == null) return false;
@@ -525,11 +526,29 @@ class ChannelActions {
         limit: 50,
         extensions: const {'consistency': 'strong'},
       ),
+      // Whoever removed this account: an admin's kind:9001 names it in a `p`.
+      NostrFilter(
+        kinds: const [9001],
+        tags: {
+          '#p': [pubkey],
+          '#h': [channelId],
+        },
+        limit: 50,
+        extensions: const {'consistency': 'strong'},
+      ),
     ]);
-    bool mine(NostrEvent event) =>
-        event.pubkey == pubkey && event.getTagValue('h') == channelId;
+    bool inChannel(NostrEvent event) => event.getTagValue('h') == channelId;
+    bool leftOrRemoved(NostrEvent event) => switch (event.kind) {
+      9022 => event.pubkey == pubkey && inChannel(event),
+      9001 =>
+        inChannel(event) &&
+            event.tags.any(
+              (tag) => tag.length > 1 && tag[0] == 'p' && tag[1] == pubkey,
+            ),
+      _ => false,
+    };
     final leftAt = own
-        .where((event) => event.kind == 9022 && mine(event))
+        .where(leftOrRemoved)
         .fold<int?>(
           null,
           (newest, event) => newest == null || event.createdAt > newest
@@ -539,7 +558,8 @@ class ChannelActions {
     final ids = [
       for (final event in own)
         if (event.kind == 9021 &&
-            mine(event) &&
+            event.pubkey == pubkey &&
+            inChannel(event) &&
             (leftAt == null || event.createdAt > leftAt))
           event.id,
     ];

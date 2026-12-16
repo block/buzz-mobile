@@ -56,6 +56,7 @@ import 'shared/auth/auth.dart';
 import 'shared/deeplink/pending_deep_link_provider.dart';
 import 'shared/emoji/emoji_burst.dart';
 import 'shared/relay/relay.dart';
+import 'shared/relay/relay_author_provider.dart';
 import 'shared/diagnostics/diagnostic_navigation_observer.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
 import 'shared/shortcuts/home_screen_shortcuts.dart';
@@ -361,6 +362,8 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
     }
   }
 
+  Future<bool>? supportsAuthority;
+
   return MobileInviteJoinRecovery(
     loadChannels: () async {
       ensureScopeCurrent();
@@ -399,7 +402,17 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
           ttlSeconds: ttlSeconds,
         ),
     joinChannel: channelActions.joinChannel,
-    hasPendingJoin: channelActions.hasPendingJoin,
+    hasPendingJoin: (channelId) async {
+      // Only a relay with membership authorities (NIP-MA) keeps a join
+      // waiting, so any other relay gets the join, as before. The relay's
+      // NIP-11 is read once for the attempt; a failed read says no.
+      supportsAuthority ??= ref.read(
+        relaySupportsMembershipAuthorityProvider(scope.relayHttpOrigin).future,
+      );
+      if (!await supportsAuthority!) return false;
+      ensureScopeCurrent();
+      return channelActions.hasPendingJoin(channelId);
+    },
     relayHttpOrigin: scope.relayHttpOrigin,
     isScopeCurrent: isScopeCurrent,
   );

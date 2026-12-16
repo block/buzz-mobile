@@ -6,6 +6,7 @@ import 'package:buzz/features/invites/invite_join_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/relay/relay_author_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -20,6 +21,7 @@ void main() {
   late Provider<InviteJoinRecovery> recovery;
   late Future<void> Function(String channelId) join;
   late Future<bool> Function(String channelId) hasPendingJoin;
+  late Future<Map<String, Object?>?> Function() relayInformation;
 
   setUp(() {
     keys = nostr.Keys.generate();
@@ -27,6 +29,9 @@ void main() {
     channels = _Channels();
     join = (channelId) async => channels.joined.add(channelId);
     hasPendingJoin = (_) async => false;
+    relayInformation = () async => {
+      'supported_extensions': ['buzz-membership-authority'],
+    };
     // Production builds a fresh recovery for every attempt.
     recovery = Provider((ref) => buildMobileInviteJoinRecovery(ref, scope));
     container = ProviderContainer(
@@ -38,6 +43,7 @@ void main() {
               Community.create(name: 'Test', relayUrl: _relay, nsec: keys.nsec),
         ),
         channelsProvider.overrideWith(() => channels),
+        relayInformationProvider.overrideWith((ref, _) => relayInformation()),
         channelActionsProvider.overrideWith(
           (ref) => _JoinActions(
             ref,
@@ -251,6 +257,46 @@ void main() {
         sent.contains('welcome-everyone') ? 'welcome-everyone' : isNull,
         reason: 'a channel the user is not in yet is not opened',
       );
+    });
+  }
+
+  // Only a relay that lists the NIP-MA extension keeps a join waiting, so
+  // elsewhere the join is sent without asking, as before.
+  for (final (name, information)
+      in <(String, Future<Map<String, Object?>?> Function())>[
+        (
+          'NIP-11 lists other extensions',
+          () async => {
+            'supported_extensions': ['buzz-gif'],
+          },
+        ),
+        ('NIP-11 has no extension list', () async => {'name': 'relay'}),
+        ('NIP-11 is not served', () async => null),
+        (
+          'NIP-11 cannot be read',
+          () async => throw Exception('relay unreachable'),
+        ),
+      ]) {
+    test('the pending check is not run when $name', () async {
+      channels.joined.clear();
+      await container.read(activeCommunityProvider.future);
+      setStatus(SessionStatus.connected);
+      final asked = <String>[];
+      final sent = <String>[];
+      hasPendingJoin = (channelId) async {
+        asked.add(channelId);
+        return true;
+      };
+      relayInformation = information;
+      join = (channelId) async {
+        sent.add(channelId);
+        channels.joined.add(channelId);
+      };
+
+      expect(await attempt(), 'welcome-everyone');
+
+      expect(asked, isEmpty);
+      expect(sent, ['general', 'welcome-everyone']);
     });
   }
 }
