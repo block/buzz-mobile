@@ -26,12 +26,22 @@ struct BuzzVerifiedNameSnapshotStore {
     else { throw Failure.invalidFrame }
     guard let scope = route.currentScope(containerURL: containerURL, loadPrivateKey: loadPrivateKey)
     else { return false }
-    guard let frame = BuzzVerifiedNameExport(arguments: arguments), Self.hasValidTimes(frame)
+    // Read once, before decoding, so a head this record already holds under the
+    // same signer isn't verified again. An unreadable record still fails the commit.
+    let previous = Result { try snapshot(for: scope) }
+    let admitted = try? previous.get()
+    guard
+      let frame = BuzzVerifiedNameExport(
+        arguments: arguments,
+        admittedHead: { signer, subject in
+          admitted?.admittedHeadID(signer: signer, subject: subject)
+        }),
+      Self.hasValidTimes(frame)
     else {
       try maskRejectedFrame(for: scope, loadPrivateKey: loadPrivateKey)
       throw Failure.invalidFrame
     }
-    return try commit(frame, scope: scope, loadPrivateKey: loadPrivateKey)
+    return try commit(frame, scope: scope, previous: previous.get(), loadPrivateKey: loadPrivateKey)
   }
 
   /// Apply a decoded export. The raw entry point is the one that handles
@@ -42,7 +52,8 @@ struct BuzzVerifiedNameSnapshotStore {
     guard let scope = frame.route.currentScope(
       containerURL: containerURL, loadPrivateKey: loadPrivateKey)
     else { return false }
-    return try commit(frame, scope: scope, loadPrivateKey: loadPrivateKey)
+    return try commit(frame, scope: scope, previous: snapshot(for: scope),
+      loadPrivateKey: loadPrivateKey)
   }
 
   private static func hasValidTimes(_ frame: BuzzVerifiedNameExport) -> Bool {
@@ -69,12 +80,13 @@ struct BuzzVerifiedNameSnapshotStore {
     }
   }
 
+  /// `previous` is this scope's committed record, read on this queue. A
+  /// corrupt/unavailable record throws before here rather than reading as a new
+  /// sign-in, since rebuilding it as empty would silently drop durable
+  /// withdrawal fences.
   private func commit(_ frame: BuzzVerifiedNameExport, scope: BuzzNotificationCacheScope,
-    loadPrivateKey: (String) -> String?) throws -> Bool
+    previous: BuzzVerifiedNameSnapshot?, loadPrivateKey: (String) -> String?) throws -> Bool
   {
-    // A corrupt/unavailable existing record is not a new sign-in. In particular,
-    // rebuilding it as empty would silently drop durable withdrawal fences.
-    let previous = try snapshot(for: scope)
     let next = BuzzVerifiedNameSnapshot(frame: frame, scope: scope, previous: previous,
       maximumOrderingRecords: Self.maximumOrderingRecords)
     guard next.isValid(for: scope, maximumOrderingRecords: Self.maximumOrderingRecords)

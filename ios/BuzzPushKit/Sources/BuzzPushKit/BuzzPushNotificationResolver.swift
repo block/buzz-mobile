@@ -434,15 +434,20 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       queryPresentation(
         filters: [["kinds": [0], "authors": [event.pubkey.lowercased()], "limit": 1]],
         community: community
-      ) { events in
-        guard let events else {
+      ) { answer in
+        guard let answer else {
           completion(.profile(nil))
           return
         }
-        let profile = Self.newest(events.filter {
+        let profile = Self.newest(answer.events.filter {
           $0.kind == 0 && $0.pubkey.lowercased() == event.pubkey.lowercased()
         })
-        completion(profile.map { .profile($0) } ?? .noProfile)
+        if let profile {
+          completion(.profile(profile))
+        } else {
+          // An answer that dropped an invalid event doesn't show the sender has none.
+          completion(answer.droppedInvalid ? .profile(nil) : .noProfile)
+        }
       }
     }
     if refreshChannel {
@@ -459,8 +464,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         group.enter()
         queryPresentation(filters: [[
           "kinds": [kind], "authors": [authority], "#d": [channelID], "limit": 1,
-        ]], community: community) { events in
-          let record = Self.newest((events ?? []).filter {
+        ]], community: community) { answer in
+          let record = Self.newest((answer?.events ?? []).filter {
             $0.kind == kind && $0.pubkey.lowercased() == authority
               && Self.tagValue("d", in: $0) == channelID
           })
@@ -476,11 +481,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
   }
 
-  /// The relay's validly signed answer, or nil when there is none: no account or
-  /// request, a failed or refused transfer, or a body that isn't a list of events.
+  /// The relay's validly signed events, and whether it sent any that failed
+  /// validation, or nil when there is no answer: no account or request, a failed
+  /// or refused transfer, or a body that isn't a list of events.
   private func queryPresentation(
     filters: [[String: Any]], community: PushLeaseCommunity,
-    completion: @escaping ([VerifiedNostrEvent]?) -> Void
+    completion: @escaping ((events: [VerifiedNostrEvent], droppedInvalid: Bool)?) -> Void
   ) {
     guard let privateKey = matchingPrivateKey(for: community),
       let relayURL = community.relayURL,
@@ -524,7 +530,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         completion(nil)
         return
       }
-      completion(events.filter { $0.hasValidIDAndSignature() })
+      let valid = events.filter { $0.hasValidIDAndSignature() }
+      completion((events: valid, droppedInvalid: valid.count != events.count))
     }
   }
 

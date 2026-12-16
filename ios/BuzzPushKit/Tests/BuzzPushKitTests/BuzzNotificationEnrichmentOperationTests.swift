@@ -323,29 +323,34 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
     let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
     try cache.save(event: try signedEvent(kind: 0, content: "{}"), scope: scope)
-    let read = FakeVerifiedNameRead(name: nil)
+    let asked = expectation(description: "The operation waits on the read")
+    let read = FakeVerifiedNameRead(name: nil, onWhenSettled: { asked.fulfill() })
     let delivered = expectation(description: "Delivered once the read settled")
     delivered.assertForOverFulfill = true
-    var title: String?
+    let queue = LockedBox<DispatchQueue?>(nil)
+    let titles = LockedBox<[String?]>([])
     let operation = BuzzNotificationEnrichmentOperation(
       event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
       now: Date.init, isCurrent: { true },
-      scheduleDeadline: { _, _ in },
+      scheduleDeadline: { operationQueue, _ in queue.value = operationQueue },
+      scheduleVerifiedNameWait: { _, _ in },
       verifiedName: read,
       refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
       completion: { resolution in
-        title = resolution?.title
+        titles.value.append(resolution?.title)
         delivered.fulfill()
       })
     operation.start()
-    // Delivering now would leave the title empty, because the read hasn't finished.
-    Thread.sleep(forTimeInterval: 0.2)
+    wait(for: [asked], timeout: 2)
+    // The operation asks for the read's result while presenting from the cache;
+    // once that work has run, an unnamed sender must still be waiting.
+    try XCTUnwrap(queue.value).sync {}
+    XCTAssertEqual(titles.value, [])
     read.finish(with: "Alice Verified")
     wait(for: [delivered], timeout: 2)
-    XCTAssertEqual(title, "Alice Verified")
+    XCTAssertEqual(titles.value, ["Alice Verified"])
     XCTAssertEqual(read.takes, 1)
   }
-
   func testUnnamedSenderDeliversWithoutALabelWhenTheReadFindsNone() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -376,6 +381,54 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
   }
 
   func testUnnamedSenderWaitsNoLongerThanTheDeadline() throws {
+    for expired in ["the verified-name wait", "the deadline"] {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let message = try signedEvent(kind: 9, content: "Hello")
+      let community = PushLeaseCommunity(
+        id: "community", name: "Test", relayUrl: "wss://relay.example",
+        pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+      let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+      let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+      try cache.save(event: try signedEvent(kind: 0, content: "{}"), scope: scope)
+      let asked = expectation(description: "The operation waits on the read: \(expired)")
+      let read = FakeVerifiedNameRead(name: nil, onWhenSettled: { asked.fulfill() })
+      let delivered = expectation(description: "Delivered when \(expired) ran out")
+      delivered.assertForOverFulfill = true
+      let queue = LockedBox<DispatchQueue?>(nil)
+      let deadline = LockedBox<(() -> Void)?>(nil)
+      let verifiedNameWait = LockedBox<(() -> Void)?>(nil)
+      let titles = LockedBox<[String?]>([])
+      let operation = BuzzNotificationEnrichmentOperation(
+        event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+        now: Date.init, isCurrent: { true },
+        scheduleDeadline: { operationQueue, action in
+          queue.value = operationQueue
+          deadline.value = action
+        },
+        scheduleVerifiedNameWait: { _, action in verifiedNameWait.value = action },
+        verifiedName: read,
+        refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
+        completion: { resolution in
+          titles.value.append(resolution?.title)
+          delivered.fulfill()
+        })
+      operation.start()
+      wait(for: [asked], timeout: 2)
+      let operationQueue = try XCTUnwrap(queue.value)
+      operationQueue.sync {}
+      XCTAssertEqual(titles.value, [], expired)
+      let action = try XCTUnwrap(
+        expired == "the deadline" ? deadline.value : verifiedNameWait.value, expired)
+      operationQueue.async(execute: DispatchWorkItem(block: action))
+      wait(for: [delivered], timeout: 2)
+      XCTAssertEqual(titles.value, [""], expired)
+      XCTAssertEqual(read.takes, 1, expired)
+      XCTAssertEqual(read.cancels, 1, expired)
+    }
+  }
+
+  func testStaleUnnamedProfileWithAFailedRefreshGetsNoVerifiedName() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let message = try signedEvent(kind: 9, content: "Hello")
@@ -385,41 +438,30 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
     let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
     try cache.save(event: try signedEvent(kind: 0, content: "{}"), scope: scope)
-    let read = FakeVerifiedNameRead(name: nil)
-    let delivered = expectation(description: "Delivered at the deadline")
+    let read = FakeVerifiedNameRead(name: "Alice Verified")
+    let delivered = expectation(description: "Delivered with the ordinary presentation")
     delivered.assertForOverFulfill = true
-    let lock = NSLock()
-    var operationQueue: DispatchQueue?
-    var deadlineAction: (() -> Void)?
     var title: String?
+    // Two hours on, the cached profile is stale, and the refresh fails. A later
+    // refresh could still find a name, so this alert keeps the ordinary title.
+    let later = Date().addingTimeInterval(2 * BuzzNotificationMetadata.freshness)
     let operation = BuzzNotificationEnrichmentOperation(
       event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
-      now: Date.init, isCurrent: { true },
-      scheduleDeadline: { queue, deadline in
-        lock.lock()
-        operationQueue = queue
-        deadlineAction = deadline
-        lock.unlock()
-      },
+      now: { later }, isCurrent: { true },
+      scheduleDeadline: { _, _ in },
       verifiedName: read,
-      refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
+      refresh: { needsProfile, _, completion in
+        XCTAssertTrue(needsProfile)
+        completion(.profile(nil))
+      },
       completion: { resolution in
         title = resolution?.title
         delivered.fulfill()
       })
     operation.start()
-    Thread.sleep(forTimeInterval: 0.2)
-    lock.lock()
-    let queue = try XCTUnwrap(operationQueue)
-    let deadline = try XCTUnwrap(deadlineAction)
-    lock.unlock()
-    queue.async(execute: DispatchWorkItem(block: deadline))
     wait(for: [delivered], timeout: 2)
     XCTAssertEqual(title, "")
-    XCTAssertEqual(read.takes, 1)
-    XCTAssertEqual(read.cancels, 1)
   }
-
   func testOnlyAConfirmedMissingProfileLetsTheVerifiedNameFill() throws {
     let message = try signedEvent(kind: 9, content: "Hello")
     let community = PushLeaseCommunity(
@@ -529,6 +571,25 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     wait(for: [delivered], timeout: 2)
     XCTAssertEqual(read.takes, 0)
     XCTAssertEqual(read.cancels, 1)
+  }
+
+  /// A value written on the operation's queues and read by the test.
+  private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+    init(_ value: Value) { stored = value }
+    var value: Value {
+      get {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+      }
+      set {
+        lock.lock()
+        stored = newValue
+        lock.unlock()
+      }
+    }
   }
 
   private func signedEvent(kind: Int, content: String, tags: [[String]] = []) throws

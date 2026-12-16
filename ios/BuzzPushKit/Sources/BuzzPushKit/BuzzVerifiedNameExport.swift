@@ -65,7 +65,13 @@ struct BuzzVerifiedNameExport: Sendable {
   /// Decode on the optional writer, not the method-channel or delivery path.
   /// The app sends its already confirmed discovery provenance; this only
   /// checks that it matches the configured relay, not that discovery occurred.
-  init?(arguments: [String: Any]) {
+  /// `admittedHead` returns the head id the committed record already holds for
+  /// a subject under a signer. That head passed the signature check when it was
+  /// admitted, so for it only the id is checked again.
+  init?(
+    arguments: [String: Any],
+    admittedHead: (_ signer: String, _ subject: String) -> String? = { _, _ in nil }
+  ) {
     guard let route = Route(arguments: arguments),
       let origin = arguments["discoveryOrigin"] as? String,
       Self.matchesHTTPSOrigin(origin, relayURL: route.relayURL),
@@ -98,7 +104,8 @@ struct BuzzVerifiedNameExport: Sendable {
         let address = event.tags.first(where: { $0.first == "d" }),
         address.count >= 2, Self.isLowerHex(address[1], length: 64),
         seen.insert(address[1]).inserted,
-        event.hasValidIDAndSignature()
+        admittedHead(authority, address[1]) == event.id
+          ? event.hasValidID() : event.hasValidIDAndSignature()
       else { return nil }
       subjects.append(
         Subject(pubkey: address[1], confirmedAtMilliseconds: confirmedAt,

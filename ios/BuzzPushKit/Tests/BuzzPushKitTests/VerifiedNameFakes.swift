@@ -12,10 +12,13 @@ final class FakeVerifiedNameRead: BuzzVerifiedNameRead, @unchecked Sendable {
   private var takeCount = 0
   private var cancelCount = 0
   private var waiters: [(queue: DispatchQueue, action: @Sendable () -> Void)] = []
+  private let onWhenSettled: (@Sendable () -> Void)?
 
-  init(name: String?) {
+  /// `onWhenSettled` runs each time a caller asks to be told when the read settles.
+  init(name: String?, onWhenSettled: (@Sendable () -> Void)? = nil) {
     self.name = name
     settled = name != nil
+    self.onWhenSettled = onWhenSettled
   }
 
   /// Simulates the read finishing, possibly after delivery.
@@ -32,6 +35,7 @@ final class FakeVerifiedNameRead: BuzzVerifiedNameRead, @unchecked Sendable {
   }
 
   func whenSettled(on queue: DispatchQueue, _ action: @escaping @Sendable () -> Void) {
+    onWhenSettled?()
     lock.lock()
     guard settled else {
       waiters.append((queue: queue, action: action))

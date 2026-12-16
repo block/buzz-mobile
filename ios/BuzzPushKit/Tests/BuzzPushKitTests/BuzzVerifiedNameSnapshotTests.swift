@@ -399,6 +399,54 @@ struct BuzzVerifiedNameSnapshotTests {
     #expect(try fixture.label(sender, scope: scope) == nil)
   }
 
+  @Test("A head the record already holds under the same signer isn't verified again")
+  func admittedHeadsSkipTheSignatureCheck() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let scope = fixture.primary
+    let signer = try Fixture.Signer(1)
+    let other = try Fixture.Signer(2)
+    let sender = Fixture.sender(0)
+    let head = try signer.head(subject: sender, name: "Verified Alice", seconds: 100)
+    try fixture.commit(fixture.frame(scope, signer, found: 20, heads: [(head, 21)]))
+    // Well formed, but not a signature of this event.
+    var unsigned = head
+    unsigned["sig"] = String(repeating: "ab", count: 64)
+    func apply(_ signer: Fixture.Signer, _ event: [String: Any], at time: Int64) throws -> Bool {
+      try fixture.store.apply(
+        arguments: fixture.arguments(scope, signer, found: 30, heads: [(event, time)]),
+        loadPrivateKey: fixture.loadKey)
+    }
+
+    // The held head commits on its id alone, and its newer confirmation renews it.
+    #expect(try apply(signer, unsigned, at: 31))
+    #expect(try fixture.label(sender, scope: scope)?.confirmedAtMilliseconds == 31)
+
+    // Changed content no longer matches the held id.
+    var altered = unsigned
+    altered["content"] = "changed"
+    #expect(throws: BuzzVerifiedNameSnapshotStore.Failure.invalidFrame) {
+      try apply(signer, altered, at: 32)
+    }
+
+    // A head the record doesn't hold gets the full check.
+    let newer = try signer.head(subject: sender, name: "Renamed Alice", seconds: 101)
+    var newerUnsigned = newer
+    newerUnsigned["sig"] = String(repeating: "ab", count: 64)
+    #expect(throws: BuzzVerifiedNameSnapshotStore.Failure.invalidFrame) {
+      try apply(signer, newerUnsigned, at: 33)
+    }
+
+    // So does the same subject under another signer.
+    let elsewhere = try other.head(subject: sender, name: "Verified Alice", seconds: 100)
+    try fixture.commit(fixture.frame(scope, signer, found: 40, heads: [(head, 41)]))
+    var elsewhereUnsigned = elsewhere
+    elsewhereUnsigned["sig"] = String(repeating: "ab", count: 64)
+    #expect(throws: BuzzVerifiedNameSnapshotStore.Failure.invalidFrame) {
+      try apply(other, elsewhereUnsigned, at: 42)
+    }
+  }
+
   private func evidence(in data: Data) throws -> Data {
     var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     try #require(object.removeValue(forKey: "eligible") != nil)

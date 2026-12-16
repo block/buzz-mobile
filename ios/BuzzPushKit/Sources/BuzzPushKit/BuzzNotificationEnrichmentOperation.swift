@@ -20,6 +20,7 @@ final class BuzzNotificationEnrichmentOperation {
   typealias ScheduleDeadline = (DispatchQueue, @escaping () -> Void) -> Void
   private let loadAvatar: LoadAvatar?
   private let scheduleDeadline: ScheduleDeadline
+  private let scheduleVerifiedNameWait: ScheduleDeadline
   private let now: () -> Date
   private let isCurrent: () -> Bool
   private let refresh: Refresh
@@ -34,6 +35,7 @@ final class BuzzNotificationEnrichmentOperation {
   /// This delivery's request confirmed that the sender has no profile.
   private var profileMissing = false
   private var verifiedNameSettled = false
+  private var verifiedNameWaitStarted = false
   private var profile: BuzzNotificationMetadata?
   private var channel: BuzzNotificationMetadata?
   private var membership: BuzzNotificationMetadata?
@@ -46,6 +48,11 @@ final class BuzzNotificationEnrichmentOperation {
     loadAvatar: LoadAvatar? = nil,
     scheduleDeadline: @escaping ScheduleDeadline = { queue, action in
       queue.asyncAfter(deadline: .now() + 1.5, execute: DispatchWorkItem(block: action))
+    },
+    scheduleVerifiedNameWait: @escaping ScheduleDeadline = { queue, action in
+      queue.asyncAfter(
+        deadline: .now() + BuzzNotificationEnrichmentOperation.verifiedNameWait,
+        execute: DispatchWorkItem(block: action))
     },
     verifiedName: (any BuzzVerifiedNameRead)? = nil,
     refresh: @escaping Refresh, completion: @escaping (BuzzPushResolution?) -> Void
@@ -62,6 +69,7 @@ final class BuzzNotificationEnrichmentOperation {
         }
       }
     self.scheduleDeadline = scheduleDeadline
+    self.scheduleVerifiedNameWait = scheduleVerifiedNameWait
     self.now = now
     self.isCurrent = isCurrent
     self.refresh = refresh
@@ -200,19 +208,34 @@ final class BuzzNotificationEnrichmentOperation {
 
   private func deliverIfReady() {
     guard !pendingProfile && !pendingChannel && !avatarLoading else { return }
-    // Only a sender with no ordinary name waits for the verified-name read, and the
-    // deadline still bounds that wait.
-    if verifiedName != nil && !verifiedNameSettled && verifiedNameMayFill { return }
+    // Only a sender with no ordinary name waits for the verified-name read, for at
+    // most `verifiedNameWait` once everything else is ready, and the deadline still
+    // bounds the whole delivery.
+    if verifiedName != nil && !verifiedNameSettled && verifiedNameMayFill {
+      guard !verifiedNameWaitStarted else { return }
+      verifiedNameWaitStarted = true
+      scheduleVerifiedNameWait(queue) { [self] in
+        verifiedNameSettled = true
+        deliverIfReady()
+      }
+      return
+    }
     deliver()
   }
 
-  /// A verified name may label only a sender with no ordinary name: a known profile
+  /// The longest a sender with no ordinary name waits for the local verified-name
+  /// read after the rest of the notification is ready. A read that isn't done by
+  /// then leaves the notification without a sender label.
+  static let verifiedNameWait: TimeInterval = 0.05
+
+  /// A verified name may label only a sender with no ordinary name: a fresh profile
   /// without one, or no profile at all once the relay has said so. A sender whose
-  /// profile is merely unknown keeps the ordinary presentation, so the same person
-  /// never shows under two different names.
+  /// profile is unknown, or known only from a stale copy, keeps the ordinary
+  /// presentation, so the same person never shows under two different names.
   private var verifiedNameMayFill: Bool {
     guard let profile else { return profileMissing }
-    return BuzzPushPresentationCacheStore.profileMetadata(profile.event).displayName == nil
+    return profile.isFresh(at: now())
+      && BuzzPushPresentationCacheStore.profileMetadata(profile.event).displayName == nil
   }
 
   private func deliver() {

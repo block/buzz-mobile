@@ -37,6 +37,12 @@ struct BuzzVerifiedNameSnapshot: Codable {
   private var eligible: [String: Label]
 
   var orderingCount: Int { fences.values.reduce(0) { $0 + $1.count } }
+
+  /// The id of the head this record holds for `subject` under `signer`. Every
+  /// head here passed the full signature check when its frame was admitted.
+  func admittedHeadID(signer: String, subject: String) -> String? {
+    fences[signer]?[subject]?.head?.id
+  }
   private var latestSubjectConfirmation: Int64 {
     fences.values.reduce(0) { floor, subjects in
       subjects.values.reduce(floor) { max($0, $1.confirmedAtMilliseconds) }

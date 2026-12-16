@@ -928,22 +928,34 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
   func testSenderWithoutAProfileUsesTheVerifiedNameOnlyWhenTheRelaySaysSo() throws {
     let message = try Self.signedEvent(privateKey: Self.profilePrivateKey,
       createdAt: Self.now, kind: 9, tags: [["h", Self.channelID]], content: "Hello")
-    // 200 with no events is the relay's answer; a refused request leaves the profile
-    // unknown, and an unknown profile may still have a name.
-    for (status, expected) in [(200, "Alice Verified"), (500, "")] {
+    let signed = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 0, content: #"{"name":"Alice"}"#)
+    // The same profile with its content changed, so its id no longer matches.
+    let forged = VerifiedNostrEvent(id: signed.id, pubkey: signed.pubkey,
+      createdAt: signed.createdAt, kind: 0, tags: signed.tags,
+      content: #"{"name":"Mallory"}"#, sig: signed.sig)
+    // 200 with no events is the relay's answer. A refused request, or an answer
+    // with an event that fails validation, leaves the profile unknown, and an
+    // unknown profile may still have a name.
+    let cases: [(name: String, status: Int, body: Data, title: String)] = [
+      ("no events", 200, Data("[]".utf8), "Alice Verified"),
+      ("refused", 500, Data("[]".utf8), ""),
+      ("invalid event", 200, try JSONEncoder().encode([forged]), ""),
+    ]
+    for testCase in cases {
       URLProtocolStub.reset()
       URLProtocolStub.handler = { request in
         if URLProtocolStub.requests.count == 1 {
           return Self.response(request, status: 200, data: try JSONEncoder().encode([message]))
         }
-        return Self.response(request, status: status, data: Data("[]".utf8))
+        return Self.response(request, status: testCase.status, data: testCase.body)
       }
       let result = try XCTUnwrap(
         resolve(
           makeResolver(
             communitiesData: try snapshotData([community()]),
             verifiedNames: FakeVerifiedNames(name: "Alice Verified"))))
-      XCTAssertEqual(result.title, expected, "profile query status \(status)")
+      XCTAssertEqual(result.title, testCase.title, testCase.name)
     }
   }
 
