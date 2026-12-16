@@ -280,13 +280,16 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
     XCTAssertEqual(read.cancels, 1)
   }
 
-  func testReadyVerifiedNameLabelsNamedAndUnnamedSenders() throws {
+  func testProfileNameWinsAndAReadyVerifiedNameFillsOnlyAMissingOne() throws {
     let message = try signedEvent(kind: 9, content: "Hello")
     let community = PushLeaseCommunity(
       id: "community", name: "Test", relayUrl: "wss://relay.example",
       pubkey: message.pubkey, policies: [], notificationSessionID: "session")
     let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
-    for profileContent in [#"{"name":"Alice"}"#, "{}"] {
+    let expected = [
+      #"{"name":"Alice"}"#: "Alice", "{}": "Alice Verified", #"{"name":"  "}"#: "Alice Verified",
+    ]
+    for (profileContent, expectedTitle) in expected {
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: root) }
       let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
@@ -306,7 +309,156 @@ final class BuzzNotificationEnrichmentOperationTests: XCTestCase {
         })
       operation.start()
       wait(for: [delivered], timeout: 2)
-      XCTAssertEqual(title, "Alice Verified", "profile: \(profileContent)")
+      XCTAssertEqual(title, expectedTitle, "profile: \(profileContent)")
+    }
+  }
+
+  func testUnnamedSenderWaitsForTheVerifiedNameRead() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let message = try signedEvent(kind: 9, content: "Hello")
+    let community = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+    try cache.save(event: try signedEvent(kind: 0, content: "{}"), scope: scope)
+    let read = FakeVerifiedNameRead(name: nil)
+    let delivered = expectation(description: "Delivered once the read settled")
+    delivered.assertForOverFulfill = true
+    var title: String?
+    let operation = BuzzNotificationEnrichmentOperation(
+      event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+      now: Date.init, isCurrent: { true },
+      scheduleDeadline: { _, _ in },
+      verifiedName: read,
+      refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
+      completion: { resolution in
+        title = resolution?.title
+        delivered.fulfill()
+      })
+    operation.start()
+    // Delivering now would leave the title empty, because the read hasn't finished.
+    Thread.sleep(forTimeInterval: 0.2)
+    read.finish(with: "Alice Verified")
+    wait(for: [delivered], timeout: 2)
+    XCTAssertEqual(title, "Alice Verified")
+    XCTAssertEqual(read.takes, 1)
+  }
+
+  func testUnnamedSenderDeliversWithoutALabelWhenTheReadFindsNone() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let message = try signedEvent(kind: 9, content: "Hello")
+    let community = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+    try cache.save(event: try signedEvent(kind: 0, content: "{}"), scope: scope)
+    let read = FakeVerifiedNameRead(name: nil)
+    let delivered = expectation(description: "Delivered when the read settled empty")
+    var title: String?
+    let operation = BuzzNotificationEnrichmentOperation(
+      event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+      now: Date.init, isCurrent: { true },
+      scheduleDeadline: { _, _ in },
+      verifiedName: read,
+      refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
+      completion: { resolution in
+        title = resolution?.title
+        delivered.fulfill()
+      })
+    operation.start()
+    read.finishWithoutName()
+    wait(for: [delivered], timeout: 2)
+    XCTAssertEqual(title, "")
+  }
+
+  func testUnnamedSenderWaitsNoLongerThanTheDeadline() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let message = try signedEvent(kind: 9, content: "Hello")
+    let community = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+    try cache.save(event: try signedEvent(kind: 0, content: "{}"), scope: scope)
+    let read = FakeVerifiedNameRead(name: nil)
+    let delivered = expectation(description: "Delivered at the deadline")
+    delivered.assertForOverFulfill = true
+    let lock = NSLock()
+    var operationQueue: DispatchQueue?
+    var deadlineAction: (() -> Void)?
+    var title: String?
+    let operation = BuzzNotificationEnrichmentOperation(
+      event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+      now: Date.init, isCurrent: { true },
+      scheduleDeadline: { queue, deadline in
+        lock.lock()
+        operationQueue = queue
+        deadlineAction = deadline
+        lock.unlock()
+      },
+      verifiedName: read,
+      refresh: { _, _, _ in XCTFail("Fresh profile must not trigger a metadata request") },
+      completion: { resolution in
+        title = resolution?.title
+        delivered.fulfill()
+      })
+    operation.start()
+    Thread.sleep(forTimeInterval: 0.2)
+    lock.lock()
+    let queue = try XCTUnwrap(operationQueue)
+    let deadline = try XCTUnwrap(deadlineAction)
+    lock.unlock()
+    queue.async(execute: DispatchWorkItem(block: deadline))
+    wait(for: [delivered], timeout: 2)
+    XCTAssertEqual(title, "")
+    XCTAssertEqual(read.takes, 1)
+    XCTAssertEqual(read.cancels, 1)
+  }
+
+  func testOnlyAConfirmedMissingProfileLetsTheVerifiedNameFill() throws {
+    let message = try signedEvent(kind: 9, content: "Hello")
+    let community = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: message.pubkey, policies: [], notificationSessionID: "session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    // The relay saying there is no profile differs from a request that failed: an
+    // unknown profile may still have a name, so it keeps the ordinary presentation.
+    typealias Case = (
+      name: String, result: BuzzNotificationEnrichmentOperation.RefreshResult, title: String
+    )
+    let cases: [Case] = [
+      ("answered without a profile", .noProfile, "Alice Verified"),
+      ("request failed", .profile(nil), ""),
+    ]
+    for testCase in cases {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+      let read = FakeVerifiedNameRead(name: "Alice Verified")
+      let delivered = expectation(description: "Delivered: \(testCase.name)")
+      delivered.assertForOverFulfill = true
+      var title: String?
+      let operation = BuzzNotificationEnrichmentOperation(
+        event: message, community: community, scope: scope, cache: cache, avatarLoader: nil,
+        now: Date.init, isCurrent: { true },
+        scheduleDeadline: { _, _ in },
+        verifiedName: read,
+        refresh: { needsProfile, _, completion in
+          XCTAssertTrue(needsProfile)
+          completion(testCase.result)
+        },
+        completion: { resolution in
+          title = resolution?.title
+          delivered.fulfill()
+        })
+      operation.start()
+      wait(for: [delivered], timeout: 2)
+      XCTAssertEqual(title, testCase.title, testCase.name)
     }
   }
 

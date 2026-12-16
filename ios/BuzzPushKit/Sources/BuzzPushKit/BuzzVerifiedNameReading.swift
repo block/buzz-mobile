@@ -8,7 +8,7 @@ public protocol BuzzVerifiedNameReading: Sendable {
     -> (any BuzzVerifiedNameRead)?
 }
 
-/// One best-effort attempt for one delivery. Neither operation waits on storage.
+/// One best-effort attempt for one delivery. None of these operations waits on storage.
 public protocol BuzzVerifiedNameRead: Sendable {
   /// Consumes the attempt, even if it is not ready. An eligible name must already
   /// be available; a late result cannot affect this notification.
@@ -16,4 +16,10 @@ public protocol BuzzVerifiedNameRead: Sendable {
 
   /// Discards the attempt. Queued work should not start after cancellation.
   func cancel()
+
+  /// Runs `action` once on `queue` when the attempt settles: its read finished, with
+  /// or without a name, or the attempt was taken or cancelled. An attempt that has
+  /// already settled runs it right away. Delivery waits on this, within its deadline,
+  /// only for a sender with no ordinary name.
+  func whenSettled(on queue: DispatchQueue, _ action: @escaping @Sendable () -> Void)
 }

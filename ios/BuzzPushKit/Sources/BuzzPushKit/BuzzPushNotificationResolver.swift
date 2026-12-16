@@ -435,9 +435,14 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         filters: [["kinds": [0], "authors": [event.pubkey.lowercased()], "limit": 1]],
         community: community
       ) { events in
-        completion(.profile(Self.newest(events.filter {
+        guard let events else {
+          completion(.profile(nil))
+          return
+        }
+        let profile = Self.newest(events.filter {
           $0.kind == 0 && $0.pubkey.lowercased() == event.pubkey.lowercased()
-        })))
+        })
+        completion(profile.map { .profile($0) } ?? .noProfile)
       }
     }
     if refreshChannel {
@@ -455,7 +460,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         queryPresentation(filters: [[
           "kinds": [kind], "authors": [authority], "#d": [channelID], "limit": 1,
         ]], community: community) { events in
-          let record = Self.newest(events.filter {
+          let record = Self.newest((events ?? []).filter {
             $0.kind == kind && $0.pubkey.lowercased() == authority
               && Self.tagValue("d", in: $0) == channelID
           })
@@ -471,16 +476,18 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
   }
 
+  /// The relay's validly signed answer, or nil when there is none: no account or
+  /// request, a failed or refused transfer, or a body that isn't a list of events.
   private func queryPresentation(
     filters: [[String: Any]], community: PushLeaseCommunity,
-    completion: @escaping ([VerifiedNostrEvent]) -> Void
+    completion: @escaping ([VerifiedNostrEvent]?) -> Void
   ) {
     guard let privateKey = matchingPrivateKey(for: community),
       let relayURL = community.relayURL,
       let url = URL(string: "/query", relativeTo: relayURL),
       let body = try? JSONSerialization.data(withJSONObject: filters)
     else {
-      completion([])
+      completion(nil)
       return
     }
     withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
@@ -514,7 +521,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         case .success(let data)? = result,
         let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
       else {
-        completion([])
+        completion(nil)
         return
       }
       completion(events.filter { $0.hasValidIDAndSignature() })
@@ -557,8 +564,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
   }
 
-  /// The sender label is a verified name the app already confirmed, if one was ready,
-  /// then the profile's ordinary name, then none.
+  /// The sender label is the profile's own name. A verified name the app already
+  /// confirmed fills in only when that name is empty, so the same person never
+  /// alternates between two names. With neither, there is no label.
   static func makeResolution(
     event: VerifiedNostrEvent,
     community: PushLeaseCommunity,
@@ -578,8 +586,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     let verifiedLabel = verifiedName.flatMap {
       $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
     }
+    let ordinaryName = profile?.displayName.flatMap {
+      $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+    }
     return BuzzPushResolution(
-      title: verifiedLabel ?? profile?.displayName ?? "",
+      title: ordinaryName ?? verifiedLabel ?? profile?.displayName ?? "",
       body: body,
       subtitle: channel.flatMap {
         channelDisplayName(channel: $0, currentUser: community.pubkey?.lowercased())

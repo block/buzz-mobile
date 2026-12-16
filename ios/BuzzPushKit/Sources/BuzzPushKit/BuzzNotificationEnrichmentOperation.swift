@@ -3,7 +3,10 @@ import Foundation
 /// One notification's presentation deadline, independent of the lifetime of its fetches.
 final class BuzzNotificationEnrichmentOperation {
   enum RefreshResult {
+    /// The sender's newest profile, or nil when the request failed and it is unknown.
     case profile(VerifiedNostrEvent?)
+    /// The relay answered and has no profile for the sender.
+    case noProfile
     case channel(VerifiedNostrEvent?, VerifiedNostrEvent?)
   }
   typealias Refresh = (Bool, Bool, @escaping (RefreshResult) -> Void) -> Void
@@ -28,6 +31,9 @@ final class BuzzNotificationEnrichmentOperation {
   private var pendingProfile = false
   private var pendingChannel = false
   private var avatarLoading = false
+  /// This delivery's request confirmed that the sender has no profile.
+  private var profileMissing = false
+  private var verifiedNameSettled = false
   private var profile: BuzzNotificationMetadata?
   private var channel: BuzzNotificationMetadata?
   private var membership: BuzzNotificationMetadata?
@@ -67,6 +73,10 @@ final class BuzzNotificationEnrichmentOperation {
     queue.async { [self] in
       scheduleDeadline(queue) { [self] in deliver() }
       readCache { [self] in
+        verifiedName?.whenSettled(on: queue) { [self] in
+          verifiedNameSettled = true
+          deliverIfReady()
+        }
         let refreshProfile = profile?.isFresh(at: now()) != true
         let refreshChannel =
           channelID != nil
@@ -81,6 +91,7 @@ final class BuzzNotificationEnrichmentOperation {
                   switch result {
                   case .profile(let profile):
                     if let profile { try cache.save(event: profile, scope: scope) }
+                  case .noProfile: break
                   case .channel(let channel, let membership):
                     try cache.saveChannel(channel: channel, membership: membership, scope: scope)
                   }
@@ -89,6 +100,9 @@ final class BuzzNotificationEnrichmentOperation {
               readCache { [self] in
                 switch result {
                 case .profile: pendingProfile = false
+                case .noProfile:
+                  pendingProfile = false
+                  profileMissing = true
                 case .channel: pendingChannel = false
                 }
                 if !pendingProfile { fetchAvatar() }
@@ -185,7 +199,20 @@ final class BuzzNotificationEnrichmentOperation {
   }
 
   private func deliverIfReady() {
-    if !pendingProfile && !pendingChannel && !avatarLoading { deliver() }
+    guard !pendingProfile && !pendingChannel && !avatarLoading else { return }
+    // Only a sender with no ordinary name waits for the verified-name read, and the
+    // deadline still bounds that wait.
+    if verifiedName != nil && !verifiedNameSettled && verifiedNameMayFill { return }
+    deliver()
+  }
+
+  /// A verified name may label only a sender with no ordinary name: a known profile
+  /// without one, or no profile at all once the relay has said so. A sender whose
+  /// profile is merely unknown keeps the ordinary presentation, so the same person
+  /// never shows under two different names.
+  private var verifiedNameMayFill: Bool {
+    guard let profile else { return profileMissing }
+    return BuzzPushPresentationCacheStore.profileMetadata(profile.event).displayName == nil
   }
 
   private func deliver() {
@@ -196,11 +223,12 @@ final class BuzzNotificationEnrichmentOperation {
       completion(nil)
       return
     }
-    // The verified name is taken once, as the ordinary presentation is chosen. If it
-    // isn't ready yet, the notification keeps the ordinary name and nothing later
-    // replaces it.
+    // The verified name is taken once, as the ordinary presentation is chosen, and it
+    // can label only a sender with no ordinary name. If it isn't ready by the deadline,
+    // the notification has no sender label and nothing later replaces it.
     let readyVerifiedName = verifiedName?.takeIfReady(at: now())
     verifiedName?.cancel()
+    let fillName = verifiedNameMayFill ? readyVerifiedName : nil
     let cachedProfile = profile.map { record in
       let metadata = BuzzPushPresentationCacheStore.profileMetadata(record.event)
       return BuzzPushCachedProfile(
@@ -219,7 +247,7 @@ final class BuzzNotificationEnrichmentOperation {
     completion(
       BuzzPushNotificationResolver.makeResolution(
         event: event, community: community, profile: cachedProfile, channel: cachedChannel,
-        verifiedName: readyVerifiedName))
+        verifiedName: fillName))
   }
 
   private func report(_ error: Error) {

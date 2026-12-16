@@ -2,23 +2,53 @@ import Foundation
 
 @testable import BuzzPushKit
 
-/// One notification's verified-name read, answered from memory.
+/// One notification's verified-name read, answered from memory. A read made with a
+/// name has already settled; one made with nil is still reading until it finishes.
 final class FakeVerifiedNameRead: BuzzVerifiedNameRead, @unchecked Sendable {
   private let lock = NSLock()
   private var name: String?
+  private var settled: Bool
   private var cancelled = false
   private var takeCount = 0
   private var cancelCount = 0
+  private var waiters: [(queue: DispatchQueue, action: @Sendable () -> Void)] = []
 
   init(name: String?) {
     self.name = name
+    settled = name != nil
   }
 
   /// Simulates the read finishing, possibly after delivery.
   func finish(with name: String) {
     lock.lock()
     self.name = name
+    settle()
+  }
+
+  /// Simulates a read that found no name for the sender.
+  func finishWithoutName() {
+    lock.lock()
+    settle()
+  }
+
+  func whenSettled(on queue: DispatchQueue, _ action: @escaping @Sendable () -> Void) {
+    lock.lock()
+    guard settled else {
+      waiters.append((queue: queue, action: action))
+      lock.unlock()
+      return
+    }
     lock.unlock()
+    queue.async(execute: action)
+  }
+
+  /// Marks the read settled, releases the lock, then runs each waiter once.
+  private func settle() {
+    settled = true
+    let ready = waiters
+    waiters = []
+    lock.unlock()
+    for waiter in ready { waiter.queue.async(execute: waiter.action) }
   }
 
   var takes: Int {
@@ -35,16 +65,17 @@ final class FakeVerifiedNameRead: BuzzVerifiedNameRead, @unchecked Sendable {
 
   func takeIfReady(at now: Date) -> String? {
     lock.lock()
-    defer { lock.unlock() }
     takeCount += 1
-    return cancelled ? nil : name
+    let taken = cancelled ? nil : name
+    settle()
+    return taken
   }
 
   func cancel() {
     lock.lock()
     cancelled = true
     cancelCount += 1
-    lock.unlock()
+    settle()
   }
 }
 

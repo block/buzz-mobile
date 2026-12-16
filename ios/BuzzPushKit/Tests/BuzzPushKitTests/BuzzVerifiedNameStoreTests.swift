@@ -119,6 +119,42 @@ struct BuzzVerifiedNameStoreTests {
     #expect(loads.value == 0)
   }
 
+  @Test("A waiter runs once, when the read settles or the attempt ends")
+  func whenSettledRunsOnce() throws {
+    let queue = DispatchQueue(label: "reader-test")
+    let callbacks = DispatchQueue(label: "reader-test-callbacks")
+    let reader = BuzzVerifiedNameStore(queue: queue) { _, _ in
+      .init(name: "Mia Example", confirmedAtMilliseconds: Self.confirmedAt)
+    }
+    queue.suspend()
+    let read = try #require(reader.begin(scope: Self.scope, senderPubkey: Self.sender))
+    let settled = Counter()
+    read.whenSettled(on: callbacks) { settled.increment() }
+    callbacks.sync {}
+    #expect(settled.value == 0, "a queued read has not settled")
+    queue.resume()
+    queue.sync {}
+    callbacks.sync {}
+    #expect(settled.value == 1, "finishing the read runs the waiter")
+    read.whenSettled(on: callbacks) { settled.increment() }
+    callbacks.sync {}
+    #expect(settled.value == 2, "a waiter added after the read settled runs at once")
+    #expect(read.takeIfReady(at: Self.ready) == "Mia Example")
+    callbacks.sync {}
+    #expect(settled.value == 2, "taking the name runs no waiter twice")
+
+    queue.suspend()
+    let cancelled = try #require(reader.begin(scope: Self.scope, senderPubkey: Self.sender))
+    let ended = Counter()
+    cancelled.whenSettled(on: callbacks) { ended.increment() }
+    cancelled.cancel()
+    queue.resume()
+    queue.sync {}
+    callbacks.sync {}
+    #expect(ended.value == 1, "cancelling settles the attempt once; the skipped read adds nothing")
+    #expect(cancelled.takeIfReady(at: Self.ready) == nil)
+  }
+
   @Test("The file reader returns only this sign-in's committed window")
   func committedWindowOnDisk() throws {
     let fixture = try Fixture()

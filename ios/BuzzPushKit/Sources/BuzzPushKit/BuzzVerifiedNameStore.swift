@@ -1,9 +1,9 @@
 import Foundation
 
 /// The notification extension's reader for names the app already verified and
-/// published. `begin` only enqueues one bounded file read, so delivery never
-/// waits on storage; a read that isn't finished when the notification is ready
-/// is dropped.
+/// published. `begin` only enqueues one bounded file read. Delivery waits for it
+/// only when the sender has no ordinary name, and never past its deadline; a read
+/// that isn't finished by then is dropped.
 public final class BuzzVerifiedNameStore: BuzzVerifiedNameReading, @unchecked Sendable {
   /// Proposed oldest confirmation a label may have, for maintainers to settle.
   /// Matches the presentation cache's profile freshness.
@@ -70,8 +70,11 @@ public final class BuzzVerifiedNameStore: BuzzVerifiedNameReading, @unchecked Se
       case finished
     }
 
+    private typealias Waiter = (queue: DispatchQueue, action: @Sendable () -> Void)
+
     private let lock = NSLock()
     private var state = State.queued
+    private var waiters: [Waiter] = []
 
     /// Claims the queued work; false once the attempt was taken or cancelled.
     func start() -> Bool {
@@ -84,16 +87,19 @@ public final class BuzzVerifiedNameStore: BuzzVerifiedNameReading, @unchecked Se
 
     func finish(_ label: BuzzVerifiedNameSnapshot.Label?) {
       lock.lock()
-      defer { lock.unlock() }
-      guard case .reading = state else { return }
+      guard case .reading = state else {
+        lock.unlock()
+        return
+      }
       state = .ready(label)
+      settle()
     }
 
     func takeIfReady(at now: Date) -> String? {
       lock.lock()
-      defer { lock.unlock() }
       let current = state
       state = .finished
+      settle()
       guard case .ready(let label?) = current,
         BuzzVerifiedNameStore.isEligible(label, at: now)
       else { return nil }
@@ -102,8 +108,28 @@ public final class BuzzVerifiedNameStore: BuzzVerifiedNameReading, @unchecked Se
 
     func cancel() {
       lock.lock()
-      defer { lock.unlock() }
       state = .finished
+      settle()
+    }
+
+    func whenSettled(on queue: DispatchQueue, _ action: @escaping @Sendable () -> Void) {
+      lock.lock()
+      switch state {
+      case .queued, .reading:
+        waiters.append((queue: queue, action: action))
+        lock.unlock()
+      case .ready, .finished:
+        lock.unlock()
+        queue.async(execute: action)
+      }
+    }
+
+    /// Releases the lock, then runs each waiting action once on its own queue.
+    private func settle() {
+      let settled = waiters
+      waiters = []
+      lock.unlock()
+      for waiter in settled { waiter.queue.async(execute: waiter.action) }
     }
   }
 }
