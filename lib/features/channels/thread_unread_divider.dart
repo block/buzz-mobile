@@ -1,18 +1,26 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/read_state/message_read_state.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import 'channels_provider.dart';
 import 'thread_replies_provider.dart';
 import 'timeline_message.dart';
-import 'unread_badge/observed_unread_event.dart';
 
 typedef ThreadUnreadBoundary = ({String replyId, bool beforeNestedSummary});
 
+@visibleForTesting
+int debugThreadUnreadEvidenceChecks = 0;
+
+@visibleForTesting
+int debugThreadUnreadBoundaryScans = 0;
+
 class _ThreadUnreadEntry {
   ThreadUnreadBoundary? boundary;
+  Set<String>? unreadIds;
 }
 
 /// Captures unread evidence on entry so reading replies cannot move the line.
@@ -78,13 +86,20 @@ class _ThreadUnreadEntry {
       return entryUnreadIds;
     }
     final observed = channels.observedUnreadEventsByChannel[args.channelId];
-    return {
-      ...entryUnreadIds,
-      for (final id in historyIds)
-        if (observed?[id] case final event?)
-          if (_wasUnread(event, args, readState)) id,
-    };
-  }, [entryUnreadIds, historyIds, unreadRevision, readState]);
+    final unread = {...entryUnreadIds};
+    for (final event in observed?.values ?? const <ObservedUnreadEvent>[]) {
+      assert(() {
+        debugThreadUnreadEvidenceChecks++;
+        return true;
+      }());
+      if (historyIds.contains(event.id) && _wasUnread(event, args, readState)) {
+        unread.add(event.id);
+      }
+    }
+    // Revisions for other messages in this channel can leave this set intact.
+    final previous = entry.unreadIds ?? entryUnreadIds;
+    return entry.unreadIds = setEquals(previous, unread) ? previous : unread;
+  }, [entry, entryUnreadIds, historyIds, unreadRevision, readState]);
   // Wait for the first confirmed match, then keep it through read updates.
   final boundary = useMemoized(() {
     if (entry.boundary case final matched?) return matched;
@@ -123,6 +138,10 @@ ThreadUnreadBoundary? _findBoundary(
   Set<String> unreadIds,
   Set<String> savedOnlyIds,
 ) {
+  assert(() {
+    debugThreadUnreadBoundaryScans++;
+    return true;
+  }());
   final visited = <String>{headId};
   final pending = <TimelineMessage>[];
   for (final reply in childrenByParent[headId] ?? const <TimelineMessage>[]) {
