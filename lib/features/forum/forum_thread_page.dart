@@ -288,7 +288,9 @@ class _ThreadContent extends HookConsumerWidget {
                   left: Grid.gutter,
                   right: Grid.gutter,
                   bottom: bottomInset + Grid.xxs,
-                  child: const _AgentRepliesNotice(),
+                  child: const _AgentRepliesNotice(
+                    key: ValueKey('forum-thread-agent-replies-notice'),
+                  ),
                 ),
             ],
           ),
@@ -319,8 +321,8 @@ class _ThreadContent extends HookConsumerWidget {
     );
   }
 
-  /// The post, the count of replies and the replies. The room under the
-  /// last reply for [_AgentRepliesNotice] is there whether or not the notice
+  /// The post, the count of replies and the replies, then room for
+  /// [_AgentRepliesNotice]. The room is there whether or not the notice
   /// shows, so the list is the same length either way.
   Widget _replyList(BuildContext context, double bottomInset) {
     final post = thread.post;
@@ -328,7 +330,7 @@ class _ThreadContent extends HookConsumerWidget {
     return ListView(
       padding: EdgeInsets.only(
         top: frostedAppBarHeight(context),
-        bottom: bottomInset + Grid.xs + _agentRepliesNoticeRoom,
+        bottom: bottomInset + Grid.xs,
       ),
       children: [
         _OriginalPost(post: post),
@@ -377,23 +379,32 @@ class _ThreadContent extends HookConsumerWidget {
               channelId: channelId,
               rootEventId: post.eventId,
             ),
+
+        // A copy of the notice that is laid out and never shown. It takes
+        // the height the notice has at this width and text size, so at the
+        // end of the list the last reply is clear of the notice.
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: Grid.gutter),
+          child: Visibility(
+            visible: false,
+            maintainSize: true,
+            maintainAnimation: true,
+            maintainState: true,
+            child: _AgentRepliesNotice(),
+          ),
+        ),
       ],
     );
   }
 }
 
-/// The height [_AgentRepliesNotice] has at the default text size, and the
-/// gap between it and the bottom of the list.
-const _agentRepliesNoticeRoom = Grid.md + Grid.xxs;
-
 /// Says that the last request for agent replies failed. The agent replies
 /// shown are the ones loaded before it.
 class _AgentRepliesNotice extends StatelessWidget {
-  const _AgentRepliesNotice();
+  const _AgentRepliesNotice({super.key});
 
   @override
   Widget build(BuildContext context) => Material(
-    key: const ValueKey('forum-thread-agent-replies-notice'),
     color: context.colors.surfaceContainerHighest,
     elevation: 2,
     borderRadius: BorderRadius.circular(Radii.row),

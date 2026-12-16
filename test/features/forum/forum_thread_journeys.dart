@@ -78,16 +78,25 @@ List<NostrEvent> _longThread() => [
     ),
 ];
 
-Future<void> _openThread(WidgetTester tester, _ThreadRelay relay) async {
+Future<void> _openThread(
+  WidgetTester tester,
+  _ThreadRelay relay, {
+  TextScaler textScaler = TextScaler.noScaling,
+}) async {
   await tester.pumpWidget(
     _buildLiveForum(
       relay,
-      ForumThreadPage(
-        channelId: _channelId,
-        postEventId: _id(1),
-        currentPubkey: 'self',
-        isMember: true,
-        isArchived: false,
+      Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+          child: ForumThreadPage(
+            channelId: _channelId,
+            postEventId: _id(1),
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
       ),
     ),
   );
@@ -123,7 +132,11 @@ List<NostrEvent> _shortThread() => [
 ];
 
 void _forumThreadJourneys() {
-  const notice = 'Couldn’t load agent replies';
+  // The notice over the list. A copy of it that is never shown keeps its
+  // room at the end of the list, so the text alone does not find it.
+  final notice = find.byKey(
+    const ValueKey('forum-thread-agent-replies-notice'),
+  );
 
   group('forum thread whose agent read fails on a poll', () {
     const replies = ['Desktop reply', 'Forum reply', 'Agent reply'];
@@ -136,7 +149,7 @@ void _forumThreadJourneys() {
       final relay = _ThreadRelay(_shortThread());
       await _openThread(tester, relay);
       expect(find.text('3 replies'), findsOneWidget);
-      expect(find.text(notice), findsNothing);
+      expect(notice, findsNothing);
       final before = places(tester);
 
       // The next poll's agent read fails, and a new forum reply arrives.
@@ -153,20 +166,27 @@ void _forumThreadJourneys() {
         );
       await tester.pump(const Duration(seconds: 10));
       await tester.pump();
-      expect(find.text(notice), findsOneWidget);
+      expect(notice, findsOneWidget);
       expect(find.text('4 replies'), findsOneWidget);
       expect(find.text('Newer forum reply'), findsOneWidget);
       expect(places(tester), before);
+      expect(
+        find.descendant(
+          of: notice,
+          matching: find.text('Couldn’t load agent replies'),
+        ),
+        findsOneWidget,
+      );
       // The notice is over the list, not a row of it.
       expect(
-        find.descendant(of: find.byType(ListView), matching: find.text(notice)),
+        find.descendant(of: find.byType(ListView), matching: notice),
         findsNothing,
       );
 
       relay.agentRepliesError = null;
       await tester.pump(const Duration(seconds: 10));
       await tester.pump();
-      expect(find.text(notice), findsNothing);
+      expect(notice, findsNothing);
       expect(places(tester), before);
       await tester.pumpWidget(const SizedBox());
     });
@@ -201,7 +221,7 @@ void _forumThreadJourneys() {
       final press = await tester.startGesture(place.center);
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pump();
-      expect(find.text(notice), findsOneWidget);
+      expect(notice, findsOneWidget);
       expect(tester.getRect(actions), place);
 
       await press.up();
@@ -215,6 +235,84 @@ void _forumThreadJourneys() {
     });
   });
 
+  group('forum thread scrolled to its end, narrow and at a large text '
+      'size', () {
+    /// Opens the short thread 320 wide at twice the text size, where
+    /// the notice wraps, and scrolls to the end of the replies.
+    Future<_ThreadRelay> openAtEnd(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final relay = _ThreadRelay(_shortThread());
+      await _openThread(tester, relay, textScaler: const TextScaler.linear(2));
+      final position = tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      // The list measures its rows as it reaches them.
+      for (var i = 0; i < 3; i++) {
+        position.jumpTo(position.maxScrollExtent);
+        await tester.pump();
+      }
+      expect(position.pixels, position.maxScrollExtent);
+      expect(position.pixels, greaterThan(0));
+      return relay;
+    }
+
+    final lastReply = find.text('Agent reply');
+
+    testWidgets('the last reply is clear of the notice and keeps its place '
+        'as the notice comes and goes', (tester) async {
+      final relay = await openAtEnd(tester);
+      expect(notice, findsNothing);
+      final place = tester.getRect(lastReply);
+
+      relay.agentRepliesError = _bridgeDown;
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(notice, findsOneWidget);
+      // The notice wrapped: it is taller than one line of it.
+      expect(tester.getSize(notice).height, greaterThan(Grid.xl));
+      expect(tester.getRect(lastReply), place);
+      expect(
+        tester.getRect(lastReply).bottom,
+        lessThanOrEqualTo(tester.getRect(notice).top),
+      );
+
+      relay.agentRepliesError = null;
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(notice, findsNothing);
+      expect(tester.getRect(lastReply), place);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('the last reply is clear of a notice that is there when the '
+        'thread opens', (tester) async {
+      final relay = _ThreadRelay(
+        _shortThread(),
+        agentRepliesError: _bridgeDown,
+      );
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _openThread(tester, relay, textScaler: const TextScaler.linear(2));
+      final position = tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      for (var i = 0; i < 3; i++) {
+        position.jumpTo(position.maxScrollExtent);
+        await tester.pump();
+      }
+
+      expect(notice, findsOneWidget);
+      expect(
+        tester.getRect(find.text('Forum reply')).bottom,
+        lessThanOrEqualTo(tester.getRect(notice).top),
+      );
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
   group('forum thread replies', () {
     testWidgets('newer agent replies take no place from the hundred desktop '
         'and forum replies', (tester) async {
@@ -223,7 +321,7 @@ void _forumThreadJourneys() {
       expect(find.text('105 replies'), findsOneWidget);
       // The oldest reply is the first under the post.
       expect(find.text('Reply 1'), findsOneWidget);
-      expect(find.text(notice), findsNothing);
+      expect(notice, findsNothing);
       await tester.scrollUntilVisible(
         find.text('Agent reply 5'),
         2000,
@@ -243,7 +341,7 @@ void _forumThreadJourneys() {
 
       expect(find.text('100 replies'), findsOneWidget);
       expect(find.text('Reply 1'), findsOneWidget);
-      expect(find.text(notice), findsOneWidget);
+      expect(notice, findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
   });
