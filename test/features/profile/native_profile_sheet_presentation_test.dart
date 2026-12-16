@@ -235,11 +235,16 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     await display(restoring: false);
-    expect(calls, ['prepare', 'present']);
+    final opened = [...calls];
 
+    // Close before asserting, so a failure can't leave a live session behind.
+    // The timed pump lets a fallen-back session's restore wait time out.
     final restored = dismissNativeProfilesForNavigation();
     await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
     await restored;
+    expect(opened, ['prepare', 'present']);
     expect(calls, ['prepare', 'present', 'dismiss', 'reveal']);
   });
 
