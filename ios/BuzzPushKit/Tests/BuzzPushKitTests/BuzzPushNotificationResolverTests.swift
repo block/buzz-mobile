@@ -1554,7 +1554,8 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     cacheOverride: BuzzNotificationCache? = nil,
     now: Date = Date(),
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
-    makeRetrySession: (() -> URLSession)? = nil
+    makeRetrySession: (() -> URLSession)? = nil,
+    tally: BuzzPushWakeTally? = nil
   ) -> BuzzPushNotificationResolver {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [URLProtocolStub.self]
@@ -1565,7 +1566,8 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       notificationCache: cacheOverride ?? makeNotificationCache(communitiesData: communitiesData, fixture: presentationCacheData, now: now),
       assertionIssuer: assertionIssuer,
       now: { now },
-      makeRetrySession: makeRetrySession
+      makeRetrySession: makeRetrySession,
+      tally: tally
     )
   }
 

@@ -51,6 +51,27 @@ class SentryDiagnosticReporter implements DiagnosticReporter {
   });
 
   @override
+  void countPushWake(PushWakeCount wake) => _drop(() {
+    final attributes = {
+      'outcome': SentryAttribute.string(wake.outcome.name),
+      if (wake.reason case final reason?)
+        'reason': SentryAttribute.string(reason.name),
+      if (wake.failure case final failure?)
+        'failure': SentryAttribute.string(failure.name),
+      'age': SentryAttribute.string(wake.age.name),
+    };
+    _metrics
+      ..count('push.wake', 1, attributes: attributes)
+      ..distribution(
+        'push.wake.duration',
+        wake.duration.inMicroseconds / 1000,
+        unit: SentryMetricUnit.millisecond,
+        attributes: attributes,
+      );
+    return null;
+  });
+
+  @override
   void leaveBreadcrumb(DiagnosticBreadcrumb breadcrumb) => _drop(
     () => _hub.addBreadcrumb(switch (breadcrumb) {
       NetworkBreadcrumb(:final event) => Breadcrumb(
