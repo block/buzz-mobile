@@ -19,12 +19,14 @@ void main() {
   late ProviderContainer container;
   late Provider<InviteJoinRecovery> recovery;
   late Future<void> Function(String channelId) join;
+  late Future<bool> Function(String channelId) hasPendingJoin;
 
   setUp(() {
     keys = nostr.Keys.generate();
     scope = InviteJoinRecoveryScope(relayHttpOrigin: _relay, nsec: keys.nsec);
     channels = _Channels();
     join = (channelId) async => channels.joined.add(channelId);
+    hasPendingJoin = (_) async => false;
     // Production builds a fresh recovery for every attempt.
     recovery = Provider((ref) => buildMobileInviteJoinRecovery(ref, scope));
     container = ProviderContainer(
@@ -37,7 +39,11 @@ void main() {
         ),
         channelsProvider.overrideWith(() => channels),
         channelActionsProvider.overrideWith(
-          (ref) => _JoinActions(ref, (channelId) => join(channelId)),
+          (ref) => _JoinActions(
+            ref,
+            (channelId) => join(channelId),
+            (channelId) => hasPendingJoin(channelId),
+          ),
         ),
       ],
     );
@@ -161,10 +167,96 @@ void main() {
         throw const RelayEventRejectedException('blocked: not allowed');
     await expectLater(attempt(), throwsA(isA<RelayEventRejectedException>()));
   });
+
+  // A join the authority hasn't decided is still outstanding. The relay is the
+  // only judge of that, so Retry asks it before sending the join again: a
+  // second request would be stored beside the first, or, at a relay's cap,
+  // refused until the first is decided. Either order of starters, and a
+  // request that is gone (decided, dropped, taken down), behave alike.
+  for (final (name, first, second, onRetry) in [
+    (
+      'general is limited and welcome-everyone is pending',
+      ('general', 'rate-limited: too many requests'),
+      'welcome-everyone',
+      // general now goes through; welcome-everyone still shows as a
+      // nonmember because its request waits.
+      (waiting: {'welcome-everyone'}, fails: false, sent: ['general']),
+    ),
+    (
+      'general is pending and welcome-everyone is limited',
+      ('welcome-everyone', 'rate-limited: too many requests'),
+      'general',
+      (waiting: {'general'}, fails: false, sent: ['welcome-everyone']),
+    ),
+    (
+      'the request was decided or dropped',
+      ('welcome-everyone', 'rate-limited: too many requests'),
+      'general',
+      // The relay no longer returns it: send the join again.
+      (
+        waiting: <String>{},
+        fails: false,
+        sent: ['general', 'welcome-everyone'],
+      ),
+    ),
+    (
+      'the check itself fails',
+      ('welcome-everyone', 'rate-limited: too many requests'),
+      'general',
+      // Not knowing is not a reason to leave the user out.
+      (
+        waiting: {'general'},
+        fails: true,
+        sent: ['general', 'welcome-everyone'],
+      ),
+    ),
+  ]) {
+    test('retry skips only a confirmed pending join: $name', () async {
+      channels.joined.clear();
+      await container.read(activeCommunityProvider.future);
+      setStatus(SessionStatus.connected);
+      final waiting = <String>{};
+      final sent = <String>[];
+      join = (channelId) async {
+        sent.add(channelId);
+        if (channelId == first.$1) {
+          throw RelayEventRejectedException(first.$2);
+        }
+        waiting.add(channelId);
+        throw const MembershipRequestPending('Join requested.');
+      };
+      hasPendingJoin = (channelId) async => waiting.contains(channelId);
+      await expectLater(attempt(), throwsA(isA<RelayEventRejectedException>()));
+      expect(sent, ['general', 'welcome-everyone']);
+      expect(waiting, {second});
+
+      // Retry: the relay now holds exactly what onRetry says it does.
+      sent.clear();
+      waiting
+        ..clear()
+        ..addAll(onRetry.waiting);
+      hasPendingJoin = (channelId) async {
+        if (onRetry.fails) throw Exception('relay unreachable');
+        return waiting.contains(channelId);
+      };
+      join = (channelId) async {
+        sent.add(channelId);
+        channels.joined.add(channelId);
+      };
+      final focus = await attempt();
+
+      expect(sent, onRetry.sent);
+      expect(
+        focus,
+        sent.contains('welcome-everyone') ? 'welcome-everyone' : isNull,
+        reason: 'a channel the user is not in yet is not opened',
+      );
+    });
+  }
 }
 
 class _JoinActions extends ChannelActions {
-  _JoinActions(Ref ref, this.onJoin)
+  _JoinActions(Ref ref, this.onJoin, this.onHasPendingJoin)
     : super(
         ref: ref,
         session: ref.read(relaySessionProvider.notifier),
@@ -176,9 +268,13 @@ class _JoinActions extends ChannelActions {
       );
 
   final Future<void> Function(String channelId) onJoin;
+  final Future<bool> Function(String channelId) onHasPendingJoin;
 
   @override
   Future<void> joinChannel(String channelId) => onJoin(channelId);
+
+  @override
+  Future<bool> hasPendingJoin(String channelId) => onHasPendingJoin(channelId);
 }
 
 class _Channels extends ChannelsNotifier {

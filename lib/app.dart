@@ -111,9 +111,11 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
   final Future<void> Function(String channelId) _joinChannel;
   final String _relayHttpOrigin;
   final bool Function() _isScopeCurrent;
+  final Future<bool> Function(String channelId) _hasPendingJoin;
 
   /// Creates recovery from channel-loading, single-channel lookup, creation,
-  /// and join operations.
+  /// and join operations. [hasPendingJoin] asks the relay whether this account
+  /// already has a join the channel's membership authority hasn't decided.
   MobileInviteJoinRecovery({
     required Future<List<Channel>> Function() loadChannels,
     required Future<Channel?> Function(String channelId) fetchChannel,
@@ -129,12 +131,14 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
     required Future<void> Function(String channelId) joinChannel,
     required String relayHttpOrigin,
     bool Function()? isScopeCurrent,
+    Future<bool> Function(String channelId)? hasPendingJoin,
   }) : _loadChannels = loadChannels,
        _fetchChannel = fetchChannel,
        _createChannel = createChannel,
        _joinChannel = joinChannel,
        _relayHttpOrigin = relayHttpOrigin,
-       _isScopeCurrent = isScopeCurrent ?? _alwaysCurrent;
+       _isScopeCurrent = isScopeCurrent ?? _alwaysCurrent,
+       _hasPendingJoin = hasPendingJoin ?? ((_) async => false);
 
   /// Ensures memberships in the same public starter channels as desktop.
   ///
@@ -215,6 +219,17 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
 
       _ensureScopeCurrent();
       if (!channel.isMember) {
+        // A join the authority hasn't decided is still outstanding: a second
+        // one would store another request, or, at a relay's cap, be refused
+        // until the first is decided. Only the relay knows it is still there
+        // (a decided, withdrawn or dropped request is gone), so ask it. Like
+        // a join stored just now, it doesn't wait on the authority, and it
+        // doesn't open a channel the user isn't in yet.
+        if (await _confirmedPendingJoin(channel.id)) {
+          _ensureScopeCurrent();
+          continue;
+        }
+        _ensureScopeCurrent();
         try {
           await _joinChannel(channel.id);
         } on MembershipRequestPending {
@@ -247,6 +262,17 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
       Error.throwWithStackTrace(refusedForNow, refusedForNowTrace!);
     }
     return welcomeEveryoneId;
+  }
+
+  /// Whether the relay confirms a join still waiting on [channelId]'s
+  /// authority. A check that fails answers no, so the join is sent as it
+  /// would be without the check, and a flaky read can't wedge setup.
+  Future<bool> _confirmedPendingJoin(String channelId) async {
+    try {
+      return await _hasPendingJoin(channelId);
+    } catch (_) {
+      return false;
+    }
   }
 
   static bool _alwaysCurrent() => true;
@@ -372,6 +398,7 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
           ttlSeconds: ttlSeconds,
         ),
     joinChannel: channelActions.joinChannel,
+    hasPendingJoin: channelActions.hasPendingJoin,
     relayHttpOrigin: scope.relayHttpOrigin,
     isScopeCurrent: isScopeCurrent,
   );
