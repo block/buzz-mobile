@@ -157,9 +157,6 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
     var channels = await _loadChannels();
     _ensureScopeCurrent();
     String? welcomeEveryoneId;
-    // A starter join refused for now, rethrown once the rest have run.
-    RelayEventRejectedException? refusedForNow;
-    StackTrace? refusedForNowTrace;
 
     for (final starter in _starterChannels) {
       _ensureScopeCurrent();
@@ -240,18 +237,6 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
           // a channel the user isn't in yet.
           _ensureScopeCurrent();
           continue;
-        } on RelayEventRejectedException catch (rejection, trace) {
-          // `rate-limited:` is temporary: ordinary publish throttling, or a
-          // relay's cap on pending requests (NIP-MA). The other starters
-          // shouldn't wait behind it, but setup isn't done either: it fails
-          // after the loop, stays incomplete, and Retry sends the join again.
-          if (rejection.reason != RelayReason.rateLimited) rethrow;
-          _ensureScopeCurrent();
-          if (refusedForNow == null) {
-            refusedForNow = rejection;
-            refusedForNowTrace = trace;
-          }
-          continue;
         }
         _ensureScopeCurrent();
       }
@@ -260,9 +245,6 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
       }
     }
 
-    if (refusedForNow != null) {
-      Error.throwWithStackTrace(refusedForNow, refusedForNowTrace!);
-    }
     return welcomeEveryoneId;
   }
 
