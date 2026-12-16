@@ -1,6 +1,6 @@
 part of 'catch_up_feed.dart';
 
-/// Publish known updates immediately. Only a complete window can clear the icon.
+/// Publish known updates after read sync. Only a complete window can clear the icon.
 final attentionBadgeProvider = Provider<int?>((ref) {
   final auth = ref.watch(authProvider);
   if (auth.isLoading) return null;
@@ -8,7 +8,19 @@ final attentionBadgeProvider = Provider<int?>((ref) {
     case AuthStatus.unauthenticated:
       return 0;
     case AuthStatus.authenticated:
-      final count = ref.watch(catchUpCountProvider);
+      if (!ref.watch(readStateProvider.select((reads) => reads.isReady))) {
+        return null;
+      }
+      final channelsReady = ref.watch(
+        channelsProvider.select(
+          (channels) => !channels.isLoading && channels.asData != null,
+        ),
+      );
+      if (!channelsReady || ref.watch(myPubkeyProvider) == null) return null;
+      // A cached recap can contain rows from the previous community.
+      final count = ref.watch(_activityAvailableProvider)
+          ? ref.watch(catchUpCountProvider)
+          : ref.watch(_attentionInventoryProvider).count;
       if (count == 0 && !ref.watch(catchUpCountReadyProvider)) return null;
       return count;
     default:
@@ -105,6 +117,61 @@ final attentionGroupsProvider = Provider.autoDispose<List<AttentionGroup>?>((
   ];
 });
 
+// Scope each cache to one account and observed registry.
+final _soloBadgeCacheProvider = Provider((ref) {
+  ref.watch(channelsProvider.notifier);
+  ref.watch(relayConfigProvider);
+  ref.watch(myPubkeyProvider);
+  return <String, _SoloBadge>{};
+});
+
+typedef _SoloBadge = ({int revision, Map<String, int?> markers, bool unread});
+
+bool _soloUnread(
+  String id,
+  Map<String, Map<String, ObservedUnreadEvent>> observed,
+  ReadStateState reads,
+  Map<String, _SoloBadge> cache,
+) {
+  final revision = observed is ObservedUnreadSnapshot
+      ? observed.revisionOf(id)
+      : null;
+  final old = cache[id];
+  if (old != null &&
+      old.revision == revision &&
+      old.markers.entries.every(
+        (m) => reads.effectiveTimestamp(m.key) == m.value,
+      )) {
+    return old.unread;
+  }
+
+  // A channel or catch-up read covers the entire prefix. Only records
+  // beyond it depend on individual message and thread markers.
+  final markers = <String, int?>{};
+  int? marker(String key) =>
+      markers.putIfAbsent(key, () => reads.effectiveTimestamp(key));
+  final channel = marker(id) ?? 0;
+  final activity = marker(activityContextKey(id)) ?? 0;
+  final unread =
+      observed[id]?.values.any((record) {
+        final e = record.recapEvent;
+        if (record.activityEvent != null ||
+            e == null ||
+            e.createdAt <= channel ||
+            (record.channelCatchUp && e.createdAt <= activity) ||
+            e.content.trim().isEmpty) {
+          return false;
+        }
+        return e.createdAt >
+            (observedUnreadEventReadAt(record, id, marker) ?? 0);
+      }) ??
+      false;
+  if (revision != null) {
+    cache[id] = (revision: revision, markers: markers, unread: unread);
+  }
+  return unread;
+}
+
 /// Count distinct unread destinations, without building, sorting or naming
 /// cards. A relay item and its observed copy share the same destination.
 final _attentionInventoryProvider = Provider((ref) {
@@ -141,29 +208,16 @@ final _attentionInventoryProvider = Provider((ref) {
       .read(channelsProvider.notifier)
       .observedUnreadEventsByChannel;
   final forced = reads.locallyForcedChannelIds;
+  final cache = ref.watch(_soloBadgeCacheProvider);
+  cache.removeWhere((id, _) => !joined.containsKey(id));
   final manual = <Channel>[];
   for (final c in joined.values) {
     // DM recaps already enter the inbox as Activity events. Only Solo
     // can contribute a recap that did not appear in those rows.
-    if (!c.isDm && c.isSoloChat(legacy)) {
-      for (final record
-          in observed[c.id]?.values ?? const <ObservedUnreadEvent>[]) {
-        if (record.activityEvent != null) continue;
-        final e = record.recapEvent;
-        if (e == null ||
-            e.content.trim().isEmpty ||
-            e.createdAt <=
-                (observedUnreadEventReadAt(
-                      record,
-                      c.id,
-                      reads.effectiveTimestamp,
-                    ) ??
-                    0)) {
-          continue;
-        }
-        add(c.id, 'solo');
-        break;
-      }
+    if (!c.isDm &&
+        c.isSoloChat(legacy) &&
+        _soloUnread(c.id, observed, reads, cache)) {
+      add(c.id, 'solo');
     }
     if (forced.contains(c.id) && !scopes.containsKey(c.id)) manual.add(c);
   }

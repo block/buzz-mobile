@@ -391,6 +391,7 @@ class ActivityPage extends HookConsumerWidget {
       final observed = directory.observedUnreadEventsByChannel[id];
       bool missing(String key, int at) =>
           at <= item.latestActivityAt && !marks.containsKey(key);
+      final notifier = ref.read(readStateProvider.notifier);
       final solo = soloMarks.containsKey(item);
       if (solo) {
         if (!marks.keys.every(
@@ -404,7 +405,10 @@ class ActivityPage extends HookConsumerWidget {
             return null;
           }
         }
-        return activityContextKey(id);
+        final frontier = activityContextKey(id);
+        return notifier.coversUndisplayedMark(id, frontier, marks)
+            ? null
+            : frontier;
       }
       final root = item.threadRootId;
       final threadOnly =
@@ -421,15 +425,8 @@ class ActivityPage extends HookConsumerWidget {
           (!threadOnly || threadReferenceOf(e.tags).rootId == root);
       if (current.any((g) => g.events.any(hidden))) return null;
       final reads = ref.read(readStateProvider);
-      // A mute or an older read window can hide a manually unread post.
-      // Advancing the frontier past its baseline would release that mark.
-      for (final force in reads.forcedUnreadContexts.entries) {
-        if (force.value == id &&
-            force.key.startsWith(msgContextPrefix) &&
-            !marks.containsKey(force.key.substring(msgContextPrefix.length))) {
-          return null;
-        }
-      }
+      final frontier = threadOnly ? threadContextKey(root) : id;
+      if (notifier.coversUndisplayedMark(id, frontier, marks)) return null;
       for (final row in ref.read(inboxItemsProvider)) {
         for (final e in row.groupItems) {
           if (hidden(e) &&
@@ -449,7 +446,7 @@ class ActivityPage extends HookConsumerWidget {
           }
         }
       }
-      return threadOnly ? threadContextKey(root) : id;
+      return frontier;
     }
 
     void markItemRead(InboxItem item) {

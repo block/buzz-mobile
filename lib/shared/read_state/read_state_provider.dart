@@ -347,6 +347,30 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     return true;
   }
 
+  /// Could advancing this frontier release a hidden local message mark?
+  bool coversUndisplayedMark(
+    String channelId,
+    String frontier,
+    Map<String, int> displayed,
+  ) {
+    for (final entry in state.forcedUnreadContexts.entries) {
+      if (entry.value != channelId ||
+          !entry.key.startsWith(msgContextPrefix) ||
+          displayed.containsKey(entry.key.substring(msgContextPrefix.length))) {
+        continue;
+      }
+      if (frontier == channelId) return true;
+      final force = _forcedUnreadContexts[entry.key];
+      if (force == null) continue;
+      final root = force.threadRootId;
+      if (root != null && frontier == threadContextKey(root)) return true;
+      if (force.channelCatchUp && frontier == activityContextKey(channelId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// End a manual unread without moving any read marker. Reading to the
   /// bottom of a channel the reader marked unread uses this: it ends the
   /// manual unread but must not read mentions or replies the reader has not

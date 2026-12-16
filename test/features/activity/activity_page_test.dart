@@ -998,9 +998,15 @@ void main() {
     },
   );
 
-  for (final hidden in [false, true]) {
+  for (final (hidden, thread) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
     testWidgets(
-      hidden
+      thread
+          ? 'an unrelated manual mark allows one frontier for 900 replies'
+          : hidden
           ? 'a grouped DM swipe preserves a hidden manual unread post'
           : 'People reads a complete 900-message DM with one frontier',
       (tester) async {
@@ -1025,7 +1031,11 @@ void main() {
           createdAt: now - age,
           channelId: 'dm1',
           channelName: '',
-          tags: const [],
+          tags: thread
+              ? const [
+                  ['e', threadIdRoot1, '', 'reply'],
+                ]
+              : const [],
           category: 'activity',
         );
 
@@ -1037,7 +1047,9 @@ void main() {
         await tester.pumpWidget(
           await buildTestable(
             senderFilter: sender,
-            forced: hidden ? const {'msg:older': 'dm1'} : const {'dm1': 'dm1'},
+            forced: hidden || thread
+                ? const {'msg:older': 'dm1'}
+                : const {'dm1': 'dm1'},
             channels: [dmChannel],
             feed: HomeFeedResponse(
               mentions: const [],
@@ -1056,7 +1068,14 @@ void main() {
         final reads = ProviderScope.containerOf(
           tester.element(find.byType(ActivityPage)),
         ).read(readStateProvider).contexts;
-        expect(reads, {if (hidden) 'msg:m-0': now - 1 else 'dm1': now - 1});
+        expect(reads, {
+          if (hidden)
+            'msg:m-0': now - 1
+          else if (thread)
+            threadContextKey(threadIdRoot1): now - 1
+          else
+            'dm1': now - 1,
+        });
       },
     );
   }

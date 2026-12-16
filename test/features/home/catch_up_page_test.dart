@@ -133,6 +133,8 @@ Future<void> _openHome(
   bool forum = false,
   bool includeDm = false,
   bool groupDm = false,
+  Future<HomeFeedResponse> Function()? activityLoad,
+  List<InboxItem>? observedRows,
   List<InboxItem>? inbox,
   ValueNotifier<List<InboxItem>>? liveInbox,
   List<NostrEvent> history = const [],
@@ -311,7 +313,11 @@ Future<void> _openHome(
           ),
         readStateProvider.overrideWith(reads ?? _Reads.new),
         userCacheProvider.overrideWith(_Profiles.new),
-        observedInboxItemsProvider.overrideWith(readInbox),
+        if (activityLoad != null)
+          activityProvider.overrideWithBuild((ref, notifier) => activityLoad()),
+        observedInboxItemsProvider.overrideWith(
+          observedRows == null ? readInbox : (_) => observedRows,
+        ),
         inboxItemsProvider.overrideWith(readInbox),
       ],
       child: MaterialApp(
@@ -350,6 +356,93 @@ Future<void> _scrollToCard(WidgetTester tester, String section) async {
 }
 
 void main() {
+  testWidgets(
+    'partial history waits for read sync before publishing the badge',
+    (tester) async {
+      for (final alreadyRead in [true, false]) {
+        const prior = {'Walkthrough prep': 100, 'msg:reply': 100};
+        final reads = _Reads(
+          initial: const ReadStateState(
+            isReady: false,
+            pubkey: 'reader',
+            contexts: prior,
+            version: 0,
+          ),
+        );
+        await _openHome(
+          tester,
+          reads: () => reads,
+          historyReady: false,
+          page: Consumer(
+            builder: (context, ref, _) =>
+                Text('Badge ${ref.watch(attentionBadgeProvider)}'),
+          ),
+        );
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(Text)),
+        );
+        expect(scope.read(catchUpCountProvider), 1);
+        expect(find.text('Badge null'), findsOneWidget);
+        reads.apply(
+          ReadStateState(
+            isReady: true,
+            pubkey: 'reader',
+            contexts: {...prior, if (alreadyRead) 'msg:mention': 99},
+            version: 1,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(scope.read(catchUpCountProvider), alreadyRead ? 0 : 1);
+        expect(
+          find.text(alreadyRead ? 'Badge null' : 'Badge 1'),
+          findsOneWidget,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
+  testWidgets(
+    'badge waits for channels and ignores stale Activity during reload',
+    (tester) async {
+      final response = HomeFeedResponse(
+        mentions: [],
+        needsAction: [],
+        activity: [],
+        agentActivity: [],
+      );
+      final pending = Completer<HomeFeedResponse>();
+      var reload = false;
+      await _openHome(
+        tester,
+        includeDm: true,
+        historyReady: false,
+        activityLoad: () async => reload ? pending.future : response,
+        observedRows: inboxRows('Observed mention'),
+        page: Consumer(
+          builder: (context, ref, _) =>
+              Text('Badge ${ref.watch(attentionBadgeProvider)}'),
+        ),
+      );
+      final scope = ProviderScope.containerOf(
+        tester.element(find.text('Badge 5')),
+      );
+      final directory = scope.read(channelsProvider.notifier) as _Channels;
+      final channels = scope.read(channelsProvider).requireValue;
+      directory.reload();
+      await tester.pump();
+      expect(scope.read(attentionBadgeProvider), isNull);
+      reload = true;
+      scope.invalidate(activityProvider);
+      directory.loaded(channels);
+      await tester.pump();
+      expect(scope.read(attentionBadgeProvider), 3);
+      pending.complete(response);
+      await tester.pumpAndSettle();
+      expect(scope.read(attentionBadgeProvider), 5);
+    },
+  );
+
   testWidgets(
     'partial counts publish all known updates and defer only the clear',
     (tester) async {
@@ -398,6 +491,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(scope.read(attentionBadgeProvider), 5);
     expect(directory.dmWindowReads, 0);
+    final reads = scope.read(readStateProvider.notifier) as _Reads;
+    reads.markContextRead(activityContextKey('Walkthrough prep'), 100);
+    expect(scope.read(attentionBadgeProvider), 4);
+    final scans = directory.soloWindowReads;
+    reads.markContextRead('unrelated', 101);
+    scope.invalidate(observedInboxItemsProvider);
+    scope.invalidate(inboxItemsProvider);
+    await tester.pumpAndSettle();
+    expect(scope.read(attentionBadgeProvider), 4);
+    expect(directory.soloWindowReads, scans);
+    directory.deliver(
+      const ObservedUnreadEvent(
+        id: 'fresh',
+        createdAt: 102,
+        rootId: null,
+        highPriority: false,
+        countsTowardBadge: false,
+        channelCatchUp: true,
+        recapEvent: NostrEvent(
+          id: 'fresh',
+          pubkey: author,
+          createdAt: 102,
+          kind: 9,
+          tags: [],
+          content: 'New message',
+          sig: '',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(scope.read(attentionBadgeProvider), 5);
     final subscription = scope.listen(attentionGroupsProvider, (_, _) {});
     addTearDown(subscription.close);
     expect(subscription.read(), hasLength(5));

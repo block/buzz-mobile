@@ -549,8 +549,14 @@ final catchUpCountProvider = Provider<int?>((ref) {
   return ref.watch(_attentionInventoryProvider).count;
 });
 
+final _activityAvailableProvider = Provider(
+  (ref) => ref.watch(
+    activityProvider.select((feed) => !feed.isLoading && feed.asData != null),
+  ),
+);
+
 final _homeInboxProvider = Provider(
-  (ref) => ref.watch(activityProvider).asData == null
+  (ref) => !ref.watch(_activityAvailableProvider)
       ? ref.watch(observedInboxItemsProvider)
       : ref.watch(inboxItemsProvider),
 );
