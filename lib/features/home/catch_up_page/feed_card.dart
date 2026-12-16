@@ -5,6 +5,7 @@ class _FeedCard extends HookConsumerWidget {
     required super.key,
     required this.item,
     this.openOnStack = false,
+    this.onSwipedRead,
     required this.strokeColor,
     required this.cardColor,
   });
@@ -14,6 +15,9 @@ class _FeedCard extends HookConsumerWidget {
   final CatchUpEntry? item;
   final Color strokeColor, cardColor;
   final bool openOnStack;
+
+  /// A swipe marked this card read; the height is the slot it may vacate.
+  final ValueChanged<double>? onSwipedRead;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final duoRoute =
@@ -555,18 +559,22 @@ class _FeedCard extends HookConsumerWidget {
       explicitChildNodes: true,
       onTap: openCard,
       onTapHint: replyOnTap ? 'Reply' : null,
-      child: InboxReadSwipe(
-        id: item.id,
-        onAction: () => markRead(item),
-        collapses: true,
-        margin: const EdgeInsets.only(bottom: Grid.half),
-        child: Card(
-          margin: EdgeInsets.zero,
-          elevation: 0,
-          color: cardColor,
-          shape: cardShape,
-          clipBehavior: Clip.antiAlias,
-          child: content,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: Grid.half),
+        child: InboxReadSwipe(
+          id: item.id,
+          onAction: () {
+            onSwipedRead?.call(context.size?.height ?? 0);
+            markRead(item);
+          },
+          child: Card(
+            margin: EdgeInsets.zero,
+            elevation: 0,
+            color: cardColor,
+            shape: cardShape,
+            clipBehavior: Clip.antiAlias,
+            child: content,
+          ),
         ),
       ),
     );

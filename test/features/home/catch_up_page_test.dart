@@ -2469,26 +2469,35 @@ void main() {
     await drag.moveBy(const Offset(-260, 0));
     await tester.pump();
     expect(tester.widget<CircularProgressIndicator>(indicator).value, 1);
-    final slot = find.ancestor(
-      of: swipe,
-      matching: find.byType(SizeTransition),
-    );
-    final full = tester.getSize(slot.first).height;
     expect(
       tester.getSize(card).width,
-      tester.getSize(slot.first).width,
+      tester.getSize(swipe).width,
       reason: 'a card with short text still fills the feed width',
     );
+    // The nearest card below must slide up into the space, not jump.
+    double top(Element card) =>
+        (card.renderObject! as RenderBox).localToGlobal(Offset.zero).dy;
+    final below =
+        find
+            .byType(Card)
+            .evaluate()
+            .where((other) => top(other) > before.top)
+            .toList()
+          ..sort((a, b) => top(a).compareTo(top(b)));
+    final next = below.first;
+    final start = top(next);
     await drag.up();
-    // The cards below slide up into the gap; they must not jump.
-    var closing = false;
-    for (var frame = 0; frame < 60 && slot.evaluate().isNotEmpty; frame++) {
+    final tops = <double>[];
+    for (var frame = 0; frame < 60 && next.mounted; frame++) {
       await tester.pump(const Duration(milliseconds: 16));
-      if (slot.evaluate().isEmpty) break;
-      final height = tester.getSize(slot.first).height;
-      closing |= height > 0 && height < full;
+      if (next.mounted) tops.add(top(next));
     }
-    expect(closing, isTrue, reason: 'the gap closes over several frames');
+    expect(tops.last, lessThan(start));
+    expect(
+      tops.where((y) => y < start - 1 && y > tops.last + 1),
+      isNotEmpty,
+      reason: 'the space closes over several frames',
+    );
     await tester.pumpAndSettle();
     expect(
       reads
