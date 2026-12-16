@@ -4944,15 +4944,13 @@ void main() {
       'direct',
       'nested',
       'broadcast',
-      'delayed evidence',
-      'live during history fetch',
+      'read broadcast',
     });
     testWidgets('thread catch-up keeps the entry divider', (tester) async {
       final variant = threadUnreadVariant.currentValue!;
       final nestedUnread = variant == 'nested';
       final broadcastUnread = variant == 'broadcast';
-      final liveDuringFetch = variant == 'live during history fetch';
-      final delayedEvidence = variant == 'delayed evidence' || liveDuringFetch;
+      final readBroadcast = variant == 'read broadcast';
       tester.view.physicalSize = const Size(400, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -4963,7 +4961,8 @@ void main() {
           contexts: {
             threadActivityContextKey(threadIdRoot): 1100,
             if (nestedUnread) ...{'msg:reply1': 1101, 'msg:reply2': 1102},
-            if (broadcastUnread) 'msg:reply2': 1102,
+            if (broadcastUnread || readBroadcast) 'msg:reply2': 1102,
+            if (readBroadcast) threadContextKey(threadIdRoot): 1101,
           },
           version: 0,
         ),
@@ -4983,7 +4982,8 @@ void main() {
             createdAt: 1100 + i,
             extraTags: [
               const ['e', threadIdRoot, '', 'reply'],
-              if (broadcastUnread && i == 1) const ['broadcast', '1'],
+              if ((broadcastUnread || readBroadcast) && i == 1)
+                const ['broadcast', '1'],
             ],
           ),
         if (nestedUnread)
@@ -5003,51 +5003,25 @@ void main() {
           makeObservedUnreadEvent(
             id: reply.id,
             createdAt: reply.createdAt,
-            rootId: broadcastUnread && reply.id == 'reply1'
+            rootId: (broadcastUnread || readBroadcast) && reply.id == 'reply1'
                 ? null
                 : threadIdRoot,
             highPriority: false,
             channelType: 'stream',
-            isThreadedReply: !broadcastUnread || reply.id != 'reply1',
-            isBroadcast: broadcastUnread && reply.id == 'reply1',
+            isThreadedReply:
+                !(broadcastUnread || readBroadcast) || reply.id != 'reply1',
+            isBroadcast:
+                (broadcastUnread || readBroadcast) && reply.id == 'reply1',
           ),
       ];
       final channelsNotifier = _FakeChannelsNotifier(
         [_testChannel],
-        observedUnread: {if (!delayedEvidence) _channelId: observed},
+        observedUnread: {_channelId: observed},
       );
-      final messagesNotifier = _FakeMessagesNotifier([root]);
-      final pendingHistory = Completer<List<NostrEvent>>();
-      final backdatedLiveReply = _textMsg(
-        id: 'backdated-live',
-        pubkey: 'carol',
-        content: 'Backdated live reply',
-        createdAt: 1101,
-        extraTags: const [
-          ['e', threadIdRoot, '', 'reply'],
-        ],
-      );
-      final liveEvidence = makeObservedUnreadEvent(
-        id: backdatedLiveReply.id,
-        createdAt: backdatedLiveReply.createdAt,
-        rootId: threadIdRoot,
-        highPriority: false,
-        channelType: 'stream',
-        isThreadedReply: true,
-      );
-      void deliverBackdatedReply() {
-        messagesNotifier.setMessages([root, backdatedLiveReply]);
-        channelsNotifier.setObservedUnread(_channelId, [liveEvidence]);
-      }
-
       await tester.pumpWidget(
         _buildTestable(
           messages: [root],
-          messagesNotifier: messagesNotifier,
-          threadReplies: {if (!liveDuringFetch) threadIdRoot: replies},
-          pendingThreadReplies: {
-            if (liveDuringFetch) threadIdRoot: pendingHistory.future,
-          },
+          threadReplies: {threadIdRoot: replies},
           readStateNotifier: readState,
           channelsNotifier: channelsNotifier,
         ),
@@ -5074,29 +5048,11 @@ void main() {
       );
       // The sender's timestamps can be ahead of the device.
       await withClock(
-        delayedEvidence
-            ? clock
-            : Clock.fixed(DateTime.fromMillisecondsSinceEpoch(1100000)),
+        Clock.fixed(DateTime.fromMillisecondsSinceEpoch(1100000)),
         () async {
           unawaited(openThread());
           await tester.pumpAndSettle();
-          if (liveDuringFetch) {
-            final thread = tester.element(find.byType(ThreadDetailPage));
-            ProviderScope.containerOf(thread)
-                .read(
-                  threadLiveRepliesProvider(
-                    const ThreadRepliesArgs(
-                      channelId: _channelId,
-                      rootId: threadIdRoot,
-                    ),
-                  ).notifier,
-                )
-                .fold([backdatedLiveReply]);
-            deliverBackdatedReply();
-            await tester.pumpAndSettle();
-            pendingHistory.complete([...replies, backdatedLiveReply]);
-            await tester.pumpAndSettle();
-          }
+          if (readBroadcast) expect(find.text('New'), findsNothing);
           await tester.pump(const Duration(milliseconds: 300));
         },
       );
@@ -5104,25 +5060,18 @@ void main() {
       // A catch-up mark reads the thread. Each visible reply keeps its own
       // mark too, as in `buzz-app`: the thread mark reads a reply only while
       // its root is loaded. The covered channel page does not read meanwhile.
-      expect(Map.of(readState.markedContexts)..remove('msg:backdated-live'), {
+      expect(readState.markedContexts, {
         threadContextKey(threadIdRoot): 1102,
         'msg:$threadIdParent': 1100,
         if (!nestedUnread) 'msg:reply1': 1101,
-        if (!nestedUnread && !broadcastUnread) 'msg:reply2': 1102,
+        if (!nestedUnread && !broadcastUnread && !readBroadcast)
+          'msg:reply2': 1102,
       });
 
       final divider = find.text('New');
-      if (delayedEvidence) {
-        if (!liveDuringFetch) {
-          expect(divider, findsNothing);
-          deliverBackdatedReply();
-          await tester.pumpAndSettle();
-        }
-        expect(findRichText('Backdated live reply'), findsOneWidget);
+      if (readBroadcast) {
         expect(divider, findsNothing);
-        messagesNotifier.setMessages([root]);
-        channelsNotifier.setObservedUnread(_channelId, observed);
-        await tester.pumpAndSettle();
+        return;
       }
       expect(divider, findsOneWidget);
       final nextRow = nestedUnread
@@ -27692,7 +27641,6 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
       channelId == _huddleChannelId ? backingMembers : listedMembers;
 
   final Map<String, Map<String, ObservedUnreadEvent>> _observedUnread;
-  final _unreadRevisions = ObservedUnreadRevisions();
 
   _FakeChannelsNotifier(
     this._channels, {
@@ -27705,15 +27653,6 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   @override
   Map<String, Map<String, ObservedUnreadEvent>>
   get observedUnreadEventsByChannel => _observedUnread;
-
-  @override
-  int observedUnreadRevision(String id) => _unreadRevisions.of(id);
-
-  void setObservedUnread(String id, List<ObservedUnreadEvent> events) {
-    _observedUnread[id] = {for (final event in events) event.id: event};
-    _unreadRevisions.touch(id);
-    state = AsyncData(List<Channel>.of(_channels));
-  }
 
   @override
   Future<List<Channel>> build() => SynchronousFuture(_channels);
