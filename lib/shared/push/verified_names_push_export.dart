@@ -157,6 +157,25 @@ typedef _SentName = ({String? head, int confirmedAt, bool hidden});
 /// fingerprint, and what it holds for each subject in it.
 typedef _Sent = ({String fingerprint, Map<String, _SentName> names});
 
+/// What a farewell knows of the sign-in it writes to: the signer
+/// observations it has not received, whether it was told a signer and which,
+/// the last frame with names it received, and the latest observation
+/// accounted for.
+typedef _FarewellState = ({
+  List<(int, VerifiedProfileExport)> seen,
+  bool told,
+  String? last,
+  _Sent? sent,
+  int through,
+});
+
+/// A farewell whose write failed, sent again ahead of the next share.
+typedef _Retry = ({
+  _Target leaving,
+  VerifiedProfileExport? export,
+  _FarewellState state,
+});
+
 /// The notification sign-in a target's facts belong to.
 String _binding(Community community, String session) =>
     '${community.id}\n$session';
@@ -299,7 +318,11 @@ _SentName _sentName(
 /// before the change. A confirmed change is delivered even while discovery
 /// is unavailable, which adds no fact. A signer change is never sent as a
 /// disable. Leaving a community still delivers what its sign-in has not
-/// received, since the extension keeps showing that community's names.
+/// received, since the extension keeps showing that community's names: a
+/// signer change even with no names yet, and a confirmed signer change or
+/// disable even while discovery is unavailable. A failed farewell goes again
+/// ahead of the next share. Once its community is active again, a failure
+/// drops it, so it never follows that sign-in's newer names.
 final verifiedNamesPushExportProvider = Provider<void>((ref) {
   Timer? pending;
   var tail = Future<void>.value();
@@ -317,6 +340,9 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
   String? bound;
   // The last target shared with under [bound], where a farewell goes.
   _Target? boundTarget;
+  // Farewells whose write failed, per community left, sent again ahead of
+  // the next share.
+  final retries = <String, _Retry>{};
 
   _Target? target() {
     if (defaultTargetPlatform != TargetPlatform.iOS) return null;
@@ -351,20 +377,15 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
       );
 
   /// Delivers what [leaving]'s sign-in has not received of [export], the last
-  /// thing it was confirmed: a pending signer change first, then the names,
-  /// when they are news. Another community is active by then, so this writes
-  /// only to that sign-in, and only while the extension still holds it.
+  /// thing it was confirmed, or null when discovery was unavailable: a
+  /// pending signer change first, then the names, when they are news. Another
+  /// community is active by then, so this writes only to that sign-in, and
+  /// only while the extension still holds it. A failed write is kept for the
+  /// next share to send again.
   Future<void> farewell(
     _Target leaving,
-    VerifiedProfileExport export,
-    ({
-      List<(int, VerifiedProfileExport)> seen,
-      bool told,
-      String? last,
-      _Sent? sent,
-      int through,
-    })
-    state,
+    VerifiedProfileExport? export,
+    _FarewellState state,
   ) async {
     final encode = ref.read(verifiedNamesPushEncoderProvider);
     final writer = ref.read(verifiedNamesPushWriterProvider);
@@ -382,16 +403,37 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
         through: through,
       );
       if (next == null) return;
-      // Names never confirmed under that sign-in are no news to it.
+      // A frame without names is news only to a sign-in that may hold
+      // another signer: one told a different signer, or none this run, as
+      // it may still hold an earlier run's. A disable always goes.
+      final names = next.request.export;
       if (next.fingerprint != null &&
-          !export.disabled &&
-          export.confirmations.isEmpty) {
+          !names.disabled &&
+          names.confirmations.isEmpty &&
+          told &&
+          last == next.authority) {
         return;
       }
       try {
         await writer(await encode(next.request));
       } catch (error) {
         debugPrint('[VerifiedNamesPushExport] farewell failed: $error');
+        // Sent again ahead of the next share, unless that sign-in is bound
+        // again: its newer names may already have gone out.
+        if (ref.mounted &&
+            bound != _binding(leaving.community, leaving.session)) {
+          retries[id] = (
+            leaving: leaving,
+            export: export,
+            state: (
+              seen: seen,
+              told: told,
+              last: last,
+              sent: sent,
+              through: through,
+            ),
+          );
+        }
         return;
       }
       told = true;
@@ -422,10 +464,11 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
       // The extension keeps showing the names of a community left behind, so
       // what its sign-in has not received still goes to it, ahead of any
       // later write. A new session of the same community has names of its
-      // own instead.
+      // own instead. With discovery unavailable there is no export to hand
+      // over, but a signer change or disable already confirmed still goes.
       if ((boundTarget, previous) case (
         final leaving?,
-        final export?,
+        final export,
       ) when leaving.community.id != community?.id) {
         final id = leaving.community.id;
         final state = (
@@ -470,6 +513,14 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
   Future<void> share() async {
     final encode = ref.read(verifiedNamesPushEncoderProvider);
     final writer = ref.read(verifiedNamesPushWriterProvider);
+    // Failed farewells go first, as a failed share goes with the next change.
+    for (final id in List.of(retries.keys)) {
+      if (!ref.mounted) return;
+      if (retries.remove(id) case final retry?) {
+        await farewell(retry.leaving, retry.export, retry.state);
+      }
+    }
+    if (!ref.mounted) return;
     while (true) {
       final current = target();
       if (current == null) return;

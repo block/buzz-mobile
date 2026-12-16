@@ -460,6 +460,14 @@ void main() {
   });
 
   _exportTest('leaving a community still tells its sign-in what changed', (h) {
+    final elsewhere = Community(
+      id: 'community-2',
+      name: 'Other',
+      relayUrl: 'https://other.test',
+      nsec: relayKeysOther().nsec,
+      pushNotificationsEnabled: true,
+      addedAt: DateTime.utc(2026),
+    );
     h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
     h.start([subjectA]);
     h.settle(verifiedNamesPushExportDebounce);
@@ -467,21 +475,16 @@ void main() {
 
     // A withdraws, and the user switches communities within the debounce.
     // The extension keeps showing this community's names, so the withdrawal
-    // still goes to its sign-in.
+    // still goes to its sign-in. Its first write fails, so it goes again
+    // ahead of the next share.
     h.relay.deliver(
       signedProjection(retractionTags(subjectA), createdAt: 2200),
     );
     h.settle();
-    h.switchTo(
-      Community(
-        id: 'community-2',
-        name: 'Other',
-        relayUrl: 'https://other.test',
-        nsec: relayKeysOther().nsec,
-        pushNotificationsEnabled: true,
-        addedAt: DateTime.utc(2026),
-      ),
-    );
+    h.failures = 1;
+    h.switchTo(elsewhere);
+    expect(h.writeAttempts, 2);
+    expect(h.sent, hasLength(1), reason: 'the farewell failed');
     h.settle(verifiedNamesPushExportDebounce * 2);
 
     expect(h.sent, hasLength(2));
@@ -490,6 +493,112 @@ void main() {
     expect(farewell['notificationSessionId'], 'session-1');
     final head = (farewell['heads']! as List).single as Map;
     expect((head['event'] as Map)['created_at'], 2200);
+
+    // Back here, the new sign-in is told the signer. The relay then rotates
+    // it, which confirms no name yet, and the write telling the extension
+    // fails before the user leaves again. The farewell has no names to
+    // carry, but it still tells the sign-in, or the extension would keep
+    // showing names the old signer confirmed.
+    final directory = h.container.read(verifiedProfilesProvider.notifier);
+    final config = h.container.read(relayConfigProvider);
+    h.switchTo(h.community);
+    h.settle(const Duration(minutes: 5));
+    expect(h.sent, hasLength(3));
+    expect(h.sent.last['communityId'], 'community-1');
+    expect(h.sent.last['authority'], authority.pubkey);
+    final other = VerifiedProfileAuthority(
+      pubkey: relayKeysOther().public,
+      multipleIssuers: false,
+    );
+    final rotating = h.sent.length;
+    final reads = h.relay.holdReq();
+    final queries = h.relay.holdQuery();
+    h.failures = 99;
+    h.discovery = discoveryDocument(other);
+    h.settle(const Duration(minutes: 5));
+    expect(directory.confirmedExport(config)?.authority, other.pubkey);
+    expect(directory.confirmedExport(config)?.confirmations, isEmpty);
+    expect(h.sent, hasLength(rotating), reason: 'the rotation write failed');
+    h.failures = 0;
+    h.switchTo(elsewhere);
+    h.settle(verifiedNamesPushExportDebounce * 2);
+
+    expect(h.sent, hasLength(rotating + 1));
+    final rotation = h.sent.last;
+    expect(rotation['communityId'], 'community-1');
+    expect(rotation['authority'], other.pubkey);
+    expect(rotation['heads'] as List, isEmpty);
+    expect(rotation['absent'] as List, isEmpty);
+
+    // Back again, the relay rotates back before this sign-in is told
+    // anything, and the user leaves. The farewell still tells it, since it
+    // may hold another signer's names from before.
+    h.failures = 99;
+    h.switchTo(h.community);
+    h.discovery = discoveryDocument(authority);
+    h.settle(const Duration(minutes: 5));
+    expect(directory.confirmedExport(config)?.authority, authority.pubkey);
+    expect(directory.confirmedExport(config)?.confirmations, isEmpty);
+    expect(h.sent, hasLength(rotating + 1), reason: 'nothing was told');
+    h.failures = 0;
+    h.switchTo(elsewhere);
+    h.settle(verifiedNamesPushExportDebounce * 2);
+
+    expect(h.sent, hasLength(rotating + 2));
+    expect(h.sent.last['communityId'], 'community-1');
+    expect(h.sent.last['authority'], authority.pubkey);
+    expect(h.sent.last['heads'] as List, isEmpty);
+    reads.complete();
+    queries.complete();
+
+    // Back again, the relay turns the feature off, and discovery fails
+    // before the extension hears it. Nothing confirmed is left to hand over,
+    // but the disable still goes.
+    h.switchTo(h.community);
+    h.settle(verifiedNamesPushExportDebounce * 2);
+    final disabling = h.sent.length;
+    h.failures = 99;
+    h.discovery = <String, Object>{};
+    h.settle(const Duration(minutes: 5));
+    h.discoveryUnavailable = true;
+    h.relay.drop();
+    h.settle(const Duration(seconds: 10));
+    expect(directory.confirmedExport(config), isNull);
+    expect(h.sent, hasLength(disabling), reason: 'the disable write failed');
+    h.failures = 0;
+    h.switchTo(elsewhere);
+    h.settle(verifiedNamesPushExportDebounce * 2);
+
+    expect(h.sent, hasLength(disabling + 1));
+    expect(h.sent.last['communityId'], 'community-1');
+    expect(h.sent.last['disabled'], isTrue);
+  });
+
+  _exportTest('a failed farewell never goes out after newer names', (h) {
+    h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+    h.start([subjectA]);
+    h.settle(verifiedNamesPushExportDebounce);
+    h.relay.deliver(
+      signedProjection(retractionTags(subjectA), createdAt: 2200),
+    );
+    h.settle();
+    h.failures = 2;
+    h.switchTo(null);
+    expect(h.sent, hasLength(1), reason: 'the farewell failed');
+
+    // The user is back before the next share, which sends the farewell
+    // first. It fails again, and by then the sign-in has started over, so
+    // it is dropped rather than sent after what the sign-in now shares.
+    final gate = h.proofGate = Completer<void>();
+    h.switchTo(h.community);
+    h.settle(verifiedNamesPushExportDebounce * 2);
+    h.settle(const Duration(minutes: 5));
+    expect(h.writeAttempts, greaterThan(3));
+    final heads = [
+      for (final payload in h.sent.skip(1)) ...payload['heads']! as List,
+    ];
+    expect(heads, isEmpty, reason: 'nothing is confirmed since A withdrew');
+    gate.complete();
   });
 
   _exportTest('a farewell goes only to a sign-in the extension still holds', (
