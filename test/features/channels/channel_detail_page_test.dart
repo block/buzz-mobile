@@ -4119,8 +4119,9 @@ void main() {
       expect(find.byType(SkeletonReveal), findsNothing);
     });
 
-    group('forum connection skeleton past its debounce', () {
+    group('forum that reconnects past the skeleton debounce', () {
       final skeleton = find.byKey(const Key('forum-connection-skeleton'));
+      final retry = find.byKey(const ValueKey('load-error-retry'));
       final forumChannel = Channel(
         id: _channelId,
         name: 'design-forum',
@@ -4132,13 +4133,22 @@ void main() {
         memberCount: 5,
         isMember: true,
       );
+      final desktopPost = _textMsg(
+        id: 'd' * 64,
+        pubkey: 'alice',
+        content: 'Desktop post',
+      );
+      Future<ForumPostsResponse> pending() =>
+          Completer<ForumPostsResponse>().future;
 
-      /// Opens the forum while the session reconnects and the forum-post
-      /// read has no answer, and waits past the skeleton's two seconds.
+      /// Opens the forum while the session reconnects, and waits past the
+      /// skeleton's two seconds. The forum-post read has no answer unless
+      /// [forumPosts] gives it one.
       Future<void> reconnectPastDebounce(
         WidgetTester tester, {
         List<NostrEvent> messages = const [],
         _FakeMessagesNotifier? messagesNotifier,
+        Future<ForumPostsResponse> Function()? forumPosts,
       }) async {
         await tester.pumpWidget(
           _buildTestable(
@@ -4146,10 +4156,12 @@ void main() {
             messagesNotifier: messagesNotifier,
             channel: forumChannel,
             relaySessionNotifier: _ReconnectingRelaySession(),
+            // A failed read stays failed.
+            disableRetries: true,
             extraOverrides: [
               forumPostsProvider(
                 _channelId,
-              ).overrideWith((ref) => Completer<ForumPostsResponse>().future),
+              ).overrideWith((ref) => (forumPosts ?? pending)()),
             ],
           ),
         );
@@ -4158,28 +4170,81 @@ void main() {
         await tester.pump();
       }
 
-      testWidgets('stands in for a forum with nothing to show yet', (
-        tester,
-      ) async {
-        await reconnectPastDebounce(
-          tester,
-          messagesNotifier: _FakeMessagesNotifier(
-            const [],
-            hasLoadedMessages: false,
+      /// Whether the app bar marks the title as refreshing.
+      bool titleRefreshing(WidgetTester tester) {
+        final navigationBar = tester.widget<UiKitView>(
+          find.byWidgetPredicate(
+            (w) => w is UiKitView && w.viewType == 'buzz/ios_navigation_bar',
           ),
         );
+        return (navigationBar.creationParams! as Map)['titleRefreshing']
+            as bool;
+      }
 
-        expect(skeleton, findsOneWidget);
-      });
+      /// The states of a forum with no forum post, by name: what the page
+      /// reads, whether the skeleton covers the forum, and whether the app
+      /// bar marks the title instead.
+      final states =
+          <
+            String,
+            ({
+              List<NostrEvent> messages,
+              _FakeMessagesNotifier Function()? notifier,
+              Future<ForumPostsResponse> Function()? forumPosts,
+              bool skeleton,
+            })
+          >{
+            'has nothing to show yet': (
+              messages: const [],
+              notifier: () =>
+                  _FakeMessagesNotifier(const [], hasLoadedMessages: false),
+              forumPosts: null,
+              skeleton: true,
+            ),
+            'shows a desktop post while the forum-post read is pending': (
+              messages: [desktopPost],
+              notifier: null,
+              forumPosts: null,
+              skeleton: false,
+            ),
+            'is refused access to the channel': (
+              messages: const [],
+              notifier: _RefusedMessagesNotifier.new,
+              forumPosts: null,
+              skeleton: false,
+            ),
+            'failed to read its forum posts': (
+              messages: const [],
+              notifier: null,
+              forumPosts: () async => throw Exception('reset'),
+              skeleton: false,
+            ),
+          };
+      for (final MapEntry(key: name, value: state) in states.entries) {
+        testWidgets(
+          'a forum that $name ${state.skeleton ? 'is under the '
+                    'skeleton, with no mark on the title' : 'is not under the '
+                    'skeleton, and the title is marked'}',
+          (tester) async {
+            debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+            await reconnectPastDebounce(
+              tester,
+              messages: state.messages,
+              messagesNotifier: state.notifier?.call(),
+              forumPosts: state.forumPosts,
+            );
 
-      testWidgets('leaves a desktop post showing while the forum-post read '
-          'is pending', (tester) async {
-        await reconnectPastDebounce(
-          tester,
-          messages: [
-            _textMsg(id: 'd' * 64, pubkey: 'alice', content: 'Desktop post'),
-          ],
+            expect(skeleton, state.skeleton ? findsOneWidget : findsNothing);
+            expect(titleRefreshing(tester), !state.skeleton);
+            debugDefaultTargetPlatformOverride = null;
+          },
         );
+      }
+
+      testWidgets('shows a desktop post, not the skeleton, while the '
+          'forum-post read is pending', (tester) async {
+        await reconnectPastDebounce(tester, messages: [desktopPost]);
 
         expect(
           find.widgetWithText(ForumPostCard, 'Desktop post'),
@@ -4188,12 +4253,37 @@ void main() {
         expect(skeleton, findsNothing);
       });
 
-      testWidgets('leaves a refusal of the channel showing', (tester) async {
+      testWidgets('shows a refusal of the channel, not the skeleton', (
+        tester,
+      ) async {
         await reconnectPastDebounce(
           tester,
           messagesNotifier: _RefusedMessagesNotifier(),
         );
 
+        expect(find.text('Failed to load posts'), findsOneWidget);
+        expect(skeleton, findsNothing);
+      });
+
+      testWidgets('shows a failed forum-post read with a Retry that reads '
+          'again, not the skeleton', (tester) async {
+        var reads = 0;
+        await reconnectPastDebounce(
+          tester,
+          forumPosts: () async {
+            reads++;
+            throw Exception('reset');
+          },
+        );
+        expect(find.byType(ForumPostCard), findsNothing);
+        expect(find.text('Failed to load posts'), findsOneWidget);
+        expect(skeleton, findsNothing);
+        expect(reads, 1);
+
+        await tester.tap(retry);
+        await tester.pump();
+        await tester.pump();
+        expect(reads, 2);
         expect(find.text('Failed to load posts'), findsOneWidget);
         expect(skeleton, findsNothing);
       });

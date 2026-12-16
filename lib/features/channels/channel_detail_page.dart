@@ -563,9 +563,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return timer.cancel;
     }, [shouldDebounceConnectionSkeleton]);
     // A forum's posts come from two sources. The skeleton and the app bar's
-    // indicator follow both: the skeleton stands in for a forum with nothing
-    // to show yet, and the indicator marks one that shows its posts, a
-    // refusal or an empty forum.
+    // indicator follow both: the skeleton stands in for a forum that is
+    // still loading with no post to show, and the indicator marks every
+    // other forum, which shows its posts or its own state.
     final forumAwaitsPosts =
         resolvedChannel.isForum &&
         ref.watch(forumAwaitsPostsProvider(channel.id));
