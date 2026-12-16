@@ -297,9 +297,10 @@ Future<bool> _waitForComposition(
   overlay.insert(entry);
   try {
     if (cancelled != null) {
-      // Start the deadline after a profile frame drawn with frames enabled, so
-      // backgrounding mid-open can't expire it. A frame requested before the
-      // app paused can still draw while paused.
+      // Start the deadline after a profile frame drawn with frames enabled. A
+      // frame requested before the app paused can still draw while paused, and
+      // must not start it. A frame drawn while inactive on the way into the
+      // background does start it, as before.
       var closed = false;
       unawaited(cancelled.then((_) => closed = true));
       do {
