@@ -22050,14 +22050,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('activity-type-menu')));
       await tester.pumpAndSettle();
       await tester.tap(
-        find.ancestor(
-          of: find.descendant(
-            of: find.byKey(const ValueKey('activity-type-popover')),
-            matching: find.text('Drafts'),
-          ),
-          matching: find.byWidgetPredicate(
-            (widget) => widget is CheckedPopupMenuItem,
-          ),
+        find.descendant(
+          of: find.byKey(const ValueKey('activity-type-popover')),
+          matching: find.text('Drafts'),
         ),
       );
       await tester.pumpAndSettle();

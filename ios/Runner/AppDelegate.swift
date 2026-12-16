@@ -63,6 +63,7 @@ import os.log
   private var profileSheets: ProfileSheetPresenter?
   private var nativeEmojiPickerCoordinator: NativeEmojiPickerCoordinator?
   private var nativeCreateChannelSheetCoordinator: NativeCreateChannelSheetCoordinator?
+  private var activityFiltersChannel: FlutterMethodChannel?
   private var nativeChannelActionsSheetCoordinator: NativeChannelActionsSheetCoordinator?
   private var nativeAddMembersSheetCoordinator: NativeAddMembersSheetCoordinator?
   private var nativeConfirmationDialogCoordinator: NativeConfirmationDialogCoordinator?
@@ -174,6 +175,9 @@ import os.log
     }
     engine.registrar(forPlugin: "BuzzToastLayer")?.register(
       ToastLayerFactory(), withId: "buzz/toast_layer")
+    if let registrar = engine.registrar(forPlugin: "BuzzSwitch") {
+      registrar.register(BuzzSwitchFactory(messenger: registrar.messenger()), withId: "buzz/switch")
+    }
     if let registrar = engine.registrar(forPlugin: "ActiveDaysWheel") {
       registrar.register(ActiveDaysWheelFactory(messenger: registrar.messenger()), withId: "buzz/active_days_wheel")
     }
@@ -470,6 +474,7 @@ import os.log
       messenger: messenger, parentViewController: controller)
     nativeCreateChannelSheetCoordinator = NativeCreateChannelSheetCoordinator(
       messenger: messenger, parentViewController: controller)
+    activityFiltersChannel = NativeActivityFilters.register(messenger: messenger, parent: controller)
     nativeChannelActionsSheetCoordinator = NativeChannelActionsSheetCoordinator(
       messenger: messenger, parentViewController: controller)
     nativeAddMembersSheetCoordinator = NativeAddMembersSheetCoordinator(
@@ -486,6 +491,8 @@ import os.log
     nativeAttachmentPopoverCoordinator = nil
     nativeEmojiPickerCoordinator = nil
     nativeCreateChannelSheetCoordinator = nil
+    activityFiltersChannel?.setMethodCallHandler(nil)
+    activityFiltersChannel = nil
     nativeChannelActionsSheetCoordinator = nil
     nativeAddMembersSheetCoordinator = nil
     nativeConfirmationDialogCoordinator = nil

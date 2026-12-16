@@ -284,14 +284,14 @@ class ConversationPaneController extends ChangeNotifier {
   /// hosts it and its conversation is in use.
   NavigatorState? get detailNavigator => _detail;
 
-  void open(
+  bool open(
     String id,
     WidgetBuilder builder, {
     bool animate = true,
     bool reopen = false,
   }) {
-    if (onOpen?.call(id, reopen) == false) return;
-    if (id == selectedId && !reopen) return;
+    if (onOpen?.call(id, reopen) == false) return false;
+    if (id == selectedId && !reopen) return true;
     // Keyed by controller too: two panes' first opens of a chat must differ.
     _selectionKey = ValueKey((this, id, ++_request));
     selectedId = id;
@@ -299,6 +299,7 @@ class ConversationPaneController extends ChangeNotifier {
     detailBuilder = builder;
     animateSelection = animate;
     notifyListeners();
+    return true;
   }
 
   /// Reveals the selected conversation for an explicit open that keeps it.
