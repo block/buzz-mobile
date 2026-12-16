@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -43,6 +45,10 @@ class _FakeRelaySession extends RelaySessionNotifier {
   /// What the read of agent replies fails with, while set.
   Object? agentRepliesError;
 
+  /// What the next read of agent replies waits for, before it answers with
+  /// what was stored when it was asked.
+  Completer<void>? agentRepliesHold;
+
   final historyFilters = <NostrFilter>[];
 
   @override
@@ -70,7 +76,13 @@ class _FakeRelaySession extends RelaySessionNotifier {
           (filter.ids?.contains(event.id) ?? true) &&
           hasEveryTag;
     }).toList()..sort(_newestFirst);
-    return matches.take(filter.limit).toList();
+    final answer = matches.take(filter.limit).toList();
+    if (filter.kinds.contains(_agentMessage) && !_isRoot(filter)) {
+      final hold = agentRepliesHold;
+      agentRepliesHold = null;
+      await hold?.future;
+    }
+    return answer;
   }
 
   bool _isRoot(NostrFilter filter) => filter.ids != null;
@@ -302,6 +314,41 @@ void main() {
         expect(_replyIds(next), [_id(2), _id(4)]);
         expect(next.agentRepliesUnavailable, isTrue);
       });
+    });
+
+    test('keeps the agent replies of the latest read when an earlier read '
+        'answers after it', () async {
+      final earlier = _event(
+        3,
+        kind: _agentMessage,
+        createdAt: 300,
+        replyTo: 1,
+      );
+      final session = _FakeRelaySession([
+        _event(1, kind: _forumPost, createdAt: 100),
+        earlier,
+      ]);
+      final container = _container(session);
+
+      // The first read's agent request is still out when the second read
+      // starts and answers.
+      final hold = session.agentRepliesHold = Completer<void>();
+      container.listen(_thread, (_, _) {});
+      await Future<void>.delayed(Duration.zero);
+      session.stored
+        ..remove(earlier)
+        ..add(_event(5, kind: _agentMessage, createdAt: 500, replyTo: 1));
+      expect(_replyIds(await container.refresh(_thread.future)), [_id(5)]);
+      hold.complete();
+      await Future<void>.delayed(Duration.zero);
+
+      session.agentRepliesError = RelayQueryException(
+        500,
+        '{"error":"internal server error"}',
+      );
+      final failed = await container.refresh(_thread.future);
+      expect(_replyIds(failed), [_id(5)]);
+      expect(failed.agentRepliesUnavailable, isTrue);
     });
 
     test('fails when the agent read is refused access or meets the relay '
