@@ -564,7 +564,11 @@ class _FeedCard extends HookConsumerWidget {
         child: InboxReadSwipe(
           id: item.id,
           onAction: () {
-            onSwipedRead?.call(context.size?.height ?? 0);
+            // The last laid-out height; a card resizing right now still has one.
+            final box = context.findRenderObject();
+            onSwipedRead?.call(
+              box is RenderBox && box.hasSize ? box.size.height : 0,
+            );
             markRead(item);
           },
           child: Card(
