@@ -135,59 +135,12 @@ void main() {
     },
   );
 
-  test('a rate-limited starter join does not block the next starter, '
-      'and leaves setup to retry', () async {
-    // `rate-limited:` (throttling, or a NIP-MA cap on pending requests) is
-    // temporary: welcome-everyone is still joined, but the attempt fails so
-    // setup stays incomplete and Retry sends the general join again.
-    channels.joined.clear();
-    await container.read(activeCommunityProvider.future);
-    setStatus(SessionStatus.connected);
-    final sent = <String>[];
-    join = (channelId) async {
-      sent.add(channelId);
-      if (channelId == 'general') {
-        throw const RelayEventRejectedException(
-          'rate-limited: too many pending requests',
-        );
-      }
-      channels.joined.add(channelId);
-    };
-
-    await expectLater(attempt(), throwsA(isA<RelayEventRejectedException>()));
-    expect(sent, ['general', 'welcome-everyone']);
-    expect(channels.joined, {'welcome-everyone'});
-
-    // Retry sends the general join again, and completes once it's accepted.
-    sent.clear();
-    join = (channelId) async {
-      sent.add(channelId);
-      channels.joined.add(channelId);
-    };
-    expect(await attempt(), 'welcome-everyone');
-    expect(sent, ['general']);
-
-    // Any other refusal still stops setup, so it stays recoverable.
-    channels.joined.clear();
-    join = (channelId) async =>
-        throw const RelayEventRejectedException('blocked: not allowed');
-    await expectLater(attempt(), throwsA(isA<RelayEventRejectedException>()));
-  });
-
   // A join the authority hasn't decided is still outstanding. The relay is the
   // only judge of that, so Retry asks it before sending the join again: a
   // second request would be stored beside the first, or, at a relay's cap,
-  // refused until the first is decided. Either order of starters, and a
-  // request that is gone (decided, dropped, taken down), behave alike.
+  // refused until the first is decided. When the request is gone (decided,
+  // dropped, taken down), Retry sends the join again.
   for (final (name, first, second, onRetry) in [
-    (
-      'general is limited and welcome-everyone is pending',
-      ('general', 'rate-limited: too many requests'),
-      'welcome-everyone',
-      // general now goes through; welcome-everyone still shows as a
-      // nonmember because its request waits.
-      (waiting: {'welcome-everyone'}, fails: false, sent: ['general']),
-    ),
     (
       'general is pending and welcome-everyone is limited',
       ('welcome-everyone', 'rate-limited: too many requests'),

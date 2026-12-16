@@ -72,6 +72,18 @@ struct AddMembersIdentityTests {
     precondition(failure?.text == "Try again", "A failure wins over a notice")
     picker.update(["users": longList, "selected": [], "query": "", "loading": false])
     precondition(picker.tableView.tableHeaderView == nil && picker.shownResult.isEmpty, "A new attempt clears the result")
+    // Retrying after a failure that fails again with the same text: Flutter's
+    // clear and the new failure can land in one update, so Add itself drops
+    // the last result and the repeat is shown and announced as new.
+    picker.update(["users": longList, "selected": [users[1]], "query": "", "loading": false, "error": "Try again"])
+    let failed = picker.tableView.tableHeaderView
+    precondition(failed != nil && picker.shownResult == "Try again", "A failure shows above the list")
+    let addButton = picker.navigationItem.rightBarButtonItem!
+    _ = addButton.target?.perform(addButton.action)
+    precondition(picker.shownResult.isEmpty && picker.tableView.tableHeaderView == nil, "Add clears the last result")
+    picker.update(["users": longList, "selected": [users[1]], "query": "", "loading": false, "error": "Try again", "submitting": false])
+    let repeated = picker.tableView.tableHeaderView
+    precondition(picker.shownResult == "Try again" && repeated != nil && repeated !== failed, "The same failure again is shown as new")
     print("Native member picker identity and accessibility passed")
   }
 }
