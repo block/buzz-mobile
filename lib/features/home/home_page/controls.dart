@@ -3,7 +3,7 @@ part of '../home_page.dart';
 extension _HomeControls on HomePage {
   ({
     Widget Function() profileButton,
-    Widget Function() inboxOptions,
+    Widget Function(bool) inboxOptions,
     Widget Function() searchButton,
     Widget Function(ValueChanged<bool>) newMessageButton,
     Widget Function() activityButton,
@@ -97,10 +97,12 @@ extension _HomeControls on HomePage {
       );
       if (filters == true && context.mounted) openActivityFilters();
     });
-    Widget inboxOptions() => NavigationIconButton(
-      overlay: _InboxTipAnchor(mayCover, () {
-        if (context.mounted) openOptions();
-      }),
+    Widget inboxOptions(bool visible) => NavigationIconButton(
+      overlay: !visible
+          ? null
+          : _InboxTipAnchor(mayCover, () {
+              if (context.mounted) openOptions();
+            }),
       icon: IosGlassNavigationIcon.more,
       materialIcon: BuzzIcons.ellipsis,
       semanticLabel: 'Inbox options',
@@ -496,52 +498,119 @@ class _InboxTipAnchor extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final prefs = ref.watch(savedPrefsProvider);
     const key = 'inbox.optionsTip.v2';
-    final portal = useMemoized(OverlayPortalController.new);
+    final entry = useRef<OverlayEntry?>(null);
+    final size = MediaQuery.sizeOf(context);
+    final reduced = reduceMotionOf(context);
+    final active =
+        ModalRoute.isCurrentOf(context) == true &&
+        TickerMode.valuesOf(context).enabled;
+    final eligibility = [active, reduced, prefs, size];
+    final showing = useValueNotifier(false, eligibility);
+    final visible = useValueListenable(showing);
+    void remove() {
+      final current = entry.value;
+      entry.value = null;
+      current?.remove();
+      current?.dispose();
+    }
+
+    void close() {
+      remove();
+      if (context.mounted) showing.value = false;
+    }
+
+    final reveal = useAnimationController(
+      duration: const Duration(milliseconds: 800),
+    );
+    final opacity = useMemoized(
+      () => reveal.drive(
+        CurveTween(curve: const Interval(.5, 1, curve: Curves.easeInOut)),
+      ),
+      [reveal],
+    );
     useEffect(() {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!context.mounted ||
+      if (!active ||
+          prefs.containsKey(key) ||
+          prefs.getBool('inbox.showSummary.v1') == false) {
+        return null;
+      }
+      var cancelled = false;
+      void present() {
+        if (opacity.value <= 0) return;
+        reveal.removeListener(present);
+        if (cancelled ||
+            !context.mounted ||
             prefs.containsKey(key) ||
             prefs.getBool('inbox.showSummary.v1') == false ||
             ModalRoute.isCurrentOf(context) != true ||
+            !TickerMode.valuesOf(context).enabled ||
             !mayCover()) {
           return;
         }
         final box = context.findRenderObject() as RenderBox?;
-        if (box == null ||
-            !box.hasSize ||
-            !TickerMode.valuesOf(context).enabled) {
-          return;
-        }
+        if (box == null || !box.hasSize) return;
         final center = box.localToGlobal(box.size.center(Offset.zero));
         if (!(Offset.zero & MediaQuery.sizeOf(context)).contains(center)) {
           return;
         }
-        unawaited(prefs.setBool(key, true));
-        portal.show();
+        // A separate entry isolates semantics from the toolbar without
+        // pushing a route that would hide native navigation.
+        final overlay = OverlayEntry(
+          builder: (_) => _InboxTip(
+            center,
+            opacity,
+            () {
+              if (context.mounted && entry.value != null) {
+                unawaited(prefs.setBool(key, true));
+              }
+            },
+            close,
+            () {
+              close();
+              openOptions();
+            },
+          ),
+        );
+        entry.value = overlay;
+        Overlay.of(context).insert(overlay);
+        showing.value = true;
+      }
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (cancelled) return;
+        reveal.addListener(present);
+        if (reduced) {
+          reveal.value = 1;
+        } else {
+          reveal.forward(from: 0);
+        }
       });
-      return null;
-    }, [ModalRoute.isCurrentOf(context), TickerMode.valuesOf(context).enabled]);
-    // A dialog covers the route and hides the native navigation controls.
-    return OverlayPortal.overlayChildLayoutBuilder(
-      controller: portal,
-      overlayChildBuilder: (_, layout) => _InboxTip(
-        MatrixUtils.transformPoint(
-          layout.childPaintTransform,
-          layout.childSize.center(Offset.zero),
-        ),
-        portal.hide,
-        () {
-          portal.hide();
-          openOptions();
-        },
-      ),
+      return () {
+        cancelled = true;
+        reveal.removeListener(present);
+        remove();
+      };
+    }, eligibility);
+    return PopScope<Object?>(
+      canPop: !visible,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && entry.value != null) close();
+      },
       child: const SizedBox.expand(),
     );
   }
 }
 
 class _InboxTip extends HookWidget {
-  const _InboxTip(this.center, this.close, this.openOptions);
+  const _InboxTip(
+    this.center,
+    this.opacity,
+    this.onVisible,
+    this.close,
+    this.openOptions,
+  );
+  final Animation<double> opacity;
+  final VoidCallback onVisible;
   final Offset center;
   final VoidCallback close;
   final VoidCallback openOptions;
@@ -557,129 +626,146 @@ class _InboxTip extends HookWidget {
     );
     final top = center.dy + 42;
 
-    final reduced = reduceMotionOf(context);
-    final reveal = useAnimationController(
-      duration: const Duration(milliseconds: 800),
-    );
     useEffect(() {
-      if (reduced) {
-        reveal.value = 1;
-      } else {
-        reveal.forward();
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) onVisible();
+      });
       return null;
-    }, [reduced]);
-    // Give Inbox a moment to appear before dimming it.
-    return FadeTransition(
-      key: const ValueKey('inbox-tip-fade'),
-      opacity: reveal.drive(
-        CurveTween(curve: const Interval(.5, 1, curve: Curves.easeInOut)),
-      ),
-      child: Semantics(
-        onDismiss: close,
-        child: GestureDetector(
-          onTap: close,
-          behavior: HitTestBehavior.opaque,
-          excludeFromSemantics: true,
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: ClipPath(
-                  clipper: _Spot(center),
-                  child: const ColoredBox(color: Color(0x88000000)),
-                ),
-              ),
-              Positioned(
-                left: center.dx - Grid.sm,
-                top: center.dy - Grid.sm,
-                child: Semantics(
-                  button: true,
-                  label: 'Inbox options',
-                  child: GestureDetector(
-                    key: const ValueKey('inbox-tip-target'),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: openOptions,
-                    child: const SizedBox.square(dimension: Grid.xl),
-                  ),
-                ),
-              ),
-              Positioned(
-                top: top - 7,
-                left: center.dx - 9,
-                child: Transform.rotate(
-                  angle: math.pi / 4,
-                  child: ColoredBox(
-                    color: colors.surface,
-                    child: const SizedBox.square(dimension: 18),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: left,
-                width: width,
-                top: top,
-                child: Material(
-                  color: colors.surface,
-                  borderRadius: BorderRadius.circular(Radii.dialog),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: math.max(0, size.height - top - Grid.gutter),
-                    ),
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(
-                        Grid.gutter,
-                        Grid.xs,
-                        Grid.gutter,
-                        Grid.gutter,
+    }, const []);
+    return BlockSemantics(
+      child: FocusScope(
+        child: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.escape): close,
+            const SingleActivator(LogicalKeyboardKey.enter): close,
+            const SingleActivator(LogicalKeyboardKey.space): close,
+          },
+          child: Focus(
+            autofocus: true,
+            key: const ValueKey('inbox-tip-dismiss'),
+            child: FadeTransition(
+              key: const ValueKey('inbox-tip-fade'),
+              opacity: opacity,
+              child: Semantics(
+                container: true,
+                explicitChildNodes: true,
+                label: 'Dismiss Inbox tip',
+                onDismiss: close,
+                onTap: close,
+                button: true,
+                child: GestureDetector(
+                  onTap: close,
+                  behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: ClipPath(
+                          clipper: _Spot(center),
+                          child: const ColoredBox(color: Color(0x88000000)),
+                        ),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: colors.primary,
-                              borderRadius: BorderRadius.circular(
-                                Radii.control,
-                              ),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: Grid.xxs + Grid.quarter,
-                                vertical: Grid.half,
-                              ),
-                              child: Text(
-                                'New',
-                                style: theme.textTheme.labelMedium?.copyWith(
-                                  color: colors.onPrimary,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
+                      Positioned(
+                        left: center.dx - Grid.sm,
+                        top: center.dy - Grid.sm,
+                        child: Semantics(
+                          button: true,
+                          label: 'Inbox options',
+                          child: GestureDetector(
+                            key: const ValueKey('inbox-tip-target'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: openOptions,
+                            child: const SizedBox.square(dimension: Grid.xl),
                           ),
-                          const SizedBox(height: Grid.xxs + Grid.quarter),
-                          Semantics(
-                            headingLevel: 2,
-                            child: Text(
-                              'Your Inbox, your way',
-                              style: navigationBucketHeadingStyle(
-                                context,
-                              ).copyWith(color: colors.primary),
-                            ),
-                          ),
-                          const SizedBox(height: Grid.half),
-                          Text(
-                            'Tap to hide the Updates tab or filter what you see in All Activity.',
-                            style: chatBodyTextStyle.copyWith(
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
+                      Positioned(
+                        top: top - 7,
+                        left: center.dx - 9,
+                        child: Transform.rotate(
+                          angle: math.pi / 4,
+                          child: ColoredBox(
+                            color: colors.surface,
+                            child: const SizedBox.square(dimension: 18),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        left: left,
+                        width: width,
+                        top: top,
+                        child: Material(
+                          color: colors.surface,
+                          borderRadius: BorderRadius.circular(Radii.dialog),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: math.max(
+                                0,
+                                size.height - top - Grid.gutter,
+                              ),
+                            ),
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(
+                                Grid.gutter,
+                                Grid.xs,
+                                Grid.gutter,
+                                Grid.gutter,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: colors.primary,
+                                      borderRadius: BorderRadius.circular(
+                                        Radii.control,
+                                      ),
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: Grid.xxs + Grid.quarter,
+                                        vertical: Grid.half,
+                                      ),
+                                      child: Text(
+                                        'New',
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(
+                                              color: colors.onPrimary,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(
+                                    height: Grid.xxs + Grid.quarter,
+                                  ),
+                                  Semantics(
+                                    headingLevel: 2,
+                                    child: Text(
+                                      'Your Inbox, your way',
+                                      style: navigationBucketHeadingStyle(
+                                        context,
+                                      ).copyWith(color: colors.primary),
+                                    ),
+                                  ),
+                                  const SizedBox(height: Grid.half),
+                                  Text(
+                                    'Tap to hide the Updates tab or filter what you see in All Activity.',
+                                    style: chatBodyTextStyle.copyWith(
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),

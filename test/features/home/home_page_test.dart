@@ -4454,12 +4454,103 @@ void main() {
         .opacity
         .value;
     expect(find.text('Updates'), findsOneWidget);
-    expect(opacity(), 0);
+    expect(find.byKey(const ValueKey('inbox-tip-fade')), findsNothing);
     await tester.pump(const Duration(milliseconds: 600));
     expect(opacity(), closeTo(.5, .01));
     await tester.pumpAndSettle();
     expect(opacity(), 1);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox accepts All Activity before the fade', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await tester.pump();
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('All Activity'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(prefs.containsKey('inbox.optionsTip.v2'), isFalse);
+    expect(
+      tester
+          .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+          .selectedTab,
+      MobileTab.activity,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox waits for a visible segment across Duo resize', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      right: 76,
+    );
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    MessagesNavigationBar bar() =>
+        tester.widget(find.byType(MessagesNavigationBar));
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.resetPadding();
+    tester.view.resetViewPadding();
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.containsKey('inbox.optionsTip.v2'), isFalse);
+    expect(find.text('Your Inbox, your way'), findsNothing);
+    bar().selectTab(MobileTab.home);
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final action in ['Escape', 'Back', 'Enter']) {
+    testWidgets('Inbox tip confines focus and dismisses via $action', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(await buildHome(tipSeen: false));
+      await tester.pumpAndSettle();
+      expect(find.semantics.byLabel('Dismiss Inbox tip'), findsOne);
+      expect(find.semantics.byLabel('Inbox options'), findsOne);
+      expect(find.semantics.byLabel('All Activity'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(
+        Focus.of(
+          tester.element(find.byKey(const ValueKey('inbox-tip-fade'))),
+        ).hasFocus,
+        isTrue,
+      );
+      if (action == 'Back') {
+        await tester.binding.handlePopRoute();
+      } else {
+        await tester.sendKeyEvent(
+          action == 'Escape'
+              ? LogicalKeyboardKey.escape
+              : LogicalKeyboardKey.enter,
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Your Inbox, your way'), findsNothing);
+      expect(
+        tester
+            .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+            .selectedTab,
+        MobileTab.home,
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
 
   testWidgets('Inbox spotlight opens options directly', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
