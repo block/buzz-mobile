@@ -314,6 +314,8 @@ final class NativeAddMembersViewController: UITableViewController, UISearchResul
   @objc private func add() {
     guard !busy && !selected.isEmpty else { return }
     state["submitting"] = true
+    state["error"] = nil
+    state["notice"] = nil
     applyState()
     send("submit", [:])
   }
