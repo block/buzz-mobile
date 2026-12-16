@@ -428,65 +428,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     resumeSince: resumeSince,
   );
 
-  Future<void Function()> _subscribe(
-    NostrFilter filter,
-    void Function(NostrEvent) onEvent, {
-    void Function(String message)? onClosed,
-    void Function(RelaySubscriptionStatus status)? onStatusChanged,
-    void Function(void Function() cleanup)? onRegistered,
-    bool resumeSince = true,
-  }) async {
-    if (_disposed) throw StateError('Relay session is disposed');
-    final subId = _nextSubId('l');
-    final readyCompleter = Completer<void>();
-
-    final subscription = _LiveSubscription(
-      filter: filter,
-      onEvent: onEvent,
-      onClosed: onClosed,
-      onStatusChanged: onStatusChanged,
-      resumeSince: resumeSince,
-      readyCompleter: readyCompleter,
-    );
-    _liveSubscriptions[subId] = subscription;
-    void cleanup() {
-      // A rebuilt session has already forgotten it.
-      if (_liveSubscriptions[subId] != subscription) return;
-      _unsubscribe(subId);
-      if (!readyCompleter.isCompleted) readyCompleter.complete();
-    }
-
-    try {
-      onRegistered?.call(cleanup);
-    } catch (_) {
-      cleanup();
-      rethrow;
-    }
-    // The callback may already have cancelled it.
-    if (_liveSubscriptions[subId] != subscription) return cleanup;
-
-    // Before AUTH the relay closes it as auth-required, which is terminal.
-    // The replay on connect sends it instead.
-    if (_socketConnected) _sendLiveReq(subId, subscription);
-
-    try {
-      await readyCompleter.future.timeout(
-        const Duration(milliseconds: 500),
-        onTimeout: () {},
-      );
-    } catch (_) {
-      _liveSubscriptions.remove(subId);
-      _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
-      rethrow;
-    }
-    final liveSub = _liveSubscriptions[subId];
-    if (liveSub != null && liveSub.readyCompleter == readyCompleter) {
-      liveSub.readyCompleter = null;
-    }
-
-    return cleanup;
-  }
-
   /// Capture a fence for work whose authority must not cross a reconnect.
   /// Invoke it after awaited work and immediately before publication.
   void Function() captureConnectionFence() {
@@ -1145,26 +1086,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
   void _sendClose(String subId) {
     _socket?.send(['CLOSE', subId]);
-  }
-
-  void _unsubscribe(String subId) {
-    final subscription = _liveSubscriptions[subId];
-    if (subscription == null) return;
-    _removeLiveSubscription(subId, subscription);
-    // Only a REQ sent on this authenticated socket has anything to close.
-    if (_socketConnected &&
-        subscription.reqGeneration == _connectionGeneration) {
-      _sendClose(subId);
-    }
-  }
-
-  void _removeLiveSubscription(String subId, _LiveSubscription subscription) {
-    if (_liveSubscriptions[subId] != subscription) return;
-    _liveSubscriptions.remove(subId);
-    _pendingClosedRetries.remove(subId);
-    subscription.closedRetryTimer?.cancel();
-    subscription.closedRetryTimer = null;
-    _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
   }
 
   void _resetClosedRetry(_LiveSubscription subscription) {
