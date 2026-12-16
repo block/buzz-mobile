@@ -2,6 +2,9 @@ import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/features/forum/forum_models.dart';
+import 'package:buzz/features/forum/forum_post_card.dart';
+import 'package:buzz/features/forum/forum_provider.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
@@ -4114,6 +4117,86 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('forum-connection-skeleton')), findsNothing);
       expect(find.byType(SkeletonReveal), findsNothing);
+    });
+
+    group('forum connection skeleton past its debounce', () {
+      final skeleton = find.byKey(const Key('forum-connection-skeleton'));
+      final forumChannel = Channel(
+        id: _channelId,
+        name: 'design-forum',
+        channelType: 'forum',
+        visibility: 'open',
+        description: 'Talk through design changes',
+        createdBy: 'abc123',
+        createdAt: DateTime(2025),
+        memberCount: 5,
+        isMember: true,
+      );
+
+      /// Opens the forum while the session reconnects and the forum-post
+      /// read has no answer, and waits past the skeleton's two seconds.
+      Future<void> reconnectPastDebounce(
+        WidgetTester tester, {
+        List<NostrEvent> messages = const [],
+        _FakeMessagesNotifier? messagesNotifier,
+      }) async {
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: messages,
+            messagesNotifier: messagesNotifier,
+            channel: forumChannel,
+            relaySessionNotifier: _ReconnectingRelaySession(),
+            extraOverrides: [
+              forumPostsProvider(
+                _channelId,
+              ).overrideWith((ref) => Completer<ForumPostsResponse>().future),
+            ],
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pump();
+      }
+
+      testWidgets('stands in for a forum with nothing to show yet', (
+        tester,
+      ) async {
+        await reconnectPastDebounce(
+          tester,
+          messagesNotifier: _FakeMessagesNotifier(
+            const [],
+            hasLoadedMessages: false,
+          ),
+        );
+
+        expect(skeleton, findsOneWidget);
+      });
+
+      testWidgets('leaves a desktop post showing while the forum-post read '
+          'is pending', (tester) async {
+        await reconnectPastDebounce(
+          tester,
+          messages: [
+            _textMsg(id: 'd' * 64, pubkey: 'alice', content: 'Desktop post'),
+          ],
+        );
+
+        expect(
+          find.widgetWithText(ForumPostCard, 'Desktop post'),
+          findsOneWidget,
+        );
+        expect(skeleton, findsNothing);
+      });
+
+      testWidgets('leaves a refusal of the channel showing', (tester) async {
+        await reconnectPastDebounce(
+          tester,
+          messagesNotifier: _RefusedMessagesNotifier(),
+        );
+
+        expect(find.text('Failed to load posts'), findsOneWidget);
+        expect(skeleton, findsNothing);
+      });
     });
 
     testWidgets('reading the bottom writes the catch-up mark after the dwell', (
@@ -28873,6 +28956,20 @@ class _FakeMessagesNotifier extends ChannelMessagesNotifier {
     _historyCompleted = historyCompleted;
     state = AsyncData(messages);
   }
+}
+
+/// A channel the relay refused the reader access to.
+class _RefusedMessagesNotifier extends _FakeMessagesNotifier {
+  _RefusedMessagesNotifier() : super(const [], hasLoadedMessages: false);
+
+  @override
+  bool get isAccessDenied => true;
+
+  @override
+  AsyncValue<List<NostrEvent>> build() => AsyncError(
+    RelayClosedException(RelayCall.history, 'restricted: not a channel member'),
+    StackTrace.empty,
+  );
 }
 
 /// Lets the rows settle while an older fetch is in flight, then lets it finish,

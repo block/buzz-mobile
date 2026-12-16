@@ -97,5 +97,21 @@ class ForumListStatusNotifier extends Notifier<ForumListStatus> {
   }
 }
 
+/// Whether forum [channelId] has no post to show and is still waiting for
+/// one: neither source is refused access, and the two have not both given
+/// their history. The channel page draws its connection skeleton over the
+/// forum only while this holds, so the skeleton covers no post, no refusal
+/// and no empty forum.
+final forumAwaitsPostsProvider = Provider.family<bool, String>((
+  ref,
+  channelId,
+) {
+  final status = ref.watch(forumListStatusProvider(channelId));
+  final noPosts = ref.watch(
+    forumPostListProvider(channelId).select((posts) => posts.isEmpty),
+  );
+  return noPosts && !status.hidesPosts && status != ForumListStatus.current;
+});
+
 bool _refused(AsyncValue<ForumPostsResponse> posts) =>
     posts.value?.accessDenied ?? false;
