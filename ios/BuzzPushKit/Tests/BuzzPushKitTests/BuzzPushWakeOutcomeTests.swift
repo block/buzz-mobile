@@ -135,6 +135,11 @@ extension BuzzPushNotificationResolverTests {
       ("refused sign-in", { Self.response($0, status: 401, data: Data()) }, .relayFailed, .authRefused),
       ("forbidden", { Self.response($0, status: 403, data: Data()) }, .relayFailed, .authRefused),
       ("server error", { Self.response($0, status: 503, data: Data()) }, .relayFailed, .other),
+      (
+        "relay query deadline",
+        { Self.response($0, status: 503, data: Data(#"{"error":"query timed out"}"#.utf8)) },
+        .relayFailed, .timeout
+      ),
       ("unreadable answer", { Self.response($0, status: 200, data: Data("no".utf8)) }, .relayFailed, .other),
       ("timed out twice", { _ in throw URLError(.timedOut) }, .relayFailed, .timeout),
       ("offline", { _ in throw URLError(.notConnectedToInternet) }, .relayFailed, .other),

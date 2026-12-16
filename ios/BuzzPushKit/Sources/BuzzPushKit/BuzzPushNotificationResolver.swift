@@ -229,7 +229,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
         let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
       else {
-        self.tally?.noteFailure(Self.failure(response: response, error: error))
+        self.tally?.noteFailure(Self.failure(response: response, data: data, error: error))
         completion([], assertion)
         return
       }
@@ -363,12 +363,26 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   }
 
   /// The kind of failure a relay query that gave no usable answer counts as.
-  static func failure(response: URLResponse?, error: Error?) -> BuzzPushWakeOutcome.Failure {
+  static func failure(response: URLResponse?, data: Data?, error: Error?) -> BuzzPushWakeOutcome.Failure {
     if (error as? URLError)?.code == .timedOut { return .timeout }
-    if let status = (response as? HTTPURLResponse)?.statusCode, [401, 403].contains(status) {
+    switch (response as? HTTPURLResponse)?.statusCode {
+    case 401, 403:
       return .authRefused
+    case 503 where isRelayDeadline(data):
+      return .timeout
+    default:
+      return .other
     }
-    return .other
+  }
+
+  /// The relay ran out of time on its own query deadline: a 503 whose JSON
+  /// body says `"error": "query timed out"`, as the app also reads it.
+  private static func isRelayDeadline(_ data: Data?) -> Bool {
+    guard let data,
+      let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let message = body["error"] as? String
+    else { return false }
+    return message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "query timed out"
   }
 
   private func resolvePresentation(
