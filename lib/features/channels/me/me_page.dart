@@ -74,6 +74,20 @@ part 'me_empty_state.dart';
 part 'new_me_chat.dart';
 part 'me_chat_draft.dart';
 
+class FilteredSoloActions extends InheritedWidget {
+  const FilteredSoloActions({
+    super.key,
+    required this.workspaceId,
+    required super.child,
+  });
+
+  final String? workspaceId;
+
+  @override
+  bool updateShouldNotify(FilteredSoloActions oldWidget) =>
+      oldWidget.workspaceId != workspaceId;
+}
+
 /// Personal chats and projects shared with the desktop Me workspace.
 class MePage extends HookConsumerWidget {
   const MePage({
@@ -156,9 +170,19 @@ class MePage extends HookConsumerWidget {
             if (!ref.read(channelSectionsProvider).editable) return;
             await createMeProject(context, ref);
           });
+    final filter = context
+        .dependOnInheritedWidgetOfExactType<FilteredSoloActions>();
+    final id = filter?.workspaceId;
+    // Legacy Team sections aren't choices in the Solo workspace picker.
+    final project =
+        unified || groups.value?.groups.any((g) => g['id'] == id) == true
+        ? id
+        : null;
     final VoidCallback? newChat = busy.value || !groups.hasValue
         ? null
-        : () => perform(() => _openNewMeChat(context, ref));
+        : () => perform(
+            () => _openMeChatDraft(context, ref, initialProject: project),
+          );
 
     useEffect(
       () {
@@ -171,8 +195,17 @@ class MePage extends HookConsumerWidget {
         });
         return () => active = false;
       },
-      [newChatAction, newWorkspaceAction, busy.value, groups.hasValue, unified],
+      [
+        newChatAction,
+        newWorkspaceAction,
+        busy.value,
+        groups.hasValue,
+        unified,
+        project,
+      ],
     );
+
+    if (filter != null) return const SliverToBoxAdapter();
 
     Widget inventoryStatus(Widget child) => sliver
         ? SliverToBoxAdapter(

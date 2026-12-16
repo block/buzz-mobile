@@ -420,6 +420,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(inList('design-crit'), findsOneWidget);
     expect(inList('Team'), findsNothing);
+    newChat.value!();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Workspace: Launch'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Later'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Workspace: Later'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     // While the chip controls expansion, the heading has no disclosure.
     final chipSemantics = tester.ensureSemantics();
     expect(find.byKey(const ValueKey('Launch')), findsNothing);
@@ -450,6 +461,20 @@ void main() {
     expect(inList('solo-plan'), findsOneWidget);
     expect(inList('design-crit'), findsNothing);
     expect(inList('solo-scratch'), findsNothing);
+    Future<void> expectUnfiledDraft() async {
+      newChat.value!();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Choose workspace'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+
+    await expectUnfiledDraft();
+    await tester.ensureVisible(find.text('Favorites'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Favorites'));
+    await tester.pumpAndSettle();
+    await expectUnfiledDraft();
     await tester.ensureVisible(find.text('All'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('All'));

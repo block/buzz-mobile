@@ -963,9 +963,21 @@ class _SliverChannelsList extends HookConsumerWidget {
         : inset(soloSliver == null ? section : _homeBucket(context, section));
     final inventory = SliverMainAxisGroup(
       slivers: [
+        // Filtered lists render their own rows. Keep Home's creation
+        // actions mounted without showing the Solo section or its shortcuts.
+        if (filtered && soloSliver != null)
+          SliverOffstage(
+            offstage: true,
+            sliver: FilteredSoloActions(
+              workspaceId: quickFilter == _QuickFilter.project
+                  ? project.value?.substring(6)
+                  : null,
+              child: soloSliver!,
+            ),
+          ),
         if (empty) ...[
           if (pinsCard != null) bucket(pinsCard),
-          if (soloSliver != null) inset(soloSliver!),
+          if (!filtered && soloSliver != null) inset(soloSliver!),
           inset(const SliverToBoxAdapter(child: _EmptyState())),
         ],
         if (!empty && sections.isEmpty && filtered)
