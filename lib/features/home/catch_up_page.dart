@@ -37,6 +37,7 @@ import '../../shared/widgets/inbox_read_swipe.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../shared/widgets/ios_message_create_button.dart';
 
@@ -304,21 +305,34 @@ class CatchUpPage extends HookConsumerWidget {
     ]);
     cards.removeWhere((id, _) => !ids.contains(id));
     // A swiped card that leaves hands its height to the card below it, which
-    // closes the space instead of jumping up.
-    final swiped = useRef<({String id, double height})?>(null);
+    // closes the space instead of jumping up. The feed owns the one animation,
+    // so it survives a row being disposed or changing slots.
+    final swiped = useRef<_SwipedCard?>(null);
     final shownOrder = useRef(const <String>[]);
     final gap = useRef<_SwipeGap?>(null);
+    final closing = useAnimationController(
+      duration: const Duration(milliseconds: 220),
+      initialValue: 1,
+    );
     final order = [for (final row in ordered) row.id];
-    if (swiped.value case final left? when !order.contains(left.id)) {
-      final was = shownOrder.value;
-      final below = was
-          .skip(was.indexOf(left.id) + 1)
-          .where(order.contains)
-          .firstOrNull;
-      if (was.contains(left.id) && below != null && left.height > 0) {
-        gap.value = _SwipeGap(below: below, height: left.height);
-      }
+    if (swiped.value case final left?) {
       swiped.value = null;
+      final was = shownOrder.value;
+      final at = was.indexOf(left.id);
+      // Only when that card alone left: a card that stays, or one replaced
+      // under a new id, still fills its slot.
+      if (at >= 0 &&
+          at < was.length - 1 &&
+          left.height > 0 &&
+          !reduceMotionOf(context) &&
+          listEquals(order, [...was]..removeAt(at))) {
+        final opened = _SwipeGap(below: was[at + 1], height: left.height);
+        gap.value = opened;
+        closing.value = 0;
+        closing.forward().whenCompleteOrCancel(() {
+          if (identical(gap.value, opened)) gap.value = null;
+        });
+      }
     }
     shownOrder.value = order;
     Widget buildCard(_FeedRow row) => cards.putIfAbsent(row.id, () {
@@ -340,16 +354,23 @@ class CatchUpPage extends HookConsumerWidget {
               ? colors.card
               : context.colors.surface,
           cardColor: colors.card,
-          onSwipedRead: (height) => swiped.value = (id: row.id, height: height),
+          onSwipedRead: (height) {
+            // Good for the feed update this read causes, and no later one.
+            final pending = _SwipedCard(id: row.id, height: height);
+            swiped.value = pending;
+            SchedulerBinding.instance
+              ..addPostFrameCallback((_) {
+                if (identical(swiped.value, pending)) swiped.value = null;
+              })
+              ..ensureVisualUpdate();
+          },
         ),
       );
     });
     Widget slot(_FeedRow row) => _SwipeGapAbove(
       key: ValueKey(('slot', row.id)),
       gap: gap.value?.below == row.id ? gap.value : null,
-      onClosed: (closed) {
-        if (identical(gap.value, closed)) gap.value = null;
-      },
+      closing: closing,
       child: buildCard(row),
     );
     // Each card already contributes Grid.half below its painted edge.

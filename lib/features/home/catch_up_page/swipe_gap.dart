@@ -1,5 +1,12 @@
 part of '../catch_up_page.dart';
 
+/// A swipe that just marked a card read, until the feed update it caused.
+class _SwipedCard {
+  const _SwipedCard({required this.id, required this.height});
+  final String id;
+  final double height;
+}
+
 /// The space a swiped card left above the card that followed it.
 class _SwipeGap {
   const _SwipeGap({required this.below, required this.height});
@@ -7,44 +14,25 @@ class _SwipeGap {
   final double height;
 }
 
-/// Closes [gap] above [child], so the cards below a removed card slide up.
-class _SwipeGapAbove extends HookWidget {
+/// Pads [child] by what is left of [gap] while the feed's [closing] runs, so
+/// the cards below a removed card slide up. Rows without a gap listen to
+/// nothing, and keep the same shape so a card is not remounted.
+class _SwipeGapAbove extends StatelessWidget {
   const _SwipeGapAbove({
     required super.key,
     required this.gap,
-    required this.onClosed,
+    required this.closing,
     required this.child,
   });
   final _SwipeGap? gap;
-  final ValueChanged<_SwipeGap> onClosed;
+  final Animation<double> closing;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final closing = useAnimationController(
-      duration: const Duration(milliseconds: 220),
-      initialValue: 1,
-    );
-    final started = useRef<_SwipeGap?>(null);
     final gap = this.gap;
-    if (gap != null && !identical(gap, started.value)) {
-      started.value = gap;
-      if (reduceMotionOf(context)) {
-        closing.value = 1;
-        onClosed(gap);
-      } else {
-        // Open in this build, so no frame shows the cards already moved up.
-        closing.value = 0;
-        unawaited(
-          closing.forward().orCancel.then(
-            (_) => onClosed(gap),
-            onError: (Object _) {},
-          ),
-        );
-      }
-    }
     return AnimatedBuilder(
-      animation: closing,
+      animation: gap == null ? kAlwaysCompleteAnimation : closing,
       child: child,
       builder: (context, child) => Padding(
         padding: EdgeInsets.only(
