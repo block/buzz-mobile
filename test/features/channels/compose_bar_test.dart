@@ -1704,7 +1704,16 @@ void main() {
             uploadService: _testUploadService(nostr.Keys.generate().nsec),
             overrides: [relaySessionProvider.overrideWith(_ConnectedRelay.new)],
             onQueueText:
-                (_, _, _, _, _, {possiblySent, bool failed = false}) async {
+                (
+                  _,
+                  _,
+                  _,
+                  _,
+                  _, {
+                  possiblySent,
+                  bool failed = false,
+                  List<String>? dmPartners,
+                }) async {
                   fail('A connected send should use the optimistic timeline.');
                 },
             onSend:
@@ -1801,6 +1810,7 @@ void main() {
               tags, {
               possiblySent,
               bool failed = false,
+              List<String>? dmPartners,
             }) {
               expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
               expect(content, text.trim());
@@ -1915,6 +1925,7 @@ void main() {
                 tags, {
                 possiblySent,
                 bool failed = false,
+                List<String>? dmPartners,
               }) async {
                 queued.add((recipients, tags));
               },
@@ -1950,7 +1961,16 @@ void main() {
           channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
           onSend: (_, _, {mediaTags = const []}) async {},
           onQueueText:
-              (_, _, _, _, _, {possiblySent, bool failed = false}) async {
+              (
+                _,
+                _,
+                _,
+                _,
+                _, {
+                possiblySent,
+                bool failed = false,
+                List<String>? dmPartners,
+              }) async {
                 fail('An image is not queued.');
               },
         ),

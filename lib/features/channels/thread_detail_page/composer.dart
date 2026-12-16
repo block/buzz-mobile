@@ -65,6 +65,7 @@ class _ThreadComposer extends ConsumerWidget {
                   tags, {
                   possiblySent,
                   failed = false,
+                  dmPartners,
                 }) => queueText(
                   scope: scope,
                   id: id,
@@ -78,6 +79,7 @@ class _ThreadComposer extends ConsumerWidget {
                   rootId: effectiveRootId,
                   possiblySent: possiblySent,
                   failed: failed,
+                  sentDmPartners: dmPartners,
                 )
               : null,
           onSend: (content, mentionPubkeys, {mediaTags = const []}) =>

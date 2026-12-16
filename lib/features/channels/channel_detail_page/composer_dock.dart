@@ -77,6 +77,7 @@ extension on _ResolvedChannelDetailPage {
       List<List<String>> tags, {
       NostrEvent? possiblySent,
       bool failed = false,
+      List<String>? dmPartners,
     }) {
       if (!placementKnown) {
         ref.invalidate(meGroupsProvider);
@@ -113,6 +114,7 @@ extension on _ResolvedChannelDetailPage {
         implicitSoloAgent: implicitAgent,
         possiblySent: possiblySent,
         failed: failed,
+        sentDmPartners: dmPartners,
       );
     }
 
@@ -188,6 +190,7 @@ extension on _ResolvedChannelDetailPage {
                     tags, {
                     possiblySent,
                     failed = false,
+                    dmPartners,
                   }) => queueAction.value(
                     id,
                     text,
@@ -196,6 +199,7 @@ extension on _ResolvedChannelDetailPage {
                     tags,
                     possiblySent: possiblySent,
                     failed: failed,
+                    dmPartners: dmPartners,
                   )
                 : queueOffline
           : null,

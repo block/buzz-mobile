@@ -131,6 +131,7 @@ typedef ComposeBarOnQueueText =
       List<List<String>> tags, {
       NostrEvent? possiblySent,
       bool failed,
+      List<String>? dmPartners,
     });
 
 typedef ComposeBarOnSend =

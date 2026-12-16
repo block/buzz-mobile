@@ -78,6 +78,7 @@ final queueConversationTextProvider = Provider(
         String? implicitSoloAgent,
         NostrEvent? possiblySent,
         bool failed = false,
+        List<String>? sentDmPartners,
       }) async {
         if (scope == null || ref.read(textOutboxScopeProvider) != scope) {
           throw ActiveCommunityChangedError('Queued send changed communities.');
@@ -86,12 +87,17 @@ final queueConversationTextProvider = Provider(
         // keeps the recipients it was signed with. Any other DM row keeps
         // its partners and typed mentions, and this build decides its tags
         // when it's signed, from the same rule as a live send.
+        // A refused send carries the partners its own send resolved, so the
+        // row can't be narrower than what the message was addressed with, and
+        // nothing is looked up again.
         final dmPartners = possiblySent == null && channel?.isDm == true
             ? [
-                for (final partner in dmParticipantPubkeys(
-                  channel!,
-                  _queuedDmRoster(ref, channelId),
-                ))
+                for (final partner
+                    in sentDmPartners ??
+                        dmParticipantPubkeys(
+                          channel!,
+                          _queuedDmRoster(ref, channelId),
+                        ))
                   if (partner.toLowerCase() != scope.pubkey.toLowerCase())
                     partner.toLowerCase(),
               ]
@@ -309,15 +315,6 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
 /// cached before a failed read can predate a member who joined in place,
 /// whom the preflight already admitted from the metadata.
 List<ChannelMember>? _queuedDmRoster(Ref ref, String channelId) {
-  // The page that sent this may be gone, and its roster with it. Reading it
-  // again would send a history request and reopen the live roster
-  // subscription, which a send never does, so use what the app still holds.
-  if (!ref.exists(channelMembersProvider(channelId))) {
-    final listed = ref
-        .read(channelsProvider.notifier)
-        .cachedMembersForChannel(channelId);
-    return listed.isEmpty ? null : listed;
-  }
   final read = ref.read(channelMembersProvider(channelId));
   if (read.hasError && !read.isLoading) return null;
   return ref.read(latestChannelMembersProvider(channelId));

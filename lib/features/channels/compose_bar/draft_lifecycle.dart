@@ -41,6 +41,7 @@ Future<void> _sendTextOnlyDraft({
   var clearedDraftMentionsInvalid = false;
   int? clearedDraftRevision;
   List<List<String>>? sentTags;
+  List<String>? sentDmPartners;
   final queueAtSubmit = onQueueText;
 
   bool draftChanged() =>
@@ -103,6 +104,7 @@ Future<void> _sendTextOnlyDraft({
         outgoing.pubkeys,
         tags,
         failed: true,
+        dmPartners: sentDmPartners,
       );
     } catch (storageError) {
       debugPrint('Could not keep a refused send: ${storageError.runtimeType}');
@@ -176,6 +178,7 @@ Future<void> _sendTextOnlyDraft({
         }
       },
       connectionFallback: onQueueText == null ? null : queueAfterConnectionLoss,
+      onDmPartners: (partners) => sentDmPartners = [...partners],
     );
     // A send destination without an optimistic timeline clears on success.
     if (clearedDraftRevision == null) {

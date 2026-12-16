@@ -4,8 +4,10 @@ import 'dart:io';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/text_outbox_rows.dart';
+import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
@@ -13,6 +15,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nostr/nostr.dart' as nostr;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -47,7 +50,7 @@ final _otherChannel = Channel(
 /// The channel page behind a launcher, on the in-memory relay and an outbox
 /// kept in [directory], with the outbox runner running as it does in the app.
 class _Chat {
-  _Chat(this.tester, {bool direct = false}) {
+  _Chat(this.tester, {bool direct = false, List<String>? others}) {
     channel = ValueNotifier(
       direct
           ? Channel(
@@ -60,7 +63,10 @@ class _Chat {
               createdAt: DateTime(2025),
               memberCount: 2,
               isMember: true,
-              participantPubkeys: [relay.pubkey, 'a' * 64],
+              participantPubkeys: [
+                relay.pubkey,
+                ...(others ?? ['a' * 64]),
+              ],
             )
           : _channel,
     );
@@ -71,7 +77,7 @@ class _Chat {
   final copied = <Object?>[];
   late final ValueNotifier<Channel> channel;
 
-  Future<void> start(Directory directory) async {
+  Future<void> start(Directory directory, {bool open = true}) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     tester.view.physicalSize = const Size(390, 844);
@@ -129,7 +135,7 @@ class _Chat {
         ),
       ),
     );
-    await open();
+    if (open) await this.open();
   }
 
   Future<void> open() async {
@@ -154,7 +160,9 @@ class _Chat {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 5)),
       );
-      await tester.pump(const Duration(milliseconds: 16));
+      // A frame that doesn't move the clock: polling for the outbox's disk
+      // work must not run the fake timers a test means to advance itself.
+      await tester.pump();
     }
   }
 
@@ -405,6 +413,89 @@ void main() {
     );
   });
 
+  testWidgets('a refused direct message keeps everyone it was sent to, so Retry '
+      'still addresses a member the list on the channel lacks', (tester) async {
+    final others = [for (var i = 0; i < 3; i++) nostr.Keys.generate().public];
+    final newcomer = others.last;
+    // The channel list, read first, predates the newcomer. The relay's roster,
+    // read when the page opens, includes them.
+    final chat = _Chat(tester, direct: true, others: others.take(2).toList());
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    NostrEvent roster(List<String> members, int createdAt) => chat.relay.sign(
+      kind: 39002,
+      createdAt: createdAt,
+      tags: [
+        ['d', chat.channel.value.id],
+        ['p', chat.relay.pubkey],
+        for (final member in members) ['p', member],
+      ],
+    );
+    chat.relay.seed([roster(others.take(2).toList(), now - 600)]);
+    await chat.start(directory, open: false);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp)),
+    );
+    // The mention check finds the conversation in the channel list.
+    container
+        .read(channelsProvider.notifier)
+        .rememberOpened(chat.channel.value);
+    await container.read(channelsProvider.future);
+    chat.relay.seed([roster(others, now)]);
+    container
+        .read(composeDraftsProvider.notifier)
+        .save(
+          key: composeDraftKey(chat.channel.value.id),
+          channelId: chat.channel.value.id,
+          text: 'hi @Cee',
+          mentions: [ComposeDraftMention(start: 3, end: 7, pubkey: newcomer)],
+        );
+    await chat.open();
+
+    final answer = Completer<void>();
+    chat.relay.rejectNext(
+      'auth-required: sign in first',
+      after: answer.future,
+      match: (event) =>
+          event.kind == EventKind.streamMessage && event.content == 'hi @Cee',
+    );
+    await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pump();
+    await chat.waitFor(
+      () => chat.published().contains('hi @Cee'),
+      'the message to be published',
+    );
+    bool addressed(NostrEvent event) =>
+        event.tags.any((tag) => tag[0] == 'p' && tag[1] == newcomer);
+    expect(chat.relay.published.last.content, 'hi @Cee');
+    expect(addressed(chat.relay.published.last), isTrue);
+    await chat.leave();
+    answer.complete();
+    await chat.waitFor(
+      () => chat.shown(find.byType(SnackBar)),
+      'the failure report',
+    );
+    await chat.flush();
+
+    await chat.open();
+    await chat.waitFor(
+      () => chat.shown(find.text('Not sent')),
+      'the saved row to load',
+    );
+    await tester.tap(find.text('Retry'));
+    await chat.waitFor(
+      () => chat.published().where((c) => c == 'hi @Cee').length == 2,
+      'the retry to be published',
+    );
+    expect(addressed(chat.relay.published.last), isTrue);
+    await chat.waitFor(
+      () => !chat.shown(find.text('Not sent')),
+      'the accepted row to go',
+    );
+    await chat.flush();
+  });
+
   testWidgets('saving a refused message leaves another queued message in its '
       'backoff', (tester) async {
     final chat = _Chat(tester);
@@ -415,9 +506,9 @@ void main() {
     final store = container.read(textOutboxStoreProvider);
     int attempts() => chat.published().where((c) => c == 'queued').length;
 
-    // The relay answers a passing error twice, so the runner backs off 2 s
-    // and then 4 s before it tries again.
-    for (var i = 0; i < 2; i++) {
+    // The relay answers a passing error three times, so the runner backs off
+    // 2 s, 4 s and then 8 s before it tries again.
+    for (var i = 0; i < 3; i++) {
       chat.relay.rejectNext(
         'error: try later',
         match: (event) =>
@@ -442,9 +533,12 @@ void main() {
     await chat.waitFor(() => attempts() == 1, 'the first attempt');
     await tester.pump(const Duration(milliseconds: 2100));
     await chat.waitFor(() => attempts() == 2, 'the second attempt');
+    await tester.pump(const Duration(milliseconds: 4100));
+    await chat.waitFor(() => attempts() == 3, 'the third attempt');
 
-    // Now it waits 4 s. A refused message saved as a row meanwhile is not a
-    // reason to try again early.
+    // Now it waits 8 s. Waiting for the disk below runs no fake time, so only
+    // the explicit pump after it can end that wait. A refused message saved
+    // as a row meanwhile is not a reason to try again early.
     final answer = Completer<void>();
     chat.relay.rejectNext(
       'restricted: not allowed here',
@@ -462,11 +556,17 @@ void main() {
       'the refused row to load',
     );
     await chat.flush();
-    expect(attempts(), 2);
+    expect(attempts(), 3);
 
-    // It still goes when its own wait is over.
-    await tester.pump(const Duration(seconds: 4));
-    await chat.waitFor(() => attempts() == 3, 'the third attempt');
+    // It still goes when its own wait is over, and the accepted row leaves
+    // the outbox before the test ends.
+    await tester.pump(const Duration(seconds: 8));
+    await chat.waitFor(() => attempts() == 4, 'the fourth attempt');
+    await chat.waitFor(
+      () => !chat.shown(find.text('Pending')),
+      'the accepted row to go',
+    );
+    await chat.flush();
   });
 
   testWidgets('a refused send that cannot be saved says so', (tester) async {
