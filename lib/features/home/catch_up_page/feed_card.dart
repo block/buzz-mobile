@@ -555,19 +555,18 @@ class _FeedCard extends HookConsumerWidget {
       explicitChildNodes: true,
       onTap: openCard,
       onTapHint: replyOnTap ? 'Reply' : null,
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: Grid.half),
-        child: InboxReadSwipe(
-          id: item.id,
-          onAction: () => markRead(item),
-          child: Card(
-            margin: EdgeInsets.zero,
-            elevation: 0,
-            color: cardColor,
-            shape: cardShape,
-            clipBehavior: Clip.antiAlias,
-            child: content,
-          ),
+      child: InboxReadSwipe(
+        id: item.id,
+        onAction: () => markRead(item),
+        collapses: true,
+        margin: const EdgeInsets.only(bottom: Grid.half),
+        child: Card(
+          margin: EdgeInsets.zero,
+          elevation: 0,
+          color: cardColor,
+          shape: cardShape,
+          clipBehavior: Clip.antiAlias,
+          child: content,
         ),
       ),
     );

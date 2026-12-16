@@ -2469,7 +2469,26 @@ void main() {
     await drag.moveBy(const Offset(-260, 0));
     await tester.pump();
     expect(tester.widget<CircularProgressIndicator>(indicator).value, 1);
+    final slot = find.ancestor(
+      of: swipe,
+      matching: find.byType(SizeTransition),
+    );
+    final full = tester.getSize(slot.first).height;
+    expect(
+      tester.getSize(card).width,
+      tester.getSize(slot.first).width,
+      reason: 'a card with short text still fills the feed width',
+    );
     await drag.up();
+    // The cards below slide up into the gap; they must not jump.
+    var closing = false;
+    for (var frame = 0; frame < 60 && slot.evaluate().isNotEmpty; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      if (slot.evaluate().isEmpty) break;
+      final height = tester.getSize(slot.first).height;
+      closing |= height > 0 && height < full;
+    }
+    expect(closing, isTrue, reason: 'the gap closes over several frames');
     await tester.pumpAndSettle();
     expect(
       reads

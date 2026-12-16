@@ -1,4 +1,5 @@
 import 'package:buzz/shared/widgets/reduce_motion.dart';
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -18,6 +19,8 @@ class InboxReadSwipe extends HookWidget {
     required this.onAction,
     this.isRead = false,
     this.backgroundKey,
+    this.collapses = false,
+    this.margin = EdgeInsets.zero,
     super.key,
     required this.child,
   });
@@ -25,6 +28,14 @@ class InboxReadSwipe extends HookWidget {
   final VoidCallback onAction;
   final bool isRead;
   final Key? backgroundKey;
+
+  /// Whether a completed swipe closes the gap this item leaves before
+  /// [onAction] runs, for a list the action removes the item from. An item
+  /// the action leaves in place opens again.
+  final bool collapses;
+
+  /// Space around the item that closes with it.
+  final EdgeInsetsGeometry margin;
   final Widget child;
 
   @override
@@ -34,6 +45,16 @@ class InboxReadSwipe extends HookWidget {
     final progress = useValueNotifier(0.0);
     final pulse = useAnimationController(
       duration: const Duration(milliseconds: 180),
+    );
+    final collapse = useAnimationController(
+      duration: const Duration(milliseconds: 220),
+      initialValue: 1,
+    );
+    final reopen = useRef<Timer?>(null);
+    useEffect(
+      () =>
+          () => reopen.value?.cancel(),
+      const [],
     );
     final reducedMotion = reduceMotionOf(context);
     final accent = context.appColors.success;
@@ -50,8 +71,23 @@ class InboxReadSwipe extends HookWidget {
         direction: DismissDirection.endToStart,
         dismissThresholds: const {DismissDirection.endToStart: threshold},
         confirmDismiss: (_) async {
-          (gestureRead.value ?? onAction)();
+          final action = gestureRead.value ?? onAction;
           gestureRead.value = null;
+          if (collapses && !reducedMotion) {
+            // The item is off screen here, so only its gap is left to close.
+            await collapse
+                .animateTo(0, curve: Curves.easeInOutCubic)
+                .orCancel
+                .catchError((Object _) {});
+            if (!context.mounted) return false;
+            // The action removes the item. If it is still here shortly
+            // after, it stayed in the list and must show again.
+            reopen.value?.cancel();
+            reopen.value = Timer(const Duration(milliseconds: 400), () {
+              if (context.mounted) collapse.forward();
+            });
+          }
+          action();
           return false;
         },
         onUpdate: (details) {
@@ -140,15 +176,30 @@ class InboxReadSwipe extends HookWidget {
             ),
           ),
         ),
-        child: android
-            ? MediaQueryOverride(
-                transform: (media) => media.copyWith(gestureSettings: gestures),
-                child: child,
-              )
-            : child,
+        // The swipe lays its child out loosely; without this a short item
+        // shrinks to its text instead of filling the row.
+        child: SizedBox(
+          width: double.infinity,
+          child: android
+              ? MediaQueryOverride(
+                  transform: (media) =>
+                      media.copyWith(gestureSettings: gestures),
+                  child: child,
+                )
+              : child,
+        ),
       ),
     );
-    return inboxGestureSlop(context, swipe);
+    final item = Padding(
+      padding: margin,
+      child: inboxGestureSlop(context, swipe),
+    );
+    if (!collapses) return item;
+    return SizeTransition(
+      sizeFactor: collapse,
+      alignment: Alignment.topCenter,
+      child: item,
+    );
   }
 }
 
