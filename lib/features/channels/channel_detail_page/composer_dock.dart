@@ -76,6 +76,7 @@ extension on _ResolvedChannelDetailPage {
       List<String> recipients,
       List<List<String>> tags, {
       NostrEvent? possiblySent,
+      bool failed = false,
     }) {
       if (!placementKnown) {
         ref.invalidate(meGroupsProvider);
@@ -111,6 +112,7 @@ extension on _ResolvedChannelDetailPage {
         personal: personalChat,
         implicitSoloAgent: implicitAgent,
         possiblySent: possiblySent,
+        failed: failed,
       );
     }
 
@@ -178,15 +180,23 @@ extension on _ResolvedChannelDetailPage {
       channelName: resolvedChannel.isDm ? '' : resolvedChannel.name,
       onQueueText: editText == null && outboxSupported
           ? stableStreamChrome
-                ? (id, text, content, recipients, tags, {possiblySent}) =>
-                      queueAction.value(
-                        id,
-                        text,
-                        content,
-                        recipients,
-                        tags,
-                        possiblySent: possiblySent,
-                      )
+                ? (
+                    id,
+                    text,
+                    content,
+                    recipients,
+                    tags, {
+                    possiblySent,
+                    failed = false,
+                  }) => queueAction.value(
+                    id,
+                    text,
+                    content,
+                    recipients,
+                    tags,
+                    possiblySent: possiblySent,
+                    failed: failed,
+                  )
                 : queueOffline
           : null,
       onSend: submit,

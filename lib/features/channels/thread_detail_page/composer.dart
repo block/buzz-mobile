@@ -57,20 +57,28 @@ class _ThreadComposer extends ConsumerWidget {
           prefillWholeLevel: prefillWholeLevel,
           onFocusRequested: onFocusRequested,
           onQueueText: enabled
-              ? (id, text, content, recipients, tags, {possiblySent}) =>
-                    queueText(
-                      scope: scope,
-                      id: id,
-                      channelId: channelId,
-                      channel: channel,
-                      text: text,
-                      content: content,
-                      recipients: recipients,
-                      tags: tags,
-                      parentId: head.id,
-                      rootId: effectiveRootId,
-                      possiblySent: possiblySent,
-                    )
+              ? (
+                  id,
+                  text,
+                  content,
+                  recipients,
+                  tags, {
+                  possiblySent,
+                  failed = false,
+                }) => queueText(
+                  scope: scope,
+                  id: id,
+                  channelId: channelId,
+                  channel: channel,
+                  text: text,
+                  content: content,
+                  recipients: recipients,
+                  tags: tags,
+                  parentId: head.id,
+                  rootId: effectiveRootId,
+                  possiblySent: possiblySent,
+                  failed: failed,
+                )
               : null,
           onSend: (content, mentionPubkeys, {mediaTags = const []}) =>
               sender.call(

@@ -151,11 +151,14 @@ final class TextOutboxStore {
   }
 
   /// Commits a send and any event from an ambiguous publish in one write.
+  /// A [failed] row is saved already waiting for Retry or Discard, so the
+  /// runner never delivers it unasked.
   Future<void> enqueue(
     TextOutboxScope scope,
     String id,
     TextOutboxDraft draft, {
     NostrEvent? possiblySent,
+    bool failed = false,
   }) => _run(
     (db) {
       if (db == null) throw StateError('Message outbox storage unavailable.');
@@ -167,8 +170,8 @@ final class TextOutboxStore {
       INSERT INTO outbox (
         id, community_id, pubkey, channel_id, parent_id, root_id, text,
         content, recipients, tags, solo_agent, personal, dm_partners,
-        mentions, signed_event
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mentions, signed_event, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
       ''',
         [
@@ -193,6 +196,7 @@ final class TextOutboxStore {
             null => null,
           },
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
+          (failed ? TextOutboxStatus.failed : TextOutboxStatus.pending).name,
         ],
       );
     },

@@ -38,12 +38,15 @@ Future<void> _sendTextOnlyDraft({
   List<_ComposerMention>? clearedDraftMentions;
   var clearedDraftMentionsInvalid = false;
   int? clearedDraftRevision;
+  List<List<String>>? sentTags;
 
   bool draftChanged() =>
       draftRevision.value != submittedDraftRevision ||
       (onQueueText != null && controller.text != submittedText);
 
-  void restoreClearedDraft() {
+  /// Puts the sent draft back unless the person has started a new one.
+  /// Returns whether it is back.
+  bool restoreClearedDraft() {
     final text = clearedDraftText;
     final mentions = clearedDraftMentions;
     if (!context.mounted ||
@@ -51,7 +54,7 @@ Future<void> _sendTextOnlyDraft({
         mentions == null ||
         clearedDraftRevision == null ||
         draftRevision.value != clearedDraftRevision) {
-      return;
+      return false;
     }
     controller.replaceDraft(
       text,
@@ -59,6 +62,35 @@ Future<void> _sendTextOnlyDraft({
       mentionsInvalid: clearedDraftMentionsInvalid,
     );
     focusNode.requestFocus();
+    return true;
+  }
+
+  /// Keeps the text of a send the relay refused for good once a newer draft
+  /// has taken its place, as a "Not sent" row in the outbox. Does nothing
+  /// where there is no outbox, so the failure is only reported.
+  Future<void> keepRefusedSend(Object error) async {
+    final queue = onQueueText;
+    final tags = sentTags;
+    if (queue == null ||
+        tags == null ||
+        !context.mounted ||
+        !_refusedForGood(error) ||
+        // Text that never left the editor needs no second copy.
+        (clearedDraftText == null && !draftChanged())) {
+      return;
+    }
+    try {
+      await queue(
+        const Uuid().v4(),
+        submittedText,
+        payload.content,
+        outgoing.pubkeys,
+        tags,
+        failed: true,
+      );
+    } catch (_) {
+      // The failure is still reported below, as without an outbox.
+    }
   }
 
   try {
@@ -73,7 +105,7 @@ Future<void> _sendTextOnlyDraft({
       );
       return;
     }
-    final tags = [...payload.mediaTags, ...outgoing.referenceTags];
+    final tags = sentTags = [...payload.mediaTags, ...outgoing.referenceTags];
     if (onQueueText != null && outbox.shouldQueue(submittedText)) {
       final id = await outbox.claim(submittedText);
       if (!context.mounted || draftChanged()) {
@@ -138,7 +170,7 @@ Future<void> _sendTextOnlyDraft({
   } catch (error) {
     // The caller runs unawaited, so surface publish failures and restore the
     // sent draft unless the user has already started a new one.
-    restoreClearedDraft();
+    if (!restoreClearedDraft()) await keepRefusedSend(error);
     messenger?.showFeedbackSnackBar(
       SnackBar(content: Text(_sendFailureMessage(error))),
       kind: ToastKind.error,
@@ -500,3 +532,15 @@ ComposeBarOnSend _withSubmittedDraft(
         mediaFingerprint: fingerprint,
       ),
     );
+
+/// Whether the relay answered `OK false` for a reason that retrying the same
+/// event won't change on its own. Rate limits and relay errors pass with
+/// time, and a duplicate means the relay already has the message.
+bool _refusedForGood(Object error) =>
+    error is RelayEventRejectedException &&
+    switch (error.reason) {
+      RelayReason.rateLimited ||
+      RelayReason.error ||
+      RelayReason.duplicate => false,
+      _ => true,
+    };

@@ -77,6 +77,7 @@ final queueConversationTextProvider = Provider(
         bool personal = false,
         String? implicitSoloAgent,
         NostrEvent? possiblySent,
+        bool failed = false,
       }) async {
         if (scope == null || ref.read(textOutboxScopeProvider) != scope) {
           throw ActiveCommunityChangedError('Queued send changed communities.');
@@ -110,36 +111,45 @@ final queueConversationTextProvider = Provider(
               )
             : recipients;
         try {
-          await ref.read(textOutboxStoreProvider).enqueue(scope, id, (
-            channelId: channelId,
-            parentId: parentId,
-            rootId: rootId,
-            text: text,
-            content: content,
-            recipients: resolved,
-            tags: tags,
-            implicitSoloAgent: implicitSoloAgent,
-            personal: personal,
-            dmPartners: dmPartners,
-            // Typed mentions, plus a 1:1 partner already known to be an
-            // agent, so a restart before the directory loads keeps its wake.
-            // A partner tagged only because its profile was missing or
-            // undecided isn't kept: signing decides that again from the
-            // profile it has then.
-            mentions: dmPartners == null
-                ? null
-                : [
-                    ...recipients,
-                    ?dmKnownAgentPartner(
-                      dmPartners,
-                      alreadyTagged: {
-                        for (final pubkey in recipients) pubkey.toLowerCase(),
-                      },
-                      knownAgentPubkeys: () => readSendAgentPubkeys(ref),
-                      profiles: () => ref.read(userCacheProvider),
-                    ),
-                  ],
-          ), possiblySent: possiblySent);
+          await ref
+              .read(textOutboxStoreProvider)
+              .enqueue(
+                scope,
+                id,
+                (
+                  channelId: channelId,
+                  parentId: parentId,
+                  rootId: rootId,
+                  text: text,
+                  content: content,
+                  recipients: resolved,
+                  tags: tags,
+                  implicitSoloAgent: implicitSoloAgent,
+                  personal: personal,
+                  dmPartners: dmPartners,
+                  // Typed mentions, plus a 1:1 partner already known to be an
+                  // agent, so a restart before the directory loads keeps its wake.
+                  // A partner tagged only because its profile was missing or
+                  // undecided isn't kept: signing decides that again from the
+                  // profile it has then.
+                  mentions: dmPartners == null
+                      ? null
+                      : [
+                          ...recipients,
+                          ?dmKnownAgentPartner(
+                            dmPartners,
+                            alreadyTagged: {
+                              for (final pubkey in recipients)
+                                pubkey.toLowerCase(),
+                            },
+                            knownAgentPubkeys: () => readSendAgentPubkeys(ref),
+                            profiles: () => ref.read(userCacheProvider),
+                          ),
+                        ],
+                ),
+                possiblySent: possiblySent,
+                failed: failed,
+              );
         } catch (error) {
           debugPrint('Could not commit a queued send: ${error.runtimeType}');
           throw StateError(

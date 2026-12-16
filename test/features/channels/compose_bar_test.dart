@@ -1703,9 +1703,10 @@ void main() {
           _buildComposeBar(
             uploadService: _testUploadService(nostr.Keys.generate().nsec),
             overrides: [relaySessionProvider.overrideWith(_ConnectedRelay.new)],
-            onQueueText: (_, _, _, _, _, {possiblySent}) async {
-              fail('A connected send should use the optimistic timeline.');
-            },
+            onQueueText:
+                (_, _, _, _, _, {possiblySent, bool failed = false}) async {
+                  fail('A connected send should use the optimistic timeline.');
+                },
             onSend:
                 (
                   content,
@@ -1791,19 +1792,28 @@ void main() {
         onSend: (_, _, {mediaTags = const []}) async {
           fail('Plain text should use the queue.');
         },
-        onQueueText: (id, text, content, recipients, tags, {possiblySent}) {
-          expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
-          expect(content, text.trim());
-          expect(recipients, scope.isEmpty ? isEmpty : [agent]);
-          expect(savedDraft()?.outboxId, id);
-          expect(
-            savedDraft()?.mentions.map((mention) => mention.pubkey),
-            scope.isEmpty ? isEmpty : [agent],
-          );
-          expect(tags, isEmpty);
-          ids.add(id);
-          return write.future;
-        },
+        onQueueText:
+            (
+              id,
+              text,
+              content,
+              recipients,
+              tags, {
+              possiblySent,
+              bool failed = false,
+            }) {
+              expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
+              expect(content, text.trim());
+              expect(recipients, scope.isEmpty ? isEmpty : [agent]);
+              expect(savedDraft()?.outboxId, id);
+              expect(
+                savedDraft()?.mentions.map((mention) => mention.pubkey),
+                scope.isEmpty ? isEmpty : [agent],
+              );
+              expect(tags, isEmpty);
+              ids.add(id);
+              return write.future;
+            },
       );
       await tester.pumpWidget(composeBar());
       await _expandComposer(tester);
@@ -1896,9 +1906,18 @@ void main() {
           onSend: (_, _, {mediaTags = const []}) async {
             fail('Offline text should use the queue.');
           },
-          onQueueText: (_, _, _, recipients, tags, {possiblySent}) async {
-            queued.add((recipients, tags));
-          },
+          onQueueText:
+              (
+                _,
+                _,
+                _,
+                recipients,
+                tags, {
+                possiblySent,
+                bool failed = false,
+              }) async {
+                queued.add((recipients, tags));
+              },
         ),
       );
 
@@ -1930,9 +1949,10 @@ void main() {
           relayAgents: [_testAgent(agent)],
           channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
           onSend: (_, _, {mediaTags = const []}) async {},
-          onQueueText: (_, _, _, _, _, {possiblySent}) async {
-            fail('An image is not queued.');
-          },
+          onQueueText:
+              (_, _, _, _, _, {possiblySent, bool failed = false}) async {
+                fail('An image is not queued.');
+              },
         ),
       );
 
