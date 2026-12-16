@@ -2,6 +2,121 @@ part of 'catch_up_page_test.dart';
 
 void _reviewRegressionTests() {
   testWidgets(
+    'Updates folds away its headline and keeps tied mentions in order',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final pending = Completer<HomeFeedResponse>();
+      HomeFeedResponse feed(List<String> ids) => HomeFeedResponse(
+        mentions: [
+          for (final id in ids)
+            FeedItem(
+              id: id,
+              kind: 9,
+              pubkey: author,
+              content: 'Mention $id',
+              createdAt: id == 'new' ? 101 : 100,
+              channelId: 'mobile',
+              channelName: 'mobile',
+              tags: const [],
+              category: 'mention',
+            ),
+        ],
+        needsAction: [],
+        activity: [],
+        agentActivity: [],
+      );
+      var response = pending.future;
+      Future<void> open() => _openHome(
+        tester,
+        historyReady: null,
+        useLiveRows: true,
+        activityLoad: () => response,
+        relay: _ReactionRelay(),
+        page: HomePage(
+          settingsPageBuilder: (_) => const SizedBox(),
+          onAgents: (_) {},
+          openBestieConversation: (_, _, _) async {},
+        ),
+        settle: false,
+      );
+      await open();
+      await tester.pump();
+      final placeholder = find.ancestor(
+        of: find.byType(SkeletonShimmer).first,
+        matching: find.byType(Card),
+      );
+      final greeting = find.byKey(const ValueKey('Collecting your updates'));
+      final title = find.descendant(of: greeting, matching: find.byType(Text));
+      expect(tester.widget<Text>(title).style!.fontSize, 40);
+      expect(
+        find.ancestor(of: greeting, matching: find.byType(Card)),
+        findsNothing,
+      );
+      final origin = tester.getTopLeft(placeholder);
+      expect(tester.getBottomLeft(greeting).dy, lessThan(origin.dy));
+      pending.complete(feed(['alpha', 'beta']));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      final first = find.byKey(const ValueKey('alpha'));
+      final early = tester.getTopLeft(first);
+      expect(tester.getTopLeft(placeholder), early);
+      await tester.pump(const Duration(milliseconds: 140));
+      final late = tester.getTopLeft(first);
+      expect(tester.getTopLeft(placeholder), late);
+      await tester.pumpAndSettle();
+      expect(greeting, findsNothing);
+      final settled = tester.getTopLeft(first);
+      expect(early.dy, lessThan(origin.dy));
+      expect(late.dy, inExclusiveRange(settled.dy, early.dy));
+      final second = find.byKey(const ValueKey('beta'));
+      expect(settled.dy, lessThan(tester.getTopLeft(second).dy));
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(HomePage)),
+      );
+      Future<void> refresh(List<String> ids) async {
+        response = Future.value(feed(ids));
+        scope.invalidate(activityProvider);
+        await tester.pumpAndSettle();
+      }
+
+      await refresh(['beta', 'alpha']);
+      expect(tester.getTopLeft(first), settled);
+      await refresh(['beta', 'alpha', 'new']);
+      expect(tester.getTopLeft(find.byKey(const ValueKey('new'))), settled);
+
+      // A reduced-motion launch should skip the collapse on each platform.
+      final platform = Theme.of(tester.element(first)).platform;
+      await tester.pumpWidget(const SizedBox.shrink());
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          platform == TargetPlatform.iOS
+          ? const FakeAccessibilityFeatures(reduceMotion: true)
+          : const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final reduced = Completer<HomeFeedResponse>();
+      response = reduced.future;
+      await open();
+      await tester.pump();
+      expect(greeting, findsOneWidget);
+      reduced.complete(feed(['alpha', 'beta']));
+      await tester.pump();
+      await tester.pump();
+      expect(greeting, findsNothing);
+      expect(find.byType(SkeletonShimmer), findsNothing);
+      expect(tester.getTopLeft(first), settled);
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
+  testWidgets(
     'Opening a Home recap on the cover preserves the Messages selection',
     (tester) async {
       tester.view.devicePixelRatio = 1;
