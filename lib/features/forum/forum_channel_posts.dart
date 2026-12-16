@@ -36,20 +36,14 @@ typedef ForumChannelPosts = ({
 /// The desktop (kind:9) and agent (kind:40002) posts of forum [channelId],
 /// newest first.
 ///
-/// They come from [channelMessagesProvider], whose history the channel page
-/// requests and keeps live for every channel it shows. Opening, polling and
-/// pulling to refresh a forum add no separate history request for these
-/// posts. The channel's first history request shares its fifty rows with
-/// other kinds of message, so a forum can start with fewer than fifty of
-/// them, and nothing pages to fill the list.
-///
-/// Watching this watches [channelMessagesProvider], and the first listener
-/// of that provider starts its history request. On the channel page the
-/// page is already listening. Reading this while nothing listens to the
-/// channel, as under a route that covers the page, resumes the channel,
-/// which requests its history again when its live subscription was closed
-/// or refused. The forum view therefore reads nothing here from a timer
-/// while it is covered.
+/// Uses [channelMessagesProvider] for channel history and live updates.
+/// Watching this provider can start the channel's history request or restart
+/// it when the channel provider resumes after its live subscription closed
+/// or was refused. Polling and pull-to-refresh add no separate history
+/// request for desktop or agent posts. The channel normally requests up to
+/// 50 top-level events across event kinds. When it falls back to legacy
+/// history, it requests up to 200 events total, including replies. Use
+/// [ForumChannelPostsNotifier.retry] after a failed or refused channel read.
 ///
 /// A post shows as the channel timeline would show it: [TimelineFormatter]
 /// applies the edits it accepts and leaves out a post that a deletion event

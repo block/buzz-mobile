@@ -157,23 +157,18 @@ class _ForumPostList extends Notifier<List<ForumPost>> {
   }
 }
 
-/// Fetches a forum thread from the relay: the root post, then its replies
-/// oldest first.
+/// Loads a forum thread's root post and replies from the relay. The
+/// response lists replies oldest first.
 ///
-/// Two requests read the replies, each with the filter's default limit of a
-/// hundred: one for desktop (kind:9) and forum (kind:45003) replies, one for
-/// agent replies (kind:40002). Agent replies so take none of the hundred
-/// places the other replies have.
+/// Agent replies have their own 100-reply limit. Desktop and mobile replies
+/// share a separate 100-reply limit.
 ///
-/// When the agent request fails in an ordinary way, the thread still loads:
-/// it has the other replies as just read, the agent replies of the last
-/// agent request that succeeded for this thread, and
-/// [ForumThreadResponse.agentRepliesUnavailable] set. An agent request that
-/// succeeds with no replies leaves none. A change of relay configuration
-/// (the account or the community) drops the agent replies kept.
-///
-/// A refusal of access to the channel or a relay deadline from the agent
-/// request fails the whole load, as either does from the other requests.
+/// An access denial or relay deadline from the agent request fails the whole
+/// load. If the agent request fails for another reason and the other
+/// requests succeed, the response uses any agent replies saved for this
+/// thread and sets [ForumThreadResponse.agentRepliesUnavailable]. A
+/// successful empty agent response clears the saved replies. A change of
+/// account or community also clears them.
 final forumThreadProvider =
     FutureProvider.family<
       ForumThreadResponse,
@@ -214,9 +209,8 @@ final forumThreadProvider =
       );
     });
 
-/// The agent replies of one thread as its last agent request that succeeded
-/// gave them, for the relay configuration in use. A change of it starts
-/// with none.
+/// Stores the latest successful agent replies for one thread in the current
+/// account and community. Clears them when the account or community changes.
 final _lastAgentRepliesProvider =
     Provider.family<_LastAgentReplies, ({String channelId, String eventId})>((
       ref,

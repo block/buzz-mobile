@@ -66,20 +66,14 @@ class ForumPostsView extends HookConsumerWidget {
     // would then resume the channel's provider, which requests its history
     // again when its live subscription was closed or refused.
     final routeShown = TickerMode.valuesOf(context).enabled;
-    // The forum posts are read again every 15 seconds, matching desktop.
-    // Desktop and agent posts arrive on the channel's live subscription and
-    // are not polled.
-    //
-    // Polling pauses while another tab hides the conversation, while a route
-    // covers the forum, while either source is refused access, and after the
-    // forum-post read settled on a relay deadline. The Retry button reads
-    // again.
-    //
-    // Opening the forum again, or coming back to it from another tab or from
-    // under a route, retries the forum-post read once when either source is
-    // refused or that read settled on a deadline. It requests nothing of the
-    // channel. A first load that fails while the forum is on screen is not
-    // retried here.
+    // Poll the mobile forum-post request every 15 seconds while the forum is
+    // visible. Desktop and agent posts come from the channel subscription.
+    // Pause polling while another tab hides the conversation or another
+    // route covers the forum. Also pause while either source reports access
+    // denied or the mobile request has ended with a relay deadline error.
+    // When the forum is opened or becomes visible again, retry the mobile
+    // request once if either condition already holds. The Retry button can
+    // also retry a failed channel history request.
     useEffect(() {
       if (!paneShown || !routeShown) return null;
       // Hooks run effects during build, so defer the read past it.
