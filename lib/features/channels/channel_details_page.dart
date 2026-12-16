@@ -248,17 +248,13 @@ class ChannelDetailsPage extends HookConsumerWidget {
       previewMembers.map((member) => member.pubkey),
     );
     // NIP-MA: the key the relay says signs this channel's member list. Read
-    // from the latest metadata, so a handoff or removal that arrives while
-    // settings is open updates the row; the opening snapshot covers only the
-    // wait for the first answer. The long-press sheet opens without a
-    // conversation, where watching would start a metadata read main never
-    // sends, so it keeps the list's value.
-    final latestAuthority = regularChannel && !inSheet
+    // from the channel list, which every refresh rebuilds from the latest
+    // kind:39000, so a handoff or removal that arrives while settings is open
+    // updates the row without starting a metadata read of its own.
+    final latestAuthority = regularChannel
         ? ref.watch(
-            channelDetailsProvider(resolvedChannel.id).select(
-              (details) => details.hasValue
-                  ? (details.requireValue.membershipAuthority,)
-                  : null,
+            channelByIdProvider(resolvedChannel.id).select(
+              (listed) => listed == null ? null : (listed.membershipAuthority,),
             ),
           )
         : null;

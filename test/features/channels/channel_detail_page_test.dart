@@ -7265,13 +7265,12 @@ void main() {
           'membership_authority': key,
         });
         final opening = managedBy(a);
-        var current = opening;
+        final channels = _FakeChannelsNotifier([opening]);
         await tester.pumpWidget(
           _buildTestable(
             messages: const [],
             channel: opening,
-            channelsNotifier: _FakeChannelsNotifier([opening]),
-            channelDetails: () => ChannelDetails.fromChannel(current),
+            channelsNotifier: channels,
             userCacheNotifier: _FakeUserCacheNotifier({
               a: UserProfile(pubkey: a, displayName: 'Old manager'),
               b: UserProfile(pubkey: b, displayName: 'New manager'),
@@ -7296,9 +7295,7 @@ void main() {
         await _scrollDetailsTo(tester, row);
         expect(find.text('Members managed by Old manager'), findsOneWidget);
 
-        final container = ProviderScope.containerOf(tester.element(row));
-        current = managedBy(b);
-        container.invalidate(channelDetailsProvider(_channelId));
+        channels.setChannels([managedBy(b)]);
         await tester.pumpAndSettle();
         expect(find.text('Members managed by New manager'), findsOneWidget);
         expect(find.text('Members managed by Old manager'), findsNothing);
@@ -7311,12 +7308,50 @@ void main() {
         await tester.tapAt(const Offset(10, 10));
         await tester.pumpAndSettle();
 
-        current = managedBy(null);
-        container.invalidate(channelDetailsProvider(_channelId));
+        channels.setChannels([managedBy(null)]);
         await tester.pumpAndSettle();
         expect(row, findsNothing);
       },
     );
+
+    // The covered conversation's metadata read waits until Back on main;
+    // settings must not keep it live, or every metadata change while it is
+    // open sends a kind:39000 read of its own.
+    testWidgets('open settings starts no metadata read on a change', (
+      tester,
+    ) async {
+      var reads = 0;
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: _testChannel,
+          channelsNotifier: _FakeChannelsNotifier([_testChannel]),
+          channelDetails: () {
+            reads++;
+            return ChannelDetails.fromChannel(_testChannel);
+          },
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      final readsWhenOpened = reads;
+
+      ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailsPage)),
+      ).invalidate(channelDetailsProvider(_channelId));
+      await tester.pumpAndSettle();
+      expect(reads, readsWhenOpened);
+    });
 
     testWidgets('Leave lives on the detail page instead of Manage', (
       tester,
