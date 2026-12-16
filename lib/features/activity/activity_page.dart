@@ -5,15 +5,16 @@ import 'dart:async';
 import 'dart:math' show max;
 
 import '../../shared/widgets/ios_message_create_button.dart';
+import '../../shared/widgets/swipe_read_action.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_scroll_to_top.dart';
 import '../../shared/widgets/ios_navigation_metrics.dart';
 import '../../shared/widgets/ios_navigation_bar.dart' show IosNavigationBar;
 import '../../shared/widgets/top_edge_fade.dart';
+import '../../shared/widgets/top_level_page_header.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
@@ -35,8 +36,9 @@ import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/use_clock.dart';
+import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../channels/channel.dart';
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
@@ -57,6 +59,7 @@ import 'activity_provider.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
+import '../../shared/activity/thread_participation.dart';
 import 'inbox_item.dart';
 import 'inbox_local_state_provider.dart';
 import 'inbox_read_state.dart';
@@ -96,8 +99,36 @@ const _activityTypeOptions = {
   InboxFilter.drafts: 'Drafts',
 };
 
+/// Snapshot only the openers that can move between these two filters.
+/// Participation itself is mutable, so compare membership by value.
+@immutable
+class _JoinedOpeners {
+  const _JoinedOpeners(this.ids);
+  final Set<String> ids;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _JoinedOpeners && setEquals(ids, other.ids);
+
+  @override
+  int get hashCode => Object.hashAllUnordered(ids);
+}
+
 class ActivityPage extends HookConsumerWidget {
-  const ActivityPage({this.tabReselection, super.key});
+  const ActivityPage({
+    this.tabReselection,
+    this.showClose = true,
+    this.leading,
+    this.actions = const [],
+    super.key,
+  });
+
+  /// Top-level tab header controls, drawn above a large title like Messages.
+  final Widget? leading;
+  final List<Widget> actions;
+
+  /// Shows a close control. Off when Activity is a top-level tab.
+  final bool showClose;
 
   /// Notifies this page when its already-selected tab is tapped again.
   final ValueListenable<int>? tabReselection;
@@ -112,49 +143,27 @@ class ActivityPage extends HookConsumerWidget {
     final agents = ref.watch(knownAgentPubkeysProvider);
     final profiles = ref.watch(userCacheProvider);
     final scrollController = useScrollController();
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    useEffect(() {
-      final tabReselection = this.tabReselection;
-      if (tabReselection == null) return null;
-
-      void scrollToTop() {
-        if (!scrollController.hasClients) return;
-        final position = scrollController.position;
-        if (position.pixels <= position.minScrollExtent + 0.5) return;
-        if (reducedMotion) {
-          scrollController.jumpTo(position.minScrollExtent);
-          return;
-        }
-        unawaited(
-          scrollController.animateTo(
-            position.minScrollExtent,
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutCubic,
-          ),
-        );
-      }
-
-      tabReselection.addListener(scrollToTop);
-      return () => tabReselection.removeListener(scrollToTop);
-    }, [tabReselection, scrollController, reducedMotion]);
+    useScrollToTopOn(tabReselection, scrollController);
     final headerTitleStyle = context.textTheme.titleMedium?.copyWith(
       fontSize: 22,
       fontWeight: FontWeight.w600,
       color: navigationPrimaryForeground(context),
     );
-    final filterHeight =
-        max(48.0, MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16) +
-        Grid.xxs;
+    final filterHeight = topLevelFilterRowHeight(context);
 
     final readState = ref.watch(readStateProvider);
     final localState = ref.watch(inboxLocalStateProvider);
     final drafts = ref.watch(composeDraftsProvider);
-    final allItems = ref.watch(inboxItemsProvider);
+    // Keep loaded rows on refresh, but a new community can inherit the
+    // old feed while loading. Its channel list already owns its own rows.
+    final relay = ref.watch(relayConfigProvider);
+    final loadedFor = useRef<RelayConfig?>(null);
+    if (feedAsync.asData != null) loadedFor.value = relay;
+    final hasLoaded = loadedFor.value == relay;
+    final allItems = ref.watch(
+      hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
+    );
     final myPk = ref.watch(myPubkeyProvider);
-
-    // Cache the last non-empty feed so the UI doesn't flash on rebuild.
-    final hasLoadedOnce = useRef(false);
-    if (feedAsync.hasValue) hasLoadedOnce.value = true;
 
     final channels = channelsAsync.asData?.value ?? const <Channel>[];
     final channelById = {for (final c in channels) c.id: c};
@@ -187,27 +196,43 @@ class ActivityPage extends HookConsumerWidget {
     // Mentions, Threads and sender filters apply to each event before
     // regrouping, so a row shows the matching activity rather than a later
     // unrelated message from the same conversation.
+    final events = allItems.expand((i) => i.groupItems);
+    final byThread = filter.value == InboxFilter.thread;
+    final byMention = filter.value == InboxFilter.mention;
+    final mentions = [
+      if (byThread || byMention)
+        for (final event in events)
+          if (event.category == 'mention') event.id,
+    ];
+    final joined = mentions.isEmpty
+        ? const <String>{}
+        : ref
+              .watch(
+                threadParticipationProvider.select(
+                  (participation) => _JoinedOpeners({
+                    for (final id in mentions)
+                      if (participation.contains(myPk, id)) id,
+                  }),
+                ),
+              )
+              .ids;
+
     final candidates = buildInboxItems(
-      allItems
-          .expand((i) => i.groupItems)
-          .where(
-            (e) =>
-                (filter.value != InboxFilter.mention ||
-                    e.category == 'mention') &&
-                (filter.value != InboxFilter.thread || isThreadReply(e.tags)) &&
-                includesSender(e),
-          ),
+      events.where(
+        (e) =>
+            (!byMention ||
+                (e.category == 'mention' && !joined.contains(e.id))) &&
+            (!byThread || isThreadReply(e.tags) || joined.contains(e.id)) &&
+            includesSender(e),
+      ),
       isDmChannel: (id) =>
           (channelById[id]?.isDm ?? false) ||
           ref.read(channelsProvider.notifier).hiddenDmIds.contains(id),
     );
-    final rowsArePartial =
-        filter.value == InboxFilter.thread ||
-        filter.value == InboxFilter.mention ||
-        sender.value != 'Anyone';
+    final rowsArePartial = byThread || byMention || sender.value != 'Anyone';
     final visibleItems = [
       for (final item in candidates)
-        if (matchesInboxFilter(item, filter.value) &&
+        if ((byThread || matchesInboxFilter(item, filter.value)) &&
             (!unreadOnly.value || !isDone(item)))
           item,
     ];
@@ -384,6 +409,21 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
+      // Resolve the tap before a closed DM can suspend navigation.
+      // Deep-link to the represented message: oldest unread in the group,
+      // falling back to the latest event.
+      final target = item.deepLinkTarget(
+        (event) => isInboxEventRead(event, markerOf: markerOf),
+      );
+      final thread = threadReferenceOf(target.tags);
+      // A reply also sent to the channel opens in its thread when the row is
+      // a thread row, so the row's ordinary replies stay in view.
+      final threadRootId =
+          isBroadcastReply(target.tags) && item.threadRootId == null
+          ? null
+          : thread.parentId ??
+                (byThread && joined.contains(target.id) ? target.id : null);
+
       var channel = channelById[channelId];
       if (channel == null &&
           myPk != null &&
@@ -434,33 +474,14 @@ class ActivityPage extends HookConsumerWidget {
       }
       final resolvedChannel = channel;
 
-      // Deep-link to the represented message: oldest unread in the group,
-      // falling back to the latest event.
-      final target = item.deepLinkTarget(
-        (event) => isInboxEventRead(event, markerOf: markerOf),
-      );
-      final thread = threadReferenceOf(target.tags);
-      // A reply also sent to the channel opens in its thread when the row is
-      // a thread row, so the row's ordinary replies stay in view.
-      final threadRootId =
-          isBroadcastReply(target.tags) && item.threadRootId == null
-          ? null
-          : thread.parentId;
-
       if (!context.mounted) return;
-      openConversationPane(
+      openConversation(
         context,
-        target.id,
-        (_) => ChannelDetailPage(
+        ConversationTarget(
           channel: resolvedChannel,
-          initialMessageId: target.id,
-          initialThreadRootId: threadRootId,
-          initialThreadRouteBehavior:
-              ConversationPaneScope.maybeOf(context) == null
-              ? InitialThreadRouteBehavior.replaceCurrentRoute
-              : InitialThreadRouteBehavior.push,
+          messageId: target.id,
+          threadRootId: threadRootId,
         ),
-        reopen: true,
       );
     }
 
@@ -473,18 +494,14 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      openConversationPane(
+      openConversation(
         context,
-        'draft:${draft.channelId}:${draft.threadHeadId}',
-        (_) => ChannelDetailPage(
+        ConversationTarget(
           channel: channel,
-          initialThreadRootId: draft.threadHeadId,
-          initialThreadRouteBehavior:
-              ConversationPaneScope.maybeOf(context) == null
-              ? InitialThreadRouteBehavior.replaceCurrentRoute
-              : InitialThreadRouteBehavior.push,
+          threadRootId: draft.threadHeadId,
+          focusComposer: channel.isForum && draft.threadHeadId != null,
         ),
-        reopen: true,
+        selectionId: 'draft:${draft.channelId}:${draft.threadHeadId}',
       );
     }
 
@@ -505,13 +522,9 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      openConversationPane(
+      openConversation(
         context,
-        target.eventId,
-        (_) => ChannelDetailPage(
-          channel: channel,
-          initialMessageId: target.eventId,
-        ),
+        ConversationTarget(channel: channel, messageId: target.eventId),
       );
     }
 
@@ -522,17 +535,14 @@ class ActivityPage extends HookConsumerWidget {
       ]);
     }
 
-    late final Widget body;
+    // Every state is a sliver of one scroll view, so the filters stay in it
+    // and stay usable whether the page has rows or a status message.
+    late final Widget bodySliver;
     if (filter.value == InboxFilter.reminders) {
-      body = _RemindersList(
-        scrollController: scrollController,
-        onOpen: openReminder,
-        onRefresh: refresh,
-      );
+      bodySliver = _RemindersList(onOpen: openReminder);
     } else if (filter.value == InboxFilter.drafts) {
-      body = _DraftsList(
-        drafts: drafts,
-        scrollController: scrollController,
+      bodySliver = _DraftsList(
+        drafts: drafts.where((d) => !d.recovered).toList(),
         channelById: channelById,
         myPubkey: myPk,
         onOpen: openDraft,
@@ -540,59 +550,70 @@ class ActivityPage extends HookConsumerWidget {
             ref.read(composeDraftsProvider.notifier).remove(draft.key),
       );
     } else if (feedAsync.hasError && allItems.isEmpty) {
-      body = _ErrorView(onRetry: refresh);
-    } else if (!hasLoadedOnce.value && allItems.isEmpty) {
-      body = _LoadingSkeleton(scrollController: scrollController);
+      bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
+    } else if (!hasLoaded && allItems.isEmpty) {
+      bodySliver = const _LoadingSkeleton();
     } else if (visibleItems.isEmpty) {
-      body = _EmptyFilterState(
-        filter: filter.value,
-        unreadOnly: unreadOnly.value,
+      bodySliver = _FillSurface(
+        child: _EmptyFilterState(
+          filter: filter.value,
+          unreadOnly: unreadOnly.value,
+        ),
       );
     } else {
-      body = BeeRefreshIndicator(
-        onRefresh: refresh,
-        child: CustomScrollView(
-          controller: scrollController,
-          slivers: [
-            DecoratedSliver(
-              decoration: BoxDecoration(
-                color: context.colors.surface,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(Radii.dialog),
-                ),
-              ),
-              sliver: SliverPadding(
-                padding: _activityScrollPadding(context),
-                sliver: SliverList.builder(
-                  itemCount: visibleItems.length,
-                  itemBuilder: (context, index) {
-                    final item = visibleItems[index];
-                    final channel = item.item.channelId != null
-                        ? channelById[item.item.channelId]
-                        : null;
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _InboxRow(
-                          key: ValueKey(item.id),
-                          item: item,
-                          channel: channel,
-                          currentPubkey: myPk,
-                          isDone: isDone(item),
-                          onTap: () => unawaited(openItem(item)),
-                          onMarkRead: () => markItemRead(item),
-                          onMarkUnread: () => markItemUnread(item),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            ),
-          ],
+      bodySliver = DecoratedSliver(
+        decoration: BoxDecoration(
+          color: context.colors.surface,
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(Radii.dialog),
+          ),
+        ),
+        sliver: SliverPadding(
+          padding: _activityScrollPadding(context),
+          sliver: SliverList.builder(
+            itemCount: visibleItems.length,
+            itemBuilder: (context, index) {
+              final item = visibleItems[index];
+              final channel = item.item.channelId != null
+                  ? channelById[item.item.channelId]
+                  : null;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _InboxRow(
+                    key: ValueKey(item.id),
+                    item: item,
+                    channel: channel,
+                    currentPubkey: myPk,
+                    isDone: isDone(item),
+                    onTap: () => unawaited(openItem(item)),
+                    onMarkRead: () => markItemRead(item),
+                    onMarkUnread: () => markItemUnread(item),
+                  ),
+                ],
+              );
+            },
+          ),
         ),
       );
     }
+    Widget scrollView({
+      List<Widget> header = const [],
+      double edgeOffset = 0,
+    }) => BeeRefreshIndicator(
+      edgeOffset: edgeOffset,
+      onRefresh: refresh,
+      child: CustomScrollView(
+        // Reminders, Drafts and the feed are different lists, so each opens
+        // at its top instead of at the last list's offset.
+        key: ValueKey(switch (filter.value) {
+          InboxFilter.reminders || InboxFilter.drafts => filter.value,
+          _ => InboxFilter.all,
+        }),
+        controller: scrollController,
+        slivers: [...header, bodySliver],
+      ),
+    );
 
     final view = View.of(context);
     final windowSize = view.physicalSize / view.devicePixelRatio;
@@ -605,6 +626,7 @@ class ActivityPage extends HookConsumerWidget {
         : null;
     final strip = DuoToolbarScope.maybeStripOf(context);
     final closeInRail =
+        showClose &&
         defaultTargetPlatform == TargetPlatform.iOS &&
         strip != null &&
         usesConversationPanes(
@@ -619,6 +641,70 @@ class ActivityPage extends HookConsumerWidget {
         defaultTargetPlatform == TargetPlatform.iOS && strip != null
         ? duoHeaderTopClearance
         : Grid.xxs;
+    final filters = SizedBox(
+      height: filterHeight,
+      child: SingleChildScrollView(
+        key: const ValueKey('activity-filters'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(
+          horizontal: Grid.gutter,
+          vertical: Grid.half,
+        ),
+        child: Row(
+          children: [
+            _ActivityMenuButton<InboxFilter>(
+              controlKey: 'activity-type-menu',
+              popoverKey: 'activity-type-popover',
+              semanticLabel:
+                  'Activity type, ${_activityTypeOptions[filter.value]}',
+              value: filter.value,
+              active: filter.value != InboxFilter.all,
+              options: _activityTypeOptions,
+              onChanged: (value) => filter.value = value,
+            ),
+            const SizedBox(width: Grid.xxs),
+            _ActivityMenuButton<String>(
+              controlKey: 'activity-sender-menu',
+              popoverKey: 'activity-sender-popover',
+              semanticLabel: 'From ${sender.value}',
+              value: sender.value,
+              active: sender.value != 'Anyone',
+              options: const {
+                'Anyone': 'Anyone',
+                'People': 'People',
+                'Agents': 'Agents',
+              },
+              onChanged: (value) => sender.value = value,
+            ),
+            const SizedBox(width: Grid.xxs),
+            _UnreadFilterButton(
+              selected: unreadOnly.value,
+              onPressed: () => unreadOnly.value = !unreadOnly.value,
+            ),
+          ],
+        ),
+      ),
+    );
+    if (leading != null || actions.isNotEmpty) {
+      return IosScrollToTop(
+        child: TopLevelPageScaffold(
+          title: 'Activity',
+          leading: leading,
+          actions: actions,
+          filters: filters,
+          body: scrollView(
+            header: [
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: topLevelPageContentTop(context, filters: true),
+                ),
+              ),
+            ],
+            edgeOffset: topLevelPageContentTop(context, filters: true),
+          ),
+        ),
+      );
+    }
     return IosScrollToTop(
       child: Scaffold(
         backgroundColor: context.colors.surface,
@@ -682,7 +768,7 @@ class ActivityPage extends HookConsumerWidget {
                         ),
                         child: Row(
                           children: [
-                            if (!closeInRail)
+                            if (showClose && !closeInRail)
                               defaultTargetPlatform == TargetPlatform.iOS
                                   ? Padding(
                                       padding: const EdgeInsets.only(
@@ -711,7 +797,8 @@ class ActivityPage extends HookConsumerWidget {
                                       onPressed: () =>
                                           Navigator.of(context).pop(),
                                     ),
-                            if (!closeInRail &&
+                            if (showClose &&
+                                !closeInRail &&
                                 defaultTargetPlatform == TargetPlatform.android)
                               const SizedBox(width: Grid.twelve),
                             Expanded(
@@ -724,54 +811,11 @@ class ActivityPage extends HookConsumerWidget {
                   ),
                 ],
               ),
-              SizedBox(
-                height: filterHeight,
-                child: SingleChildScrollView(
-                  key: const ValueKey('activity-filters'),
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Grid.gutter,
-                    vertical: Grid.half,
-                  ),
-                  child: Row(
-                    children: [
-                      _ActivityMenuButton<InboxFilter>(
-                        controlKey: 'activity-type-menu',
-                        popoverKey: 'activity-type-popover',
-                        semanticLabel:
-                            'Activity type, ${_activityTypeOptions[filter.value]}',
-                        value: filter.value,
-                        active: filter.value != InboxFilter.all,
-                        options: _activityTypeOptions,
-                        onChanged: (value) => filter.value = value,
-                      ),
-                      const SizedBox(width: Grid.xxs),
-                      _ActivityMenuButton<String>(
-                        controlKey: 'activity-sender-menu',
-                        popoverKey: 'activity-sender-popover',
-                        semanticLabel: 'From ${sender.value}',
-                        value: sender.value,
-                        active: sender.value != 'Anyone',
-                        options: const {
-                          'Anyone': 'Anyone',
-                          'People': 'People',
-                          'Agents': 'Agents',
-                        },
-                        onChanged: (value) => sender.value = value,
-                      ),
-                      const SizedBox(width: Grid.xxs),
-                      _UnreadFilterButton(
-                        selected: unreadOnly.value,
-                        onPressed: () => unreadOnly.value = !unreadOnly.value,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              filters,
               Expanded(
                 child: TopEdgeFade(
                   key: const ValueKey('activity-content-viewport'),
-                  child: body,
+                  child: scrollView(),
                 ),
               ),
             ],

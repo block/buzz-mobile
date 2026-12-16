@@ -356,10 +356,11 @@ class ChannelDetailsPage extends HookConsumerWidget {
             return;
           }
           // They ended up in another DM: leave these details for that DM.
+          if (!mayCoverConversation(context)) return;
           Navigator.of(context)
             ..pop()
             ..push(
-              MaterialPageRoute<void>(
+              ConversationPageRoute<void>(
                 builder: (_) => ChannelDetailPage(
                   channel: dm,
                   placement: ChannelRoutePlacement.ordinary,
@@ -838,6 +839,15 @@ class ChannelDetailsPage extends HookConsumerWidget {
               : _channelDetailsIcon(resolvedChannel),
           nameKey: heroNameKey,
           displayName: displayName,
+          onChannelTap: (channelId) => unawaited(
+            openChannelLink(
+              context: context,
+              ref: ref,
+              channelId: channelId,
+              // Only Details opened from a chat sits over that chat.
+              currentChannelId: inSheet ? '' : resolvedChannel.id,
+            ),
+          ),
           avatar: counterpart == null
               ? null
               : AvatarImage(

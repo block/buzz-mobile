@@ -44,12 +44,32 @@ void main() {
           child: MaterialApp(
             theme: AppTheme.light(),
             home: Scaffold(
-              body: HomePins(
-                channels: [dm],
-                viewer: 'owner',
-                label: (c) => c.name,
-                onOpen: (_) {},
-                onLongPress: (_) {},
+              body: DuoToolbarScope(
+                active: true,
+                strip: null,
+                showsAdjacentConversation: true,
+                child: HomePins(
+                  duoPins: true,
+                  channels: [
+                    dm,
+                    Channel(
+                      id: 'group',
+                      name: 'Group',
+                      channelType: 'dm',
+                      participantPubkeys: const ['owner', 'peer', 'another'],
+                      description: '',
+                      createdBy: 'owner',
+                      createdAt: DateTime(2026),
+                      memberCount: 3,
+                      visibility: 'private',
+                      isMember: true,
+                    ),
+                  ],
+                  viewer: 'owner',
+                  label: (c) => c.name,
+                  onOpen: (c) => pane.open(c.id, (_) => const SizedBox()),
+                  onLongPress: (_) {},
+                ),
               ),
             ),
           ),
@@ -69,6 +89,25 @@ void main() {
       path.contains(center + Offset.fromDirection(.7854, center.dx - 1)),
       isFalse,
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Group'));
+    await tester.pump();
+    expect(
+      find.descendant(of: halo, matching: find.byType(ImageFiltered)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: halo, matching: find.byType(DmHeaderCluster)),
+      findsOneWidget,
+    );
+    final portraits = tester.widgetList<DmHeaderPortrait>(
+      find.descendant(of: halo, matching: find.byType(DmHeaderPortrait)),
+    );
+    expect(portraits, hasLength(2));
+    expect(portraits.every((portrait) => !portrait.animate), isTrue);
+    pane.clear();
+    await tester.pump();
+    expect(halo, findsNothing);
   });
   testWidgets('closed Duo pins scroll under either side of the rail', (
     tester,
@@ -242,20 +281,17 @@ void main() {
             child: MaterialApp(
               theme: AppTheme.light(),
               home: Scaffold(
-                body: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: StatefulBuilder(
-                    builder: (context, setState) {
-                      updatePins = setState;
-                      return HomePins(
-                        channels: pins,
-                        viewer: 'owner',
-                        label: (c) => c.name,
-                        onLongPress: (channel) => held = channel.id,
-                        onOpen: (c) => pane.open(c.id, (_) => const SizedBox()),
-                      );
-                    },
-                  ),
+                body: StatefulBuilder(
+                  builder: (context, setState) {
+                    updatePins = setState;
+                    return HomePins(
+                      channels: pins,
+                      viewer: 'owner',
+                      label: (c) => c.name,
+                      onLongPress: (channel) => held = channel.id,
+                      onOpen: (c) => pane.open(c.id, (_) => const SizedBox()),
+                    );
+                  },
                 ),
               ),
             ),
@@ -284,6 +320,12 @@ void main() {
       final filled = find.bySemanticsLabel(RegExp('Open pinned General'));
       final first = find.byKey(const ValueKey('channel-0'));
       final last = find.byKey(const ValueKey('channel-4'));
+      final viewport = find.descendant(
+        of: find.byType(HomePins),
+        matching: find.byType(Scrollable),
+      );
+      expect(tester.getRect(viewport).left, 0);
+      expect(tester.getRect(viewport).right, 420);
       final rowTop = tester.getTopLeft(first).dy;
       await tester.drag(first, const Offset(-300, 0));
       await tester.pumpAndSettle();
@@ -294,7 +336,7 @@ void main() {
       pane.clear();
       await tester.pump();
       final ring = find.byKey(const ValueKey('selected-pin-ring'));
-      expect(find.descendant(of: last, matching: ring), findsOneWidget);
+      expect(ring, findsNothing);
       await tester.drag(last, const Offset(300, 0));
       await tester.pumpAndSettle();
       final caption = find.text('General 0');
@@ -305,29 +347,7 @@ void main() {
       expect(pane.selectedId, isNull);
       await tester.tap(filled.first);
       await tester.pump();
-      expect(find.descendant(of: first, matching: ring), findsOneWidget);
-      await tester.pump();
-      expect(
-        tester
-            .widgetList<DmHeaderCluster>(find.byType(DmHeaderCluster))
-            .map((cluster) => cluster.count),
-        everyElement(2),
-      );
-      // The halo draws a blurred copy of the selected channel's portraits.
-      expect(
-        find.descendant(of: ring, matching: find.byType(ImageFiltered)),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: ring, matching: find.byType(DmHeaderCluster)),
-        findsOneWidget,
-      );
-
-      final haloPortraits = tester.widgetList<DmHeaderPortrait>(
-        find.descendant(of: ring, matching: find.byType(DmHeaderPortrait)),
-      );
-      expect(haloPortraits, hasLength(2));
-      expect(haloPortraits.every((portrait) => !portrait.animate), isTrue);
+      expect(ring, findsNothing);
       expect(pane.selectedId, 'channel-0');
       final formerFirst = tester.getTopLeft(filled.first);
       final nextPin = find.bySemanticsLabel('Open pinned General 1');
@@ -359,8 +379,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 280));
       await tester.pumpAndSettle();
       expect(tester.element(retainedPortrait), same(portraitElement));
-      expect(tester.getCenter(filled.first).dx, 121);
-      expect(tester.getCenter(filled.last).dx, 299);
+      expect(tester.getCenter(filled.first).dx, 115);
+      expect(tester.getCenter(filled.last).dx, 305);
       updatePins(() => pins = pins.take(1).toList());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 280));

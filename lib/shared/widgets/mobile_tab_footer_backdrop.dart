@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
@@ -5,12 +6,25 @@ import '../theme/theme.dart';
 /// Height of the floating mobile tab bar, excluding its bottom clearance.
 const mobileTabBarHeight = 56.0;
 
+/// Width of the four-tab capsule before UIKit adds its outer margins.
+const iosTabBarMaxWidth = 298.0;
+
+/// The tab capsule, gap and circular New button share a centered row.
+const iosTabGroupMaxWidth = iosTabBarMaxWidth + Grid.xs + mobileTabBarHeight;
+
 /// Gap between the floating mobile tab bar and the bottom safe area.
 const mobileTabBarBottomGap = Grid.twelve;
 
 /// Distance from the screen bottom to the floating mobile tab bar's bottom.
+///
+/// iOS rests the bar on the home indicator's inset, as its own tab bars do.
+/// Android's gesture inset is shallow, so the bar keeps a gap above it.
 double mobileTabBarBottom(BuildContext context) {
   final inset = MediaQuery.viewPaddingOf(context).bottom;
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    final lifted = inset + Grid.xxs;
+    return lifted > mobileTabBarBottomGap ? lifted : mobileTabBarBottomGap;
+  }
   return inset > mobileTabBarBottomGap ? inset : mobileTabBarBottomGap;
 }
 

@@ -1,5 +1,8 @@
 import 'package:path_provider/path_provider.dart';
 import 'features/channels/solo_queue_store.dart';
+import 'features/channels/channel_timeline_projection.dart';
+import 'shared/channels/cached_thread_summary.dart';
+import 'shared/relay/thread_summary.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -18,6 +21,7 @@ import 'shared/diagnostics/diagnostic_member_binding.dart';
 import 'shared/diagnostics/diagnostic_navigation_observer.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
 import 'shared/diagnostics/diagnostic_startup.dart';
+import 'shared/home/home_feed_snapshot_storage.dart';
 import 'shared/push/android_push_wake.dart';
 import 'shared/push/push_bridge.dart';
 import 'shared/relay/media_disk_cache.dart';
@@ -46,6 +50,14 @@ Future<void> _startApp(Widget app, DiagnosticReporter reporter) async {
   final userAgent = loadRelayUserAgent(
     () async => (await PackageInfo.fromPlatform()).version,
   );
+  final homeCache = getApplicationCacheDirectory()
+      .then<HomeFeedSnapshotStorage?>(
+        HomeFeedSnapshotStorage.new,
+        onError: (Object error) {
+          debugPrint('[HomeFeedSnapshotStorage] no caches directory: $error');
+          return null;
+        },
+      );
 
   // Pre-load preferences so the first frame uses the saved theme/accent.
   final prefs = await SharedPreferences.getInstance();
@@ -56,6 +68,7 @@ Future<void> _startApp(Widget app, DiagnosticReporter reporter) async {
       prefs: prefs,
       queueDirectory: await getApplicationSupportDirectory(),
       mediaCacheRoot: _mediaCacheRoot,
+      homeFeedSnapshots: await homeCache,
       reporter: reporter,
       child: app,
     ),
@@ -79,6 +92,7 @@ ProviderScope buildRootProviderScope({
   Directory? queueDirectory,
   required Widget child,
   Future<Directory?> Function()? mediaCacheRoot,
+  HomeFeedSnapshotStorage? homeFeedSnapshots,
   DiagnosticReporter reporter = const NoopDiagnosticReporter(),
 }) => ProviderScope(
   // A relay statement deadline cannot resolve on retry — the same expensive
@@ -87,12 +101,26 @@ ProviderScope buildRootProviderScope({
   // everything else.
   retry: relayProviderRetry,
   overrides: [
+    watchCachedThreadSummaryProvider.overrideWithValue((
+      ref,
+      channelId,
+      rootId,
+    ) {
+      final cache = channelThreadSummariesProvider((
+        channelId: channelId,
+        personal: false,
+      ));
+      if (!ref.exists(cache)) return null;
+      final summary = ref.watch(cache.select((values) => values[rootId]));
+      return threadSummaryFromRelay(rootId, summary);
+    }),
     agentCreationSurfaceProvider.overrideWithValue(
       (context, link) async => unawaited(showAgents(context, draft: link)),
     ),
     diagnosticReporterProvider.overrideWithValue(reporter),
     diagnosticScreenClassifierProvider.overrideWithValue(diagnosticScreenOf),
     savedPrefsProvider.overrideWithValue(prefs),
+    homeFeedSnapshotStorageProvider.overrideWithValue(homeFeedSnapshots),
     if (queueDirectory != null)
       queueDatabasePath.overrideWithValue(
         '${queueDirectory.path}/solo-follow-ups.sqlite',

@@ -34,8 +34,11 @@ class _ComposerInputTray extends HookWidget {
             attachmentSurface.value != _AttachmentSurface.closed);
     final android = defaultTargetPlatform == TargetPlatform.android;
     final current = ModalRoute.of(context)?.isCurrent ?? true;
+    // The tray draws in an overlay, so it leaves with a chat hidden behind
+    // another tab.
     final visible =
         enabled &&
+        ConversationPaneScope.isShownOf(context) &&
         (attachmentOpen || suggestions != null) &&
         (current ||
             (android && attachmentSurface.value == _AttachmentSurface.photos));

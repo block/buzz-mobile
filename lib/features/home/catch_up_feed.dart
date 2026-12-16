@@ -8,11 +8,12 @@ import '../../shared/relay/channel_window.dart';
 import '../../shared/channels/thread_events.dart';
 import '../../shared/read_state/read_state_format.dart';
 
+import 'package:flutter/widgets.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/me/me_sync.dart';
-import '../../shared/theme/community_theme_preference.dart';
-import '../../shared/theme/theme_provider.dart';
+import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../activity/activity_provider.dart';
@@ -25,6 +26,8 @@ import '../channels/channels_page/messages_activity.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/channels_provider.dart';
 import '../channels/unread_badge/observed_unread_event.dart';
+
+part 'catch_up_snapshot.dart';
 
 /// One recap and the message read markers it covers.
 typedef CatchUpEntry = ({
@@ -131,15 +134,14 @@ final homeThreadSummaryProvider = FutureProvider.autoDispose
       try {
         page = parseChannelWindowResponse(events, target.channelId, cursor);
       } catch (_) {
-        // An unserved or malformed window settles on View thread, unretried.
+        // An unserved or malformed window leaves only the local reply count.
         return null;
       }
       final opener = page.rows
           .where((row) => row.event.id == target.messageId)
           .firstOrNull;
       return threadSummaryFromRelay(target.messageId, opener?.thread);
-      // The count is optional, so a failed lookup settles on View thread
-      // instead of retrying against the relay budget that sends share.
+      // The count is optional. Avoid retrying against the relay budget that sends share.
     }, retry: (_, _) => null);
 
 const _homeThreadSummaryRetention = Duration(minutes: 5);
@@ -173,6 +175,7 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
         return const [];
       }
       final index = ref.watch(_homeAuxIndexProvider);
+      final snapshotScope = ref.read(homeFeedSnapshotScopeProvider);
       final keep = ref.keepAlive();
       index.reading++;
       try {
@@ -193,6 +196,14 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
         };
         for (final id in targeted.keys) {
           index.auxTargets[id] = target;
+        }
+        if (snapshotScope != null &&
+            ref.mounted &&
+            ref.read(homeFeedSnapshotScopeProvider) == snapshotScope &&
+            targeted.values.any(
+              (event) => event.kind == EventKind.streamMessageEdit,
+            )) {
+          pruneHomeFeedTargets(ref, {target.messageId});
         }
         return [
           ...targeted.values,
@@ -367,13 +378,11 @@ final channelThreadPreviewAuxProvider = Provider.autoDispose
       ], ref.watch(_messageLiveAuxProvider(target)).values);
     });
 
-final channelThreadPreviewParentProvider = Provider.autoDispose
-    .family<NostrEvent?, CatchUpReactionTarget>((ref, target) {
-      final snapshot = ref.watch(
-        channelThreadPreviewSnapshotProvider(target.channelId),
-      );
+/// Deletions known from unread tracking, the cached window, or live delivery.
+final catchUpParentDeletedProvider = Provider.autoDispose
+    .family<bool, CatchUpReactionTarget>((ref, target) {
       final channels = ref.watch(channelsProvider.notifier);
-      final deleted = ref.watch(
+      final inUnread = ref.watch(
         channelsProvider.select(
           (_) => channels.isUnreadDeleted(
             target.messageId,
@@ -381,9 +390,42 @@ final channelThreadPreviewParentProvider = Provider.autoDispose
           ),
         ),
       );
-      if (deleted ||
-          snapshot.denied ||
-          snapshot.deleted.contains(target.messageId)) {
+      final inWindow = ref.watch(
+        channelThreadPreviewSnapshotProvider(
+          target.channelId,
+        ).select((snapshot) => snapshot.deleted.contains(target.messageId)),
+      );
+      if (inUnread || inWindow) return true;
+      bool deletesParent(NostrEvent event) =>
+          (event.kind == EventKind.deletion ||
+              event.kind == EventKind.nip29DeleteEvent) &&
+          event.tags.any(
+            (tag) =>
+                tag.length > 1 &&
+                tag.first == 'e' &&
+                tag[1] == target.messageId,
+          );
+      final live = ref.watch(
+        _messageLiveAuxProvider(
+          target,
+        ).select((events) => events.values.any(deletesParent)),
+      );
+      final history = catchUpReactionHistoryProvider(target);
+      return live ||
+          (ref.exists(history) &&
+              ref.watch(
+                history.select(
+                  (result) => result.value?.any(deletesParent) ?? false,
+                ),
+              ));
+    });
+
+final channelThreadPreviewParentProvider = Provider.autoDispose
+    .family<NostrEvent?, CatchUpReactionTarget>((ref, target) {
+      final snapshot = ref.watch(
+        channelThreadPreviewSnapshotProvider(target.channelId),
+      );
+      if (snapshot.denied || ref.watch(catchUpParentDeletedProvider(target))) {
         return null;
       }
       final retained = snapshot.events[target.messageId];
@@ -497,22 +539,8 @@ final catchUpCountReadyProvider = Provider<bool>((ref) {
 });
 
 final catchUpCountProvider = Provider<int?>((ref) {
-  final pubkey = ref.watch(myPubkeyProvider);
-  if (pubkey == null) return null;
-  final relay = normalizeCommunityRelayUrl(
-    ref.watch(relayConfigProvider).baseUrl,
-  );
-  final key =
-      'home_update_count:${pubkey.toLowerCase()}:${Uri.encodeComponent(relay)}';
-  final prefs = ref.watch(savedPrefsProvider);
-  final cached = prefs.getInt(key);
-  final ready = ref.watch(catchUpCountReadyProvider);
-  final count = ref.watch(
-    catchUpFeedProvider.select((entries) => entries.length),
-  );
-  if (!ready) return count > 0 ? count : cached;
-  if (count != cached) unawaited(prefs.setInt(key, count));
-  return count;
+  if (ref.watch(myPubkeyProvider) == null) return null;
+  return ref.watch(homeVisibleFeedProvider.select((entries) => entries.length));
 });
 
 final _homeInboxProvider = Provider(
@@ -570,15 +598,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
               !local.unreadBaselines.containsKey(e.id))) {
         continue;
       }
-      (dmInbox[channel.id] ??= {})[e.id] = NostrEvent(
-        id: e.id,
-        kind: e.kind,
-        pubkey: e.pubkey,
-        createdAt: e.createdAt,
-        content: e.displayContent,
-        tags: e.tags,
-        sig: '',
-      );
+      (dmInbox[channel.id] ??= {})[e.id] = _previewEvent(e);
     }
   }
   final windows = ref.watch(_unreadWindowsProvider);
@@ -693,13 +713,13 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
         .watch(_unreadConversationActivityProvider)
         .where((item) => !item.channel.isDm),
   );
-  result.sort(
-    (a, b) => a.section == b.section
-        ? b.at.compareTo(a.at)
-        : a.section.compareTo(b.section),
-  );
+  result.sort(_compareHomeCards);
   return result;
 });
+
+int _compareHomeCards(CatchUpEntry a, CatchUpEntry b) => a.section == b.section
+    ? b.at.compareTo(a.at)
+    : a.section.compareTo(b.section);
 
 /// Unread mentions and thread replies addressed to this account.
 final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
@@ -793,31 +813,25 @@ CatchUpEntry _unreadCard(
   required String source,
   bool broadcastInThread = false,
 }) {
+  bool addressed(FeedItem event) =>
+      isAddressedUnread(event, isDm: channel.isDm);
   // Preserve an unread opener even when a newer mention represents the inbox row.
   final event =
       group
           .where(
             (event) =>
-                event.category == 'mention' &&
+                addressed(event) &&
                 threadReferenceOf(event.tags).parentId == null,
           )
           .firstOrNull ??
       group.first;
-  final mention = event.category == 'mention';
+  final mention = addressed(event);
   final thread = threadReferenceOf(event.tags);
   final replies =
       [
         for (final reply in group)
           if (threadReferenceOf(reply.tags).parentId != null)
-            NostrEvent(
-              id: reply.id,
-              kind: reply.kind,
-              pubkey: reply.pubkey,
-              createdAt: reply.createdAt,
-              content: reply.displayContent,
-              tags: reply.tags,
-              sig: '',
-            ),
+            _previewEvent(reply),
       ]..sort((a, b) {
         final time = a.createdAt.compareTo(b.createdAt);
         return time != 0 ? time : a.id.compareTo(b.id);
@@ -848,3 +862,13 @@ CatchUpEntry _unreadCard(
     marks: {for (final item in group) item.id: item.createdAt},
   );
 }
+
+NostrEvent _previewEvent(FeedItem event) => NostrEvent(
+  id: event.id,
+  kind: event.kind,
+  pubkey: event.pubkey,
+  createdAt: event.createdAt,
+  content: event.displayContent,
+  tags: event.tags,
+  sig: '',
+);

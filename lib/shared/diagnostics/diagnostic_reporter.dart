@@ -63,6 +63,9 @@ enum DiagnosticOperation {
   pushGatewayResponse,
   storedData,
   eventSubscriber,
+
+  /// Joining an organization's community after its single sign-on failed.
+  organizationJoin,
   testReport,
 }
 

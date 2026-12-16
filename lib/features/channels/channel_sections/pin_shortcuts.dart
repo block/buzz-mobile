@@ -1,10 +1,11 @@
 import 'dart:ui' show ImageFilter;
 import 'dart:math' as math;
-import '../../../shared/widgets/adaptive_conversation_pane.dart';
+
 import '../channels_page/filters.dart' show markMessagesRow;
 import '../../../shared/widgets/pin_shortcut_grid.dart';
 
 import 'package:flutter_hooks/flutter_hooks.dart';
+
 import '../../../shared/widgets/avatar_shape.dart';
 import '../../profile/presence_cache_provider.dart';
 
@@ -147,8 +148,7 @@ class _PinArtwork extends HookConsumerWidget {
                   ),
           );
     final agent = profile?.isAgent == true;
-    final selected =
-        ConversationPaneScope.maybeOf(context)?.lastOpenedId == channel.id;
+    final selected = selectedPinId(context) == channel.id;
     Widget artwork = buildPortrait();
     if (status != null) {
       final contour = _PinStatusClipper(agent);

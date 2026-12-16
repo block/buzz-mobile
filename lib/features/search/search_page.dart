@@ -28,6 +28,7 @@ import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_link_navigation.dart';
 import '../channels/channel_management_provider.dart';
@@ -45,6 +46,7 @@ import '../../shared/relay/thread_reference.dart';
 import 'recent_searches_provider.dart';
 import 'search_provider.dart';
 
+part 'search_page/centred_above_keyboard.dart';
 part 'search_page/message_tile.dart';
 
 enum _SearchFilter { all, messages, channels, people }
@@ -342,10 +344,13 @@ class _SearchBody extends ConsumerWidget {
         );
       }
 
-      return Center(
+      return _CentredAboveKeyboard(
         child: Padding(
           key: const Key('search-empty-state'),
-          padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.gutter,
+            vertical: Grid.xs,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -400,23 +405,25 @@ class _SearchBody extends ConsumerWidget {
     void retryChannels() => ref.read(searchProvider.notifier).retryChannels();
 
     if (!state.isLoading && !hasAnyResults && channelsFailed) {
-      return Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Center(child: _ChannelSearchFailed(onRetry: retryChannels)),
+      return _CentredAboveKeyboard(
+        child: _ChannelSearchFailed(onRetry: retryChannels),
       );
     }
 
     if (!state.isLoading && !hasAnyResults) {
-      return Padding(
+      // The query is quoted in full, so the message wraps inside the page
+      // gutters, and scrolls when a paste or a large text size makes it
+      // taller than the space above the keyboard.
+      return _CentredAboveKeyboard(
         key: const Key('search-no-results-state'),
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.gutter,
+            vertical: Grid.xs,
+          ),
           child: Text(
             "No results for '${state.query}'",
+            textAlign: TextAlign.center,
             style: context.textTheme.bodyMedium?.copyWith(
               color: context.colors.onSurfaceVariant,
             ),
@@ -720,10 +727,9 @@ class _PeopleSection extends ConsumerWidget {
                 .read(channelActionsProvider)
                 .openDm(pubkeys: [user.pubkey], waitForChannelList: false);
             if (!context.mounted) return;
-            await openConversationPane(
+            await openConversation(
               context,
-              channel.id,
-              (_) => ChannelDetailPage(
+              ConversationTarget(
                 channel: channel,
                 placement: ChannelRoutePlacement.ordinary,
               ),
@@ -798,24 +804,15 @@ Future<void> _openSearchChannel(
 }) async {
   try {
     if (!context.mounted) return;
-    // The pane keeps this builder after the tapped tile unmounts. A
-    // non-member keeps the channel beneath the thread, since it has Join.
-    final threadRouteBehavior =
-        ConversationPaneScope.maybeOf(context) == null && channel.isMember
-        ? InitialThreadRouteBehavior.replaceCurrentRoute
-        : InitialThreadRouteBehavior.push;
-    await openConversationPane(
+    await openConversation(
       context,
-      messageId ?? channel.id,
-      (_) => ChannelDetailPage(
+      ConversationTarget(
         channel: channel,
-        initialMessageId: messageId,
-        initialThreadRootId: threadRootId,
+        messageId: messageId,
+        threadRootId: threadRootId,
         // A channel result's unread anchor reads at once, as on main.
-        targetsAwaitWindow: messageId != null,
-        initialThreadRouteBehavior: threadRouteBehavior,
+        awaitsWindow: messageId != null,
       ),
-      reopen: messageId != null,
     );
   } catch (_) {
     if (!context.mounted) return;

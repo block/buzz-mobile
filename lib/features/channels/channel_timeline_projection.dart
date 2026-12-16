@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
@@ -27,6 +28,13 @@ class _ChannelThreadSummariesNotifier
     ref.onDispose(remove);
     return messagesNotifier.threadSummaries;
   }
+
+  /// The source rebuilds this map on every read, so identity says nothing.
+  @override
+  bool updateShouldNotify(
+    Map<String, ChannelWindowThreadSummary> previous,
+    Map<String, ChannelWindowThreadSummary> next,
+  ) => !mapEquals(previous, next);
 }
 
 /// Separate notifying path for thread summaries so summary-only updates
@@ -39,11 +47,17 @@ final channelThreadSummariesProvider = NotifierProvider.autoDispose
       ({String channelId, bool personal})
     >(_ChannelThreadSummariesNotifier.new);
 
+/// Whether a saved page has no hole and, for a page a catch-up extended, the
+/// [savedMessagePreviewRevisionProvider] value it was read at. A prune since
+/// replaces that value, which a reader compares when it acts.
+typedef SavedPageCoverage = ({bool gapless, Object? revision});
+
 typedef _ChannelTimeline = ({
   AsyncValue<List<NostrEvent>> messages,
   Map<String, ChannelWindowThreadSummary> summaries,
   bool relayHistoryReady,
   bool isShowingPreview,
+  SavedPageCoverage savedPage,
   bool previewRefreshFailed,
 });
 
@@ -59,6 +73,11 @@ final channelTimelineProjectionProvider = Provider.autoDispose
       final notifier = ref.read(provider.notifier);
       final relayHistoryReady = notifier.hasLoadedHistory;
       final error = relay.error;
+      // Kept alive, so a reader can compare its page's revision with it.
+      ref.listen(
+        savedMessagePreviewRevisionProvider(args.channelId),
+        (_, _) {},
+      );
       final preview =
           args.allowPreview &&
               !relayHistoryReady &&
@@ -93,6 +112,9 @@ final channelTimelineProjectionProvider = Provider.autoDispose
             : {...preview.summaries, ...liveSummaries},
         relayHistoryReady: relayHistoryReady,
         isShowingPreview: preview != null,
+        savedPage: preview == null
+            ? const (gapless: true, revision: null)
+            : (gapless: preview.gapless, revision: preview.revision),
         previewRefreshFailed: preview != null && notifier.historyRefreshFailed,
       );
     });

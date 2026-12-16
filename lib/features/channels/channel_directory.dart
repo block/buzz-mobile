@@ -114,8 +114,9 @@ Future<List<NostrEvent>> _fetchChannelDirectoryMetas(
 ///
 /// Callers must treat this as "write nothing": a newer request or scope now
 /// owns the installed list and its related cache, subscription, and load state.
-class _StaleChannelRefresh implements Exception {
-  const _StaleChannelRefresh();
+/// The newer request's list arrives through the provider's state.
+class StaleChannelRefresh implements Exception {
+  const StaleChannelRefresh();
 
   @override
   String toString() =>
@@ -132,7 +133,7 @@ abstract interface class _DirectoryLoadFence {
   /// Relay-and-identity scope that started the load.
   String get scope;
 
-  /// Throws [_StaleChannelRefresh] once the load must write nothing.
+  /// Throws [StaleChannelRefresh] once the load must write nothing.
   void ensureCurrent();
 }
 
@@ -153,7 +154,7 @@ class _DirectoryOnlyFence implements _DirectoryLoadFence {
   @override
   void ensureCurrent() {
     if (!_coordinator.isMounted() || scope != _coordinator.currentScope()) {
-      throw const _StaleChannelRefresh();
+      throw const StaleChannelRefresh();
     }
   }
 }
@@ -174,13 +175,18 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
       _generation == _coordinator.generation &&
       scope == _coordinator.currentScope();
 
-  /// Throws [_StaleChannelRefresh] once this refresh has been retired.
+  /// [isCurrent] without the scope, which is read from providers: whether no
+  /// newer refresh has started. Enough to stop work early, not to write.
+  bool get isNewest =>
+      _coordinator.isMounted() && _generation == _coordinator.generation;
+
+  /// Throws [StaleChannelRefresh] once this refresh has been retired.
   ///
   /// Call after every await and immediately before every write to metadata,
   /// cache, load status, subscriptions or provider state.
   @override
   void ensureCurrent() {
-    if (!isCurrent) throw const _StaleChannelRefresh();
+    if (!isCurrent) throw const StaleChannelRefresh();
   }
 }
 
@@ -190,7 +196,7 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
 /// request-ordered rather than subscription-completion-ordered. The subscription
 /// generation remains a second lifecycle check for disconnect and disposal.
 ///
-/// A retired catch-up returns rather than throwing [_StaleChannelRefresh]:
+/// A retired catch-up returns rather than throwing [StaleChannelRefresh]:
 /// nothing awaits it, so a throw would only surface as an unhandled error.
 ///
 /// An extension in this part file rather than a method on the notifier because
@@ -217,7 +223,7 @@ Future<T> _fenced<T>(_ChannelRefreshFence fence, Future<T> future) async {
   try {
     value = await future;
   } catch (_) {
-    if (!fence.isCurrent) throw const _StaleChannelRefresh();
+    if (!fence.isCurrent) throw const StaleChannelRefresh();
     rethrow;
   }
   fence.ensureCurrent();
@@ -367,26 +373,6 @@ Future<List<NostrEvent>> _fetchHuddleStarts(
     );
     return const [];
   }
-}
-
-/// Counts distinct `p`-tagged members per channel from kind:39002 events.
-///
-/// Lives in this part file to keep `channels_provider.dart` under the
-/// repository-wide 1200-line ceiling enforced by `just file-size-check`.
-Map<String, int> _memberCountsByChannelId(Iterable<NostrEvent> memberEvents) {
-  final memberCounts = <String, int>{};
-  for (final event in memberEvents) {
-    final channelId = event.getTagValue('d');
-    if (channelId == null) continue;
-    final pTags = <String>{};
-    for (final tag in event.tags) {
-      if (tag.isNotEmpty && tag[0] == 'p' && tag.length > 1) {
-        pTags.add(tag[1].toLowerCase());
-      }
-    }
-    memberCounts[channelId] = pTags.length;
-  }
-  return memberCounts;
 }
 
 /// Loads the open-channel directory fenced to the scope that requested it.
@@ -638,9 +624,6 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
 ///
 /// Lives in this part file because `channels_provider.dart` sits against the
 /// repository-wide 1200-line file ceiling enforced by `just file-size-check`.
-String? _observedUnreadRootId(NostrEvent event) =>
-    _isBroadcastReply(event) ? null : event.threadReference.rootId;
-
 bool _isBroadcastReply(NostrEvent event) => event.tags.any(
   (tag) => tag.length >= 2 && tag[0] == 'broadcast' && tag[1] == '1',
 );
@@ -684,8 +667,9 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.
     final isBroadcast = !countQuiet && _isBroadcastReply(event);
+    final thread = event.threadReference;
     final isThreadedReply =
-        !countQuiet && event.threadReference.parentId != null && !isBroadcast;
+        !countQuiet && thread.parentId != null && !isBroadcast;
     // A reply also sent to the channel earns attention only in one of the
     // viewer's threads; elsewhere it is ordinary unread, like a top-level post.
     final isHighPriority =
@@ -694,7 +678,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
             (isHighPriorityEvent(event.tags, myPk) ||
                 (isBroadcast &&
                     isInViewerThread(
-                      event.threadReference.rootId,
+                      thread.rootId,
                       participatedRootIds: _participatedRootIds,
                       followedRootIds: _followedRootIds(),
                       authoredRootIds: _authoredRootIds,
@@ -705,7 +689,8 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       makeObservedUnreadEvent(
         id: event.id,
         createdAt: event.createdAt,
-        rootId: countQuiet ? null : _observedUnreadRootId(event),
+        // A reply also sent to the channel is kept without its thread root.
+        rootId: countQuiet || isBroadcast ? null : thread.rootId,
         highPriority: isHighPriority,
         channelType: channel.channelType,
         isThreadedReply: isThreadedReply,
@@ -758,11 +743,17 @@ extension ObservedActivity on ChannelsNotifier {
   Iterable<NostrEvent> observedActivityEvents(
     Iterable<Channel> channels,
   ) sync* {
+    final rules = _admissionRules();
     for (final channel in channels) {
       if (!channel.isMember || channel.isArchived) continue;
-      for (final observed
-          in _observedUnreadEventsByChannel[channel.id]?.values ??
-              const <ObservedUnreadEvent>[]) {
+      final events = _observedUnreadEventsByChannel[channel.id];
+      if (events == null) continue;
+      for (final observed in _admittedObserved(
+        channel.id,
+        events,
+        rules,
+        isDm: channel.isDm,
+      ).values) {
         if (observed.activityEvent case final event?) yield event;
       }
     }
@@ -907,7 +898,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     final saved = await storage?.read();
     try {
       fence.ensureCurrent();
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       return false;
     }
     // A load that finished meanwhile is newer than the file.
@@ -1046,7 +1037,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
         }
         _installDirectory(merged, fence.scope, readStartedAt: read.startedAt);
       }
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       return;
     }
     _mergeDirectoryIntoList();
@@ -1085,7 +1076,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
       );
       if (read == null) return null;
       _installFullRead(read, fence.scope);
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       return null;
     }
     final previous = current();
@@ -1124,9 +1115,8 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     }
   }
 
-  /// Invalidates the details of channels whose identity or archive state
-  /// changed from [previous], so opening one does not show stale Solo or
-  /// archive state. Returns [previous] by id.
+  /// Invalidates cached details when a channel's name, identity, or archive
+  /// state changed from [previous]. Returns [previous] by id.
   Map<String, Channel> _invalidateChangedDetails(
     List<Channel> channels,
     List<Channel>? previous,
@@ -1137,6 +1127,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     for (final channel in channels) {
       final prev = prevById[channel.id];
       if (prev == null ||
+          prev.name != channel.name ||
           prev.isArchived != channel.isArchived ||
           prev.channelType != channel.channelType ||
           prev.visibility != channel.visibility ||

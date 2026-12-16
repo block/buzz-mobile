@@ -10,7 +10,7 @@ fixture=$(mktemp -d)
 trap 'rm -r "$fixture"' EXIT
 xcrun --sdk iphonesimulator swiftc \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  -target "$(uname -m)-apple-ios15.0-simulator" \
+  -target "$(uname -m)-apple-ios18.0-simulator" \
   -F "$frameworks" -framework Flutter \
   -Xlinker -rpath -Xlinker "$frameworks" \
   "$repo_root/ios/Runner/ThemePaginationGeometry.swift" \

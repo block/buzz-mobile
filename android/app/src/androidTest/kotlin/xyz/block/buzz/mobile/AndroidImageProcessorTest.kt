@@ -3,7 +3,6 @@ package xyz.block.buzz.mobile
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,21 +21,13 @@ class AndroidImageProcessorTest {
     }
 
     @Test
-    fun supportedApiCanProcessImagesWithoutNewerPlatformApis() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) return
-
-        val sourceBytes = fixtureBytes("bitmap-srgb.png")
-        val processed = assertNotNull(AndroidImageProcessor.decodeSrgbBitmap(sourceBytes))
-        assertEquals(Bitmap.Config.ARGB_8888, processed.config)
-
-        val scrubbed = assertNotNull(
-            AndroidImageProcessor.encodeAndScrub(processed, Bitmap.CompressFormat.PNG),
-        )
-        val chunkTypes = pngChunkTypes(scrubbed)
-        assertEquals("IHDR", chunkTypes.first())
-        assertEquals("IEND", chunkTypes.last())
-        assertTrue(chunkTypes.all { it in ALLOWED_PNG_CHUNKS })
-        assertPngPixelsPreserved(sourceBytes, scrubbed)
+    fun oversizedHeicFitsTheRelayPixelLimitWithoutCropping() {
+        val photo = assertNotNull(AndroidImageProcessor.decodeSrgbBitmap(fixtureBytes("large.heic")))
+        val jpeg = assertNotNull(AndroidImageProcessor.encodeAndScrub(photo, Bitmap.CompressFormat.JPEG))
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+        assertTrue(bounds.outWidth.toLong() * bounds.outHeight in 24_980_000L..25_000_000L)
+        assertEquals(1.2, bounds.outWidth.toDouble() / bounds.outHeight, 0.001)
     }
 
     @Test
@@ -57,8 +48,6 @@ class AndroidImageProcessorTest {
 
     @Test
     fun displayP3InputIsConvertedToSrgbBeforeEncodedMetadataIsScrubbed() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-
         val sourceBytes = fixtureBytes("bitmap-display-p3.png")
         val source = assertNotNull(BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size))
         assertEquals(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3), source.colorSpace)

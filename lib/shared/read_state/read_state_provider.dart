@@ -159,7 +159,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     // reconnect) must not rebuild the manager and drop session-local forced
     // unread flags. The listener below re-syncs on reconnect instead.
     ref.watch(relaySessionProvider.notifier);
-    ref.watch(activeCommunityProvider);
+    ref.watch(activeCommunityProvider.select((value) => value.value?.id));
 
     final nsec = relayConfig.nsec?.trim();
     if (nsec == null || nsec.isEmpty) {
@@ -211,7 +211,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       if (next == AppLifecycleState.paused ||
           next == AppLifecycleState.detached ||
           next == AppLifecycleState.hidden) {
-        unawaited(manager.flush());
+        unawaited(manager.flush(foldViewportReads: true));
       } else if (next == AppLifecycleState.resumed) {
         manager.maintainOverrideClock();
         unawaited(manager.retrySync());
@@ -227,6 +227,9 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       }
     });
 
+    if (manager.recoveredViewportFold case final fold?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => fold());
+    }
     Future.microtask(() async {
       await manager.initialize();
       if (_manager != manager) return;
@@ -252,6 +255,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     var removed = _forcedUnreadContexts.remove(contextId) != null;
     if (clearForcedMessages) {
@@ -265,6 +269,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       contextId,
       unixTimestamp,
       explicit: explicit,
+      fromReadingDwell: fromReadingDwell,
     );
     if (removed) _refreshForcedState();
     if (explicit) clearCovered(scope: contextId);
@@ -491,6 +496,24 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
 final readStateProvider = NotifierProvider<ReadStateNotifier, ReadStateState>(
   ReadStateNotifier.new,
 );
+
+/// The channels the reader marked unread themselves. Read state publishes a
+/// new value on every read-marker advance; this one notifies only when the
+/// set of marked channels changes.
+final forcedUnreadChannelIdsProvider =
+    NotifierProvider<_ForcedUnreadChannelIds, Set<String>>(
+      _ForcedUnreadChannelIds.new,
+    );
+
+class _ForcedUnreadChannelIds extends Notifier<Set<String>> {
+  @override
+  bool updateShouldNotify(Set<String> previous, Set<String> next) =>
+      !setEquals(previous, next);
+
+  @override
+  Set<String> build() =>
+      ref.watch(readStateProvider.select((r) => r.locallyForcedChannelIds));
+}
 
 String? _normalizePubkey(String? value) {
   final normalized = value?.trim().toLowerCase();

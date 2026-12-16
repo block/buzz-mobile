@@ -213,6 +213,11 @@ void _reviewRegressionTests() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.viewPadding = FakeViewPadding(
+        bottom: 34 * tester.view.devicePixelRatio,
+      );
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
       await _openHome(
         tester,
         page: HomePage(
@@ -221,6 +226,25 @@ void _reviewRegressionTests() {
           openBestieConversation: (_, _, _) async {},
         ),
       );
+      final feed = find
+          .descendant(
+            of: find.byType(CatchUpPage),
+            matching: find.byType(CustomScrollView),
+          )
+          .first;
+      final controller = tester.widget<CustomScrollView>(feed).controller!;
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final lastCard = find
+          .descendant(of: feed, matching: find.byType(Card))
+          .last;
+      expect(
+        tester.getTopLeft(find.byType(MessagesNavigationBar)).dy -
+            tester.getBottomLeft(lastCard).dy,
+        closeTo(16, 0.01),
+      );
+      controller.jumpTo(0);
+      await tester.pumpAndSettle();
       const types = {
         '_FeedCard',
         '_ChannelRecap',

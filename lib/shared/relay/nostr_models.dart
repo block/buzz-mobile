@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'relay_reconnect_policy.dart';
 import 'thread_reference.dart';
 
 // The latest Unix second DateTime can represent.
@@ -236,6 +237,26 @@ class NostrFilter {
     extensions: extensions,
   );
 
+  /// This filter for a replay after a reconnect, from where
+  /// [relayResumeSince] resumes given [lastSeenCreatedAt] and [liveUntil].
+  /// A subclass that keeps its own record of what it saw can pass that on.
+  NostrFilter resumedFrom({
+    required int? lastSeenCreatedAt,
+    required int? liveUntil,
+  }) {
+    final since = relayResumeSince(
+      originalSince: this.since,
+      until: until,
+      lastSeenCreatedAt: lastSeenCreatedAt,
+      liveUntil: liveUntil,
+    );
+    return since == null || since == this.since ? this : copyWithSince(since);
+  }
+
+  /// The filters a REQ for this filter carries: just this one, unless a
+  /// subclass stands for several sent together.
+  List<Map<String, dynamic>> toReqFilters() => [toJson()];
+
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{'kinds': kinds, 'limit': limit};
     if (authors != null) json['authors'] = authors;
@@ -262,12 +283,18 @@ class ProfileData {
   final String? about;
   final String? nip05;
 
+  /// The profile declares itself an agent (`is_agent` or `isAgent` true in
+  /// its content), as desktop reads it. Unverified: it decides only whether a
+  /// DM wakes this identity, never permission to act for it.
+  final bool declaresAgent;
+
   const ProfileData({
     required this.pubkey,
     this.displayName,
     this.avatarUrl,
     this.about,
     this.nip05,
+    this.declaresAgent = false,
   });
 
   factory ProfileData.fromEvent(NostrEvent event) {
@@ -283,6 +310,7 @@ class ProfileData {
       avatarUrl: meta['picture'] as String?,
       about: meta['about'] as String?,
       nip05: meta['nip05'] as String?,
+      declaresAgent: meta['is_agent'] == true || meta['isAgent'] == true,
     );
   }
 }

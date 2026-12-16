@@ -8,8 +8,17 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import '../theme/theme.dart';
 import 'adaptive_conversation_pane.dart';
 import 'duo_toolbar.dart';
+import 'leading_section.dart';
 
 const _compactSlotSize = 80.0;
+
+bool usesPhonePinLayout(BuildContext context, {required bool duoPins}) =>
+    !duoPins && MediaQuery.sizeOf(context).shortestSide < 600;
+
+String? selectedPinId(BuildContext context) =>
+    DuoToolbarScope.showsAdjacentConversationOf(context)
+    ? ConversationPaneScope.maybeOf(context)?.selectedId
+    : null;
 
 /// Pin shortcuts scroll horizontally when they exceed the available width.
 class PinShortcutGrid<T> extends HookWidget {
@@ -70,7 +79,8 @@ class PinShortcutGrid<T> extends HookWidget {
       const [],
     );
     final rail = duoPins ? duoContentInsetsOf(context) : EdgeInsets.zero;
-    final scrollInsets = duoPins
+    final scrollInsets =
+        duoPins || usesPhonePinLayout(context, duoPins: duoPins)
         ? EdgeInsets.only(
             left: rail.left + Grid.gutter,
             right: rail.right + Grid.gutter,
@@ -195,11 +205,7 @@ class PinShortcutGrid<T> extends HookWidget {
                           Semantics(
                             button: true,
                             onLongPress: hold,
-                            selected:
-                                ConversationPaneScope.maybeOf(
-                                  context,
-                                )?.lastOpenedId ==
-                                idOf(item),
+                            selected: selectedPinId(context) == idOf(item),
                             onTap: () => onOpen(item),
                             label: 'Open pinned $name',
                             excludeSemantics: true,
@@ -278,9 +284,12 @@ class PinShortcutGrid<T> extends HookWidget {
                   ),
                 );
                 // The artwork starts 10% into its slot and the caption is
-                // raised by 5%. Balance the visible gaps around the strip.
-                final topGap =
-                    Grid.inventorySectionTopInset - Grid.xxs - slotSize * .05;
+                // raised by 5%. Leading, the artwork starts the controls' gap
+                // below them; otherwise the visible gaps around the strip
+                // balance.
+                final topGap = LeadingSection.leads(context)
+                    ? math.max(0.0, Grid.xxs - slotSize * .1)
+                    : Grid.inventorySectionTopInset - Grid.xxs - slotSize * .05;
                 return Padding(
                   padding: EdgeInsets.only(top: topGap),
                   child: SizedBox(height: rowHeight, child: strip),

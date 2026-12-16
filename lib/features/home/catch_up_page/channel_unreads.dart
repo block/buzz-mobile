@@ -19,10 +19,12 @@ class ChannelUnreadsPage extends ConsumerWidget {
   const ChannelUnreadsPage({
     super.key,
     required this.channelId,
-    required this.channelPageBuilder,
+    required this.conversation,
   });
   final String channelId;
-  final WidgetBuilder channelPageBuilder;
+
+  /// The channel these unreads belong to, opened by its title and Go to channel.
+  final ConversationTarget conversation;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -49,26 +51,19 @@ class ChannelUnreadsPage extends ConsumerWidget {
         : channel.name;
     final caughtUp = cards.isEmpty && ready;
     void openChannel() {
-      if (caughtUp && ConversationPaneScope.isBaseRouteOf(context)) {
-        ConversationPaneScope.maybeOf(
-          context,
-        )!.open(channelId, channelPageBuilder, reopen: true);
-        return;
-      }
-      final navigator = Navigator.of(context);
-      final route = MaterialPageRoute<void>(builder: channelPageBuilder);
-      if (caughtUp) {
-        navigator.pushReplacement(route);
-      } else {
-        navigator.push(route);
-      }
+      // Caught up, the channel takes this page's place, so Back skips it.
+      openConversation(
+        context,
+        conversation,
+        replacing: caughtUp,
+        usePane: caughtUp && ConversationPaneScope.isBaseRouteOf(context),
+      );
     }
 
     final titleLabel = 'Unreads, open $name';
     final bottom = conversationNavigationBottomPadding(context);
     final theme = Theme.of(context);
     final colors = _catchUpColors(theme);
-    final strokeColor = context.colors.surface;
     return FrostedScaffold(
       useUtilitySurfaceTheme: theme.brightness == Brightness.light,
       backgroundColor: colors.background,
@@ -146,7 +141,7 @@ class ChannelUnreadsPage extends ConsumerWidget {
                   return _FeedCard(
                     key: ValueKey(card.id),
                     item: card,
-                    strokeColor: strokeColor,
+                    strokeColor: colors.card,
                     cardColor: colors.card,
                     openOnStack: true,
                   );

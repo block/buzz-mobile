@@ -7,14 +7,19 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/activity/thread_participation.dart';
 import '../../shared/crypto/event_signing.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/channels/channel_list_snapshot.dart';
 import '../../shared/channels/open_channel_directory_storage.dart';
 import '../../shared/channels/saved_message_store.dart';
+import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
+import 'channel_messages_provider.dart' show channelMessagesProvider;
+import 'channel_typing_provider.dart' show channelTypingProvider;
+import 'huddle_lifecycle_provider.dart' show huddleLifecycleProvider;
 import 'channel_management_provider.dart'
     show ChannelMember, channelDetailsProvider;
 import 'channel_mutes/channel_mutes_provider.dart';
@@ -131,6 +136,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   _observedUnreadEventsByChannel = {};
   // Touched wherever the two maps above change; highlights memoize on it.
   final _observedUnreadRevisions = ObservedUnreadRevisions();
+  final _admissionVersion = _AdmissionVersion();
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
   Set<String> _participatedRootIds = {};
@@ -225,13 +231,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool hasCompleteUnreadWindow(String id) => _windowStillCovers(id);
 
   Map<String, Map<String, ObservedUnreadEvent>>
-  get observedUnreadEventsByChannel => ObservedUnreadSnapshot({
-    for (final entry in _observedUnreadEventsByChannel.entries)
-      entry.key: UnmodifiableMapView(entry.value),
-  }, _observedUnreadRevisions.of);
+  get observedUnreadEventsByChannel {
+    // Judged under the current mutes and follows; see [_admittedObserved].
+    return _observedSnapshot();
+  }
 
   @override
-  Future<List<Channel>> build() async {
+  FutureOr<List<Channel>> build() {
     final buildGeneration = ++_buildGeneration;
     _huddleReceiptsReading = false;
     _pendingHuddleReceiptMetadata = null;
@@ -363,23 +369,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       return snapshot;
     }
 
-    if (sessionState.status != SessionStatus.connected) {
-      await connected.future;
-    }
-    if (!ref.mounted || buildGeneration != _buildGeneration) {
-      throw const _StaleChannelRefresh();
-    }
-
-    final channels = await _fetch(subscribeLive: true);
-    if (ref.mounted) _listenThreadFollows();
-    // As on resume, a failed part of the cold read (such as hidden DMs) is
-    // retried.
-    if (ref.mounted &&
-        buildGeneration == _buildGeneration &&
-        _channelListChangesRead < _channelListChanges) {
-      _listReadRetry.schedule(_readListIfChanged);
-    }
-    return channels;
+    return _loadInitialChannels(
+      waitingForInitialConnection ? connected.future : null,
+      buildGeneration,
+    );
   }
 
   Future<List<Channel>> _fetch({
@@ -441,9 +434,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       memberChannelIdList,
     );
-    final (memberMetas, hiddenDmIds, huddleStarts) = await _fenced(
+    // The rosters are parsed in slices while these reads are in flight.
+    final ((memberMetas, hiddenDmIds, huddleStarts), rosters) = await _fenced(
       fence,
-      () async {
+      _withRosters(memberships, () => !fence.isNewest, () async {
         // Future.wait handles every request's failure and rethrows the first
         // one unchanged, as soon as it happens.
         await Future.wait(eagerError: true, [
@@ -456,7 +450,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           await hiddenDmIdsRequest,
           await huddleStartsRequest,
         );
-      }(),
+      }()),
     );
 
     // Step 3: fetch the open-channel directory. The relay filters this global
@@ -549,7 +543,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }());
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
-    _cacheMemberSnapshots(memberships, replaceAll: true);
+    _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
     _hasAuthoritativeMemberships = true;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
     // then incomplete, so it stays counted as unread and is retried.
@@ -572,11 +566,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       channels.add(channel);
     }
 
-    // Use the membership snapshots already fetched above for both Huddle
-    // linkage validation and member-count hydration.
-    final memberCounts = _memberCountsByChannelId(memberships);
     for (var i = 0; i < channels.length; i++) {
-      final count = memberCounts[channels[i].id];
+      final count = rosters.memberCounts[channels[i].id];
       if (count != null) {
         channels[i] = channels[i].copyWith(memberCount: count);
       }
@@ -896,7 +887,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       return;
     }
     if (_applyUnreadDeletion(event)) {
-      _activity.forgetHeads(_deletionTargets(event));
+      final targets = _deletionTargets(event);
+      pruneHomeFeedTargets(_lifecycleRef, targets);
+      _activity.forgetHeads(targets);
       state = state.whenData((channels) => List<Channel>.of(channels));
       return;
     }
@@ -930,7 +923,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           participatedRootIds: _participatedRootIds,
           followedRootIds: _followedRootIds(),
           authoredRootIds: _authoredRootIds,
-          mutedRootIds: _unfollowedRootIds(channel),
+          mutedRootIds: _unfollowedRootIdsIn(
+            channel.isDm,
+            mutedChannelIds.contains(channel.id),
+            _unfollowedRootIds(),
+          ),
           mutedChannelIds: mutedChannelIds,
           channelId: channel.id,
         )) {
@@ -948,10 +945,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     state = AsyncData(updated);
   }
 
-  Set<String> _mutedChannelIds() => {
-    for (final entry in ref.read(channelMutesProvider).store.channels.entries)
-      if (entry.value.muted) entry.key,
-  };
+  Set<String> _mutedChannelIds() =>
+      mutedChannelIdsOf(ref.read(channelMutesProvider));
 
   void _loadThreadInterestStores(String pubkey) {
     final normalizedPubkey = pubkey.toLowerCase();
@@ -969,19 +964,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _participatedRootIds = {};
       _authoredRootIds = {};
     }
-  }
-
-  /// Adds [event]'s thread to the in-memory interest sets; true when new.
-  /// Callers persist with [_writeThreadInterestStores], once per batch: each
-  /// write re-encodes both whole sets on the main thread.
-  bool _addSelfThreadInterest(NostrEvent event) {
-    final ref = event.threadReference;
-    final target = ref.rootId != null ? _participatedRootIds : _authoredRootIds;
-    return target.add(ref.rootId ?? event.id);
+    _publishParticipation(normalizedPubkey);
   }
 
   void _writeThreadInterestStores(String pubkey) {
     final normalizedPubkey = pubkey.toLowerCase();
+    _publishParticipation(normalizedPubkey);
     try {
       final prefs = ref.read(savedPrefsProvider);
       prefs.setString(
@@ -1012,31 +1000,17 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }
   }
 
-  /// Reads the list again, keeping existing state on transient failure.
-  Future<void> _readListInBackground() async {
-    try {
-      final sessionState = ref.read(relaySessionProvider);
-      final channels = await _fetch(
-        subscribeLive: sessionState.status == SessionStatus.connected,
-        fetchLastMessage: false,
-        fetchDirectory: false,
-      );
-      state = AsyncData(channels);
-    } on _StaleChannelRefresh {
-      return;
-    } catch (error) {
-      debugPrint('[ChannelsNotifier] background list read failed: $error');
-      // The list may have changed since the last good read, so count this one
-      // as unread to have it retried.
-      _channelListChanges++;
-    }
-  }
-
   /// Fetches current memberships for decisions that cannot use cached data.
   ///
   /// Unlike background refresh, failures (including disconnection or a retired
   /// request) propagate. Cached UI state stays visible while the request runs.
-  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) async {
+  ///
+  /// [fetchLastMessage] false skips re-reading the latest message of channels
+  /// already listed, for reads that only need memberships.
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) async {
     final generation = _buildGeneration;
     try {
       await future;
@@ -1044,13 +1018,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // A failed initial list must not prevent an explicit network retry.
     }
     if (!ref.mounted || generation != _buildGeneration) {
-      throw const _StaleChannelRefresh();
+      throw const StaleChannelRefresh();
     }
     if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
       throw StateError('Connect to the community before refreshing channels.');
     }
     final channels = await _fetch(
       subscribeLive: true,
+      fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
     );
     state = AsyncData(channels);
@@ -1070,7 +1045,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (sessionState.status != SessionStatus.connected) return;
     try {
       await fetchFresh(fetchDirectory: fetchDirectory);
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       return;
     } catch (error, stackTrace) {
       // A refresh failure cannot make already-fetched content disappear.
@@ -1181,7 +1156,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           fetchDirectory: true,
         ),
       );
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       // A community or identity switch retired this request. Its response
       // describes a scope the user has left, so write neither the channel list
       // nor the load status; the new scope owns both now.
