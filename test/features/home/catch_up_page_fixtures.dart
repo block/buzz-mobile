@@ -193,6 +193,7 @@ class _SnapshotDeletionRelay extends _ReactionRelay {
 
 class _Reactions extends Fake implements ChannelActions {
   String? target;
+  String? channel;
   @override
   Future<void> addReaction(
     String eventId,
@@ -201,6 +202,7 @@ class _Reactions extends Fake implements ChannelActions {
     required String targetAuthor,
   }) async {
     target = eventId;
+    channel = channelId;
   }
 }
 
