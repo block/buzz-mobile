@@ -181,9 +181,20 @@ void _wesRegressionTests() {
     expect(
       find.descendant(
         of: card,
-        matching: find.byKey(const ValueKey('typing-avatar-cluster')),
+        matching: find.byKey(const ValueKey('inbox-dm-avatars')),
       ),
       findsOneWidget,
+    );
+    final cluster = find.byKey(const ValueKey('inbox-dm-avatars'));
+    final peers = find.descendant(
+      of: cluster,
+      matching: find.byType(AvatarImage),
+    );
+    expect(peers, findsNWidgets(2));
+    expect(tester.getSize(peers.first).width, 37);
+    expect(
+      tester.getBottomLeft(find.text('See all messages')).dy,
+      lessThan(tester.getTopLeft(find.text('Earlier note 2')).dy),
     );
     expect(find.text('2 other replies'), findsNothing);
     expect(find.text('Earlier note 0'), findsNothing);
@@ -288,10 +299,7 @@ void _wesRegressionTests() {
       expect(targets, contains('reply-14'));
       expect(targets, isNot(contains('reply-11')));
       expect(
-        find.descendant(
-          of: card,
-          matching: find.text('View full conversation'),
-        ),
+        find.descendant(of: card, matching: find.text('See all messages')),
         findsNothing,
       );
       final full = find.descendant(

@@ -1313,7 +1313,7 @@ void main() {
     expect(more, findsOneWidget);
     final card = find.byKey(const ValueKey('mention'));
     final cardElement = tester.element(card);
-    final limit = MediaQuery.sizeOf(cardElement).height / 3;
+    final limit = 4 * 21.0 + 40; // Four chat lines and the fade control.
     final collapsedHeight = tester.getSize(card).height;
     final fade = find
         .ancestor(
@@ -3533,7 +3533,7 @@ void main() {
         lessThan(tester.getTopLeft(later).dy),
       );
       final more = find.descendant(of: card, matching: find.text('See more'));
-      expect(more, findsNothing);
+      expect(more, long ? findsOneWidget : findsNothing);
       final countLink = find.descendant(
         of: card,
         matching: find.text('3 more replies'),

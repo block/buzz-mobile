@@ -80,7 +80,13 @@ void _threadLoopTests() {
       buildInboxItems([for (var i = 0; i < 5; i++) _loopReply(i)]),
     );
     addTearDown(live.dispose);
-    await _openHome(tester, relay: relay, inbox: const [], liveInbox: live);
+    await _openHome(
+      tester,
+      viewer: 'observer',
+      relay: relay,
+      inbox: const [],
+      liveInbox: live,
+    );
     await _openThreadReplies(tester);
     expect(find.text('See all replies'), findsOneWidget);
     live.value = buildInboxItems([for (var i = 0; i < 6; i++) _loopReply(i)]);
@@ -88,5 +94,41 @@ void _threadLoopTests() {
     expect(find.text('Loop reply 5'), findsOneWidget);
     expect(find.text('See all replies'), findsOneWidget);
     expect(relay.summaryQueries, 0);
+    final loop = find.ancestor(
+      of: find.text('See all replies'),
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is CustomPaint &&
+            w.painter.runtimeType.toString() == '_ThreadLoopPainter',
+      ),
+    );
+    final avatars = find.descendant(
+      of: loop,
+      matching: find.byType(AvatarImage),
+    );
+    expect(avatars, findsNWidgets(2));
+    expect(
+      find.descendant(of: loop, matching: find.byType(MessageAuthorMeta)),
+      findsNWidgets(2),
+    );
+    final last = find.text('Loop reply 5');
+    expect(
+      tester.getBottomLeft(avatars.last).dy,
+      greaterThan(tester.getBottomLeft(last).dy),
+    );
+    final canvas = TestRecordingCanvas();
+    tester
+        .widget<CustomPaint>(loop)
+        .painter!
+        .paint(canvas, tester.getSize(loop));
+    final stroke = canvas.invocations
+        .singleWhere((call) => call.invocation.memberName == #drawPath)
+        .invocation
+        .positionalArguments;
+    final bottom =
+        tester.getTopLeft(loop).dy +
+        (stroke.first as Path).getBounds().bottom +
+        (stroke.last as Paint).strokeWidth / 2;
+    expect(tester.getTopLeft(avatars.last).dy - bottom, closeTo(8, 0.01));
   });
 }

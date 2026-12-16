@@ -58,7 +58,7 @@ import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
 import '../channels/open_conversation.dart';
-import '../channels/typing_avatar_cluster.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';
 import 'rolling_count.dart';

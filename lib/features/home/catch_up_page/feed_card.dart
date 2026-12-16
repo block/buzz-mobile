@@ -462,7 +462,7 @@ class _FeedCard extends HookConsumerWidget {
               shortPubkey(item.author)
         : null;
     final groupAvatar = directMessage && peers.length > 1;
-    final shownPeers = groupAvatar ? peers.take(4).toList() : const <String>[];
+    final shownPeers = groupAvatar ? peers.take(5).toList() : const <String>[];
     ref.read(userCacheProvider.notifier).requestLinked({
       item.author,
       ...shownPeers,
@@ -524,27 +524,16 @@ class _FeedCard extends HookConsumerWidget {
           item: item,
           avatar: senderAvatar,
           reactionBubble: reactionBubble,
-          footer: !replyOnTap || (hasMore && !threadCard)
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (hasMore && !threadCard)
-                      TextButton(
-                        onPressed: () =>
-                            openMessage(item, selectedId: allMessages.first.id),
-                        child: const Text('View full conversation'),
-                      ),
-                    if (!replyOnTap)
-                      _ReplyFooter(
-                        onReact: reactTo(
-                          item.channel.id,
-                          _originalMessage(
-                            messages.lastOrNull ?? _recapEvent(item),
-                          ),
-                        ),
-                        onReply: replyToCard,
-                      ),
-                  ],
+          openEarlier: hasMore && !threadCard
+              ? () => openMessage(item, selectedId: allMessages.first.id)
+              : null,
+          footer: !replyOnTap
+              ? _ReplyFooter(
+                  onReact: reactTo(
+                    item.channel.id,
+                    _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
+                  ),
+                  onReply: replyToCard,
                 )
               : null,
         ),
