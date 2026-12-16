@@ -13,6 +13,7 @@ class _ThreadMessageList extends HookWidget {
   final ItemPositionsListener itemPositionsListener;
   final List<TimelineMessage> replies;
   final ThreadUnreadBoundary? unreadBoundary;
+  final UnreadDividerLayout unreadDividerLayout;
   final List<TypingEntry> inlineTyping;
   final Set<String> knownAgents;
   final AsyncValue<List<NostrEvent>> relayReplyState;
@@ -50,6 +51,7 @@ class _ThreadMessageList extends HookWidget {
     required this.itemPositionsListener,
     required this.replies,
     required this.unreadBoundary,
+    required this.unreadDividerLayout,
     required this.inlineTyping,
     required this.knownAgents,
     required this.relayReplyState,
@@ -453,7 +455,9 @@ class _ThreadMessageList extends HookWidget {
                                         scrollVisible: dateScrollActivity,
                                       ),
                                     if (showUnreadDivider)
-                                      const UnreadMessagesDivider(),
+                                      UnreadMessagesDivider(
+                                        layout: unreadDividerLayout,
+                                      ),
                                     _ThreadMessage(
                                       message: reply,
                                       startsDay: showDayDivider,
@@ -476,7 +480,9 @@ class _ThreadMessageList extends HookWidget {
                                     ),
                                     if (nestedSummary != null) ...[
                                       if (showUnreadBeforeSummary)
-                                        const UnreadMessagesDivider(),
+                                        UnreadMessagesDivider(
+                                          layout: unreadDividerLayout,
+                                        ),
                                       _NestedThreadSummaryRow(
                                         summary: nestedSummary,
                                         replyMessage: reply,

@@ -58,6 +58,175 @@ void _savedChannelPreviewTests() {
     },
   );
 
+  testWidgets('a known unread divider is present on the first saved frame '
+      'and does not keep its message unread under the header', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final relay = FakeRelay();
+    final author = nostr.Keys('a' * 64);
+    final now = clock.now().millisecondsSinceEpoch ~/ 1000;
+    NostrEvent post(String content, int createdAt, nostr.Keys keys) =>
+        relay.sign(
+          kind: EventKind.streamMessageV2,
+          content: content,
+          createdAt: createdAt,
+          author: keys,
+          tags: [
+            ['h', _channelId],
+          ],
+        );
+    final previouslyRead = post('Read before opening', now - 30, author);
+    final target = post('First unread message', now - 20, author);
+    final latest = post('A more recent message', now - 10, relay.keys);
+    final events = [previouslyRead, target, latest];
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        tags: [
+          ['d', _channelId],
+          ['p', relay.pubkey],
+          ['p', author.public],
+        ],
+      ),
+      relay.sign(
+        kind: 39000,
+        tags: [
+          ['d', _channelId],
+          ['name', _testChannel.name],
+          ['t', 'stream'],
+          ['public'],
+        ],
+      ),
+      ...events,
+    ]);
+
+    final open = ValueNotifier(false);
+    addTearDown(open.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+          appLifecycleProvider.overrideWith(_TestAppLifecycleNotifier.new),
+          savedChannelPreviewProvider(_channelId).overrideWith(
+            (_) async => (
+              events: events,
+              summaries: <String, ChannelWindowThreadSummary>{},
+              gapless: true,
+              revision: null,
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: Consumer(
+            builder: (_, ref, _) {
+              ref.watch(channelsProvider);
+              return ValueListenableBuilder(
+                valueListenable: open,
+                builder: (_, show, _) => show
+                    ? ChannelDetailPage(channel: _testChannel)
+                    : const Scaffold(),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold)),
+    );
+    await tester.pumpAndSettle();
+    expect(container.read(channelsProvider).requireValue, isNotEmpty);
+    final channels = container.read(channelsProvider.notifier);
+    await channels.waitForUnreadCatchUp();
+    expect(
+      channels.observedUnreadEventsByChannel[_channelId],
+      contains(target.id),
+    );
+    container
+        .read(readStateProvider.notifier)
+        .markContextRead(_channelId, previouslyRead.createdAt);
+    await tester.pump();
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    final history = relay.holdQuery();
+    open.value = true;
+    final divider = find.byType(UnreadMessagesDivider);
+    final row = find.byKey(ValueKey('channel-message-group-${target.id}'));
+    for (var frame = 0; frame < 12 && row.evaluate().isEmpty; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(row, findsOneWidget);
+    expect(divider, findsOneWidget);
+    expect(
+      container
+          .read(channelMessagesProvider(_channelId).notifier)
+          .hasLoadedHistory,
+      isFalse,
+    );
+    final savedTop = tester.getTopLeft(row).dy;
+    final rowHeight = tester.getSize(row).height;
+    final dividerHeight = tester.getSize(divider).height;
+
+    history.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(
+      container
+          .read(channelMessagesProvider(_channelId).notifier)
+          .hasLoadedHistory,
+      isTrue,
+    );
+    expect(divider, findsOneWidget);
+    expect(tester.getTopLeft(row).dy, closeTo(savedTop, 1));
+
+    final longMessage = post(
+      List.filled(16, 'More below').join('\n'),
+      now + 1,
+      author,
+    );
+    relay.deliver(longMessage);
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pump();
+
+    final headerBottom = tester.getBottomLeft(find.byType(FrostedAppBar)).dy;
+    final messageList = find.byKey(const ValueKey('channel-message-list'));
+    final viewport = tester.getRect(messageList);
+    final desiredTop = headerBottom - dividerHeight / 2;
+    tester
+        .widget<ScrollablePositionedList>(messageList)
+        .itemScrollController!
+        .jumpTo(
+          index: 2,
+          alignment:
+              (viewport.bottom - desiredTop - rowHeight) / viewport.height,
+        );
+    await tester.pump();
+    expect(tester.getTopLeft(divider).dy, lessThan(headerBottom));
+    expect(tester.getBottomLeft(divider).dy, greaterThan(headerBottom));
+    final mark = msgContextKey(target.id);
+    expect(container.read(readStateProvider).contexts[mark], isNull);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(container.read(readStateProvider).contexts[mark], target.createdAt);
+  });
+
   testWidgets('a late disk read cannot replace an empty relay result', (
     tester,
   ) async {

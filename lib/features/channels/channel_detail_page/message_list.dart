@@ -209,24 +209,9 @@ class _MessageList extends HookConsumerWidget {
           return null;
         }
 
-        final hasLoadedOrdinaryTarget =
-            initialOldestOrdinaryUnreadMessageId != null &&
-            entries.any(
-              (entry) =>
-                  entry.message.id == initialOldestOrdinaryUnreadMessageId,
-            );
-        final hasLoadedForcedTarget = entries.any(
-          (entry) => initialForcedUnreadMessageIds.contains(entry.message.id),
-        );
-        final hasKnownTarget =
-            initialOldestOrdinaryUnreadMessageId != null ||
-            initialForcedUnreadMessageIds.isNotEmpty;
-        final hasLoadedFetchTarget =
-            initialOldestOrdinaryUnreadMessageId != null
-            ? hasLoadedOrdinaryTarget
-            : hasLoadedForcedTarget;
+        final hasLoadedFetchTarget = _hasLoadedUnreadTarget();
         final canFetchTarget =
-            hasKnownTarget &&
+            _hasKnownUnreadTarget &&
             !hasLoadedFetchTarget &&
             !notifier.reachedOldest &&
             unreadBoundaryFetchCount.value < 4;
@@ -250,29 +235,13 @@ class _MessageList extends HookConsumerWidget {
           return () => cancelled = true;
         }
 
-        if (hasKnownTarget &&
+        if (_hasKnownUnreadTarget &&
             !hasLoadedFetchTarget &&
             !notifier.reachedOldest) {
           unreadBoundaryLoadFailed.value = true;
         }
 
-        final ordinaryUnread = entries
-            .where(
-              (entry) =>
-                  initialOrdinaryUnreadMessageIds.contains(entry.message.id),
-            )
-            .map((entry) => entry.message)
-            .firstOrNull;
-        final forcedUnread = entries
-            .where(
-              (entry) =>
-                  initialForcedUnreadMessageIds.contains(entry.message.id),
-            )
-            .map((entry) => entry.message)
-            .firstOrNull;
-        final candidates = [ordinaryUnread, forcedUnread].nonNulls.toList()
-          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-        oldestUnreadMessageId.value = candidates.firstOrNull?.id;
+        oldestUnreadMessageId.value = _loadedUnreadBoundary();
         return null;
       },
       [
@@ -292,9 +261,18 @@ class _MessageList extends HookConsumerWidget {
     final showUnreadNavigation =
         !isUnreadNavigationDismissed.value &&
         oldestUnreadMessageId.value != null;
+    // Keep cached rows in the same positions when relay history takes over.
     final unreadDividerId = unreadBoundaryLoadFailed.value
         ? null
-        : oldestUnreadMessageId.value;
+        : oldestUnreadMessageId.value ??
+              (!relayHistoryReady &&
+                      hasInitialUnread &&
+                      !hasUnreadDeepLink &&
+                      _hasLoadedUnreadTarget()
+                  ? _loadedUnreadBoundary()
+                  : null);
+
+    final unreadDividerLayout = useMemoized(UnreadDividerLayout.new);
 
     int? reversedIndexOf(String? messageId) =>
         _reversedTimelineIndexOf(displayEntries, messageId);
@@ -686,6 +664,9 @@ class _MessageList extends HookConsumerWidget {
           start: bottomEdge,
           end: topEdge,
           linked: group.any((e) => e.message.id == initialMessageId),
+          trailingInset: group.first.message.id == unreadDividerId
+              ? unreadDividerLayout.viewportFraction(viewportHeight)
+              : 0,
         )) {
           visible.addAll(group.map((entry) => entry.message));
         }
@@ -735,6 +716,7 @@ class _MessageList extends HookConsumerWidget {
       keys: [
         channelId,
         readingContentKey(allMessages),
+        unreadDividerId,
         safeBottom,
         headerYielded,
         relayHistoryReady,
@@ -1096,7 +1078,8 @@ class _MessageList extends HookConsumerWidget {
                               stickyDayTimestamp: stickyDayTimestamp,
                               scrollVisible: dateScrollActivity,
                             ),
-                          if (showUnreadDivider) const UnreadMessagesDivider(),
+                          if (showUnreadDivider)
+                            UnreadMessagesDivider(layout: unreadDividerLayout),
                           if (message.isSystem)
                             _SystemMessageRow(
                               message: message,
