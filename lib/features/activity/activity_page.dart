@@ -24,6 +24,9 @@ import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/thread_reference.dart';
+import '../../shared/channels/edit_authority.dart';
+import '../../shared/channels/message_aux.dart';
+import '../../shared/channels/message_edits.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/utils/string_utils.dart';
 import '../../shared/widgets/sheet_action_section.dart';
@@ -164,6 +167,8 @@ class ActivityPage extends HookConsumerWidget {
       hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
     );
     final myPk = ref.watch(myPubkeyProvider);
+    // Keeps counting reconnects while no feed row is built, e.g. under Drafts.
+    ref.listen(_reconnectsProvider, (_, _) {});
 
     final channels = channelsAsync.asData?.value ?? const <Channel>[];
     final channelById = {for (final c in channels) c.id: c};
@@ -528,7 +533,17 @@ class ActivityPage extends HookConsumerWidget {
       );
     }
 
+    // Rows cache the edits they read; pull-to-refresh reads them again.
+    void rereadEdits() {
+      for (final item in visibleItems) {
+        if (_editTarget(item.item) case final target?) {
+          ref.invalidate(messageAuxHistoryProvider(target));
+        }
+      }
+    }
+
     Future<void> refresh() async {
+      rereadEdits();
       await Future.wait([
         ref.read(activityProvider.notifier).refresh(),
         ref.read(remindersProvider.notifier).refresh(),

@@ -12,6 +12,91 @@ const _inboxRowPadding = EdgeInsets.symmetric(
   vertical: Grid.twelve,
 );
 
+const _editableKinds = {EventKind.streamMessage, EventKind.streamMessageV2};
+
+/// Reconnects in this community, and the count each row's edits were read
+/// at.
+final _reconnectsProvider = NotifierProvider.autoDispose<_Reconnects, int>(
+  _Reconnects.new,
+);
+
+class _Reconnects extends Notifier<int> {
+  final editsReadAt = <MessageAuxTarget, int>{};
+
+  @override
+  int build() {
+    ref.watch(relayConfigProvider);
+    ref.watch(myPubkeyProvider);
+    editsReadAt.clear();
+    ref.listen(relaySessionProvider.select((s) => s.status), (was, now) {
+      if (was == SessionStatus.reconnecting && now == SessionStatus.connected) {
+        state++;
+      }
+    });
+    return 0;
+  }
+}
+
+/// The message whose edits [item]'s row reads, if it can be edited.
+MessageAuxTarget? _editTarget(FeedItem item) => switch (item.channelId) {
+  final channelId? when _editableKinds.contains(item.kind) => (
+    channelId: channelId,
+    messageId: item.id,
+  ),
+  _ => null,
+};
+
+/// The text of [item] after its latest permitted edit. Like Home's cards,
+/// only rows the list builds read their edits, so a closed Activity reads
+/// none.
+String _useEditedContent(BuildContext context, WidgetRef ref, FeedItem item) {
+  final target = _editTarget(item);
+  // A row whose edits were read before a reconnect reads them again when it
+  // next shows, in case it missed one while disconnected.
+  final reconnects = ref.watch(_reconnectsProvider);
+  final shown = Visibility.of(context);
+  useEffect(() {
+    if (target == null || !shown) return null;
+    final readAt = ref.read(_reconnectsProvider.notifier).editsReadAt;
+    if ((readAt[target] ?? reconnects) < reconnects) {
+      ref.invalidate(messageAuxHistoryProvider(target));
+    }
+    readAt[target] = reconnects;
+    return null;
+  }, [target, reconnects, shown]);
+  final aux = target == null
+      ? const <NostrEvent>[]
+      : ref.watch(messageAuxProvider(target));
+  final events = useMemoized(
+    () => aux.any((e) => e.kind == EventKind.streamMessageEdit)
+        ? [
+            NostrEvent(
+              id: item.id,
+              pubkey: item.pubkey,
+              createdAt: item.createdAt,
+              kind: item.kind,
+              tags: item.tags,
+              content: item.content,
+              sig: '',
+            ),
+            ...aux,
+          ]
+        : const <NostrEvent>[],
+    [aux, item],
+  );
+  final authority = useEditAuthority(ref, events);
+  final edit = events.isEmpty
+      ? null
+      : latestMessageEdits(
+          events,
+          deletedEventIds(events),
+          agentOwners: authority.owners,
+          relayPubkey: authority.relayKey,
+        )[item.id.toLowerCase()];
+  final edited = edit?.content.trim() ?? '';
+  return edited.isEmpty ? item.displayContent : edited;
+}
+
 class _InboxRow extends HookConsumerWidget {
   final InboxItem item;
   final Channel? channel;
@@ -38,11 +123,12 @@ class _InboxRow extends HookConsumerWidget {
     final today = useToday();
     final senderPubkey = item.item.pubkey.toLowerCase();
     final mentionPubkeys = mentionedPubkeysFromTags(item.item.tags);
+    final content = _useEditedContent(context, ref, item.item);
     // Identity links name their own keys: resolve those for display only.
     // Only links in the two-line preview render, so only those resolve.
     final linkedPubkeys = useMemoized(
-      () => messagePreviewIdentityKeys(item.item.displayContent, maxLines: 2),
-      [item.item.displayContent],
+      () => messagePreviewIdentityKeys(content, maxLines: 2),
+      [content],
     );
     final relevantPubkeys = {senderPubkey, ...mentionPubkeys, ...linkedPubkeys};
     final profiles = <String, UserProfile?>{
@@ -224,7 +310,7 @@ class _InboxRow extends HookConsumerWidget {
                       const SizedBox(height: Grid.half),
                       // Message preview.
                       MessagePreview(
-                        content: item.item.displayContent,
+                        content: content,
                         mentionNames: mentionNames,
                         mentionLabels: contextualLabels,
                         agentMentionPubkeys: agentMentionPubkeys,
