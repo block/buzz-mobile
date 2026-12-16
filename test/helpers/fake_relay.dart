@@ -666,9 +666,6 @@ const _filterKeys = {
   'limit',
   'before_id',
   'page',
-  // A read-your-writes hint. The fake answers from one store, so every read
-  // is already strong.
-  'consistency',
 };
 const _windowKeys = {
   'top_level',
