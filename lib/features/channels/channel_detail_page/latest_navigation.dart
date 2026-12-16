@@ -5,14 +5,15 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
   required ItemScrollController itemScrollController,
   required ObjectRef<bool> isAutoScrolling,
   required int? Function(String?) reversedIndexOf,
-  required double Function() latestAlignment,
+  required double Function({double? inset}) latestAlignment,
+  required double Function() timelineBottomInset,
   required VoidCallback onStart,
   required ValueChanged<int> onArrived,
 }) {
   final latestNavigationRequest = useState(0);
   final latestNavigationTargetId = useRef<String?>(null);
 
-  Future<void> performLatestNavigation({double? arrivalAlignment}) async {
+  Future<void> performLatestNavigation({double? arrivalInset}) async {
     if (!context.mounted || !itemScrollController.isAttached) {
       isAutoScrolling.value = false;
       return;
@@ -29,7 +30,7 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
       }
       await itemScrollController.scrollTo(
         index: targetIndex,
-        alignment: arrivalAlignment ?? latestAlignment(),
+        alignment: latestAlignment(inset: arrivalInset),
         duration: jumpToLatestScrollDuration,
         curve: jumpToLatestScrollCurve,
       );
@@ -48,14 +49,18 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
     onStart();
     latestNavigationTargetId.value = targetMessageId;
     if (afterArrival && targetMessageId == null) {
-      // Match the position reported by this frame to its dock height. The
-      // pending row can disappear with the arrival, shrinking the dock
-      // before the list has reported positions for the new padding.
-      final alignment = latestAlignment();
+      // The inset read here is the padding this frame was laid out with.
+      // The microtask runs after the list has reported this frame's item
+      // positions and the viewport height has updated, so the inset, the
+      // viewport height and the positions all describe the same frame.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) {
-          unawaited(latestNavigation.value(arrivalAlignment: alignment));
-        }
+        if (!context.mounted) return;
+        final inset = timelineBottomInset();
+        scheduleMicrotask(() {
+          if (context.mounted) {
+            unawaited(latestNavigation.value(arrivalInset: inset));
+          }
+        });
       });
       WidgetsBinding.instance.ensureVisualUpdate();
     } else {
