@@ -3912,6 +3912,50 @@ void main() {
       expect(notifier.latestObservedByChannel[_channelA], 2000);
     });
 
+    test('a window live posts filled during a catch-up stays unread when '
+        'its senders turn quiet one at a time', () async {
+      // The catch-up returns 999 messages, but two live posts from bob landed
+      // while it ran, so the merge fills the window and pushes carol out.
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 998; i >= 1; i--) post('m-$i', 100 + i),
+          post('m-0', 100, by: 'carol'),
+        ],
+      )..pauseNextUnreadCatchUpQuery();
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      await session.nextUnreadCatchUpQueryStarted;
+      session
+        ..emit(post('b-0', 2000, by: 'bob'))
+        ..emit(post('b-1', 2001, by: 'bob'));
+      await _settle();
+      session.resumePausedUnreadCatchUpQuery();
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      final held = notifier.observedUnreadEventsByChannel[_channelA]!;
+      expect(held.length, 1000);
+      expect(held.keys, isNot(contains('m-0')));
+
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      container.read(_laterAgentsProvider.notifier).found('bob');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['b-0']);
+      expect(notifier.latestObservedByChannel[_channelA], 2000);
+    });
+
     test('a read channel forgets that its window filled', () async {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, myPk)],

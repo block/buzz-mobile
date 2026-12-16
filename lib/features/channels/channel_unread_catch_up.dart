@@ -470,13 +470,17 @@ extension _UnreadCatchUp on ChannelsNotifier {
                 _unreadCatchUpLimit &&
             (sinceByChannel[id]! <= baseline || extendsPrevious);
         // A whole read says whether the window filled; an incremental one
-        // leaves what the last whole read found.
+        // leaves what the last whole read found. Live posts merged in while
+        // the read ran can fill it too, so a short read clears the mark only
+        // when the merged window is short as well.
         final windowFull =
             (windowSizeByChannel[id] ?? 0) >= _unreadCatchUpLimit;
         if (!failedChannelIds.contains(id)) {
           if (windowFull) {
             _fullUnreadWindows.add(id);
-          } else if (sinceByChannel[id]! <= baseline) {
+          } else if (sinceByChannel[id]! <= baseline &&
+              (_observedUnreadEventsByChannel[id]?.length ?? 0) <
+                  _unreadCatchUpLimit) {
             _fullUnreadWindows.remove(id);
           }
         }
