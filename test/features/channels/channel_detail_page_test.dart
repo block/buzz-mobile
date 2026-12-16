@@ -350,7 +350,7 @@ Widget _buildTestable({
   Set<String>? huddleRecordAgentPubkeys,
   Set<String> Function()? readHuddleRecordAgentPubkeys,
   Channel? channel,
-  ChannelDetails Function()? channelDetails,
+  FutureOr<ChannelDetails> Function()? channelDetails,
   List<Channel>? channels,
   _FakeChannelsNotifier? channelsNotifier,
   List<NavigatorObserver> navigatorObservers = const [],
@@ -505,7 +505,7 @@ Widget _buildTestable({
       if (!useRealChannelProviders)
         channelDetailsProvider(_channelId).overrideWith(
           (ref) async =>
-              channelDetails?.call() ??
+              await channelDetails?.call() ??
               ChannelDetails.fromChannel(resolvedChannel),
         ),
       channelCanvasProvider(_channelId).overrideWith(
@@ -7265,13 +7265,17 @@ void main() {
           'membership_authority': key,
         });
         final opening = managedBy(a);
-        var current = opening;
+        FutureOr<ChannelDetails> Function() details = () =>
+            ChannelDetails.fromChannel(opening);
+        final channels = _FakeChannelsNotifier([opening]);
         await tester.pumpWidget(
           _buildTestable(
             messages: const [],
             channel: opening,
-            channelsNotifier: _FakeChannelsNotifier([opening]),
-            channelDetails: () => ChannelDetails.fromChannel(current),
+            channelsNotifier: channels,
+            channelDetails: () => details(),
+            // A relay query past its deadline isn't retried.
+            disableRetries: true,
             userCacheNotifier: _FakeUserCacheNotifier({
               a: UserProfile(pubkey: a, displayName: 'Old manager'),
               b: UserProfile(pubkey: b, displayName: 'New manager'),
@@ -7297,21 +7301,66 @@ void main() {
         expect(find.text('Members managed by Old manager'), findsOneWidget);
 
         final container = ProviderScope.containerOf(tester.element(row));
-        current = managedBy(b);
+        Future<void> expectRow(String? name, String? opens) async {
+          if (name == null) {
+            expect(row, findsNothing);
+            return;
+          }
+          expect(
+            find.descendant(
+              of: row,
+              matching: find.text('Members managed by $name'),
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(row);
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<UserProfileSheet>(find.byType(UserProfileSheet))
+                .pubkey,
+            opens,
+          );
+          await tester.tapAt(const Offset(10, 10));
+          await tester.pumpAndSettle();
+        }
+
+        // The list hands off to B and the metadata reread hangs: the cached
+        // answer still names A, so the row must follow the list.
+        final pending = Completer<ChannelDetails>();
+        details = () => pending.future;
+        channels.setChannels([managedBy(b)]);
+        container.invalidate(channelDetailsProvider(_channelId));
+        await tester.pump();
+        await expectRow('New manager', b);
+        // The reread fails: still B.
+        pending.completeError(Exception('relay query timed out'));
+        await tester.pumpAndSettle();
+        await expectRow('New manager', b);
+
+        // A settled answer wins.
+        details = () => ChannelDetails.fromChannel(managedBy(b));
         container.invalidate(channelDetailsProvider(_channelId));
         await tester.pumpAndSettle();
-        expect(find.text('Members managed by New manager'), findsOneWidget);
-        expect(find.text('Members managed by Old manager'), findsNothing);
-        await tester.tap(row);
-        await tester.pumpAndSettle();
-        expect(
-          tester.widget<UserProfileSheet>(find.byType(UserProfileSheet)).pubkey,
-          b,
-        );
-        await tester.tapAt(const Offset(10, 10));
-        await tester.pumpAndSettle();
+        await expectRow('New manager', b);
 
-        current = managedBy(null);
+        // The list drops the manager; the reread hangs, then fails.
+        final removal = Completer<ChannelDetails>();
+        details = () => removal.future;
+        channels.setChannels([managedBy(null)]);
+        container.invalidate(channelDetailsProvider(_channelId));
+        await tester.pump();
+        await expectRow(null, null);
+        removal.completeError(Exception('relay query timed out'));
+        await tester.pumpAndSettle();
+        await expectRow(null, null);
+
+        // A metadata answer that lands while settings is open wins too.
+        details = () => ChannelDetails.fromChannel(managedBy(a));
+        container.invalidate(channelDetailsProvider(_channelId));
+        await tester.pumpAndSettle();
+        await expectRow('Old manager', a);
+        details = () => ChannelDetails.fromChannel(managedBy(null));
         container.invalidate(channelDetailsProvider(_channelId));
         await tester.pumpAndSettle();
         expect(row, findsNothing);
