@@ -178,10 +178,16 @@ class MePage extends HookConsumerWidget {
         unified || groups.value?.groups.any((g) => g['id'] == id) == true
         ? id
         : null;
+    // Read when tapped, so a workspace change doesn't publish a new action.
+    final projectRef = useRef(project)..value = project;
     final VoidCallback? newChat = busy.value || !groups.hasValue
         ? null
         : () => perform(
-            () => _openMeChatDraft(context, ref, initialProject: project),
+            () => _openMeChatDraft(
+              context,
+              ref,
+              initialProject: projectRef.value,
+            ),
           );
 
     useEffect(
@@ -195,14 +201,7 @@ class MePage extends HookConsumerWidget {
         });
         return () => active = false;
       },
-      [
-        newChatAction,
-        newWorkspaceAction,
-        busy.value,
-        groups.hasValue,
-        unified,
-        project,
-      ],
+      [newChatAction, newWorkspaceAction, busy.value, groups.hasValue, unified],
     );
 
     if (filter != null) return const SliverToBoxAdapter();
