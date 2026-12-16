@@ -5,21 +5,22 @@ import '../../shared/relay/relay.dart';
 import '../channels/channel_management_provider.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
+import 'forum_channel_posts.dart';
 import 'forum_models.dart';
 
-/// Posts the forum list shows, and the most each of its reads asks for.
+/// Posts the forum list shows, and the most its forum-post read asks for.
 const _postListLimit = 50;
 
 /// Fetches the forum posts (kind:45001) of a channel from the relay.
 ///
 /// The forum list shows these together with the desktop and agent posts of
-/// [forumMessagesProvider]; [forumPostListProvider] merges the two.
+/// [forumChannelPostsProvider]; [forumPostListProvider] merges the two.
 /// Invalidate to refresh (e.g. after creating a new post).
 ///
 /// A refusal of access to the channel is this read's result
-/// ([ForumPostsResponse.accessDenied]), not its error, as it is for
-/// [forumMessagesProvider]. A result is not retried automatically, and the
-/// refusal replaces what an earlier read found.
+/// ([ForumPostsResponse.accessDenied]), not its error. A result is not
+/// retried automatically, and the refusal replaces what an earlier read
+/// found.
 ///
 /// The refusal stands until this read succeeds or the relay configuration
 /// changes. While it stands, a forum-post read that fails for another reason
@@ -66,9 +67,9 @@ final forumPostsProvider = FutureProvider.family<ForumPostsResponse, String>((
 /// [forumPostsProvider].
 ///
 /// A provider keeps its last result when it is rebuilt, and a change of
-/// relay configuration (the account or the community) rebuilds the forum
-/// reads. This leaves out a result kept from before such a change, until a
-/// read gives a result after it.
+/// relay configuration (the account or the community) rebuilds the
+/// forum-post read. This leaves out a result kept from before such a
+/// change, until a read gives a result after it.
 final forumPostsStateProvider =
     Provider.family<AsyncValue<ForumPostsResponse>, String>((ref, channelId) {
       final state = ref.watch(forumPostsProvider(channelId));
@@ -76,20 +77,9 @@ final forumPostsStateProvider =
       return reads.discardPreviousPostsResult ? state.unwrapPrevious() : state;
     });
 
-/// Use this to render or merge the desktop and agent posts, in place of
-/// [forumMessagesProvider]. It leaves out a result kept from before a change
-/// of relay configuration, as [forumPostsStateProvider] does.
-final forumMessagesStateProvider =
-    Provider.family<AsyncValue<ForumMessages>, String>((ref, channelId) {
-      final state = ref.watch(forumMessagesProvider(channelId));
-      final reads = ref.watch(_forumReadsProvider(channelId));
-      return reads.discardPreviousMessagesResult
-          ? state.unwrapPrevious()
-          : state;
-    });
-
-/// What the two reads of one forum remember for the relay configuration in
-/// use: the account and the community. A change of it starts a new memory.
+/// What the forum-post read of one forum remembers for the relay
+/// configuration in use: the account and the community. A change of it
+/// starts a new memory.
 final _forumReadsProvider = Provider.family<_ForumReads, String>((
   ref,
   channelId,
@@ -100,8 +90,7 @@ final _forumReadsProvider = Provider.family<_ForumReads, String>((
 
 class _ForumReads {
   _ForumReads({required bool afterChange})
-    : discardPreviousPostsResult = afterChange,
-      discardPreviousMessagesResult = afterChange;
+    : discardPreviousPostsResult = afterChange;
 
   /// Whether the forum-post read was refused access to the channel and has
   /// not succeeded since.
@@ -110,13 +99,10 @@ class _ForumReads {
   /// Whether the result [forumPostsProvider] holds is from before the relay
   /// configuration changed, and so is left out.
   bool discardPreviousPostsResult;
-
-  /// Whether the result [forumMessagesProvider] holds is from before the
-  /// relay configuration changed, and so is left out.
-  bool discardPreviousMessagesResult;
 }
 
-/// Whether one run of a forum read is still the one its provider listens to.
+/// Whether one run of the forum-post read is still the one its provider
+/// listens to.
 ///
 /// Invalidating or rebuilding a provider starts a new read while an earlier
 /// one may still be waiting for the relay. The provider drops the earlier
@@ -130,141 +116,45 @@ class _ReadLifetime {
   bool isCurrent = true;
 }
 
-/// Fetches the desktop (kind:9) and agent (kind:40002) messages of forum
-/// [channelId] that may be posts. [forumPostListProvider] drops the replies
-/// among them.
+/// The newest [_postListLimit] posts of forum [channelId] across its forum
+/// posts ([forumPostsProvider]) and its desktop and agent posts
+/// ([forumChannelPostsProvider]), merged from whichever of the two has posts.
 ///
-/// This read has its own state, so the forum posts show without waiting for
-/// it, and its failure shows beside them.
-/// Riverpod retry is disabled because one load can make two requests.
-/// The visible list polls every 15 seconds, with a pause after the
-/// relay reports a query deadline. The user can also tap Retry.
+/// A post whose content did not change keeps its object from one list to the
+/// next, and a merge that shows the same posts gives the same list, so an
+/// unchanged poll builds no card again.
 ///
-/// A refusal of access to the channel is this read's result
-/// ([ForumMessages.accessDenied]), not its error. A provider keeps its last
-/// result through later errors, so the refusal replaces what an earlier read
-/// found and stays until a read succeeds. The list does not poll while
-/// access is refused; Retry and reopening the forum read again.
-///
-/// Read [forumMessagesStateProvider] to show the result.
-final forumMessagesProvider = FutureProvider.family<ForumMessages, String>((
-  ref,
-  channelId,
-) async {
-  final session = ref.watch(relaySessionProvider.notifier);
-  final reads = ref.watch(_forumReadsProvider(channelId));
-  final readLifetime = _ReadLifetime(ref);
-  final List<NostrEvent> events;
-  try {
-    events = await _fetchForumMessages(session, channelId);
-  } catch (error) {
-    if (!isRelayChannelAccessDenied(error)) rethrow;
-    debugPrint('[forumMessagesProvider] access refused for $channelId: $error');
-    if (readLifetime.isCurrent) reads.discardPreviousMessagesResult = false;
-    return const ForumMessages.accessDenied();
-  }
-  if (readLifetime.isCurrent) reads.discardPreviousMessagesResult = false;
-  // The HTTP endpoint appends an event describing the page it served, so the
-  // events are checked against what was asked for.
-  return ForumMessages([
-    for (final event in events)
-      if (NostrFilters.forumMessageKinds.contains(event.kind) &&
-          event.channelId == channelId)
-        event,
-  ]);
-}, retry: (_, _) => null);
-
-/// The result of the desktop and agent read of a forum.
-class ForumMessages {
-  const ForumMessages(this.events) : accessDenied = false;
-
-  /// The relay refused access to the channel.
-  const ForumMessages.accessDenied() : events = const [], accessDenied = true;
-
-  final List<NostrEvent> events;
-
-  /// Whether the relay refused access to the channel. The forum view hides
-  /// the post list while this refusal is the latest result.
-  final bool accessDenied;
-}
-
-/// The newest [_postListLimit] posts across [forumPostsProvider] and
-/// [forumMessagesProvider], merged from whichever of the two has a result.
-///
-/// The forum view hides this list until the forum-post read has a result,
-/// and while the latest result of either read is a refusal of access to
+/// The forum view hides this list while either source is refused access to
 /// the channel.
-final forumPostListProvider = Provider.family<List<ForumPost>, String>((
-  ref,
-  channelId,
-) {
-  // Only the results are watched, so a read that starts or fails with the
-  // same result does not merge the posts again.
-  final forumPosts = ref
-      .watch(forumPostsStateProvider(channelId).select((state) => state.value))
-      ?.posts;
-  final messages = ref.watch(
-    forumMessagesStateProvider(channelId).select((state) => state.value),
-  );
-  return ForumPostsResponse.newest([
-    ...?forumPosts,
-    ...?messages?.events.map(ForumPost.fromEvent),
-  ], limit: _postListLimit).posts;
-});
-
-/// Reads the desktop and agent messages of forum [channelId], asking the
-/// relay for top-level ones where it can select them.
-///
-/// The relay's HTTP query endpoint is asked first: it is the only transport
-/// that applies `top_level`. Its answer can still include direct replies
-/// that authors also shared to the channel, and those count toward the limit.
-///
-/// What follows a failed query depends on how it failed:
-///
-/// - A WebSocket fallback can run only in the relay session that started
-///   the HTTP query. If that session was rebuilt or disposed while the
-///   query was pending, the app skips the fallback.
-/// - The client times out waiting for the HTTP answer, the connection is
-///   lost, or the relay answers with an error status (404 from a relay with
-///   no such endpoint included): one WebSocket request for the same kinds
-///   without `top_level` follows. That request can return replies at any
-///   depth, so newer replies can fill its limit and keep an older post out
-///   of the result.
-/// - The relay reports that it stopped the query at its deadline
-///   ([isRelayDeadlineError]): the failure is rethrown with no second
-///   request, which would repeat the same slow work.
-/// - The relay refuses access to the channel
-///   ([isRelayChannelAccessDenied]): the refusal is rethrown with no second
-///   request, so it never becomes an ordinary failure on the other
-///   transport.
-Future<List<NostrEvent>> _fetchForumMessages(
-  RelaySessionNotifier session,
-  String channelId,
-) async {
-  final generation = session.contextGeneration;
-  try {
-    return await session.queryRelay([
-      NostrFilters.forumMessages(
-        channelId,
-        limit: _postListLimit,
-        topLevel: true,
-      ),
-    ]);
-  } catch (error) {
-    final sessionContextChanged = session.contextGeneration != generation;
-    if (sessionContextChanged ||
-        isRelayDeadlineError(error) ||
-        isRelayChannelAccessDenied(error)) {
-      rethrow;
-    }
-    debugPrint(
-      '[forumMessagesProvider] top-level query unavailable for $channelId, '
-      'falling back to WS history: $error',
+final forumPostListProvider =
+    NotifierProvider.family<_ForumPostList, List<ForumPost>, String>(
+      _ForumPostList.new,
     );
+
+class _ForumPostList extends Notifier<List<ForumPost>> {
+  _ForumPostList(this.channelId);
+
+  final String channelId;
+  var _shown = const <ForumPost>[];
+
+  @override
+  List<ForumPost> build() {
+    // Only the posts are watched, so a read that starts or fails with the
+    // same posts does not merge them again.
+    final forumPosts = ref
+        .watch(
+          forumPostsStateProvider(channelId).select((state) => state.value),
+        )
+        ?.posts;
+    final channelPosts = ref.watch(
+      forumChannelPostsProvider(channelId).select((state) => state.posts),
+    );
+    final newest = ForumPostsResponse.newest([
+      ...?forumPosts,
+      ...channelPosts,
+    ], limit: _postListLimit);
+    return _shown = ForumPost.keepUnchanged(_shown, newest.posts);
   }
-  return session.fetchHistory(
-    NostrFilters.forumMessages(channelId, limit: _postListLimit),
-  );
 }
 
 /// Fetches a forum thread (root post + replies) from the relay.
@@ -431,8 +321,5 @@ Future<void> deleteForumEvent(
     ref.invalidate(
       forumThreadProvider((channelId: channelId, eventId: rootEventId)),
     );
-  } else {
-    // A deleted post may be a desktop or agent message.
-    ref.invalidate(forumMessagesProvider(channelId));
   }
 }

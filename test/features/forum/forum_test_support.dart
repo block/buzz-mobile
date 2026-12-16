@@ -90,11 +90,14 @@ Widget _buildPostsView({
       userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(users)),
       profileProvider.overrideWith(() => _FakeProfileNotifier()),
       savedPrefsProvider.overrideWithValue(_testPrefs),
-      if (session != null) ...session.overrides,
+      if (session != null)
+        ...session.overrides
+      else
+        // The channel has no desktop or agent posts.
+        relaySessionProvider.overrideWith(
+          () => _ForumRelay()..window = [_windowEnd()],
+        ),
       forumPostsProvider(ch.id).overrideWith((ref) async => postsResponse),
-      forumMessagesProvider(
-        ch.id,
-      ).overrideWith((ref) async => const ForumMessages([])),
       relayClientProvider.overrideWithValue(
         RelayClient(baseUrl: 'http://localhost:3000'),
       ),
@@ -202,6 +205,22 @@ class _CountingForumSession extends RelaySessionNotifier {
     if (error case final error?) throw error;
     return const [];
   }
+
+  /// The channel's own messages: a forum with no desktop or agent posts.
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [
+    if (filters.single.extensions['top_level'] == true) _windowEnd(),
+  ];
+
+  @override
+  Future<void Function()> subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+  }) async => () {};
 }
 
 Widget _buildLiveForum(

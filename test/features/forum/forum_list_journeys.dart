@@ -1,67 +1,165 @@
 part of 'forum_widgets_test.dart';
 
-const _desktopMessage = 9;
-const _agentMessage = 40002;
+/// A valid event id, so an edit's or a reply's `e` tag can name it.
+String _id(int n) => n.toRadixString(16).padLeft(64, '0');
 
+/// An event of [_channelId]: a post unless [replyTo] names its parent.
 NostrEvent _listEvent(
+  int n,
   String content, {
   required int kind,
   required int createdAt,
   String pubkey = 'alice',
+  String channelId = _channelId,
+  int? replyTo,
+  int? names,
 }) => NostrEvent(
-  id: 'id of $content',
+  id: _id(n),
   pubkey: pubkey,
   createdAt: createdAt,
   kind: kind,
-  tags: const [
-    ['h', _channelId],
+  tags: [
+    ['h', channelId],
+    if (replyTo != null) ['e', _id(replyTo), '', 'reply'],
+    if (names != null) ['e', _id(names)],
   ],
   content: content,
   sig: '',
 );
 
-/// A relay whose forum-post read answers [forumPosts], and whose desktop and
-/// agent query waits for the test to answer it.
-class _ForumListSession extends RelaySessionNotifier {
-  _ForumListSession({this.forumPosts = const []});
+NostrEvent _mobilePost(int n, String content, {required int createdAt}) =>
+    _listEvent(n, content, kind: EventKind.forumPost, createdAt: createdAt);
 
-  final List<NostrEvent> forumPosts;
+NostrEvent _desktopPost(int n, String content, {required int createdAt}) =>
+    _listEvent(n, content, kind: EventKind.streamMessage, createdAt: createdAt);
 
-  /// What the forum-post read fails with, when set.
-  Object? forumPostsError;
+NostrEvent _agentPost(int n, String content, {required int createdAt}) =>
+    _listEvent(
+      n,
+      content,
+      kind: EventKind.streamMessageV2,
+      createdAt: createdAt,
+    );
 
-  /// What the forum-post read waits for before it finishes, when set.
-  Completer<void>? forumPostsHeld;
+/// The event the relay ends a page of the channel's top-level window with.
+NostrEvent _windowEnd() => NostrEvent(
+  id: 'window-end',
+  pubkey: 'relay',
+  createdAt: 0,
+  kind: EventKind.channelWindowBounds,
+  tags: const [
+    ['d', '$_channelId:head'],
+  ],
+  content: jsonEncode({'has_more': false, 'next_cursor': null}),
+  sig: '',
+);
 
-  /// The desktop and agent queries the list sent, oldest first.
-  final messageQueries = <Completer<List<NostrEvent>>>[];
+/// The relay's HTTP query endpoint failing in a way that starts the
+/// WebSocket read of the channel's messages.
+final _bridgeDown = RelayQueryException(
+  500,
+  '{"error":"internal server error"}',
+);
 
-  /// What the WebSocket read that follows a failed query fails with.
-  Object fallbackError = RelayClosedException(
+/// The relay refusing a reader who is not a member of the channel.
+final _notAMember = RelayClosedException(
+  RelayCall.history,
+  'restricted: not a channel member',
+);
+
+/// A read the test answers: events, or the error it fails with.
+typedef _Read = Completer<List<NostrEvent>>;
+
+/// The relay under a forum: the forum-post read, the read of the channel's
+/// top-level window, the WebSocket read that follows a window that failed,
+/// and the channel's live subscription.
+///
+/// Each kind of read answers what the test set for it, or waits for the
+/// test when that is null.
+class _ForumRelay extends RelaySessionNotifier {
+  _ForumRelay({this.offline = false, this.dropsOnAccountChange = false});
+
+  /// Whether the session starts disconnected.
+  final bool offline;
+
+  /// Whether the session starts disconnected again when the account
+  /// changes, as the app's session does.
+  final bool dropsOnAccountChange;
+  bool _built = false;
+
+  /// What a forum-post read answers: its events or the error it fails
+  /// with. Null leaves the read in [postReads] for the test to answer.
+  Object? posts = const <NostrEvent>[];
+
+  /// As [posts], for the read of the channel's top-level window.
+  Object? window;
+
+  /// As [posts], for the WebSocket read that follows a failed window.
+  Object? history = RelayClosedException(
     RelayCall.history,
     'error: could not connect to the database',
   );
 
-  int forumPostReads = 0;
-  int fallbackReads = 0;
+  final postReads = <_Read>[];
+  final windowReads = <_Read>[];
+  final historyReads = <_Read>[];
+
+  /// The filter of every request for history that can hold a desktop or an
+  /// agent message, oldest first.
+  final messageRequests = <NostrFilter>[];
+  final _listeners =
+      <({NostrFilter filter, void Function(NostrEvent) deliver})>[];
 
   /// The key the app signs with, and so the person using it.
   final keys = nostr.Keys.generate();
 
-  /// The events the app published to the relay, oldest first.
-  final published = <NostrEvent>[];
-
   @override
-  SessionState build() => const SessionState(status: SessionStatus.connected);
+  SessionState build() {
+    if (dropsOnAccountChange) ref.watch(relayConfigProvider);
+    final first = !_built;
+    _built = true;
+    return SessionState(
+      status: (first && !offline) || (!first && !dropsOnAccountChange)
+          ? SessionStatus.connected
+          : SessionStatus.disconnected,
+    );
+  }
 
-  @override
-  Future<NostrEvent> publish(
-    NostrEvent event, {
-    Duration timeout = const Duration(seconds: 8),
-    Future<bool> Function()? mayPublish,
-  }) async {
-    published.add(event);
-    return event;
+  void connect() => state = const SessionState(status: SessionStatus.connected);
+
+  void disconnect() =>
+      state = const SessionState(status: SessionStatus.disconnected);
+
+  /// Loses the connection and gets it back, which reads the channel again.
+  void dropAndReturn() {
+    state = const SessionState(status: SessionStatus.reconnecting);
+    connect();
+  }
+
+  /// The live subscriptions open now, so a test can deliver on one after
+  /// the app closed it.
+  List<void Function(NostrEvent)> get liveListeners => [
+    for (final listener in _listeners) listener.deliver,
+  ];
+
+  /// The relay delivers [event] on the live subscriptions that ask for it.
+  void emit(NostrEvent event) {
+    for (final listener in List.of(_listeners)) {
+      if (listener.filter.kinds.contains(event.kind)) listener.deliver(event);
+    }
+  }
+
+  Future<List<NostrEvent>> _answer(Object? answer, List<_Read> reads) {
+    final read = _Read();
+    reads.add(read);
+    if (state.status != SessionStatus.connected) {
+      read.completeError(RelayNotConnectedError());
+    } else if (answer is List<NostrEvent>) {
+      read.complete(answer);
+    } else if (answer != null) {
+      read.completeError(answer);
+    }
+    return read.future;
   }
 
   @override
@@ -69,60 +167,88 @@ class _ForumListSession extends RelaySessionNotifier {
     List<NostrFilter> filters, {
     Duration timeout = const Duration(seconds: 8),
   }) {
-    if (!filters.single.kinds.contains(_desktopMessage)) {
-      return Future.value(const []);
-    }
-    final query = Completer<List<NostrEvent>>();
-    messageQueries.add(query);
-    return query.future;
+    final filter = filters.single;
+    if (_holdsMessages(filter)) messageRequests.add(filter);
+    if (filter.extensions['top_level'] != true) return Future.value(const []);
+    return _answer(window, windowReads);
   }
 
   @override
   Future<List<NostrEvent>> fetchHistory(
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
-  }) async {
+  }) {
+    if (filter.ids != null) return Future.value(const []);
+    if (_holdsMessages(filter)) {
+      messageRequests.add(filter);
+      return _answer(history, historyReads);
+    }
     if (filter.kinds.contains(EventKind.forumPost)) {
-      forumPostReads++;
-      await forumPostsHeld?.future;
-      if (forumPostsError case final error?) throw error;
-      return forumPosts;
+      return _answer(posts, postReads);
     }
-    if (filter.kinds.contains(_desktopMessage)) {
-      fallbackReads++;
-      throw fallbackError;
-    }
-    return const [];
+    return Future.value(const []);
+  }
+
+  bool _holdsMessages(NostrFilter filter) =>
+      filter.kinds.contains(EventKind.streamMessage) ||
+      filter.kinds.contains(EventKind.streamMessageV2);
+
+  @override
+  Future<void Function()> subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+  }) async {
+    final listener = (filter: filter, deliver: onEvent);
+    _listeners.add(listener);
+    return () => _listeners.remove(listener);
+  }
+
+  @override
+  Future<void Function()> subscribeWithStatus(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+    required void Function(RelaySubscriptionStatus status) onStatusChanged,
+    bool resumeSince = true,
+  }) => subscribe(filter, onEvent);
+
+  @override
+  Future<NostrEvent> publish(
+    NostrEvent event, {
+    Duration timeout = const Duration(seconds: 8),
+    Future<bool> Function()? mayPublish,
+  }) async => event;
+}
+
+/// Stands for the channel page, which shows the forum list and reads the
+/// channel's messages for every channel it shows.
+class _ChannelPage extends ConsumerWidget {
+  const _ChannelPage({required this.currentPubkey});
+
+  final String currentPubkey;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(channelMessagesProvider(_channelId));
+    return ForumPostsView(channel: _forumChannel, currentPubkey: currentPubkey);
   }
 }
 
-/// The relay's HTTP query endpoint failing in a way that starts the fallback.
-final _bridgeDown = RelayQueryException(
-  500,
-  '{"error":"internal server error"}',
-);
-
-/// The forum list over [session], with the app's provider retry policy
-/// unless [retry] replaces it. Building it with [open] false and then true
-/// leaves the forum and returns.
+/// The forum list over [relay], with the app's provider retry policy unless
+/// [retry] replaces it.
 Widget _buildForumList(
-  _ForumListSession session, {
-  bool open = true,
+  _ForumRelay relay, {
   Duration? Function(int retryCount, Object error) retry = relayProviderRetry,
 }) => _buildLiveForum(
-  session,
-  open
-      ? ForumPostsView(
-          channel: _forumChannel,
-          currentPubkey: session.keys.public,
-        )
-      : const SizedBox(),
+  relay,
+  _ChannelPage(currentPubkey: relay.keys.public),
   retry: retry,
   overrides: [
     relayConfigProvider.overrideWithBuild(
       (_, _) => RelayConfig(
-        baseUrl: 'https://relay.example',
-        nsec: session.keys.nsec,
+        baseUrl: 'https://relay.example.org',
+        nsec: relay.keys.nsec,
       ),
     ),
   ],
@@ -134,7 +260,7 @@ void _switchAccount(WidgetTester tester) {
   ProviderScope.containerOf(tester.element(find.byType(ForumPostsView)))
       .read(relayConfigProvider.notifier)
       .update(
-        baseUrl: 'https://relay.example',
+        baseUrl: 'https://relay.example.org',
         nsec: nostr.Keys.generate().nsec,
       );
 }
@@ -152,6 +278,7 @@ List<String> _shownPosts(WidgetTester tester) => [
 /// wait for a zero-length timer.
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 1));
+  await tester.pump();
   await tester.pump();
 }
 
@@ -171,821 +298,789 @@ Future<void> _unmount(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox());
 }
 
+Finder _loading(String label) => find.byWidgetPredicate(
+  (widget) => widget is BuzzLoadingIndicator && widget.semanticLabel == label,
+);
+
+/// What the list showed in each frame since this was made: its posts, and
+/// whether it reported a refusal or a failure with Retry.
+class _Frames {
+  _Frames(this._tester) {
+    _tester.binding.addPersistentFrameCallback((_) {
+      if (_stopped) return;
+      _seen.add((
+        posts: _shownPosts(_tester),
+        failed: find.text('Failed to load posts').evaluate().isNotEmpty,
+        retry: find.text('Retry').evaluate().isNotEmpty,
+      ));
+    });
+    addTearDown(() => _stopped = true);
+  }
+
+  final WidgetTester _tester;
+  final _seen = <({List<String> posts, bool failed, bool retry})>[];
+  bool _stopped = false;
+
+  /// Every post shown in any frame.
+  Set<String> get posts => {for (final frame in _seen) ...frame.posts};
+
+  /// Whether no frame reported a failed load.
+  bool get neverFailed => _seen.isNotEmpty && _seen.every((f) => !f.failed);
+
+  /// Whether every frame offered Retry.
+  bool get alwaysRetry => _seen.isNotEmpty && _seen.every((f) => f.retry);
+}
+
 /// The forum list journeys: the post list over a relay that answers the
-/// forum-post read and the desktop and agent read separately.
+/// forum-post read, and the channel's messages that the channel page reads.
 void _forumListJourneys() {
-  group('forum list with desktop and agent posts', () {
-    const messagesFailed = 'Couldn’t load desktop and agent posts';
-    final retryMessages = find.widgetWithText(TextButton, 'Retry');
-    final messagesLoading = find.byWidgetPredicate(
-      (widget) =>
-          widget is BuzzLoadingIndicator &&
-          widget.semanticLabel == 'Loading desktop and agent posts',
-    );
-    final mobilePost = _listEvent(
-      'Mobile post',
-      kind: EventKind.forumPost,
-      createdAt: 200,
-    );
+  final retryStatus = find.widgetWithText(TextButton, 'Retry');
+  final retryPage = find.byKey(const ValueKey('load-error-retry'));
+  final pageLoading = _loading('Loading posts');
+  final statusLoading = _loading('Loading more posts');
+  const partlyFailed = 'Couldn’t load all posts';
+  const failed = 'Failed to load posts';
+  const noConnection = 'No connection';
+  const empty = 'No posts yet';
 
-    testWidgets('shows mobile posts while the desktop and agent read is '
-        'pending, then its failure, then its posts after Retry', (
-      tester,
-    ) async {
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
+  group('forum list requests', () {
+    testWidgets('opening, the timer and pull to refresh read desktop and agent '
+        'posts once, in the channel\'s own window', (tester) async {
+      final relay = _ForumRelay()
+        ..posts = [_mobilePost(1, 'Mobile post', createdAt: 200)];
+      await tester.pumpWidget(_buildForumList(relay));
       await _settle(tester);
 
-      // The mobile post shows before the desktop and agent query answers.
-      expect(_shownPosts(tester), ['Mobile post']);
-      expect(messagesLoading, findsOneWidget);
-      expect(session.messageQueries, hasLength(1));
-
-      // The timer reads the forum posts again and leaves the pending query
-      // alone.
-      await tester.pump(const Duration(seconds: 15));
-      await _settle(tester);
-      expect(session.forumPostReads, 2);
-      expect(session.messageQueries, hasLength(1));
-
-      // The query fails, and so does the WebSocket read that follows it.
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(session.fallbackReads, 1);
-      expect(find.text(messagesFailed), findsOneWidget);
-      expect(messagesLoading, findsNothing);
-      expect(_shownPosts(tester), ['Mobile post']);
-      // The failure stays until Retry or the timer; it is not retried at once.
-      await tester.pump(const Duration(seconds: 1));
-      expect(session.messageQueries, hasLength(1));
-      expect(find.text(messagesFailed), findsOneWidget);
-
-      await tester.tap(retryMessages);
-      await _settle(tester);
-      expect(session.messageQueries, hasLength(2));
-      expect(find.text(messagesFailed), findsNothing);
-      expect(messagesLoading, findsOneWidget);
-
-      session.messageQueries.last.complete([
-        _listEvent('Agent post', kind: _agentMessage, createdAt: 100),
-        _listEvent('Desktop post', kind: _desktopMessage, createdAt: 300),
+      final request = relay.messageRequests.single;
+      expect(request.extensions['top_level'], isTrue);
+      expect(request.tags['#h'], [_channelId]);
+      expect(request.limit, 50);
+      relay.windowReads.single.complete([
+        _desktopPost(2, 'Desktop post', createdAt: 300),
+        _agentPost(3, 'Agent post', createdAt: 100),
+        _windowEnd(),
       ]);
       await _settle(tester);
-      expect(find.text(messagesFailed), findsNothing);
-      expect(messagesLoading, findsNothing);
       expect(_shownPosts(tester), [
         'Desktop post',
         'Mobile post',
         'Agent post',
       ]);
+
+      // Four turns of the timer read the forum posts and nothing else.
+      await _elapse(tester, seconds: 60);
+      expect(relay.postReads, hasLength(5));
+      expect(relay.messageRequests, hasLength(1));
+
+      await tester.fling(
+        find.byType(ForumPostCard).first,
+        const Offset(0, 300),
+        1000,
+      );
+      await tester.pumpAndSettle();
+      expect(relay.postReads, hasLength(6));
+      expect(relay.messageRequests, hasLength(1));
+
+      // A new desktop post arrives on the channel's live subscription.
+      relay.emit(_desktopPost(4, 'Live post', createdAt: 400));
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester).first, 'Live post');
+      expect(relay.messageRequests, hasLength(1));
       await _unmount(tester);
     });
 
-    testWidgets('shows the failure, not an empty forum, when there are no '
-        'mobile posts', (tester) async {
-      final session = _ForumListSession();
-      await tester.pumpWidget(_buildForumList(session));
+    testWidgets('keeps the newest fifty posts of both sources, and the '
+        'newest fifty again as posts and replies arrive live', (tester) async {
+      final relay = _ForumRelay()
+        ..posts = [
+          for (var i = 0; i < 40; i++)
+            _mobilePost(100 + i, 'Mobile post $i', createdAt: 1000 + 2 * i),
+        ]
+        ..window = [
+          // Newest first, as the relay gives a page of the window.
+          for (var i = 39; i >= 0; i--)
+            _desktopPost(200 + i, 'Desktop post $i', createdAt: 1001 + 2 * i),
+          _windowEnd(),
+        ];
+      await tester.pumpWidget(_buildForumList(relay));
       await _settle(tester);
+      List<String> listed() => [
+        for (final post in ProviderScope.containerOf(
+          tester.element(find.byType(ForumPostsView)),
+        ).read(forumPostListProvider(_channelId)))
+          post.eventId,
+      ];
+      // The newest fifty of the eighty, which alternate in time.
+      final newestFifty = [
+        for (var i = 39; i >= 15; i--) ...[_id(200 + i), _id(100 + i)],
+      ];
+      expect(listed(), newestFifty);
 
-      // The forum is not empty until the desktop and agent read says so too.
-      expect(find.text('No posts yet'), findsNothing);
+      // Sixty newer agent posts arrive: the list holds the newest fifty.
+      for (var i = 0; i < 60; i++) {
+        relay.emit(_agentPost(300 + i, 'Agent post $i', createdAt: 2000 + i));
+      }
+      await _elapse(tester, seconds: 1);
+      final newestAgentPosts = [for (var i = 59; i >= 10; i--) _id(300 + i)];
+      expect(listed(), newestAgentPosts);
 
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(find.text(messagesFailed), findsOneWidget);
-      expect(find.text('No posts yet'), findsNothing);
-
-      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
-      await _settle(tester);
-      expect(session.messageQueries, hasLength(2));
-      // A read that finds no desktop or agent posts is not a failure.
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(find.text(messagesFailed), findsNothing);
-      expect(find.text('No posts yet'), findsOneWidget);
+      // Newer replies take no place in the fifty.
+      for (var i = 0; i < 60; i++) {
+        relay.emit(
+          _listEvent(
+            400 + i,
+            'Reply $i',
+            kind: EventKind.streamMessage,
+            createdAt: 3000 + i,
+            replyTo: 359,
+          ),
+        );
+      }
+      await _elapse(tester, seconds: 1);
+      expect(listed(), newestAgentPosts);
       await _unmount(tester);
     });
 
-    testWidgets('keeps the desktop and agent posts that loaded beside the '
-        'error when a later read of them fails', (tester) async {
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete([
-        _listEvent('Desktop post', kind: _desktopMessage, createdAt: 300),
-        _listEvent('Agent post', kind: _agentMessage, createdAt: 100),
-      ]);
+    testWidgets('after a failed window, the WebSocket read of every kind '
+        'shows one card for each post', (tester) async {
+      final mobilePost = _mobilePost(1, 'Mobile post', createdAt: 200);
+      final relay = _ForumRelay()
+        ..posts = [mobilePost]
+        ..window = _bridgeDown
+        ..history = [
+          // The forum post the forum-post read returns too.
+          mobilePost,
+          _desktopPost(2, 'Desktop post', createdAt: 300),
+          _agentPost(3, 'Agent post', createdAt: 100),
+          _listEvent(
+            4,
+            'Desktop reply',
+            kind: EventKind.streamMessage,
+            createdAt: 400,
+            replyTo: 2,
+          ),
+          _listEvent(
+            5,
+            'Forum comment',
+            kind: EventKind.forumComment,
+            createdAt: 410,
+            replyTo: 1,
+          ),
+          _listEvent(6, '+', kind: 7, createdAt: 420, names: 2),
+          _listEvent(
+            7,
+            'Post of another channel',
+            kind: EventKind.streamMessage,
+            createdAt: 430,
+            channelId: 'other-channel',
+          ),
+        ];
+      await tester.pumpWidget(_buildForumList(relay));
       await _settle(tester);
 
-      // The next read on the timer fails.
-      await tester.pump(const Duration(seconds: 15));
-      await _settle(tester);
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-
-      expect(session.messageQueries, hasLength(2));
+      expect(relay.historyReads, hasLength(1));
       expect(_shownPosts(tester), [
         'Desktop post',
         'Mobile post',
         'Agent post',
       ]);
-      expect(find.text(messagesFailed), findsOneWidget);
-      expect(retryMessages, findsOneWidget);
+      expect(find.byKey(const ValueKey('forum-list-status')), findsNothing);
       await _unmount(tester);
     });
+  });
 
-    testWidgets('after the desktop and agent read is refused access, hides '
-        'the posts and stops the timer until reopening or Retry succeeds', (
+  group('forum list edits and deletions', () {
+    testWidgets('an edit the channel timeline accepts changes the same card, '
+        'and one it rejects, a reply and a reaction change nothing', (
       tester,
     ) async {
-      final desktopPost = _listEvent(
-        'Desktop post',
-        kind: _desktopMessage,
-        createdAt: 300,
-      );
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      final readFailed = session.fallbackError;
-      await tester.pumpWidget(_buildForumList(session));
+      final relay = _ForumRelay()
+        ..window = [
+          _desktopPost(1, 'Desktop post', createdAt: 300),
+          _windowEnd(),
+        ];
+      await tester.pumpWidget(_buildForumList(relay));
       await _settle(tester);
-      session.messageQueries.last.complete([desktopPost]);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+      final card = tester.element(find.byType(ForumPostCard));
+      final opened = relay.messageRequests.length;
 
-      // The next read on the timer is refused access to the channel.
-      session.fallbackError = RelayClosedException(
-        RelayCall.history,
-        'restricted: not a channel member',
-      );
-      await tester.pump(const Duration(seconds: 15));
-      await _settle(tester);
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // The timer sends neither read after a refusal.
-      for (var tick = 0; tick < 2; tick++) {
-        await tester.pump(const Duration(seconds: 15));
-        await _settle(tester);
-      }
-      expect(session.forumPostReads, 2);
-      expect(session.messageQueries, hasLength(2));
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // Reopening the forum reads both again. The posts from before the
-      // refusal stay hidden while that is pending, and when it fails for
-      // another reason.
-      session.fallbackError = readFailed;
-      await tester.pumpWidget(_buildForumList(session, open: false));
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      expect(session.forumPostReads, 3);
-      expect(session.messageQueries, hasLength(3));
-      expect(_shownPosts(tester), isEmpty);
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-      expect(find.text(messagesFailed), findsNothing);
-
-      // Retry reads both again, and a read that succeeds shows the posts.
-      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
-      await _settle(tester);
-      expect(session.forumPostReads, 4);
-      expect(session.messageQueries, hasLength(4));
-      session.messageQueries.last.complete([desktopPost]);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-      await _unmount(tester);
-    });
-
-    testWidgets('after the forum-post read is refused access, hides the '
-        'posts and reads again only on reopening or Retry, until a Retry '
-        'succeeds', (tester) async {
-      final desktopPost = _listEvent(
-        'Desktop post',
-        kind: _desktopMessage,
-        createdAt: 300,
-      );
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      // The app's own retry policy for failed reads applies throughout.
-      Widget list({bool open = true}) => _buildForumList(session, open: open);
-      await tester.pumpWidget(list());
-      await _settle(tester);
-      session.messageQueries.last.complete([desktopPost]);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-
-      // On the next timer read the relay refuses the forum-post read, and
-      // answers the desktop and agent query with no posts.
-      session.forumPostsError = RelayClosedException(
-        RelayCall.history,
-        'restricted: not a channel member',
-      );
-      await tester.pump(const Duration(seconds: 15));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // Nothing reads again on its own: not the retry policy, which repeats
-      // an ordinary failure for most of a minute, and not the timer.
-      await _elapse(tester, seconds: 90);
-      expect(session.forumPostReads, 2);
-      expect(session.messageQueries, hasLength(2));
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // Reopening the forum reads both again, and is refused again.
-      await tester.pumpWidget(list(open: false));
-      await tester.pumpWidget(list());
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(session.forumPostReads, 3);
-      expect(session.messageQueries, hasLength(3));
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // Retry reads both again, and the forum-post read times out. With the
-      // refusal standing that is one request: the failure is back at once,
-      // and neither read is sent again through the time the retry policy
-      // would repeat a failed read, or by the timer.
-      session.forumPostsError = RelayTimeoutException(
-        RelayCall.history,
-        'Relay history request timed out',
-      );
-      final forumPostsHeld = session.forumPostsHeld = Completer<void>();
-      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      // The list shows loading while the refused read is pending.
-      expect(find.byType(BuzzLoadingIndicator), findsOneWidget);
-      expect(find.text('Failed to load posts'), findsNothing);
-      forumPostsHeld.complete();
-      session.forumPostsHeld = null;
-      await _settle(tester);
-      for (var checked = 0; checked < 3; checked++) {
-        expect(session.forumPostReads, 4);
-        expect(session.messageQueries, hasLength(4));
-        expect(_shownPosts(tester), isEmpty);
-        expect(find.text('Failed to load posts'), findsOneWidget);
-        expect(find.byKey(const ValueKey('load-error-retry')), findsOneWidget);
-        await _elapse(tester, seconds: 30);
-      }
-
-      // With access back, Retry reads both again and shows the posts.
-      session.forumPostsError = null;
-      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
-      await _settle(tester);
-      expect(session.forumPostReads, 5);
-      expect(session.messageQueries, hasLength(5));
-      session.messageQueries.last.complete([desktopPost]);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-
-      // The timer reads both again.
-      await _elapse(tester, seconds: 15);
-      expect(session.forumPostReads, greaterThan(5));
-      expect(session.messageQueries.length, greaterThan(5));
-      session.messageQueries.last.complete([desktopPost]);
-
-      // With no refusal standing, a timeout is an ordinary failure again:
-      // the forum-post read is repeated.
-      session.forumPostsError = RelayTimeoutException(
-        RelayCall.history,
-        'Relay history request timed out',
-      );
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete([desktopPost]);
-      final readsAfterTimeout = session.forumPostReads;
-      await _elapse(tester, seconds: 10);
-      expect(session.forumPostReads, greaterThan(readsAfterTimeout));
-      await _unmount(tester);
-    });
-
-    testWidgets('after another account signs in on the same relay, shows '
-        'none of the posts the earlier account loaded', (tester) async {
-      final desktopPost = _listEvent(
-        'Desktop post',
-        kind: _desktopMessage,
-        createdAt: 300,
-      );
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete([desktopPost]);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-
-      // Both reads start again for the new account. Nothing the earlier
-      // account loaded shows while they are pending.
-      final forumPostsHeld = session.forumPostsHeld = Completer<void>();
-      _switchAccount(tester);
-      await _settle(tester);
-      expect(session.forumPostReads, 2);
-      expect(session.messageQueries, hasLength(2));
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.byType(BuzzLoadingIndicator), findsOneWidget);
-
-      // The new account's desktop and agent read fails. The earlier
-      // account's desktop post is not shown in its place.
-      forumPostsHeld.complete();
-      session.forumPostsHeld = null;
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
-      expect(find.text(messagesFailed), findsOneWidget);
-
-      // The timer reads again, and the new account's own posts show.
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete([desktopPost]);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-
-      // They stay on screen through the new account's later reads, pending
-      // or failed, as posts do when no account changed.
-      final laterReadHeld = session.forumPostsHeld = Completer<void>();
-      await _elapse(tester, seconds: 15);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-      expect(find.text(messagesFailed), findsOneWidget);
-      laterReadHeld.complete();
-      await _unmount(tester);
-    });
-
-    testWidgets('after another account signs in on the same relay, a failed '
-        'read is not treated as the earlier account\'s refusal of access', (
-      tester,
-    ) async {
-      final session = _ForumListSession(forumPosts: [mobilePost])
-        ..forumPostsError = RelayClosedException(
-          RelayCall.history,
-          'restricted: not a channel member',
-        );
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-      // The refusal stops the timer for the account that was refused.
-      await _elapse(tester, seconds: 30);
-      expect(session.forumPostReads, 1);
-      expect(session.messageQueries, hasLength(1));
-
-      // The new account's forum-post read times out. That is an ordinary
-      // failure: the retry policy repeats the read, and the timer keeps
-      // sending the desktop and agent read.
-      session.forumPostsError = RelayTimeoutException(
-        RelayCall.history,
-        'Relay history request timed out',
-      );
-      _switchAccount(tester);
-      await _settle(tester);
-      expect(session.forumPostReads, 2);
-      expect(session.messageQueries, hasLength(2));
-      session.messageQueries.last.complete(const []);
-      await _elapse(tester, seconds: 30);
-      expect(session.forumPostReads, greaterThan(2));
-      expect(session.messageQueries.length, greaterThan(2));
-      session.messageQueries.last.complete(const []);
-      await _unmount(tester);
-    });
-
-    testWidgets('a forum-post read that answers after a newer read was '
-        'refused access does not end the refusal', (tester) async {
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
-
-      // The read the timer starts gets no answer yet.
-      final olderRead = session.forumPostsHeld = Completer<void>();
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete(const []);
-      expect(session.forumPostReads, 2);
-
-      // The next timer read starts while that one is waiting, and is
-      // refused.
-      session.forumPostsHeld = null;
-      session.forumPostsError = RelayClosedException(
-        RelayCall.history,
-        'restricted: not a channel member',
-      );
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(session.forumPostReads, 3);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // The older read now answers with posts. Its answer is not used.
-      session.forumPostsError = null;
-      olderRead.complete();
-      await _settle(tester);
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // The refusal still stands, so a Retry that times out is one request.
-      session.forumPostsError = RelayTimeoutException(
-        RelayCall.history,
-        'Relay history request timed out',
-      );
-      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      for (var checked = 0; checked < 3; checked++) {
-        expect(session.forumPostReads, 4);
-        expect(session.messageQueries, hasLength(4));
-        expect(find.text('Failed to load posts'), findsOneWidget);
-        expect(find.byKey(const ValueKey('load-error-retry')), findsOneWidget);
-        await _elapse(tester, seconds: 30);
-      }
-      await _unmount(tester);
-    });
-
-    testWidgets('a forum-post read that is refused access after a newer '
-        'read succeeded does not start a refusal', (tester) async {
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-
-      // The read the timer starts gets no answer yet, and the next timer
-      // read succeeds while it is waiting.
-      final olderRead = session.forumPostsHeld = Completer<void>();
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete(const []);
-      session.forumPostsHeld = null;
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(session.forumPostReads, 3);
-
-      // The older read is now refused. Its answer is not used.
-      session.forumPostsError = RelayClosedException(
-        RelayCall.history,
-        'restricted: not a channel member',
-      );
-      olderRead.complete();
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
-
-      // With no refusal standing, a timeout is an ordinary failure: the
-      // forum-post read is repeated.
-      session.forumPostsError = RelayTimeoutException(
-        RelayCall.history,
-        'Relay history request timed out',
-      );
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete(const []);
-      final readsAfterTimeout = session.forumPostReads;
-      await _elapse(tester, seconds: 10);
-      expect(session.forumPostReads, greaterThan(readsAfterTimeout));
-      await _unmount(tester);
-    });
-
-    testWidgets('after another account signs in, a forum-post read that '
-        'answers after a newer read failed does not bring back the earlier '
-        'account\'s refusal', (tester) async {
-      final session = _ForumListSession(forumPosts: [mobilePost])
-        ..forumPostsError = RelayClosedException(
-          RelayCall.history,
-          'restricted: not a channel member',
-        );
-      await tester.pumpWidget(_buildForumList(session, retry: _noRetry));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // The new account's first read gets no answer yet.
-      final olderRead = session.forumPostsHeld = Completer<void>();
-      session.forumPostsError = null;
-      _switchAccount(tester);
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      expect(session.forumPostReads, 2);
-
-      // The timer starts a newer read, which times out.
-      session.forumPostsHeld = null;
-      session.forumPostsError = RelayTimeoutException(
-        RelayCall.history,
-        'Relay history request timed out',
-      );
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(session.forumPostReads, 3);
-
-      // The older read answers with posts. Its answer is not used.
-      session.forumPostsError = null;
-      olderRead.complete();
-      await _settle(tester);
-      expect(_shownPosts(tester), isEmpty);
-
-      // The next timer read times out as well. Both timeouts are ordinary
-      // failures, so the timer keeps reading, and a read that succeeds
-      // shows the posts.
-      session.forumPostsError = RelayTimeoutException(
-        RelayCall.history,
-        'Relay history request timed out',
-      );
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(session.forumPostReads, 4);
-      session.forumPostsError = null;
-      await _elapse(tester, seconds: 15);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(session.forumPostReads, 5);
-      expect(_shownPosts(tester), ['Mobile post']);
-      await _unmount(tester);
-    });
-
-    testWidgets('after another account signs in, a desktop and agent read '
-        'that answers after a newer read failed does not bring back the '
-        'earlier account\'s refusal', (tester) async {
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      final readFailed = session.fallbackError;
-      session.fallbackError = RelayClosedException(
-        RelayCall.history,
-        'restricted: not a channel member',
-      );
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // The new account's first desktop and agent read gets no answer yet.
-      session.fallbackError = readFailed;
-      _switchAccount(tester);
-      await _settle(tester);
-      final olderRead = session.messageQueries.last;
-
-      // A newer read starts, as it does after a post is deleted, and fails.
-      ProviderScope.containerOf(
-        tester.element(find.byType(ForumPostsView)),
-      ).invalidate(forumMessagesProvider(_channelId));
-      await _settle(tester);
-      expect(session.messageQueries, hasLength(3));
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
-      expect(find.text(messagesFailed), findsOneWidget);
-
-      // The older read answers. Its answer is not used: when the timer read
-      // fails too, the posts stay on screen with the failure beside them.
-      olderRead.complete(const []);
-      await _settle(tester);
-      await _elapse(tester, seconds: 15);
-      expect(session.messageQueries, hasLength(4));
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
-      expect(find.text(messagesFailed), findsOneWidget);
-      await _unmount(tester);
-    });
-
-    testWidgets('after another account signs in, a desktop and agent read '
-        'that is refused access after a newer read failed does not bring '
-        'back the earlier account\'s posts', (tester) async {
-      final desktopPost = _listEvent(
-        'Desktop post',
-        kind: _desktopMessage,
-        createdAt: 300,
-      );
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete([desktopPost]);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-
-      // The new account's first desktop and agent read gets no answer yet.
-      _switchAccount(tester);
-      await _settle(tester);
-      final olderRead = session.messageQueries.last;
-
-      // A newer read starts, as it does after a post is deleted, and fails.
-      ProviderScope.containerOf(
-        tester.element(find.byType(ForumPostsView)),
-      ).invalidate(forumMessagesProvider(_channelId));
-      await _settle(tester);
-      expect(session.messageQueries, hasLength(3));
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
-      expect(find.text(messagesFailed), findsOneWidget);
-
-      // The older read is now refused. Its answer is not used: when the
-      // timer read fails too, the earlier account's desktop post is still
-      // left out.
-      olderRead.completeError(
-        RelayQueryException(
-          403,
-          '{"error":"restricted: not a channel member"}',
-        ),
-      );
-      await _settle(tester);
-      await _elapse(tester, seconds: 15);
-      expect(session.messageQueries, hasLength(4));
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
-      expect(find.text(messagesFailed), findsOneWidget);
-      await _unmount(tester);
-    });
-
-    testWidgets('after another account signs in and is refused the '
-        'forum-post read, keeps that refusal through a later failed read', (
-      tester,
-    ) async {
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
-
-      session.forumPostsError = RelayClosedException(
-        RelayCall.history,
-        'restricted: not a channel member',
-      );
-      _switchAccount(tester);
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // Retry: the forum-post read waits long enough for the timer to
-      // fire, and then times out. The timer sends neither read meanwhile.
-      final retryHeld = session.forumPostsHeld = Completer<void>();
-      session.forumPostsError = RelayTimeoutException(
-        RelayCall.history,
-        'Relay history request timed out',
-      );
-      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _elapse(tester, seconds: 20);
-      expect(session.forumPostReads, 3);
-      expect(session.messageQueries, hasLength(3));
-      expect(find.byType(BuzzLoadingIndicator), findsOneWidget);
-
-      retryHeld.complete();
-      session.forumPostsHeld = null;
-      await _elapse(tester, seconds: 30);
-      expect(session.forumPostReads, 3);
-      expect(session.messageQueries, hasLength(3));
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-      await _unmount(tester);
-    });
-
-    testWidgets('after another account signs in and is refused the desktop '
-        'and agent read, keeps that refusal through a later failed read', (
-      tester,
-    ) async {
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      final readFailed = session.fallbackError;
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Mobile post']);
-
-      session.fallbackError = RelayClosedException(
-        RelayCall.history,
-        'restricted: not a channel member',
-      );
-      _switchAccount(tester);
-      await _settle(tester);
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _settle(tester);
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-
-      // Retry: the desktop and agent read fails another way. The list stays
-      // hidden, and the timer sends neither read.
-      session.fallbackError = readFailed;
-      await tester.tap(find.byKey(const ValueKey('load-error-retry')));
-      await _settle(tester);
-      session.messageQueries.last.completeError(_bridgeDown);
-      await _elapse(tester, seconds: 30);
-      expect(session.forumPostReads, 3);
-      expect(session.messageQueries, hasLength(3));
-      expect(_shownPosts(tester), isEmpty);
-      expect(find.text('Failed to load posts'), findsOneWidget);
-      await _unmount(tester);
-    });
-
-    testWidgets('stops reading desktop and agent posts on the timer after a '
-        'relay deadline, until the forum is reopened or Retry', (tester) async {
-      final deadline = RelayQueryException(503, '{"error":"query timed out"}');
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-
-      session.messageQueries.last.completeError(deadline);
-      await _settle(tester);
-      expect(find.text(messagesFailed), findsOneWidget);
-      expect(_shownPosts(tester), ['Mobile post']);
-
-      for (var tick = 0; tick < 2; tick++) {
-        await tester.pump(const Duration(seconds: 15));
-        await _settle(tester);
-      }
-      // The forum-post read is not paused by the other read's deadline.
-      expect(session.forumPostReads, 3);
-      expect(session.messageQueries, hasLength(1));
-      expect(session.fallbackReads, 0);
-
-      await tester.pumpWidget(_buildForumList(session, open: false));
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      expect(session.messageQueries, hasLength(2));
-
-      session.messageQueries.last.completeError(deadline);
-      await _settle(tester);
-      await tester.tap(retryMessages);
-      await _settle(tester);
-      expect(session.messageQueries, hasLength(3));
-      await _unmount(tester);
-    });
-
-    testWidgets('pull to refresh reads both kinds of post again', (
-      tester,
-    ) async {
-      final session = _ForumListSession(forumPosts: [mobilePost]);
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete(const []);
-      await _settle(tester);
-
-      await tester.timedDrag(
-        find.byType(ListView),
-        const Offset(0, 320),
-        const Duration(milliseconds: 500),
-      );
-      await tester.pump(const Duration(milliseconds: 300));
-      await _settle(tester);
-      expect(session.forumPostReads, 2);
-      expect(session.messageQueries, hasLength(2));
-
-      session.messageQueries.last.complete([
-        _listEvent('Desktop post', kind: _desktopMessage, createdAt: 300),
-      ]);
-      await _settle(tester);
-      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
-      await _unmount(tester);
-    });
-
-    testWidgets('reads the desktop and agent posts again after one is '
-        'deleted', (tester) async {
-      final session = _ForumListSession();
-      await tester.pumpWidget(_buildForumList(session));
-      await _settle(tester);
-      session.messageQueries.last.complete([
+      // The author edits the post.
+      relay.emit(
         _listEvent(
-          'Desktop post',
-          kind: _desktopMessage,
-          createdAt: 100,
-          pubkey: session.keys.public,
+          2,
+          'Edited post',
+          kind: EventKind.streamMessageEdit,
+          createdAt: 310,
+          names: 1,
         ),
+      );
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), ['Edited post']);
+      expect(tester.element(find.byType(ForumPostCard)), same(card));
+
+      // Someone else, who does not own the author, tries to.
+      relay.emit(
+        _listEvent(
+          3,
+          'Taken over',
+          kind: EventKind.streamMessageEdit,
+          createdAt: 320,
+          pubkey: 'mallory',
+          names: 1,
+        ),
+      );
+      relay.emit(
+        _listEvent(
+          4,
+          'A reply',
+          kind: EventKind.streamMessage,
+          createdAt: 330,
+          replyTo: 1,
+        ),
+      );
+      relay.emit(_listEvent(5, '+', kind: 7, createdAt: 340, names: 1));
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), ['Edited post']);
+      expect(relay.messageRequests, hasLength(opened));
+      await _unmount(tester);
+    });
+
+    testWidgets('a deletion event removes its card, and a later read that '
+        'leaves a loaded post out does not', (tester) async {
+      final relay = _ForumRelay()
+        ..window = [
+          _desktopPost(1, 'Deleted by its author', createdAt: 300),
+          _agentPost(2, 'Left out later', createdAt: 200),
+          _desktopPost(3, 'Deleted by an admin', createdAt: 100),
+          _windowEnd(),
+        ];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      expect(_shownPosts(tester), hasLength(3));
+
+      relay.emit(
+        _listEvent(4, '', kind: EventKind.deletion, createdAt: 310, names: 1),
+      );
+      relay.emit(
+        _listEvent(
+          5,
+          '',
+          kind: EventKind.nip29DeleteEvent,
+          createdAt: 320,
+          pubkey: 'admin',
+          names: 3,
+        ),
+      );
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), ['Left out later']);
+
+      // The channel reads its window again, and the post is not in it.
+      relay.window = [
+        _desktopPost(6, 'Newer post', createdAt: 400),
+        _windowEnd(),
+      ];
+      relay.dropAndReturn();
+      await _settle(tester);
+      expect(relay.windowReads, hasLength(2));
+      // A live post makes the channel publish the window it now holds.
+      relay.emit(_desktopPost(7, 'Live post', createdAt: 500));
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), [
+        'Live post',
+        'Newer post',
+        'Left out later',
+      ]);
+      await _unmount(tester);
+    });
+  });
+
+  group('forum list with no posts', () {
+    for (final postsFirst in [true, false]) {
+      final first = postsFirst ? 'the forum-post read' : 'the channel';
+      testWidgets('says the forum is empty only once both sources have '
+          'answered, $first first', (tester) async {
+        final relay = _ForumRelay()..posts = null;
+        await tester.pumpWidget(_buildForumList(relay));
+        await _settle(tester);
+        expect(pageLoading, findsOneWidget);
+        expect(find.text(empty), findsNothing);
+
+        void answerPosts() => relay.postReads.single.complete(const []);
+        void answerChannel() =>
+            relay.windowReads.single.complete([_windowEnd()]);
+        postsFirst ? answerPosts() : answerChannel();
+        await _settle(tester);
+        expect(pageLoading, findsOneWidget);
+        expect(find.text(empty), findsNothing);
+
+        postsFirst ? answerChannel() : answerPosts();
+        await _settle(tester);
+        expect(pageLoading, findsNothing);
+        expect(find.text(empty), findsOneWidget);
+        await _unmount(tester);
+      });
+    }
+
+    testWidgets('says there is no connection while offline, then loads', (
+      tester,
+    ) async {
+      final relay = _ForumRelay(offline: true)
+        ..posts = [_mobilePost(1, 'Mobile post', createdAt: 200)];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      expect(find.text(noConnection), findsOneWidget);
+      expect(pageLoading, findsNothing);
+      expect(retryPage, findsNothing);
+      expect(find.text(empty), findsNothing);
+
+      relay.connect();
+      await _settle(tester);
+      // The forum post shows while the channel's window is still out.
+      expect(find.text(noConnection), findsNothing);
+      expect(_shownPosts(tester), ['Mobile post']);
+      expect(statusLoading, findsOneWidget);
+
+      relay.windowReads.last.complete([
+        _desktopPost(2, 'Desktop post', createdAt: 300),
+        _windowEnd(),
       ]);
       await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+      expect(statusLoading, findsNothing);
+      await _unmount(tester);
+    });
 
-      await tester.longPress(find.byType(ForumPostCard));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Delete post'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
-      await tester.pumpAndSettle();
-
-      // The deletion reached the relay, signed by the post's author.
-      final deletion = session.published.single;
-      expect(deletion.kind, EventKind.deletion);
-      expect(deletion.pubkey, session.keys.public);
-      expect(deletion.tags, [
-        ['h', _channelId],
-        ['e', 'id of Desktop post'],
-      ]);
-      // The list then reads the desktop and agent posts again.
-      expect(session.messageQueries, hasLength(2));
-      session.messageQueries.last.complete(const []);
+    testWidgets('reports a failed source, not an empty forum, until Retry '
+        'reads it', (tester) async {
+      final relay = _ForumRelay()..window = _bridgeDown;
+      await tester.pumpWidget(_buildForumList(relay));
       await _settle(tester);
-      expect(find.text('No posts yet'), findsOneWidget);
+      expect(find.text(failed), findsOneWidget);
+      expect(find.text(empty), findsNothing);
+
+      relay.window = [_windowEnd()];
+      await tester.tap(retryPage);
+      await _settle(tester);
+      expect(relay.windowReads, hasLength(2));
+      expect(find.text(failed), findsNothing);
+      expect(find.text(empty), findsOneWidget);
+      await _unmount(tester);
+    });
+  });
+
+  group('forum list while a source is pending, failed or refused', () {
+    testWidgets('shows the forum posts while the channel is pending, keeps '
+        'them beside Retry when it fails, and adds its posts after Retry', (
+      tester,
+    ) async {
+      final relay = _ForumRelay()
+        ..posts = [_mobilePost(1, 'Mobile post', createdAt: 200)];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Mobile post']);
+      expect(statusLoading, findsOneWidget);
+
+      // The window fails, and so does the WebSocket read that follows it.
+      relay.windowReads.single.completeError(_bridgeDown);
+      await _settle(tester);
+      expect(relay.historyReads, hasLength(1));
+      expect(find.text(partlyFailed), findsOneWidget);
+      expect(_shownPosts(tester), ['Mobile post']);
+
+      await tester.tap(retryStatus);
+      await _settle(tester);
+      expect(relay.windowReads, hasLength(2));
+      expect(retryStatus, findsNothing);
+      expect(statusLoading, findsOneWidget);
+
+      relay.windowReads.last.complete([
+        _desktopPost(2, 'Desktop post', createdAt: 300),
+        _agentPost(3, 'Agent post', createdAt: 100),
+        _windowEnd(),
+      ]);
+      await _settle(tester);
+      expect(_shownPosts(tester), [
+        'Desktop post',
+        'Mobile post',
+        'Agent post',
+      ]);
+      expect(find.byKey(const ValueKey('forum-list-status')), findsNothing);
+      await _unmount(tester);
+    });
+
+    testWidgets('shows the channel\'s posts beside Retry when the forum-post '
+        'read fails', (tester) async {
+      final relay = _ForumRelay()
+        ..posts = Exception('reset')
+        ..window = [
+          _desktopPost(2, 'Desktop post', createdAt: 300),
+          _windowEnd(),
+        ];
+      await tester.pumpWidget(_buildForumList(relay, retry: _noRetry));
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post']);
+      expect(find.text(partlyFailed), findsOneWidget);
+
+      relay.posts = [_mobilePost(1, 'Mobile post', createdAt: 200)];
+      await tester.tap(retryStatus);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+      expect(find.byKey(const ValueKey('forum-list-status')), findsNothing);
+      expect(relay.messageRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
+    for (final channelRefused in [true, false]) {
+      final source = channelRefused ? 'the channel' : 'the forum-post read';
+      testWidgets('after $source is refused access, hides every post and '
+          'stops the timer until Retry succeeds', (tester) async {
+        final mobilePost = _mobilePost(1, 'Mobile post', createdAt: 200);
+        final window = [
+          _desktopPost(2, 'Desktop post', createdAt: 300),
+          _windowEnd(),
+        ];
+        final relay = _ForumRelay()
+          ..posts = [mobilePost]
+          ..window = window;
+        await tester.pumpWidget(_buildForumList(relay));
+        await _settle(tester);
+        expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+
+        if (channelRefused) {
+          relay.window = _notAMember;
+          relay.dropAndReturn();
+          await _settle(tester);
+        } else {
+          relay.posts = _notAMember;
+          await _elapse(tester, seconds: 15);
+        }
+        expect(find.byType(ForumPostCard), findsNothing);
+        expect(find.text(failed), findsOneWidget);
+
+        final postReads = relay.postReads.length;
+        final messageRequests = relay.messageRequests.length;
+        await _elapse(tester, seconds: 60);
+        expect(relay.postReads, hasLength(postReads));
+        expect(relay.messageRequests, hasLength(messageRequests));
+        expect(find.byType(ForumPostCard), findsNothing);
+
+        relay
+          ..posts = [mobilePost]
+          ..window = window;
+        await tester.tap(retryPage);
+        await _settle(tester);
+        expect(find.text(failed), findsNothing);
+        expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+        await _unmount(tester);
+      });
+    }
+  });
+
+  group('forum list after another account signs in on the same relay', () {
+    const firstAccount = 'First account';
+
+    /// The second account's reads answer, and its posts show.
+    Future<void> secondAccountLoads(
+      WidgetTester tester,
+      _ForumRelay relay,
+    ) async {
+      relay.postReads.last.complete([
+        _mobilePost(21, 'Second account mobile post', createdAt: 600),
+      ]);
+      relay.windowReads.last.complete([
+        _desktopPost(22, 'Second account desktop post', createdAt: 700),
+        _windowEnd(),
+      ]);
+      await _settle(tester);
+      expect(_shownPosts(tester), [
+        'Second account desktop post',
+        'Second account mobile post',
+      ]);
+    }
+
+    for (final drops in [true, false]) {
+      final session = drops
+          ? 'the session reconnects'
+          : 'the session stays connected';
+
+      testWidgets('shows none of the first account\'s posts, whatever answers '
+          'late, then the second account\'s ($session)', (tester) async {
+        final relay = _ForumRelay(dropsOnAccountChange: drops)..posts = null;
+        await tester.pumpWidget(_buildForumList(relay));
+        await _settle(tester);
+        relay.postReads.single.complete([
+          _mobilePost(1, '$firstAccount mobile post', createdAt: 200),
+        ]);
+        relay.windowReads.single.complete([
+          _desktopPost(2, '$firstAccount desktop post', createdAt: 300),
+          _windowEnd(),
+        ]);
+        await _settle(tester);
+        relay.emit(_agentPost(3, '$firstAccount live post', createdAt: 400));
+        await _elapse(tester, seconds: 1);
+        expect(_shownPosts(tester), hasLength(3));
+        // A forum-post read and a read of the channel are out at the switch.
+        await _elapse(tester, seconds: 15);
+        relay.dropAndReturn();
+        await _settle(tester);
+        final firstAccountPosts = relay.postReads.last;
+        final firstAccountWindow = relay.windowReads.last;
+        final firstAccountLive = relay.liveListeners;
+        expect(firstAccountPosts.isCompleted, isFalse);
+        expect(firstAccountWindow.isCompleted, isFalse);
+
+        final frames = _Frames(tester);
+        _switchAccount(tester);
+        await _settle(tester);
+        if (drops) {
+          expect(find.text(noConnection), findsOneWidget);
+          relay.connect();
+          await _settle(tester);
+        }
+        expect(pageLoading, findsOneWidget);
+
+        // Everything of the first account that was still out comes back.
+        firstAccountPosts.complete([
+          _mobilePost(4, '$firstAccount late mobile post', createdAt: 500),
+        ]);
+        firstAccountWindow.complete([
+          _desktopPost(5, '$firstAccount late desktop post', createdAt: 510),
+          _windowEnd(),
+        ]);
+        for (final deliver in firstAccountLive) {
+          deliver(
+            _agentPost(6, '$firstAccount late live post', createdAt: 520),
+          );
+        }
+        await _elapse(tester, seconds: 1);
+        expect(pageLoading, findsOneWidget);
+
+        await secondAccountLoads(tester, relay);
+        expect(frames.posts, isNot(contains(startsWith(firstAccount))));
+        expect(frames.posts, hasLength(2));
+        await _unmount(tester);
+      });
+
+      for (final channelRefused in [true, false]) {
+        final source = channelRefused ? 'the channel' : 'the forum-post read';
+        testWidgets('shows neither the first account\'s refusal of $source '
+            'nor its posts, then the second account\'s ($session)', (
+          tester,
+        ) async {
+          final relay = _ForumRelay(dropsOnAccountChange: drops)
+            ..posts = [
+              _mobilePost(1, '$firstAccount mobile post', createdAt: 200),
+            ]
+            ..window = [
+              _desktopPost(2, '$firstAccount desktop post', createdAt: 300),
+              _windowEnd(),
+            ];
+          await tester.pumpWidget(_buildForumList(relay));
+          await _settle(tester);
+          expect(_shownPosts(tester), hasLength(2));
+          if (channelRefused) {
+            relay.window = _notAMember;
+            relay.dropAndReturn();
+            await _settle(tester);
+          } else {
+            relay.posts = _notAMember;
+            await _elapse(tester, seconds: 15);
+          }
+          expect(find.text(failed), findsOneWidget);
+          expect(find.byType(ForumPostCard), findsNothing);
+          final firstAccountLive = relay.liveListeners;
+
+          relay
+            ..posts = null
+            ..window = null;
+          final frames = _Frames(tester);
+          _switchAccount(tester);
+          await _settle(tester);
+          if (drops) {
+            relay.connect();
+            await _settle(tester);
+          }
+          for (final deliver in firstAccountLive) {
+            deliver(
+              _agentPost(6, '$firstAccount late live post', createdAt: 520),
+            );
+          }
+          await _elapse(tester, seconds: 1);
+          expect(pageLoading, findsOneWidget);
+
+          await secondAccountLoads(tester, relay);
+          expect(frames.neverFailed, isTrue);
+          expect(frames.posts, isNot(contains(startsWith(firstAccount))));
+          expect(frames.posts, hasLength(2));
+          await _unmount(tester);
+        });
+      }
+    }
+  });
+
+  group('forum list cards', () {
+    testWidgets('a press that a status change falls in opens the post it '
+        'began on, which did not move', (tester) async {
+      final relay = _ForumRelay()
+        ..posts = [_mobilePost(1, 'Mobile post', createdAt: 200)]
+        ..window = [
+          _desktopPost(2, 'Desktop post', createdAt: 300),
+          _agentPost(3, 'Agent post', createdAt: 100),
+          _windowEnd(),
+        ];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      final card = find.widgetWithText(ForumPostCard, 'Mobile post');
+      final place = tester.getRect(card);
+
+      final press = await tester.startGesture(place.center);
+      await tester.pump(const Duration(milliseconds: 20));
+      // The channel's next read fails while the finger is down.
+      relay.window = _bridgeDown;
+      relay.dropAndReturn();
+      await _settle(tester);
+      expect(retryStatus, findsOneWidget);
+      expect(tester.getRect(card), place);
+      // The status is over the list, not a row of it.
+      expect(
+        find.descendant(of: find.byType(ListView), matching: retryStatus),
+        findsNothing,
+      );
+
+      await press.up();
+      await _settle(tester);
+      expect(
+        tester
+            .widget<ForumThreadPage>(find.byType(ForumThreadPage))
+            .postEventId,
+        _id(1),
+      );
+      await _unmount(tester);
+    });
+
+    testWidgets('each card is keyed by its event', (tester) async {
+      final relay = _ForumRelay()
+        ..posts = [_mobilePost(1, 'Mobile post', createdAt: 200)]
+        ..window = [
+          _desktopPost(2, 'Desktop post', createdAt: 300),
+          _windowEnd(),
+        ];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      final mobileCard = tester.element(
+        find.widgetWithText(ForumPostCard, 'Mobile post'),
+      );
+      expect(find.byKey(ValueKey(_id(1))), findsOneWidget);
+      expect(find.byKey(ValueKey(_id(2))), findsOneWidget);
+
+      // A newer post arrives above: the card below it is the same one.
+      relay.emit(_desktopPost(3, 'Live post', createdAt: 400));
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), ['Live post', 'Desktop post', 'Mobile post']);
+      expect(
+        tester.element(find.widgetWithText(ForumPostCard, 'Mobile post')),
+        same(mobileCard),
+      );
+      await _unmount(tester);
+    });
+
+    for (final channelFails in [true, false]) {
+      final source = channelFails ? 'the channel' : 'the forum-post read';
+      testWidgets('Retry stays while $source is read again in the '
+          'background and fails again', (tester) async {
+        final relay = _ForumRelay();
+        if (channelFails) {
+          relay
+            ..posts = [_mobilePost(1, 'Mobile post', createdAt: 200)]
+            ..window = _bridgeDown;
+        } else {
+          relay
+            ..posts = Exception('reset')
+            ..window = [
+              _desktopPost(2, 'Desktop post', createdAt: 300),
+              _windowEnd(),
+            ];
+        }
+        await tester.pumpWidget(_buildForumList(relay));
+        await _settle(tester);
+        expect(_shownPosts(tester), hasLength(1));
+        expect(retryStatus, findsOneWidget);
+        final retry = tester.element(retryStatus);
+        final postReads = relay.postReads.length;
+        final windowReads = relay.windowReads.length;
+
+        final frames = _Frames(tester);
+        if (channelFails) {
+          // The channel reads again by itself; the read is out for a while.
+          relay.window = null;
+          relay.dropAndReturn();
+          await _elapse(tester, seconds: 2);
+          expect(relay.windowReads, hasLength(windowReads + 1));
+          relay.windowReads.last.completeError(_bridgeDown);
+        }
+        // The timer and the app's retry policy read the forum posts again.
+        await _elapse(tester, seconds: 30);
+        expect(relay.postReads.length, greaterThan(postReads));
+        expect(frames.alwaysRetry, isTrue);
+        expect(tester.element(retryStatus), same(retry));
+        expect(_shownPosts(tester), hasLength(1));
+        await _unmount(tester);
+      });
+    }
+
+    testWidgets('reads that return the same posts as new objects build no '
+        'card again, and an edit then shows', (tester) async {
+      List<NostrEvent> forumPosts() => [
+        _mobilePost(1, 'Mobile post', createdAt: 200),
+      ];
+      List<NostrEvent> window() => [
+        _desktopPost(2, 'Desktop post', createdAt: 300),
+        _agentPost(3, 'Agent post', createdAt: 100),
+        _windowEnd(),
+      ];
+      final relay = _ForumRelay()
+        ..posts = forumPosts()
+        ..window = window();
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      expect(_shownPosts(tester), hasLength(3));
+
+      var cardBuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is ForumPostCard) cardBuilds++;
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = previous);
+
+      // Four turns of the timer, then the channel reads its window again
+      // after a reconnect, and the page above builds the forum again.
+      relay
+        ..posts = forumPosts()
+        ..window = window();
+      await _elapse(tester, seconds: 60);
+      relay.dropAndReturn();
+      await _elapse(tester, seconds: 1);
+      expect(relay.postReads, hasLength(5));
+      expect(relay.windowReads, hasLength(2));
+      expect(cardBuilds, 0);
+
+      relay.emit(
+        _listEvent(
+          4,
+          'Edited desktop post',
+          kind: EventKind.streamMessageEdit,
+          createdAt: 310,
+          names: 2,
+        ),
+      );
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), [
+        'Edited desktop post',
+        'Mobile post',
+        'Agent post',
+      ]);
+      expect(cardBuilds, greaterThan(0));
+      debugOnRebuildDirtyWidget = previous;
       await _unmount(tester);
     });
   });

@@ -149,31 +149,6 @@ abstract final class NostrFilters {
     until: until,
   );
 
-  /// Queries desktop (kind 9) and agent (kind 40002) messages in a forum.
-  ///
-  /// Set [topLevel] for the relay's HTTP query endpoint. Its filter can
-  /// include direct replies that authors also shared to the channel.
-  /// Standard WebSocket queries can return replies at any depth.
-  /// When building the post list, drop events with a reply parent on
-  /// either path.
-  ///
-  /// A WebSocket query ignores `top_level`.
-  static NostrFilter forumMessages(
-    String channelId, {
-    int limit = 50,
-    bool topLevel = false,
-  }) => NostrFilter(
-    kinds: forumMessageKinds,
-    tags: {
-      '#h': [channelId],
-    },
-    limit: limit,
-    extensions: {if (topLevel) 'top_level': true},
-  );
-
-  /// The kinds [forumMessages] reads.
-  static const forumMessageKinds = [9, 40002];
-
   /// Replies in a forum thread (root event id + channel scope).
   static NostrFilter forumThread(String rootId, String channelId) =>
       NostrFilter(
