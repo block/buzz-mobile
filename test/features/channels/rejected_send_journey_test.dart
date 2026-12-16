@@ -64,37 +64,12 @@ class _Chat {
             )
           : _channel,
     );
-    identity = NotifierProvider<_Identity, TextOutboxScope?>(
-      () => _Identity((communityId: 'test-community', pubkey: relay.pubkey)),
-    );
   }
 
   final WidgetTester tester;
   final relay = FakeRelay();
   final copied = <Object?>[];
   late final ValueNotifier<Channel> channel;
-  late final NotifierProvider<_Identity, TextOutboxScope?> identity;
-
-  void dropIdentity() => _identity.value = null;
-
-  void restoreIdentity() => _identity.value = _first;
-
-  _Identity get _identity => ProviderScope.containerOf(
-    tester.element(find.byType(MaterialApp)),
-  ).read(identity.notifier);
-
-  TextOutboxScope get _first =>
-      (communityId: 'test-community', pubkey: relay.pubkey);
-
-  /// Signs in as someone else in another community.
-  void switchIdentity() {
-    ProviderScope.containerOf(
-      tester.element(find.byType(MaterialApp)),
-    ).read(identity.notifier).value = (
-      communityId: 'other-community',
-      pubkey: 'b' * 64,
-    );
-  }
 
   Future<void> start(Directory directory) async {
     SharedPreferences.setMockInitialValues({});
@@ -122,7 +97,10 @@ class _Chat {
           savedPrefsProvider.overrideWithValue(prefs),
           appLifecycleProvider.overrideWith(_Resumed.new),
           textOutboxSupportedProvider.overrideWithValue(true),
-          textOutboxScopeProvider.overrideWith((ref) => ref.watch(identity)),
+          textOutboxScopeProvider.overrideWithValue((
+            communityId: 'test-community',
+            pubkey: relay.pubkey,
+          )),
           textOutboxDirectoryProvider.overrideWith((_) async => directory),
         ],
         child: Consumer(
@@ -505,71 +483,7 @@ void main() {
       find.textContaining('Couldn’t save this message on your device'),
       findsOneWidget,
     );
-    // The report holds for its whole ten seconds even with an action on it,
-    // so it does not sit over Send or hide later reports.
-    await tester.pump(const Duration(seconds: 9));
-    expect(find.byType(SnackBar), findsOneWidget);
-    await tester.pump(const Duration(seconds: 2));
-    await tester.pumpAndSettle();
-    expect(find.byType(SnackBar), findsNothing);
-
-    // With no other copy left, the report carries one. The newer draft stays.
-    await chat.sendRefused(
-      'kept',
-      'restricted: not allowed here',
-      meanwhile: () => chat.typeNext('newer'),
-    );
-    await tester.tap(find.text('Copy text'));
-    await tester.pump();
-    expect(chat.copied, [
-      {'text': 'kept'},
-    ]);
-    expect(chat.draft(), 'newer');
-
-    // Another account must not be handed this one's message: the report goes
-    // when the account changes, and a copy action already in hand does
-    // nothing. Using the action closed the last report, so this is a new one.
-    await chat.sendRefused(
-      'private',
-      'restricted: not allowed here',
-      meanwhile: () => chat.typeNext('newer still'),
-    );
-    final copy = tester.widget<SnackBarAction>(find.byType(SnackBarAction));
-    chat.copied.clear();
-    // The identity is briefly missing while the community reloads. That is
-    // not a switch: the report stays, though it copies nothing meanwhile.
-    chat.dropIdentity();
-    await tester.pumpAndSettle();
-    expect(find.byType(SnackBar), findsOneWidget);
-    copy.onPressed();
-    expect(chat.copied, isEmpty);
-    chat.restoreIdentity();
-    await tester.pumpAndSettle();
-    expect(find.byType(SnackBar), findsOneWidget);
-    copy.onPressed();
-    await tester.pump();
-    expect(chat.copied, [
-      {'text': 'private'},
-    ]);
-    chat.copied.clear();
-    chat.switchIdentity();
-    await tester.pumpAndSettle();
-    expect(find.byType(SnackBar), findsNothing);
-    copy.onPressed();
-    await tester.pump();
-    expect(chat.copied, isEmpty);
   });
-}
-
-class _Identity extends Notifier<TextOutboxScope?> {
-  _Identity(this._initial);
-
-  final TextOutboxScope _initial;
-
-  @override
-  TextOutboxScope? build() => _initial;
-
-  set value(TextOutboxScope? scope) => state = scope;
 }
 
 class _Resumed extends AppLifecycleNotifier {

@@ -42,9 +42,6 @@ Future<void> _sendTextOnlyDraft({
   int? clearedDraftRevision;
   List<List<String>>? sentTags;
   final queueAtSubmit = onQueueText;
-  // What the send was made as. A report shown later checks it before it
-  // hands the text to anyone.
-  final submitScope = container.read(textOutboxScopeProvider);
 
   bool draftChanged() =>
       draftRevision.value != submittedDraftRevision ||
@@ -194,43 +191,10 @@ Future<void> _sendTextOnlyDraft({
     final notSaved = restoreClearedDraft()
         ? null
         : await keepRefusedSend(error);
-    // The messenger outlives a sign-out and an account switch, so the report
-    // leaves with the scope it was made in.
-    ProviderSubscription<TextOutboxScope?>? scopeWatch;
-    final report = messenger?.showFeedbackSnackBar(
-      SnackBar(
-        content: Text(_sendFailureMessage(notSaved ?? error)),
-        // Neither the editor nor the outbox holds this text now, so the
-        // report carries the way to keep it. It leaves the newer draft alone.
-        // Its action would otherwise keep it up over Send and later reports.
-        persist: false,
-        duration: notSaved == null
-            ? const Duration(milliseconds: 4000)
-            : const Duration(seconds: 10),
-        action: notSaved == null
-            ? null
-            : SnackBarAction(
-                label: 'Copy text',
-                onPressed: () {
-                  if (container.read(textOutboxScopeProvider) != submitScope) {
-                    return;
-                  }
-                  unawaited(
-                    Clipboard.setData(ClipboardData(text: submittedText)),
-                  );
-                },
-              ),
-      ),
+    messenger?.showFeedbackSnackBar(
+      SnackBar(content: Text(_sendFailureMessage(notSaved ?? error))),
       kind: ToastKind.error,
     );
-    if (report != null && notSaved != null) {
-      scopeWatch = container.listen(textOutboxScopeProvider, (_, scope) {
-        // The scope is briefly null while the active community reloads, which
-        // is not a switch. Copying still refuses until it is back.
-        if (scope != null && scope != submitScope) report.close();
-      });
-      unawaited(report.closed.then((_) => scopeWatch?.close()));
-    }
   }
 }
 
