@@ -13,95 +13,93 @@ class _ExpandableHomeCard extends HookWidget {
     required this.child,
     required this.color,
     this.foreground,
+    required this.initiallyExpanded,
+    this.onExpansionChanged,
   });
   final Color color;
   final Color? foreground;
+  final bool initiallyExpanded;
+  final ValueChanged<bool>? onExpansionChanged;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final expanded = useState(false);
-    final overflows = useState(false);
-    final limit =
-        4 *
+    final expanded = useState(initiallyExpanded);
+    final overflows = useState(initiallyExpanded);
+    final lineHeight =
         MediaQuery.textScalerOf(context).scale(chatBodyTextStyle.fontSize!) *
         chatBodyTextStyle.height!;
-    final buttonSpace = expanded.value
-        ? 48.0
-        : overflows.value
-        ? 40.0
-        : 0.0;
     return AnimatedSize(
       duration: reduceMotionOf(context)
           ? Duration.zero
           : const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
       alignment: Alignment.topCenter,
-      child: Stack(
-        alignment: Alignment.bottomCenter,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          NotificationListener<ScrollMetricsNotification>(
-            onNotification: (event) {
-              if (event.depth == 0 && !expanded.value) {
-                final clipped = event.metrics.maxScrollExtent > 0;
-                if (clipped != overflows.value) overflows.value = clipped;
-              }
-              return false;
-            },
-            child: Padding(
-              padding: EdgeInsets.only(bottom: buttonSpace),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: expanded.value ? double.infinity : limit,
-                ),
-                child: SingleChildScrollView(
-                  primary: false,
-                  physics: const NeverScrollableScrollPhysics(),
-                  child: child,
+          Stack(
+            children: [
+              NotificationListener<ScrollMetricsNotification>(
+                onNotification: (event) {
+                  if (event.depth == 0 && !expanded.value) {
+                    final clipped = event.metrics.maxScrollExtent > 0;
+                    if (clipped != overflows.value) overflows.value = clipped;
+                  }
+                  return false;
+                },
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: expanded.value
+                        ? double.infinity
+                        : 4 * lineHeight,
+                  ),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    physics: const NeverScrollableScrollPhysics(),
+                    child: child,
+                  ),
                 ),
               ),
-            ),
-          ),
-          if (overflows.value)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: -8,
-              height: expanded.value ? 56 : math.min(96.0, limit + buttonSpace),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: expanded.value
-                      ? null
-                      : LinearGradient(
+              if (overflows.value && !expanded.value)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: lineHeight,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          colors: [color.withValues(alpha: 0), color, color],
-                          stops: const [0, .65, 1],
+                          colors: [color.withValues(alpha: 0), color],
                         ),
-                ),
-                child: TextButton(
-                  onPressed: () {
-                    expanded.value = !expanded.value;
-                    if (!expanded.value) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (context.mounted) {
-                          Scrollable.ensureVisible(
-                            context,
-                            alignmentPolicy: ScrollPositionAlignmentPolicy
-                                .keepVisibleAtStart,
-                          );
-                        }
-                      });
-                    }
-                  },
-                  style: TextButton.styleFrom(
-                    foregroundColor: foreground,
-                    alignment: Alignment.bottomCenter,
-                    padding: const EdgeInsets.only(bottom: 16),
+                      ),
+                    ),
                   ),
-                  child: Text(expanded.value ? 'Show less' : 'See more'),
                 ),
-              ),
+            ],
+          ),
+          if (overflows.value)
+            TextButton(
+              onPressed: () {
+                expanded.value = !expanded.value;
+                onExpansionChanged?.call(expanded.value);
+                if (!expanded.value) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (context.mounted) {
+                      Scrollable.ensureVisible(
+                        context,
+                        alignmentPolicy:
+                            ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+                      );
+                    }
+                  });
+                }
+              },
+              style: TextButton.styleFrom(foregroundColor: foreground),
+              child: Text(expanded.value ? 'Show less' : 'See more'),
             ),
         ],
       ),
@@ -116,11 +114,14 @@ class _CardMessage extends ConsumerWidget {
     required this.ink,
     this.tags = const [],
     this.own = false,
+    this.initiallyExpanded = false,
+    this.onExpansionChanged,
   });
   final String text, channelId;
   final Color ink;
   final List<List<String>> tags;
-  final bool own;
+  final bool own, initiallyExpanded;
+  final ValueChanged<bool>? onExpansionChanged;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -183,6 +184,8 @@ class _CardMessage extends ConsumerWidget {
     );
     return _ExpandableHomeCard(
       key: ValueKey(text),
+      initiallyExpanded: initiallyExpanded,
+      onExpansionChanged: onExpansionChanged,
       foreground: own ? ink : null,
       color: own
           ? ChatColors.of(context).outgoing

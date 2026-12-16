@@ -52,8 +52,8 @@ class _SummaryRelay extends _ReactionRelay {
 FeedItem _loopReply(int i) => FeedItem(
   id: 'loop-reply-$i',
   kind: 9,
-  pubkey: author,
-  content: 'Loop reply $i',
+  pubkey: i == 2 ? 'other' : author,
+  content: i >= 4 ? 'A\nB\nC\nD\nE' : 'Loop reply $i',
   createdAt: 100 + i,
   channelId: 'mobile',
   channelName: 'mobile',
@@ -75,6 +75,8 @@ void _threadLoopTests() {
   testWidgets('a card that already omits unread replies skips the summary', (
     tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(500, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final relay = _SummaryRelay(9);
     final live = ValueNotifier(
       buildInboxItems([for (var i = 0; i < 5; i++) _loopReply(i)]),
@@ -89,9 +91,39 @@ void _threadLoopTests() {
     );
     await _openThreadReplies(tester);
     expect(find.text('See all replies'), findsOneWidget);
+    Finder reply(int i) =>
+        find.byKey(ValueKey(('unread-reply', 'loop-reply-$i')));
+    Finder control(int i, String label) =>
+        find.descendant(of: reply(i), matching: find.text(label));
+    void expectFits(Finder label) {
+      final box = tester.renderObject<RenderBox>(label);
+      expect(
+        box.size.width,
+        greaterThanOrEqualTo(box.getMaxIntrinsicWidth(double.infinity)),
+      );
+      expect(
+        box.size.height,
+        greaterThanOrEqualTo(box.getMaxIntrinsicHeight(box.size.width)),
+      );
+    }
+
+    final more = control(4, 'See more');
+    final less = control(4, 'Show less');
+    expectFits(more);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expectFits(less);
+
+    // The first sender drops out. The expanded reply joins the first run.
     live.value = buildInboxItems([for (var i = 0; i < 6; i++) _loopReply(i)]);
     await tester.pumpAndSettle();
-    expect(find.text('Loop reply 5'), findsOneWidget);
+    expect(less, findsOneWidget);
+    expect(control(5, 'See more'), findsOneWidget);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expectFits(less);
+    expectFits(control(5, 'See more'));
     expect(find.text('See all replies'), findsOneWidget);
     expect(relay.summaryQueries, 0);
     final loop = find.ancestor(
@@ -111,7 +143,7 @@ void _threadLoopTests() {
       find.descendant(of: loop, matching: find.byType(MessageAuthorMeta)),
       findsNWidgets(2),
     );
-    final last = find.text('Loop reply 5');
+    final last = control(5, 'See more');
     expect(
       tester.getBottomLeft(avatars.last).dy,
       greaterThan(tester.getBottomLeft(last).dy),
@@ -130,5 +162,12 @@ void _threadLoopTests() {
         (stroke.first as Path).getBounds().bottom +
         (stroke.last as Paint).strokeWidth / 2;
     expect(tester.getTopLeft(avatars.last).dy - bottom, closeTo(8, 0.01));
+
+    // Becoming the connector's first bubble must also keep the reply open.
+    live.value = buildInboxItems([for (var i = 0; i < 7; i++) _loopReply(i)]);
+    await tester.pumpAndSettle();
+    expect(less, findsOneWidget);
+    expect(control(5, 'See more'), findsOneWidget);
+    expect(control(6, 'See more'), findsOneWidget);
   });
 }

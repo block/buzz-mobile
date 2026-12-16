@@ -54,6 +54,8 @@ import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/message_link_finders.dart';
+
 part 'catch_up_page_review_cases.dart';
 part 'catch_up_page_fixtures.dart';
 part 'catch_up_wes_cases.dart';
@@ -1307,29 +1309,37 @@ void main() {
     await _openHome(
       tester,
       viewer: author,
-      mentionBody: List.filled(90, 'Long message line').join('\n'),
+      mentionBody: [
+        'First',
+        'Second',
+        '[Help](mailto:help@example.org)',
+        '[Info](mailto:info@example.org)',
+        ...List.filled(86, 'Long message line'),
+      ].join('\n'),
     );
     final more = find.text('See more');
     expect(more, findsOneWidget);
     final card = find.byKey(const ValueKey('mention'));
     final cardElement = tester.element(card);
-    final limit = 4 * 21.0 + 40; // Four chat lines and the fade control.
     final collapsedHeight = tester.getSize(card).height;
-    final fade = find
-        .ancestor(
-          of: more,
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is DecoratedBox &&
-                widget.decoration is BoxDecoration &&
-                (widget.decoration as BoxDecoration).gradient != null,
-          ),
-        )
-        .first;
-    expect(tester.getSize(fade).height, 96);
-    final preview = find.ancestor(of: more, matching: find.byType(Stack)).first;
-    expect(tester.getSize(preview).height, closeTo(limit, 1));
-    expect(tester.getBottomLeft(preview).dy - tester.getBottomLeft(more).dy, 8);
+    // Exercise both a visible link and one underneath the last-line fade.
+    for (final label in ['Help', 'Info']) {
+      await tester.tapAt(linkCenter(tester, label));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('mailto:${label.toLowerCase()}@example.org'),
+        findsOneWidget,
+      );
+      Navigator.of(tester.element(find.text('Open link'))).pop();
+      await tester.pumpAndSettle();
+      expect(more, findsOneWidget);
+    }
+    final button = find.ancestor(of: more, matching: find.byType(TextButton));
+    expect(
+      tester.getTopLeft(button).dy -
+          tester.getTopLeft(findLinkParagraph('Help')).dy,
+      closeTo(4 * 21.0, 1),
+    );
     final reply = find.descendant(of: card, matching: find.text('Reply'));
     final emoji = find.descendant(
       of: card,
@@ -1349,13 +1359,6 @@ void main() {
     expect(more, findsNothing);
     expect(cardElement.size!.height, greaterThan(collapsedHeight));
     final less = find.text('Show less');
-    final expandedPreview = find
-        .ancestor(of: less, matching: find.byType(Stack))
-        .first;
-    expect(
-      tester.getBottomLeft(expandedPreview).dy - tester.getBottomLeft(less).dy,
-      8,
-    );
     await Scrollable.ensureVisible(tester.element(less), alignment: 0.5);
     await tester.pumpAndSettle();
     await tester.tap(less);
@@ -3747,7 +3750,7 @@ void main() {
               id: 'nested-reply',
               kind: 9,
               pubkey: 'reply-author',
-              content: 'Keep the wide shot.',
+              content: 'Keep\nthe\nwide\nshot\nplease.',
               createdAt: 100,
               channelId: 'mobile',
               channelName: 'mobile',
@@ -3762,6 +3765,10 @@ void main() {
         await _scrollToCard(tester, 'Thread replies');
         await tester.pumpAndSettle();
         expect(find.text('Loading original message…'), findsOneWidget);
+        await tester.ensureVisible(find.text('See more'));
+        await tester.tap(find.text('See more'));
+        await tester.pumpAndSettle();
+        expect(find.text('Show less'), findsOneWidget);
         final cache = channelThreadSummariesProvider((
           channelId: 'mobile',
           personal: false,
@@ -3788,6 +3795,7 @@ void main() {
           find.text(served ? 'See all replies' : '4 more replies'),
           findsOneWidget,
         );
+        expect(find.text('Show less'), findsOneWidget);
         final histories = [for (final filter in relay.parents) ?filter.ids];
         expect(histories.single, orderedEquals([root]));
         final reactionReads = [
