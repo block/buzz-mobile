@@ -607,18 +607,11 @@ class ChannelDetailsPage extends HookConsumerWidget {
       verticalPadding: _channelDetailsSectionPadding,
       children: [
         if (authority != null)
-          // Opens the authority's profile, so it reads as a button.
-          Semantics(
+          _MembershipAuthorityRow(
             key: const ValueKey('channel-details-membership-authority-row'),
-            button: true,
-            child: AppListRow(
-              icon: BuzzIcons.shieldCheck,
-              title: 'Members managed by $authorityLabel',
-              subtitle:
-                  'Joining, leaving and member changes are requests it '
-                  'decides.',
-              onTap: () => onMemberTap(context, authority),
-            ),
+            pubkey: authority,
+            label: authorityLabel,
+            onMemberTap: onMemberTap,
           ),
         if (canAddMembers)
           AppListRowRaw(
