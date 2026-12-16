@@ -687,6 +687,9 @@ Future<void> _confirmAndRun(
   final ownerRoute = ModalRoute.of(sheetContext);
   final pageContext = Navigator.of(sheetContext, rootNavigator: true).context;
   final messenger = ScaffoldMessenger.maybeOf(sheetContext);
+  // A pending notice follows the action's round trip, after this sheet may be
+  // gone. The root overlay outlives it, and shows above every sheet.
+  final overlay = Overlay.of(sheetContext, rootOverlay: true);
   final confirmed = await showBuzzDialog<bool>(
     context: pageContext,
     builder: (dialogContext) => AlertDialog(
@@ -723,9 +726,8 @@ Future<void> _confirmAndRun(
     // Nothing changed yet: keep the conversation open. The sheet can still
     // cover the page's snackbar, so say it above every route.
     detachedResult?.complete(null);
-    final noticeContext = sheetContext.mounted ? sheetContext : pageContext;
-    if (!noticeContext.mounted) return;
-    showBuzzToast(noticeContext, request.message, kind: ToastKind.generic);
+    if (!overlay.mounted) return;
+    showBuzzToastOn(overlay, request.message, kind: ToastKind.generic);
   } catch (error) {
     detachedResult?.complete(null);
     if (messenger == null || !messenger.mounted) return;

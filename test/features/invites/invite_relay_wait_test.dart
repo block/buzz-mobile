@@ -122,6 +122,45 @@ void main() {
       expect(channels.joined, {'general', 'welcome-everyone'});
     },
   );
+
+  test('a rate-limited starter join does not block the next starter, '
+      'and leaves setup to retry', () async {
+    // `rate-limited:` (throttling, or a NIP-MA cap on pending requests) is
+    // temporary: welcome-everyone is still joined, but the attempt fails so
+    // setup stays incomplete and Retry sends the general join again.
+    channels.joined.clear();
+    await container.read(activeCommunityProvider.future);
+    setStatus(SessionStatus.connected);
+    final sent = <String>[];
+    join = (channelId) async {
+      sent.add(channelId);
+      if (channelId == 'general') {
+        throw const RelayEventRejectedException(
+          'rate-limited: too many pending requests',
+        );
+      }
+      channels.joined.add(channelId);
+    };
+
+    await expectLater(attempt(), throwsA(isA<RelayEventRejectedException>()));
+    expect(sent, ['general', 'welcome-everyone']);
+    expect(channels.joined, {'welcome-everyone'});
+
+    // Retry sends the general join again, and completes once it's accepted.
+    sent.clear();
+    join = (channelId) async {
+      sent.add(channelId);
+      channels.joined.add(channelId);
+    };
+    expect(await attempt(), 'welcome-everyone');
+    expect(sent, ['general']);
+
+    // Any other refusal still stops setup, so it stays recoverable.
+    channels.joined.clear();
+    join = (channelId) async =>
+        throw const RelayEventRejectedException('blocked: not allowed');
+    await expectLater(attempt(), throwsA(isA<RelayEventRejectedException>()));
+  });
 }
 
 class _JoinActions extends ChannelActions {

@@ -1066,8 +1066,9 @@ void main() {
   );
 
   // NIP-MA: the channel's membership authority stores a join or leave as a
-  // request. The details sheet is still open, so the notice must show above
-  // it, where the page's snackbar would be covered.
+  // request. The details sheet may still be open, so the notice must show
+  // above it, where the page's snackbar would be covered, and it may be gone
+  // by the time the relay answers.
   for (final (name, member, action, confirm, notice) in [
     (
       'a leave',
@@ -1084,52 +1085,67 @@ void main() {
       'Join requested. The membership authority will decide.',
     ),
   ]) {
-    testWidgets('$name stored as a request is said above the details sheet', (
-      tester,
-    ) async {
-      final semantics = tester.ensureSemantics();
-      Future<void> pending(String _) async =>
+    for (final closeFirst in [false, true]) {
+      testWidgets('$name stored as a request is said above the details sheet'
+          '${closeFirst ? ' closed before the reply' : ''}', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final reply = Completer<void>();
+        Future<void> pending(String _) async {
+          await reply.future;
           throw MembershipRequestPending(notice);
-      await tester.pumpWidget(
-        _modalApp(
-          channel: _channel(isMember: member),
-          details: true,
-          loadMembers: () async => [
-            ChannelMember(
-              pubkey: _currentPubkey,
-              role: 'member',
-              joinedAt: DateTime(2025),
-            ),
-          ],
-          createChannelActions: (ref) =>
-              _FakeChannelActions(ref, onLeave: pending, onJoin: pending),
-        ),
-      );
-      await tester.tap(find.text('Open actions'));
-      await tester.pumpAndSettle();
-      final row = find.text(action);
-      await tester.dragUntilVisible(
-        row,
-        find.byType(Scrollable).last,
-        const Offset(0, -200),
-      );
-      await tester.tap(row);
-      await tester.pumpAndSettle();
-      if (confirm != null) {
-        await tester.tap(find.widgetWithText(FilledButton, confirm));
-        await tester.pumpAndSettle();
-      }
+        }
 
-      expect(find.byType(ChannelDetailsPage), findsOneWidget);
-      expect(find.text(notice), findsOneWidget);
-      expect(find.byType(SnackBar), findsNothing);
-      final label = find.bySemanticsLabel(notice);
-      expect(label, findsOneWidget);
-      expect(tester.getSemantics(label).flagsCollection.isLiveRegion, isTrue);
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pumpAndSettle();
-      semantics.dispose();
-    });
+        await tester.pumpWidget(
+          _modalApp(
+            channel: _channel(isMember: member),
+            details: true,
+            loadMembers: () async => [
+              ChannelMember(
+                pubkey: _currentPubkey,
+                role: 'member',
+                joinedAt: DateTime(2025),
+              ),
+            ],
+            createChannelActions: (ref) =>
+                _FakeChannelActions(ref, onLeave: pending, onJoin: pending),
+          ),
+        );
+        await tester.tap(find.text('Open actions'));
+        await tester.pumpAndSettle();
+        final row = find.text(action);
+        await tester.dragUntilVisible(
+          row,
+          find.byType(Scrollable).last,
+          const Offset(0, -200),
+        );
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        if (confirm != null) {
+          await tester.tap(find.widgetWithText(FilledButton, confirm));
+          await tester.pumpAndSettle();
+        }
+        if (closeFirst) {
+          Navigator.of(tester.element(find.byType(ChannelDetailsPage))).pop();
+          await tester.pumpAndSettle();
+          expect(find.byType(ChannelDetailsPage), findsNothing);
+        }
+        reply.complete();
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byType(ChannelDetailsPage),
+          closeFirst ? findsNothing : findsOneWidget,
+        );
+        expect(find.text(notice), findsOneWidget);
+        expect(find.byType(SnackBar), findsNothing);
+        final label = find.bySemanticsLabel(notice);
+        expect(label, findsOneWidget);
+        expect(tester.getSemantics(label).flagsCollection.isLiveRegion, isTrue);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        semantics.dispose();
+      });
+    }
   }
 
   testWidgets('Manage refreshes metadata after saving from actions', (
