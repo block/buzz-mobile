@@ -91,6 +91,14 @@ class _ReadOnlyNotice extends HookConsumerWidget {
         ? (isUnconfirmed.value ? 'Checking…' : 'Joining…')
         : (isUnconfirmed.value ? 'Check again' : 'Join');
 
+    final noticeText = Text(
+      message,
+      style: context.textTheme.bodySmall?.copyWith(
+        color: context.colors.onSurfaceVariant,
+      ),
+      textAlign: TextAlign.center,
+    );
+
     return Container(
       width: double.infinity,
       padding: EdgeInsets.only(
@@ -109,13 +117,16 @@ class _ReadOnlyNotice extends HookConsumerWidget {
         spacing: Grid.xxs,
         runSpacing: Grid.half,
         children: [
-          Text(
-            message,
-            style: context.textTheme.bodySmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
-            textAlign: TextAlign.center,
-          ),
+          // Join goes away once the request is stored, so announce the
+          // result in its place.
+          if (message == requested.value)
+            Semantics(
+              liveRegion: true,
+              label: message,
+              child: ExcludeSemantics(child: noticeText),
+            )
+          else
+            noticeText,
           if (canJoin && requested.value == null)
             FilledButton(
               key: const ValueKey('channel-join-button'),

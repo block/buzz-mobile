@@ -826,6 +826,9 @@ Future<_NonMemberAddOutcome> _addMentionedNonMembers(
     } on StateError {
       rethrow;
     } on MembershipRequestPending catch (request) {
+      // Only the requested adds stay outside. Anyone the batch did add, such
+      // as a person who joined while the prompt was open, is a member now and
+      // keeps the notifying tag.
       notAdded.addAll(request.requested);
       requests.add(request.message);
     } catch (error) {
@@ -834,7 +837,7 @@ Future<_NonMemberAddOutcome> _addMentionedNonMembers(
           ..addAll(error.failures.keys)
           ..addAll(error.requested);
         if (error.requested.isNotEmpty) {
-          requests.add('Add requested. The membership authority will decide.');
+          requests.add(addRequestedMessage);
         }
       } else {
         notAdded.addAll(pubkeys);
@@ -1028,15 +1031,14 @@ class _OutgoingMentions {
       canAddMembers: scan.canAddMembers,
     );
     demote(outcome.notAdded);
-    if (outcome.errors.isNotEmpty) {
+    // Say both outcomes: a refusal must not hide that someone else's add is
+    // only a request, which won't notify them either. Batches repeat the
+    // request sentence, so say it once.
+    final notices = [...outcome.errors, ...outcome.requests.toSet()];
+    if (notices.isNotEmpty) {
       messenger?.showFeedbackSnackBar(
-        SnackBar(content: Text(outcome.errors.join(' '))),
-        kind: ToastKind.error,
-      );
-    } else if (outcome.requests.isNotEmpty) {
-      messenger?.showFeedbackSnackBar(
-        SnackBar(content: Text(outcome.requests.toSet().join(' '))),
-        kind: ToastKind.generic,
+        SnackBar(content: Text(notices.join(' '))),
+        kind: outcome.errors.isEmpty ? ToastKind.generic : ToastKind.error,
       );
     }
   }

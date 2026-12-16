@@ -6640,11 +6640,17 @@ void main() {
                 if (attempts == 1) {
                   throw const AddMembersException({_directoryBob: 'rejected'});
                 }
+                // NIP-MA: the retry is stored as a request, not applied.
+                throw const MembershipRequestPending(
+                  addRequestedMessage,
+                  requested: {_directoryBob},
+                );
               },
             ),
           ),
         );
         await tester.pumpAndSettle();
+        final semantics = tester.ensureSemantics();
 
         await tester.tap(
           find.byKey(const ValueKey('channel-header-settings-trigger')),
@@ -6724,6 +6730,26 @@ void main() {
           [_directoryAlice, _directoryBob],
           [_directoryBob],
         ]);
+        // A request is a result, not a failure: the sheet stays open and says
+        // so, nothing is left selected, and a screen reader hears it.
+        expect(find.text(addRequestedMessage), findsOneWidget);
+        expect(find.byType(InputChip), findsNothing);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(const ValueKey('add-channel-members-submit')),
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel(addRequestedMessage))
+              .flagsCollection
+              .isLiveRegion,
+          isTrue,
+        );
+        semantics.dispose();
       },
     );
 
@@ -7012,6 +7038,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final semantics = tester.ensureSemantics();
       await tester.tap(find.byKey(const ValueKey('channel-join-button')));
       await tester.pumpAndSettle();
       expect(
@@ -7020,6 +7047,19 @@ void main() {
       );
       expect(find.byKey(const ValueKey('channel-join-button')), findsNothing);
       expect(find.text('Message'), findsNothing);
+      // Join is gone, so a screen reader hears the result instead.
+      expect(
+        tester
+            .getSemantics(
+              find.bySemanticsLabel(
+                'Join requested. The membership authority will decide.',
+              ),
+            )
+            .flagsCollection
+            .isLiveRegion,
+        isTrue,
+      );
+      semantics.dispose();
     });
 
     testWidgets('a guest-join channel reads as read-only with no Join', (

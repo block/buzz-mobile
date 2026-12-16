@@ -1065,6 +1065,73 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  // NIP-MA: the channel's membership authority stores a join or leave as a
+  // request. The details sheet is still open, so the notice must show above
+  // it, where the page's snackbar would be covered.
+  for (final (name, member, action, confirm, notice) in [
+    (
+      'a leave',
+      true,
+      'Leave conversation',
+      'Leave',
+      'Leave requested. The membership authority will decide.',
+    ),
+    (
+      'a join',
+      false,
+      'Join conversation',
+      null,
+      'Join requested. The membership authority will decide.',
+    ),
+  ]) {
+    testWidgets('$name stored as a request is said above the details sheet', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      Future<void> pending(String _) async =>
+          throw MembershipRequestPending(notice);
+      await tester.pumpWidget(
+        _modalApp(
+          channel: _channel(isMember: member),
+          details: true,
+          loadMembers: () async => [
+            ChannelMember(
+              pubkey: _currentPubkey,
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+          createChannelActions: (ref) =>
+              _FakeChannelActions(ref, onLeave: pending, onJoin: pending),
+        ),
+      );
+      await tester.tap(find.text('Open actions'));
+      await tester.pumpAndSettle();
+      final row = find.text(action);
+      await tester.dragUntilVisible(
+        row,
+        find.byType(Scrollable).last,
+        const Offset(0, -200),
+      );
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      if (confirm != null) {
+        await tester.tap(find.widgetWithText(FilledButton, confirm));
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.byType(ChannelDetailsPage), findsOneWidget);
+      expect(find.text(notice), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      final label = find.bySemanticsLabel(notice);
+      expect(label, findsOneWidget);
+      expect(tester.getSemantics(label).flagsCollection.isLiveRegion, isTrue);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      semantics.dispose();
+    });
+  }
+
   testWidgets('Manage refreshes metadata after saving from actions', (
     tester,
   ) async {
@@ -1596,17 +1663,24 @@ class _FakeChannelActions extends ChannelActions {
   onUpdateChannel;
 
   final Future<void> Function(String)? onSetCanvas;
+  final Future<void> Function(String)? onLeave;
+  final Future<void> Function(String)? onJoin;
 
-  _FakeChannelActions(Ref ref, {this.onUpdateChannel, this.onSetCanvas})
-    : super(
-        ref: ref,
-        session: ref.read(relaySessionProvider.notifier),
-        signedEventRelay: SignedEventRelay(
-          session: ref.read(relaySessionProvider.notifier),
-          nsec: null,
-        ),
-        currentPubkey: _currentPubkey,
-      );
+  _FakeChannelActions(
+    Ref ref, {
+    this.onUpdateChannel,
+    this.onSetCanvas,
+    this.onLeave,
+    this.onJoin,
+  }) : super(
+         ref: ref,
+         session: ref.read(relaySessionProvider.notifier),
+         signedEventRelay: SignedEventRelay(
+           session: ref.read(relaySessionProvider.notifier),
+           nsec: null,
+         ),
+         currentPubkey: _currentPubkey,
+       );
 
   @override
   Future<void> updateChannel({
@@ -1631,7 +1705,14 @@ class _FakeChannelActions extends ChannelActions {
   Future<void> leaveChannel(
     String channelId, {
     Future<bool> Function()? mayPublish,
-  }) async {}
+  }) async {
+    await onLeave?.call(channelId);
+  }
+
+  @override
+  Future<void> joinChannel(String channelId) async {
+    await onJoin?.call(channelId);
+  }
 
   @override
   Future<void> archiveChannel(String channelId) async {}

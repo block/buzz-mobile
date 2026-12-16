@@ -61,9 +61,8 @@ class MembershipRequestPending implements Exception {
 
   final String message;
 
-  /// For an add, the pubkeys the relay stored as requests. The rest of the
-  /// batch got an ordinary OK: a target already listed at the requested role
-  /// is not stored as a request (NIP-MA), so it is a member now.
+  /// For an add, the pubkeys stored as requests. The rest of the batch, if
+  /// any, was applied.
   final Set<String> requested;
 
   @override
@@ -82,6 +81,10 @@ void _throwIfRequested(NostrEvent ok, String message) {
 }
 
 const _authorityDecides = 'The membership authority will decide.';
+
+/// What an add stored as a request says. One sentence for every batch, so a
+/// message that gathers several batches can say it once.
+const addRequestedMessage = 'Add requested. $_authorityDecides';
 
 /// How long a DM agent refusal waits for profiles before naming with what
 /// it has.
@@ -318,10 +321,7 @@ class ChannelActions {
       throw AddMembersException(failures, requested: requested);
     }
     if (requested.isNotEmpty) {
-      throw MembershipRequestPending(
-        'Add requested. $_authorityDecides',
-        requested: requested,
-      );
+      throw MembershipRequestPending(addRequestedMessage, requested: requested);
     }
   }
 
