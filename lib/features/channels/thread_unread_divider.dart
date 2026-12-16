@@ -1,6 +1,7 @@
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/read_state/message_read_state.dart';
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import 'channels_provider.dart';
@@ -107,10 +108,12 @@ bool _wasUnread(
 ) =>
     (event.rootId == null || event.rootId == args.rootId) &&
     event.createdAt >
-        (observedUnreadEventReadAt(
-              event,
-              args.channelId,
-              readState.effectiveTimestamp,
+        (effectiveMessageReadAt(
+              readState,
+              channelId: args.channelId,
+              messageId: event.id,
+              threadRootId: args.rootId,
+              channelCatchUp: event.channelCatchUp,
             ) ??
             0);
 
