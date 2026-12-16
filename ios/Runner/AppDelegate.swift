@@ -83,6 +83,7 @@ import os.log
   ) -> Bool {
     // Age checking and notification restoration run asynchronously from
     // Flutter. No age-related storage or platform request may delay launch.
+    SemanticsScrollToTop.install()
     UNUserNotificationCenter.current().delegate = self
     BuzzNotificationReplyBridge.registerCategory()
     QuickSendBridge.shared.startEngine = { [weak self] in self?.ensureEngine() }
