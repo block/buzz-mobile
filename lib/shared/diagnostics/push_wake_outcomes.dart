@@ -111,6 +111,9 @@ Future<void> countPushWakeOutcomes(
   }
 }
 
+/// The furthest a [DateTime] reaches from the epoch, in milliseconds.
+const _latestMillis = 8640000000000000;
+
 /// Reads one outcome file, as `BuzzPushWakeOutcome` in BuzzPushKit writes it.
 /// Throws [FormatException] for anything else.
 PushWakeCount parsePushWakeOutcome(String text, {required DateTime now}) {
@@ -129,7 +132,10 @@ PushWakeCount parsePushWakeOutcome(String text, {required DateTime now}) {
       name == null ? null : value(values, name);
   final receivedAt = json['received_at_ms'];
   final durationMillis = json['duration_ms'];
-  if (receivedAt is! int || durationMillis is! int || durationMillis < 0) {
+  if (receivedAt is! int ||
+      receivedAt.abs() > _latestMillis ||
+      durationMillis is! int ||
+      durationMillis < 0) {
     throw const FormatException('a push wake outcome has no valid times');
   }
   final outcome = value(PushWakeOutcome.values, json['outcome']);

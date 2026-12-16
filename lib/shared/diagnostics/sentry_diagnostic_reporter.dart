@@ -60,14 +60,14 @@ class SentryDiagnosticReporter implements DiagnosticReporter {
         'failure': SentryAttribute.string(failure.name),
       'age': SentryAttribute.string(wake.age.name),
     };
-    _metrics
-      ..count('push.wake', 1, attributes: attributes)
-      ..distribution(
-        'push.wake.duration',
-        wake.duration.inMicroseconds / 1000,
-        unit: SentryMetricUnit.millisecond,
-        attributes: attributes,
-      );
+    // Every wake has a duration, so the distribution's own count is the
+    // count of wakes; a separate counter would only double what is sent.
+    _metrics.distribution(
+      'push.wake.duration',
+      wake.duration.inMicroseconds / 1000,
+      unit: SentryMetricUnit.millisecond,
+      attributes: attributes,
+    );
     return null;
   });
 

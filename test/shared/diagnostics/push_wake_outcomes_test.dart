@@ -109,6 +109,7 @@ void main() {
       ('a failure kind without a relay failure', _record(failure: 'timeout')),
       ('an unknown failure kind', _record(reason: 'relayFailed', failure: 'x')),
       ('a time as text', _record(receivedAt: '1797000000000')),
+      ('a time no date can hold', _record(receivedAt: 8640000000000001)),
       ('no duration', _record(duration: null)),
       ('a negative duration', _record(duration: -1)),
     ];
@@ -252,7 +253,7 @@ void main() {
     ]);
   });
 
-  test('a wake is sent as a count and a duration with its attributes', () {
+  test('a wake is sent as one duration with its attributes', () {
     final metrics = _RecordingMetrics();
     SentryDiagnosticReporter(hub: HubAdapter(), metrics: metrics).countPushWake(
       const PushWakeCount(
@@ -267,7 +268,6 @@ void main() {
     const attributes =
         'outcome=generic reason=relayFailed failure=timeout age=underADay';
     expect(metrics.sent, [
-      ('push.wake', 1, null, attributes),
       ('push.wake.duration', 16100.0, SentryMetricUnit.millisecond, attributes),
     ]);
   });
