@@ -286,9 +286,10 @@ List<NostrEvent> _latestChannelEvents(
     if (id == null) continue;
     final current = latestById[id];
     if (current == null ||
-        event.createdAt > current.createdAt ||
-        (event.createdAt == current.createdAt &&
-            event.id.compareTo(current.id) < 0)) {
+        isNewerChannelRevision(
+          channelRevisionOf(event),
+          channelRevisionOf(current),
+        )) {
       latestById[id] = event;
     }
   }
@@ -824,7 +825,12 @@ class _SavedDirectory {
   /// displaced by another.
   Future<void>? checking;
 
+  /// Channels deleted while no directory was held, which a restore of the
+  /// saved copy leaves out.
+  final forgotten = <String>{};
+
   void reset() {
+    forgotten.clear();
     scope = null;
     fullAt = null;
     readAt = null;
@@ -852,6 +858,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
   }) {
     final now = _lifecycleRef.read(channelDirectoryClockProvider)();
     final metas = _directoryMetas = _discoverableChannelEvents(served);
+    _metadataValues.offer(metas);
     _savedDirectory.scope = scope;
     if (readStartedAt != null) {
       _savedDirectory.readAt = readStartedAt.millisecondsSinceEpoch ~/ 1000;
@@ -881,14 +888,6 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
         });
   }
 
-  /// Installs a read of the whole directory as this scope's directory.
-  void _installFullRead(_DirectoryRead read, String scope) => _installDirectory(
-    read.metas,
-    scope,
-    readStartedAt: read.startedAt,
-    full: true,
-  );
-
   /// Restores this scope's saved directory into the list, unless the
   /// notifier already holds it. Returns whether a directory is now held.
   Future<bool> _restoreSavedDirectory(String scope) async {
@@ -906,11 +905,22 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     if (saved == null) return false;
     // Filtered again, so a copy saved under older rules holds nothing the
     // current rules exclude.
-    _directoryMetas = _discoverableChannelEvents(saved.metas);
+    final restored = _discoverableChannelEvents(saved.metas);
+    final forgotten = {..._savedDirectory.forgotten};
+    _savedDirectory.forgotten.clear();
+    _directoryMetas = [
+      for (final event in restored)
+        if (!forgotten.contains(event.getTagValue('d'))) event,
+    ];
+    _metadataValues.offer(_directoryMetas);
     _savedDirectory
       ..scope = scope
       ..fullAt = saved.fullAt
       ..readAt = saved.readAt;
+    // A copy saved before a delete is saved again without it.
+    if (_directoryMetas.length != restored.length) {
+      _installDirectory(_directoryMetas, scope);
+    }
     // A load that started meanwhile owns the status until it settles.
     final status = _refreshCoordinator.loadStatus();
     if (!status.isLoading(scope)) status.markLoaded(scope);
@@ -1043,22 +1053,6 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     _mergeDirectoryIntoList();
   }
 
-  /// Drops [channelId] from the held directory and from the list's unjoined
-  /// channels, as when opening it finds the relay no longer serves it.
-  void _forgetDirectoryChannel(String channelId) {
-    final scope = _savedDirectory.scope;
-    if (scope == null ||
-        !_directoryMetas.any((event) => event.getTagValue('d') == channelId)) {
-      return;
-    }
-    _refreshCoordinator.forget(channelId);
-    _installDirectory([
-      for (final event in _directoryMetas)
-        if (event.getTagValue('d') != channelId) event,
-    ], scope);
-    _mergeDirectoryIntoList();
-  }
-
   /// Downloads only the open-channel directory and merges it into the list
   /// [current] returns once it lands, for a list that already has its
   /// memberships. Joined channels keep their entries; live updates keep them
@@ -1098,6 +1092,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     };
     channels.removeWhere((channel) => !channel.isMember);
     final memberIds = {for (final channel in channels) channel.id};
+    final shown = _lifecycleRef.read(channelMetadataValuesProvider);
     for (final event in _latestChannelEvents(_directoryMetas, kind: 39000)) {
       final data = ChannelData.fromEvent(event);
       if (memberIds.contains(data.id) ||
@@ -1105,7 +1100,8 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
           data.channelType == 'dm') {
         continue;
       }
-      final channel = _channelFromMeta(event, data, isMember: false);
+      final built = _channelFromMeta(event, data, isMember: false);
+      final channel = shown[data.id]?.applyTo(built) ?? built;
       final lastMessageAt = previous[data.id]?.lastMessageAt;
       channels.add(
         lastMessageAt == null

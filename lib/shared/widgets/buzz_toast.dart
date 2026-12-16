@@ -34,11 +34,13 @@ class _ToastCoordinator extends ValueNotifier<bool> {
 /// Shows brief feedback above routes and modal sheets.
 /// A new notice replaces the current one instead of building a stale queue.
 /// Supported portrait iPhones morph from the Dynamic Island automatically.
+/// [onRetry] adds one action, labelled [actionLabel] (such as "Undo").
 void showBuzzToast(
   BuildContext context,
   String message, {
   ToastKind kind = ToastKind.generic,
   VoidCallback? onRetry,
+  String actionLabel = 'Retry',
   Rect? islandOrigin,
   double islandSpeed = 0.75,
 }) {
@@ -53,6 +55,7 @@ void showBuzzToast(
         islandOrigin: islandOrigin,
         islandSpeed: islandSpeed,
         onDismiss: handle.remove,
+        actionLabel: actionLabel,
         onRetry: onRetry == null
             ? null
             : () {

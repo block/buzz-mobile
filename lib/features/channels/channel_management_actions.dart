@@ -547,24 +547,30 @@ class ChannelActions {
     await _finishConfirmedRemoval(channelId, scope);
   }
 
-  /// Updates the user-editable channel metadata and refreshes cached details.
+  /// Updates the user-editable channel metadata. The new values show at once
+  /// and stay once the relay accepts them (see [PendingChannelEdits]).
   Future<void> updateChannel({
     required String channelId,
     String? name,
     String? description,
   }) async {
     _ensureCommunityValid();
-    await _signedEventRelay.submit(
-      kind: 9002,
-      content: '',
-      tags: buildUpdateChannelTags(
-        channelId: channelId,
-        name: name,
-        description: description,
-      ),
+    await _ref.read(pendingChannelEditsProvider.notifier).run(
+      channelId,
+      PendingChannelEdit.details(name: name, description: description),
+      () async {
+        _ensureCommunityValid();
+        await _signedEventRelay.submit(
+          kind: 9002,
+          content: '',
+          tags: buildUpdateChannelTags(
+            channelId: channelId,
+            name: name,
+            description: description,
+          ),
+        );
+      },
     );
-    _ensureCommunityValid();
-    await _refreshChannelState(channelId);
   }
 
   Future<void> convertSolo(
@@ -624,34 +630,60 @@ class ChannelActions {
   Future<void> unarchiveChannel(String channelId) =>
       _setChannelArchived(channelId, archived: false);
 
+  /// Shows the new archived state at once; it stays once the relay accepts
+  /// it (see [PendingChannelEdits]).
   Future<void> _setChannelArchived(
     String channelId, {
     required bool archived,
   }) async {
     _ensureCommunityValid();
-    await _signedEventRelay.submit(
-      kind: 9002,
-      content: '',
-      tags: buildSetChannelArchivedTags(channelId, archived: archived),
+    await _ref.read(pendingChannelEditsProvider.notifier).run(
+      channelId,
+      PendingChannelEdit.archive(archived: archived),
+      () async {
+        _ensureCommunityValid();
+        await _signedEventRelay.submit(
+          kind: 9002,
+          content: '',
+          tags: buildSetChannelArchivedTags(channelId, archived: archived),
+        );
+      },
     );
-    _ensureCommunityValid();
-    await _refreshChannelState(channelId);
   }
 
-  /// Deletes the channel and refreshes its cached state.
+  /// Deletes the channel. It leaves the list at once and comes back if the
+  /// relay rejects the delete; its saved messages are removed only once the
+  /// relay confirms.
   Future<void> deleteChannel(String channelId) async {
     _ensureCommunityValid();
     final scope = _ref.read(savedMessageScopeProvider);
-    await _signedEventRelay.submit(
-      kind: 9008,
-      content: '',
-      tags: buildDeleteChannelTags(channelId),
+    await _ref.read(pendingChannelEditsProvider.notifier).run(
+      channelId,
+      PendingChannelEdit.delete(),
+      () async {
+        _ensureCommunityValid();
+        await _signedEventRelay.submit(
+          kind: 9008,
+          content: '',
+          tags: buildDeleteChannelTags(channelId),
+        );
+        // Before the write settles, so the list read it triggers already
+        // leaves the channel out.
+        await _noteConfirmedRemoval(channelId, scope);
+      },
     );
-    _ensureCommunityValid();
-    await _finishConfirmedRemoval(channelId, scope);
   }
 
   Future<void> _finishConfirmedRemoval(
+    String channelId,
+    SavedMessageScope? scope,
+  ) async {
+    await _noteConfirmedRemoval(channelId, scope);
+    await _refreshChannelState(channelId);
+  }
+
+  /// Forgets a channel the relay confirmed this account left or deleted.
+  Future<void> _noteConfirmedRemoval(
     String channelId,
     SavedMessageScope? scope,
   ) async {
@@ -664,7 +696,6 @@ class ChannelActions {
     }
     _ensureCommunityValid();
     _ref.read(channelsProvider.notifier).noteConfirmedRemoval(channelId);
-    await _refreshChannelState(channelId);
   }
 
   Future<void> setCanvas({

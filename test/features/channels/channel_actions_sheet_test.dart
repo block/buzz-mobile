@@ -8,11 +8,13 @@ import 'dart:convert';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channel_metadata_values.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_storage.dart';
 import 'package:buzz/features/channels/channel_sections/workspace_layout.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/manage_channel_sheet.dart';
+import 'package:buzz/features/channels/pending_channel_edits.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -20,6 +22,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/buzz_action_tile.dart';
 import 'package:buzz/shared/widgets/app_list_card.dart';
+import 'package:buzz/shared/widgets/buzz_toast_host.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -68,6 +71,7 @@ Widget _app({
   ],
   child: MaterialApp(
     theme: AppTheme.light(),
+    builder: (context, child) => BuzzToastHost(child: child!),
     home: Scaffold(
       body: ChannelActionsSheet(channel: channel, isUnread: isUnread),
     ),
@@ -84,8 +88,10 @@ Widget _modalApp({
   Future<ChannelCanvas>? pendingCanvas,
   List<Override>? sectionOverrides,
   String? sectionId,
+  bool listed = false,
 }) => ProviderScope(
   overrides: [
+    if (listed) channelsProvider.overrideWith(() => _ListedChannels(channel)),
     currentPubkeyProvider.overrideWith((ref) => _currentPubkey),
     channelMembersProvider(channel.id).overrideWith((ref) => loadMembers()),
     ...sectionOverrides ??
@@ -110,6 +116,7 @@ Widget _modalApp({
   ],
   child: MaterialApp(
     theme: AppTheme.light(),
+    builder: (context, child) => BuzzToastHost(child: child!),
     home: Builder(
       builder: (context) => Scaffold(
         body: TextButton(
@@ -642,12 +649,15 @@ void main() {
     expect(find.text('Delete conversation'), findsNothing);
 
     await tester.tap(find.text('Unarchive conversation'));
-    await tester.pumpAndSettle();
-    expect(find.text('Unarchive #general?'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, 'Unarchive'));
-    await tester.pumpAndSettle();
+    await tester.pump();
 
+    expect(find.text('Unarchive #general?'), findsNothing);
     expect(actions.unarchivedChannelId, 'channel-id');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Conversation unarchived'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await tester.pump();
+    expect(actions.archivedChannelId, 'channel-id');
   });
 
   testWidgets('owned non-owner agent grants no lifecycle actions', (
@@ -1071,6 +1081,7 @@ void main() {
     await tester.pumpWidget(
       _modalApp(
         channel: _channel(),
+        listed: true,
         loadMembers: () async => [
           ChannelMember(
             pubkey: _currentPubkey,
@@ -1085,6 +1096,24 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // The list read offers the channel's revision, as the relay's does, so
+    // the accepted edit is written into it.
+    ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold).first),
+    ).read(channelMetadataValuesProvider.notifier).offer([
+      NostrEvent(
+        id: 'meta-1',
+        pubkey: 'relay',
+        createdAt: 1,
+        kind: 39000,
+        tags: [
+          ['d', 'channel-id'],
+          ['name', 'general'],
+        ],
+        content: '',
+        sig: 'sig',
+      ),
+    ]);
     await tester.tap(find.text('Open actions'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Manage conversation'));
@@ -1110,7 +1139,8 @@ void main() {
   });
 
   testWidgets(
-    'native channel editor shares the profile form and retains failed drafts',
+    'native channel editor shares the profile form and closes on Save, '
+    'even when the save then fails',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -1121,8 +1151,8 @@ void main() {
             presentations.add(
               Map<Object?, Object?>.from(call.arguments as Map),
             );
-            // Cancel instead of looping if a failed save keeps re-presenting.
-            if (call.method != 'presentChannel' || presentations.length > 2) {
+            // Cancel instead of looping if a failed save re-presents.
+            if (call.method != 'presentChannel' || presentations.length > 1) {
               return {'action': 'cancel'};
             }
             return {
@@ -1151,23 +1181,17 @@ void main() {
             ref,
             onUpdateChannel: (_, name, description) async {
               updates.add((name, description));
-              if (updates.length == 1) throw Exception('offline');
+              throw Exception('offline');
             },
           ),
         ),
       );
       await tester.pumpAndSettle();
       await selectNativeManageChannel(tester);
-      expect(updates, [
-        ('renamed', 'Updated description'),
-        ('renamed', 'Updated description'),
-      ]);
-      expect(presentations, hasLength(2));
+      expect(updates, [('renamed', 'Updated description')]);
+      expect(presentations, hasLength(1));
       expect(presentations.first['title'], 'Edit conversation');
       expect(presentations.first['multiline'], false);
-      expect(presentations.last['initialValue'], 'renamed');
-      expect(presentations.last['allowUnchangedSubmission'], true);
-      expect(presentations.last['description'], 'Updated description');
       expect(find.byType(ManageChannelSheet), findsNothing);
       debugDefaultTargetPlatformOverride = null;
     },
@@ -1597,25 +1621,32 @@ class _FakeChannelActions extends ChannelActions {
 
   final Future<void> Function(String)? onSetCanvas;
 
-  _FakeChannelActions(Ref ref, {this.onUpdateChannel, this.onSetCanvas})
+  _FakeChannelActions(this._ref, {this.onUpdateChannel, this.onSetCanvas})
     : super(
-        ref: ref,
-        session: ref.read(relaySessionProvider.notifier),
+        ref: _ref,
+        session: _ref.read(relaySessionProvider.notifier),
         signedEventRelay: SignedEventRelay(
-          session: ref.read(relaySessionProvider.notifier),
+          session: _ref.read(relaySessionProvider.notifier),
           nsec: null,
         ),
         currentPubkey: _currentPubkey,
       );
 
+  final Ref _ref;
+
+  /// Shows the edit the way the real write does, pending over the list.
   @override
   Future<void> updateChannel({
     required String channelId,
     String? name,
     String? description,
-  }) async {
-    await onUpdateChannel?.call(channelId, name, description);
-  }
+  }) => _ref
+      .read(pendingChannelEditsProvider.notifier)
+      .run(
+        channelId,
+        PendingChannelEdit.details(name: name, description: description),
+        () async => onUpdateChannel?.call(channelId, name, description),
+      );
 
   @override
   Future<void> setCanvas({
@@ -1633,8 +1664,12 @@ class _FakeChannelActions extends ChannelActions {
     Future<bool> Function()? mayPublish,
   }) async {}
 
+  String? archivedChannelId;
+
   @override
-  Future<void> archiveChannel(String channelId) async {}
+  Future<void> archiveChannel(String channelId) async {
+    archivedChannelId = channelId;
+  }
 
   @override
   Future<void> unarchiveChannel(String channelId) async {
@@ -1643,6 +1678,19 @@ class _FakeChannelActions extends ChannelActions {
 }
 
 /// Lists the sheet's channel with whatever [latest] holds when asked.
+/// A relay list holding just [channel], which never reloads.
+class _ListedChannels extends ChannelsNotifier {
+  _ListedChannels(this.channel);
+
+  final Channel channel;
+
+  @override
+  Future<List<Channel>> build() async => [channel];
+
+  @override
+  Future<void> refresh({bool fetchDirectory = false}) async {}
+}
+
 class _KnownTimesChannels extends ChannelsNotifier {
   int? latest;
 

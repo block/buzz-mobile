@@ -126,6 +126,8 @@ import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/pending_channel_edits.dart';
+import 'package:buzz/features/channels/channel_metadata_values.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -7323,6 +7325,25 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // The list read offers the channel's revision, as the relay's does, so
+      // the accepted edit is written into it.
+      ProviderScope.containerOf(
+        tester.element(find.byType(Scaffold).first),
+      ).read(channelMetadataValuesProvider.notifier).offer([
+        NostrEvent(
+          id: 'meta-1',
+          pubkey: 'relay',
+          createdAt: 1,
+          kind: 39000,
+          tags: [
+            ['d', _channelId],
+            ['name', 'general'],
+            ['about', 'General discussion'],
+          ],
+          content: '',
+          sig: 'sig',
+        ),
+      ]);
 
       await tester.tap(
         find.byKey(const ValueKey('channel-header-settings-trigger')),
@@ -20039,6 +20060,64 @@ void main() {
       expect(badge, findsNothing);
     });
 
+    // The header shows the channel's shared value, the newest revision any
+    // read has seen, whether or not the chat is joined.
+    for (final joined in [true, false]) {
+      testWidgets('the header of ${joined ? 'a joined' : 'an unjoined'} chat '
+          "shows the newest revision's name, description and archive state", (
+        tester,
+      ) async {
+        final general = Channel(
+          id: _channelId,
+          name: 'general',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'self',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: joined,
+        );
+        NostrEvent revision(int at, {required String name}) => NostrEvent(
+          id: 'meta-$at',
+          pubkey: 'relay',
+          createdAt: at,
+          kind: 39000,
+          tags: [
+            ['d', _channelId],
+            ['name', name],
+            if (name == 'renamed') ...[
+              ['about', 'new topic'],
+              ['archived', 'true'],
+            ],
+          ],
+          content: '',
+          sig: 'sig',
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            channel: general,
+            channelsNotifier: _FakeChannelsNotifier([general]),
+            channelDetails: () => ChannelDetails.fromChannel(general),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final values = ProviderScope.containerOf(
+          tester.element(find.byType(Scaffold).first),
+        ).read(channelMetadataValuesProvider.notifier);
+        values.offer([revision(2, name: 'renamed')]);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('renamed'), findsWidgets);
+        expect(find.textContaining('general'), findsNothing);
+        // An older revision read later doesn't take it back.
+        values.offer([revision(1, name: 'general')]);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('renamed'), findsWidgets);
+        expect(find.textContaining('general'), findsNothing);
+      });
+    }
+
     testWidgets('an idle chat counts its cleanup down each minute', (
       tester,
     ) async {
@@ -27819,7 +27898,7 @@ class _FakeChannelActions extends ChannelActions {
   onUpdateChannel;
 
   _FakeChannelActions(
-    Ref ref, {
+    this._ref, {
     this.onJoinChannel,
     this.onRecheckJoin,
     this.onLeaveChannel,
@@ -27827,14 +27906,16 @@ class _FakeChannelActions extends ChannelActions {
     this.onAddMembers,
     this.onUpdateChannel,
   }) : super(
-         ref: ref,
-         session: ref.read(relaySessionProvider.notifier),
+         ref: _ref,
+         session: _ref.read(relaySessionProvider.notifier),
          signedEventRelay: SignedEventRelay(
-           session: ref.read(relaySessionProvider.notifier),
-           nsec: ref.read(relayConfigProvider).nsec,
+           session: _ref.read(relaySessionProvider.notifier),
+           nsec: _ref.read(relayConfigProvider).nsec,
          ),
          currentPubkey: 'self',
        );
+
+  final Ref _ref;
 
   @override
   Future<void> joinChannel(String channelId) async {
@@ -27875,13 +27956,18 @@ class _FakeChannelActions extends ChannelActions {
   }
 
   @override
+  /// Shows the edit the way the real write does, pending over the list.
   Future<void> updateChannel({
     required String channelId,
     String? name,
     String? description,
-  }) async {
-    await onUpdateChannel?.call(channelId, name, description);
-  }
+  }) => _ref
+      .read(pendingChannelEditsProvider.notifier)
+      .run(
+        channelId,
+        PendingChannelEdit.details(name: name, description: description),
+        () async => onUpdateChannel?.call(channelId, name, description),
+      );
 }
 
 class _RecordingNavigatorObserver extends NavigatorObserver {
