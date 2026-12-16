@@ -1065,6 +1065,29 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  // NIP-MA: the long-press sheet opens without a conversation, so it must not
+  // start the channel's metadata read, which main never sends from here. It
+  // shows the authority the channel list already has.
+  testWidgets('channel details sheet does not start a metadata read', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _modalApp(
+        channel: _channel(),
+        details: true,
+        loadMembers: () async => [],
+        createChannelActions: (ref) => _FakeChannelActions(ref),
+      ),
+    );
+    await tester.tap(find.text('Open actions'));
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ChannelDetailsPage)),
+    );
+    expect(container.exists(channelDetailsProvider(_channel().id)), isFalse);
+  });
+
   // NIP-MA: the channel's membership authority stores a join or leave as a
   // request. The details sheet may still be open, so the notice must show
   // above it, where the page's snackbar would be covered, and it may be gone
