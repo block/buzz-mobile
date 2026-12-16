@@ -200,7 +200,7 @@ class CatchUpPage extends HookConsumerWidget {
     );
     final showLoadingHeader = useState(feedPending);
     useEffect(() {
-      if (feedPending || reducedMotion || (cached && segmentControl == null)) {
+      if (feedPending || reducedMotion || cached) {
         showLoadingHeader.value = feedPending;
         reveal.value = feedPending ? 0 : 1;
         return null;
@@ -213,7 +213,7 @@ class CatchUpPage extends HookConsumerWidget {
         reveal.forward();
       });
       return () => active = false;
-    }, [feedPending, reducedMotion, cached, segmentControl == null]);
+    }, [feedPending, reducedMotion, cached]);
     final cardsInteractive = useListenableSelector(
       reveal,
       () => reveal.value == 1,
