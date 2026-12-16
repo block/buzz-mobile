@@ -40,11 +40,28 @@ EditAuthority useEditAuthority(WidgetRef ref, List<NostrEvent> events) {
     }
     return null;
   }, [authors, connected]);
+  return _watchEvidence(ref.watch, needs);
+}
+
+/// [useEditAuthority] for a provider: watches through [ref] the evidence the
+/// cross-signer edits in [events] need, so the provider is built again when
+/// the evidence changes.
+///
+/// Asks for no profiles. The page that shows the channel does, through
+/// [useEditAuthority].
+EditAuthority watchEditAuthority(Ref ref, List<NostrEvent> events) =>
+    _watchEvidence(ref.watch, editAuthorityNeeds(events));
+
+EditAuthority _watchEvidence(
+  T Function<T>(ProviderListenable<T> provider) watch,
+  EditAuthorityNeeds needs,
+) {
+  final authors = needs.owners.join(',');
   return (
     owners: authors.isEmpty
         ? const <String, String>{}
-        : ref.watch(_editOwnersProvider(authors)),
-    relayKey: needs.relayKey ? ref.watch(editRelayKeyProvider) : null,
+        : watch(_editOwnersProvider(authors)),
+    relayKey: needs.relayKey ? watch(editRelayKeyProvider) : null,
   );
 }
 
