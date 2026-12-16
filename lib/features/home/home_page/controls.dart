@@ -617,7 +617,15 @@ class _InboxTipAnchor extends HookConsumerWidget {
     // A late UIKit measurement moves an existing tip without replaying
     // the reveal or treating the saved preference as a dismissal.
     final anchor = useRef(Offset.zero);
-    useEffect(() => remove, eligibility);
+    // Removing the tip also ends its fade; the reveal effect's cleanup
+    // runs first and still sees the entry.
+    useEffect(
+      () => () {
+        remove();
+        reveal.stop();
+      },
+      eligibility,
+    );
     useEffect(() {
       if (!active ||
           (entry.value == null && prefs.containsKey(key)) ||

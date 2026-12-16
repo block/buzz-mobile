@@ -4673,9 +4673,29 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.text('Your Inbox, your way'), findsNothing);
-    await tester.pumpAndSettle();
+    await settleTip(tester);
     expect(opacity(), 1);
     expect(prefs.getBool('inbox.optionsTip.v2'), isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox tip resize mid-fade stops the fade', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+    tester.view.physicalSize = const Size(390, 800);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Your Inbox, your way'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.binding.transientCallbackCount, 0);
+    await settleTip(tester);
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Inbox accepts All Activity before the fade', (tester) async {
@@ -4685,7 +4705,8 @@ void main() {
     await tester.pumpWidget(await buildHome(tipSeen: false));
     await tester.pump();
     final prefs = await SharedPreferences.getInstance();
-    await tester.pump(const Duration(microseconds: 408333));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(microseconds: 8333));
     await tester.tap(find.text('All Activity'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
