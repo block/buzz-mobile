@@ -176,6 +176,73 @@ void main() {
     expect(markerFrame, profileFrame);
   });
 
+  testWidgets('a pause before the first profile frame keeps the native sheet', (
+    tester,
+  ) async {
+    const channel = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    late int id;
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (_) async => null,
+    );
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'prepare') {
+        id = call.arguments['id'] as int;
+        // The app backgrounds after native preparation, before Flutter
+        // produces the pushed frame.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        return 'buzz/profile_frame';
+      }
+      return true;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+    Future<void> display({required bool restoring}) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('frame', {'id': id, 'restoring': restoring}),
+        ),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showNativeProfileSheet<void>(
+              context: context,
+              fallback: () async {
+                calls.add('fallback');
+              },
+              builder: (_) => const Text('Native profile'),
+            ),
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pump(const Duration(milliseconds: 2200));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    await display(restoring: false);
+    expect(calls, ['prepare', 'present']);
+
+    final restored = dismissNativeProfilesForNavigation();
+    await tester.pumpAndSettle();
+    await restored;
+    expect(calls, ['prepare', 'present', 'dismiss', 'reveal']);
+  });
+
   testWidgets('native scroll range includes the minimized huddle inset', (
     tester,
   ) async {
