@@ -7,7 +7,7 @@ import '../channels/timeline_message.dart';
 import 'forum_models.dart';
 
 /// The most desktop and agent posts kept for one forum.
-const _keptPosts = 50;
+const _retainedPostLimit = 50;
 
 /// How far the channel's own read of its history has come, as the forum
 /// list reports it.
@@ -86,7 +86,7 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     if (channel.isAccessDenied) {
       _forgetPosts();
     } else {
-      _posts = _withLoaded(messages.value ?? const []);
+      _posts = _mergeAndRetain(messages.value ?? const []);
     }
     _history = _historyAfter(messages, channel);
     return (posts: _posts, history: _history);
@@ -126,8 +126,10 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
         : ForumChannelHistory.pending;
   }
 
-  /// The posts to show once [events], the channel's messages, are taken in.
-  List<ForumPost> _withLoaded(List<NostrEvent> events) {
+  /// Merges [events], the channel's messages, with the posts and edits
+  /// retained from earlier, and retains the newest [_retainedPostLimit] posts
+  /// of the result with the edits that name them. Returns those posts.
+  List<ForumPost> _mergeAndRetain(List<NostrEvent> events) {
     // Only the posts, with what can change or remove one, are formatted:
     // the list shows no replies, reactions or notices.
     final loaded = {
@@ -153,7 +155,7 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
           channelId: channelId,
           tags: message.tags,
         ),
-    ]).take(_keptPosts).toList();
+    ]).take(_retainedPostLimit).toList();
     final ids = {for (final post in posts) post.eventId};
     _kept = {
       for (final event in formatted)
