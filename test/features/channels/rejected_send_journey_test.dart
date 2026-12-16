@@ -117,8 +117,7 @@ class _Chat {
   Future<void> open() async {
     await tester.tap(find.text('Open chat'));
     await tester.pumpAndSettle();
-    // The saved sends load from disk.
-    await settle();
+    await flush();
   }
 
   Future<void> leave() async {
@@ -126,13 +125,38 @@ class _Chat {
     await tester.pumpAndSettle();
   }
 
-  /// The outbox reads and writes on another isolate, in real time.
-  Future<void> settle() async {
-    for (var i = 0; i < 6; i++) {
+  /// Polls until [ready], giving the outbox's isolate, which runs in real
+  /// time, as long as a slow machine needs before the test fails.
+  Future<void> waitFor(bool Function() ready, String what) async {
+    final stopwatch = Stopwatch()..start();
+    while (!ready()) {
+      if (stopwatch.elapsed >= const Duration(seconds: 30)) {
+        fail('Timed out waiting for $what');
+      }
       await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 40)),
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
       );
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+  }
+
+  bool shown(Finder finder) => finder.evaluate().isNotEmpty;
+
+  /// Waits for every outbox write so far, and the reload it triggers, to
+  /// reach the screen. The store runs its work in order, so a read queued now
+  /// finishes after them. The read runs in the test's own zone, which
+  /// [waitFor] keeps pumping.
+  Future<void> flush() async {
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp)),
+    );
+    final store = container.read(textOutboxStoreProvider);
+    final scope = container.read(textOutboxScopeProvider)!;
+    for (var pass = 0; pass < 2; pass++) {
+      await tester.pump();
+      var done = false;
+      unawaited(store.list(scope).whenComplete(() => done = true));
+      await waitFor(() => done, 'the outbox to catch up');
     }
     await tester.pumpAndSettle();
   }
@@ -172,7 +196,9 @@ class _Chat {
     expect(draft(), isEmpty, reason: 'the send cleared the composer');
     await meanwhile?.call();
     answer.complete();
-    await settle();
+    // The composer reports the outcome once it has kept or saved the text.
+    await waitFor(() => shown(find.byType(SnackBar)), 'the failure report');
+    await flush();
   }
 
   /// Starts a newer draft while the send is in flight. The row for that send
@@ -225,6 +251,10 @@ void main() {
       'restricted: not allowed here',
       meanwhile: () => chat.typeNext('newest'),
     );
+    await chat.waitFor(
+      () => chat.shown(find.text('Not sent')),
+      'the saved row to load',
+    );
     expect(chat.draft(), 'newest');
     expect(find.byType(TextOutboxRows), findsOneWidget);
     expect(find.text('Not sent'), findsOneWidget);
@@ -243,8 +273,10 @@ void main() {
     await tester.pumpAndSettle();
     // The confirmation's own button is the second Discard on screen.
     await tester.tap(find.text('Discard').last);
-    await chat.settle();
-    expect(find.text('Not sent'), findsNothing);
+    await chat.waitFor(
+      () => !chat.shown(find.text('Not sent')),
+      'the discarded row to go',
+    );
     // The confirmation took focus, and the composer folded with its draft.
     expect(
       find.descendant(
@@ -263,6 +295,10 @@ void main() {
     );
     expect(find.byType(ChannelDetailPage), findsNothing);
     await chat.open();
+    await chat.waitFor(
+      () => chat.shown(find.text('Not sent')),
+      'the saved row to load',
+    );
     expect(find.text('Not sent'), findsOneWidget);
     expect(find.text('fourth'), findsOneWidget);
 
@@ -278,7 +314,10 @@ void main() {
     );
     expect(find.text('Not sent'), findsNothing);
     chat.channel.value = _channel;
-    await chat.settle();
+    await chat.waitFor(
+      () => find.text('Not sent').evaluate().length == 2,
+      'both saved rows to load',
+    );
     expect(find.text('Not sent'), findsNWidgets(2));
     expect(find.text('fifth'), findsOneWidget);
   });
