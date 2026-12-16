@@ -161,6 +161,103 @@ void main() {
     });
   }
 
+  test('a join still waits only until the authority decides it', () async {
+    // NIP-MA: the relay keeps a join request, readable to its author, until a
+    // kind:9023 names it. Decided, withdrawn and dropped requests are gone.
+    final relay = FakeRelay()..storeAsRequests((event) => event.kind == 9021);
+    final container = ProviderContainer(overrides: relay.overrides);
+    addTearDown(container.dispose);
+    final connected = Completer<void>();
+    container.listen(relaySessionProvider, (_, state) {
+      if (state.status == SessionStatus.connected && !connected.isCompleted) {
+        connected.complete();
+      }
+    }, fireImmediately: true);
+    await connected.future;
+    final actions = container.read(channelActionsProvider);
+
+    expect(await actions.hasPendingJoin(_channelId), isFalse);
+    await expectLater(
+      actions.joinChannel(_channelId),
+      throwsA(isA<MembershipRequestPending>()),
+    );
+    final request = relay.published.single;
+    expect(await actions.hasPendingJoin(_channelId), isTrue);
+    expect(await actions.hasPendingJoin('another-channel'), isFalse);
+    // Asked of the relay for this account's own requests, then their decisions.
+    expect(relay.queries[1].single, containsPair('kinds', [9021, 9022]));
+    expect(relay.queries[1].single, containsPair('authors', [relay.pubkey]));
+    expect(relay.queries[1].single, containsPair('#h', [_channelId]));
+    expect(relay.queries[2].single, containsPair('kinds', [9023]));
+    expect(relay.queries[2].single, containsPair('#e', [request.id]));
+
+    // A decision about some other request leaves this one waiting.
+    relay.seed([
+      relay.sign(
+        kind: 9023,
+        content: '',
+        createdAt: 1700000001,
+        tags: [
+          ['h', _channelId],
+          ['e', 'f' * 64, '', 'request'],
+        ],
+      ),
+    ]);
+    expect(await actions.hasPendingJoin(_channelId), isTrue);
+    relay.seed([
+      relay.sign(
+        kind: 9023,
+        content: '',
+        createdAt: 1700000002,
+        tags: [
+          ['h', _channelId],
+          ['e', request.id, '', 'request'],
+          ['p', relay.pubkey, '', 'declined'],
+        ],
+      ),
+    ]);
+    expect(await actions.hasPendingJoin(_channelId), isFalse);
+
+    // A join older than this account's newest leave was applied, in a channel
+    // without an authority, and never gets a decision: not pending.
+    final rejoin = relay.sign(
+      kind: 9021,
+      content: '',
+      author: relay.keys,
+      createdAt: 1700000010,
+      tags: [
+        ['h', _channelId],
+      ],
+    );
+    relay.seed([rejoin]);
+    expect(await actions.hasPendingJoin(_channelId), isTrue);
+    relay.seed([
+      relay.sign(
+        kind: 9022,
+        content: '',
+        author: relay.keys,
+        createdAt: 1700000020,
+        tags: [
+          ['h', _channelId],
+        ],
+      ),
+    ]);
+    expect(await actions.hasPendingJoin(_channelId), isFalse);
+    // Joining again after leaving is a new request.
+    relay.seed([
+      relay.sign(
+        kind: 9021,
+        content: '',
+        author: relay.keys,
+        createdAt: 1700000030,
+        tags: [
+          ['h', _channelId],
+        ],
+      ),
+    ]);
+    expect(await actions.hasPendingJoin(_channelId), isTrue);
+  });
+
   test('leave completes without waiting for the saved-page purge', () async {
     final relay = FakeRelay();
     final scope = (communityId: 'cache-test-community', pubkey: relay.pubkey);

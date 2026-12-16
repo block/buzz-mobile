@@ -500,6 +500,69 @@ class ChannelActions {
     }
   }
 
+  /// Whether this account has a join in [channelId] that the channel's
+  /// membership authority (NIP-MA) hasn't decided.
+  ///
+  /// A join request stays readable to its author until a kind:9023 decision
+  /// names it (an `e` tag marked `request`). A decided, withdrawn, dropped or
+  /// taken-down request is gone, so the relay is the only judge of whether one
+  /// still waits. A join older than this account's newest leave (kind:9022)
+  /// there doesn't count: in a channel without an authority it was applied,
+  /// and never gets a decision. A removal by someone else isn't visible here,
+  /// so a join that preceded one still reads as waiting. Throws when the
+  /// relay can't be read.
+  Future<bool> hasPendingJoin(String channelId) async {
+    final pubkey = _currentPubkey;
+    if (pubkey == null) return false;
+    _ensureCommunityValid();
+    final own = await _session.queryRelay([
+      NostrFilter(
+        kinds: const [9021, 9022],
+        authors: [pubkey],
+        tags: {
+          '#h': [channelId],
+        },
+        limit: 50,
+        extensions: const {'consistency': 'strong'},
+      ),
+    ]);
+    bool mine(NostrEvent event) =>
+        event.pubkey == pubkey && event.getTagValue('h') == channelId;
+    final leftAt = own
+        .where((event) => event.kind == 9022 && mine(event))
+        .fold<int?>(
+          null,
+          (newest, event) => newest == null || event.createdAt > newest
+              ? event.createdAt
+              : newest,
+        );
+    final ids = [
+      for (final event in own)
+        if (event.kind == 9021 &&
+            mine(event) &&
+            (leftAt == null || event.createdAt > leftAt))
+          event.id,
+    ];
+    if (ids.isEmpty) return false;
+    _ensureCommunityValid();
+    final decisions = await _session.queryRelay([
+      NostrFilter(
+        kinds: const [9023],
+        tags: {'#e': ids},
+        limit: 100,
+        extensions: const {'consistency': 'strong'},
+      ),
+    ]);
+    final decided = {
+      for (final decision in decisions)
+        if (decision.kind == 9023 && decision.getTagValue('h') == channelId)
+          for (final tag in decision.tags)
+            if (tag.length > 3 && tag[0] == 'e' && tag[3] == 'request') tag[1],
+    };
+    _ensureCommunityValid();
+    return ids.any((id) => !decided.contains(id));
+  }
+
   /// Joins [channelId] and returns once the channel list shows the
   /// membership.
   ///
