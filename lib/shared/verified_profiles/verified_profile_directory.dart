@@ -99,7 +99,8 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
   /// Recorded only from an accepted live head or a complete, non-retried
   /// response whose head still wins; never rebuilt from [_heads] or
   /// [_checked], so a truncated response, a retry's replay, a publish or a
-  /// discovery refresh cannot renew a name.
+  /// discovery refresh cannot renew a name. A newer head seen any other way
+  /// moves its subject's fact without renewing it ([_advance]).
   final Map<String, _ExportFact> _facts = {};
 
   /// Bumped whenever recorded facts stop applying: a community or signer
@@ -109,6 +110,11 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
 
   /// The notification sign-in set by [bindExportSession].
   String? _exportBinding;
+
+  /// What [_exportBinding] was last confirmed, if anything, kept when a
+  /// community change forgets its facts before the exporter has moved on, so
+  /// that [bindExportSession] can still hand it over.
+  ({String binding, VerifiedProfileExport? export})? _farewell;
   final Map<String, _Batch> _batches = {};
   VerifiedProfileAuthority? _authority;
   bool _enabled = false;
@@ -144,7 +150,10 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     final status = ref.watch(
       relaySessionProvider.select((session) => session.status),
     );
-    if (_scope != null && _scope != scope) _resetCommunity();
+    if (_scope != null && _scope != scope) {
+      _keepFarewell();
+      _resetCommunity();
+    }
     _scope = scope;
     final generation = ++_generation;
     _connected = status == SessionStatus.connected;
@@ -206,12 +215,14 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     }
     final authority = _enabled ? _authority : null;
     if (authority == null) return searchedPeople(events, null);
+    final epoch = _factEpoch;
     final proven = Set<NostrEvent>.identity()..addAll(await _prove(heads));
     if (generation == _generation && authority == _authority && ref.mounted) {
       track([
         for (final head in proven) ?verifiedProfileSubject(head, authority),
       ]);
-      _accept(proven.toList(), authority);
+      final replaced = _accept(proven.toList(), authority);
+      if (epoch == _factEpoch) _advance(replaced);
       _publish();
     }
     return searchedPeople([
@@ -569,7 +580,9 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     _enqueue(batch, generation, () async {
       final proven = await _prove(early);
       if (!_live(batch, generation)) return;
-      _accept(proven, authority);
+      final replaced = _accept(proven, authority);
+      // Even a response that proves nothing shows these heads are newer.
+      if (epoch == _factEpoch) _advance(replaced);
       // A retry while proof ran left these subjects for the replay or the
       // replacement subscription to reconcile.
       if (batch.retries != retries) {
@@ -686,6 +699,20 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     }
   }
 
+  /// Moves the facts of [replaced] subjects to their newer heads, keeping
+  /// when each was confirmed. A search or an unproven response shows a newer
+  /// head but not that it is the relay's current one, so it renews nothing:
+  /// the extension still learns of the change, which hides a withdrawn or
+  /// renamed name at once. A new name shows with the next confirmation newer
+  /// than the one the extension holds, which can be a renewal not yet sent.
+  void _advance(Set<String> replaced) {
+    for (final subject in replaced) {
+      if (_facts[subject] case final fact?) {
+        _facts[subject] = _ExportFact(_heads[subject], fact.observedAt);
+      }
+    }
+  }
+
   void _clearFacts() {
     _factEpoch++;
     _facts.clear();
@@ -698,12 +725,40 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
   /// flight, so nothing seen under one sign-in is shared under another. The
   /// next confirmation and discovery refresh supply new ones; no request is
   /// made for them.
-  void bindExportSession(String? binding) {
-    if (binding == _exportBinding) return;
+  ///
+  /// Returns what the previous sign-in was last confirmed, if anything, even
+  /// when a community change has already forgotten it. The extension keeps
+  /// showing another community's names, so the exporter delivers this to
+  /// that sign-in, which nothing confirmed later can reach.
+  VerifiedProfileExport? bindExportSession(String? binding) {
+    if (binding == _exportBinding) {
+      // The sign-in carries on, so facts confirmed since are its own.
+      _farewell = null;
+      return null;
+    }
+    final previous = _exportBinding;
+    final kept = _farewell;
+    _farewell = null;
+    final farewell = previous == null
+        ? null
+        : kept != null && kept.binding == previous
+        ? kept.export
+        : _export();
     _exportBinding = binding;
     _clearFacts();
     _discoveryOrigin = null;
     _authorityConfirmedAt = null;
+    return farewell;
+  }
+
+  /// Keeps what the bound sign-in was last confirmed, before a community
+  /// change forgets it, for [bindExportSession] to hand over. Facts confirmed
+  /// after the change belong to the new community, so they are never handed
+  /// over instead, and a second change keeps the first export.
+  void _keepFarewell() {
+    final binding = _exportBinding;
+    if (binding == null || _farewell?.binding == binding) return;
+    _farewell = (binding: binding, export: _export());
   }
 
   /// What the relay confirmed for [expected]'s community on the current
@@ -720,13 +775,15 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
   VerifiedProfileExport? confirmedExport(
     RelayConfig expected, {
     int limit = verifiedProfileExportLimit,
-  }) {
+  }) => _scope == (expected.baseUrl, expected.nsec)
+      ? _export(limit: limit)
+      : null;
+
+  /// [confirmedExport] for this notifier's own community.
+  VerifiedProfileExport? _export({int limit = verifiedProfileExportLimit}) {
     final origin = _discoveryOrigin;
     final authorityConfirmedAt = _authorityConfirmedAt;
-    if (_scope != (expected.baseUrl, expected.nsec) ||
-        !_discoveryFresh ||
-        origin == null ||
-        authorityConfirmedAt == null) {
+    if (!_discoveryFresh || origin == null || authorityConfirmedAt == null) {
       return null;
     }
     final authority = _enabled ? _authority : null;

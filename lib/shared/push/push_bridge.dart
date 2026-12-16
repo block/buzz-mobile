@@ -615,7 +615,11 @@ Future<void> registerBuzzPushCommunitySnapshot(
       'communities': [for (final snapshot in snapshots) snapshot.toJson()],
       'signingKeys': signingKeys,
     });
-    buzzPushNotificationSessions.value = _notificationSessions(sessions);
+    final next = _notificationSessions(sessions);
+    // Maps compare by identity, so an unchanged sync would notify listeners.
+    if (!mapEquals(buzzPushNotificationSessions.value, next)) {
+      buzzPushNotificationSessions.value = next;
+    }
   } on MissingPluginException {
     // Flutter tests and non-Runner embeddings do not install the native bridge.
   }

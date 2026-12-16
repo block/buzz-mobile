@@ -739,6 +739,114 @@ void main() {
       expect(withdrawn.head?.createdAt, 2200);
     });
 
+    journey('a newer head a search finds moves its confirmation, unrenewed', (
+      h,
+    ) {
+      h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+      h.start([subjectA]);
+      final first = exportOf(h)!.confirmations.single;
+
+      // A search shows a newer head, but not that it is the relay's current
+      // one: the export moves to it, keeping when the relay confirmed A.
+      h.async.elapse(const Duration(seconds: 30));
+      unawaited(
+        h.container.read(verifiedProfilesProvider.notifier).searched([
+          signedProjection(retractionTags(subjectA), createdAt: 2200),
+        ]),
+      );
+      h.settle();
+      final moved = exportOf(h)!.confirmations.single;
+      expect(moved.head?.createdAt, 2200);
+      expect(moved.confirmedAt, first.confirmedAt);
+
+      // An older head found later moves nothing back.
+      unawaited(
+        h.container.read(verifiedProfilesProvider.notifier).searched([
+          signedProjection(profileTags(subjectA), createdAt: 2100),
+        ]),
+      );
+      h.settle();
+      expect(exportOf(h)!.confirmations.single.head?.createdAt, 2200);
+    });
+
+    journey('a newer head in a truncated response moves it too, unrenewed', (
+      h,
+    ) {
+      h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+      h.start([subjectA, subjectB]);
+      final first = {
+        for (final c in exportOf(h)!.confirmations) c.pubkey: c.confirmedAt,
+      };
+
+      // After a reconnect, A's two heads fill the two-subject response, so it
+      // may be truncated and confirms nothing, but A's newest head is news.
+      h.relay.seed([
+        signedProjection(retractionTags(subjectA), createdAt: 2200),
+      ]);
+      h.async.elapse(const Duration(seconds: 30));
+      h.relay.drop();
+      h.async.elapse(const Duration(seconds: 10));
+      final confirmations = {
+        for (final c in exportOf(h)!.confirmations) c.pubkey: c,
+      };
+      expect(confirmations[subjectA]?.head?.createdAt, 2200);
+      expect(confirmations[subjectA]?.confirmedAt, first[subjectA]);
+      expect(confirmations[subjectB]?.confirmedAt, first[subjectB]);
+    });
+
+    journey('a community change keeps the export of the sign-in it leaves', (
+      h,
+    ) {
+      final notifier = h.container.read(verifiedProfilesProvider.notifier);
+      expect(notifier.bindExportSession('sign-in-1'), isNull);
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      expect(
+        notifier.bindExportSession('sign-in-1'),
+        isNull,
+        reason: 'the same sign-in hands nothing over',
+      );
+
+      // The community changes before the exporter binds its sign-in, which
+      // forgets the facts.
+      h.container
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'https://relay.test', nsec: relayKeysOther().nsec);
+      h.settle();
+      expect(exportOf(h)?.confirmations ?? const [], isEmpty);
+
+      final farewell = notifier.bindExportSession('sign-in-2');
+      expect(farewell?.authority, authority.pubkey);
+      expect(farewell?.confirmations.single.pubkey, subjectA);
+      expect(farewell?.confirmations.single.head?.getTagValue('d'), subjectA);
+      expect(
+        notifier.bindExportSession(null)?.confirmations ?? const [],
+        isEmpty,
+        reason: 'the new sign-in confirmed nothing yet',
+      );
+    });
+
+    journey('a sign-in that outlives a community change hands nothing over', (
+      h,
+    ) {
+      final notifier = h.container.read(verifiedProfilesProvider.notifier);
+      notifier.bindExportSession('sign-in-1');
+      h.relay.seed([signedProjection(profileTags(subjectA))]);
+      h.start([subjectA]);
+      expect(exportOf(h)!.confirmations, hasLength(1));
+
+      h.container
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'https://relay.test', nsec: relayKeysOther().nsec);
+      h.settle();
+      expect(notifier.bindExportSession('sign-in-1'), isNull);
+      expect(
+        notifier.bindExportSession('sign-in-2')?.confirmations ?? const [],
+        isEmpty,
+        reason: 'its facts from before the change are gone',
+      );
+    });
+
     journey('failed discovery confirms nothing; a disabled relay says so', (h) {
       h.relay.seed([signedProjection(profileTags(subjectA))]);
       h.start([subjectA]);

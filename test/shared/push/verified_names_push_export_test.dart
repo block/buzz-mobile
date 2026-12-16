@@ -34,10 +34,11 @@ class _Harness {
       pushNotificationsEnabled: pushNotificationsEnabled,
       addedAt: DateTime.utc(2026),
     );
+    active = community;
     container = ProviderContainer(
       overrides: [
         ...relay.overrides,
-        activeCommunityProvider.overrideWith((ref) async => community),
+        activeCommunityProvider.overrideWith((ref) async => active),
         verifiedProfileDiscoveryFetchProvider.overrideWith(
           (ref) => () async {
             discoveryReads++;
@@ -74,6 +75,7 @@ class _Harness {
   final FakeAsync async;
   final relay = FakeRelay();
   late final Community community;
+  late Community? active;
   late final ProviderContainer container;
   Object discovery = discoveryDocument(authority);
   bool discoveryUnavailable = false;
@@ -89,6 +91,13 @@ class _Harness {
 
   void settle([Duration duration = const Duration(milliseconds: 100)]) =>
       async.elapse(duration);
+
+  /// Makes [next] the active community, as switching communities does.
+  void switchTo(Community? next) {
+    active = next;
+    container.invalidate(activeCommunityProvider);
+    settle();
+  }
 
   void start(Iterable<String> subjects, {bool export = true}) {
     container.listen(activeCommunityProvider, (_, _) {});
@@ -160,7 +169,7 @@ void main() {
     );
   });
 
-  test('the fingerprint changes exactly when the payload does', () {
+  test('the fingerprint follows the payload, except for its times', () {
     final head = signedProjection(profileTags(subjectA));
     final resigned = signedProjection(profileTags(subjectA));
     final newer = signedProjection(
@@ -215,11 +224,26 @@ void main() {
       notificationSessionId: session,
       export: value,
     );
+    // The extension measures each name's age from its own confirmation, and
+    // a newer time alone waits for a renewal, so times are left out.
+    String timeless(Map<String, Object?> payload) => jsonEncode({
+      for (final MapEntry(:key, :value) in payload.entries)
+        if (key != 'authorityConfirmedAt')
+          key: value is List
+              ? [
+                  for (final entry in value)
+                    {...entry as Map}..remove('confirmedAt'),
+                ]
+              : value,
+    });
     final cases = [
       for (final session in ['session-1', 'session-2'])
         for (final value in exports)
           (
             payload: jsonEncode(
+              verifiedNamesPushPayload(requestFor(session, value)),
+            ),
+            timeless: timeless(
               verifiedNamesPushPayload(requestFor(session, value)),
             ),
             fingerprint: verifiedNamesPushFingerprint(
@@ -231,15 +255,20 @@ void main() {
       for (final b in cases) {
         expect(
           a.fingerprint == b.fingerprint,
-          a.payload == b.payload,
+          a.timeless == b.timeless,
           reason: '${a.payload}\nvs\n${b.payload}',
         );
       }
     }
     expect(
-      cases.map((c) => c.payload).toSet().length,
+      cases.map((c) => c.timeless).toSet().length,
       greaterThan(exports.length),
       reason: 'the table covers distinct payloads',
+    );
+    expect(
+      cases.map((c) => c.payload).toSet().length,
+      greaterThan(cases.map((c) => c.timeless).toSet().length),
+      reason: 'and payloads that differ only in their times',
     );
   });
 
@@ -267,23 +296,86 @@ void main() {
     expect(absent['confirmedAt'], isA<int>());
   });
 
-  _exportTest('a discovery refresh shares the renewed signer, not new names', (
-    h,
-  ) {
+  _exportTest('a reread renews names only once they are an hour newer', (h) {
     h.relay.seed([signedProjection(profileTags(subjectA))]);
     h.start([subjectA]);
     h.settle(verifiedNamesPushExportDebounce);
-    final first = h.sent.single;
+    final first = (h.sent.single['heads']! as List).single as Map;
+    final encodes = h.encodeAttempts;
 
+    // A discovery refresh confirms the same signer again, which changes no
+    // name the extension shows.
     h.settle(const Duration(minutes: 5));
     h.settle(verifiedNamesPushExportDebounce);
-    final refreshed = h.sent.last;
-    expect(h.sent, hasLength(2));
+    expect(h.discoveryReads, 2, reason: 'discovery was refreshed');
+    expect(h.sent, hasLength(1));
+    expect(h.encodeAttempts, encodes, reason: 'noticing that encodes nothing');
+
+    // A reconnect rereads A and confirms it again, but not an hour later.
+    h.relay.drop();
+    h.settle(const Duration(seconds: 10));
+    final directory = h.container.read(verifiedProfilesProvider.notifier);
     expect(
-      refreshed['authorityConfirmedAt']! as int,
-      greaterThan(first['authorityConfirmedAt']! as int),
+      directory
+          .confirmedExport(h.container.read(relayConfigProvider))!
+          .confirmations
+          .single
+          .confirmedAt,
+      greaterThan(first['confirmedAt']! as int),
     );
-    expect(refreshed['heads'], first['heads']);
+    expect(h.sent, hasLength(1));
+
+    h.settle(const Duration(hours: 1));
+    expect(h.sent, hasLength(1), reason: 'without a reread, nothing is newer');
+    h.relay.drop();
+    h.settle(const Duration(seconds: 10));
+    expect(h.sent, hasLength(2));
+    final renewed = (h.sent.last['heads']! as List).single as Map;
+    expect(renewed['event'], first['event']);
+    expect(
+      renewed['confirmedAt']! as int,
+      greaterThanOrEqualTo(
+        (first['confirmedAt']! as int) +
+            verifiedNamesPushRenewal.inMilliseconds,
+      ),
+    );
+  });
+
+  _exportTest('a name a search moved goes out with its next confirmation', (h) {
+    h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+    h.start([subjectA]);
+    h.settle(verifiedNamesPushExportDebounce);
+    final first = (h.sent.single['heads']! as List).single as Map;
+
+    // A search finds A renamed. A's head moves at once, with its old time,
+    // so the extension hides the name until the relay confirms the new one.
+    final renamed = signedProjection(
+      profileTags(subjectA, name: 'Ada King'),
+      createdAt: 2100,
+    );
+    h.relay.seed([renamed]);
+    unawaited(
+      h.container.read(verifiedProfilesProvider.notifier).searched([renamed]),
+    );
+    h.settle();
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent, hasLength(2));
+    final moved = (h.sent.last['heads']! as List).single as Map;
+    expect((moved['event'] as Map)['id'], renamed.id);
+    expect(moved['confirmedAt'], first['confirmedAt']);
+
+    // A reread a minute later confirms it, which goes out without waiting
+    // for the hourly renewal.
+    h.settle(const Duration(minutes: 1));
+    h.relay.drop();
+    h.settle(const Duration(seconds: 10));
+    expect(h.sent, hasLength(3));
+    final confirmed = (h.sent.last['heads']! as List).single as Map;
+    expect((confirmed['event'] as Map)['id'], renamed.id);
+    expect(
+      confirmed['confirmedAt']! as int,
+      greaterThan(first['confirmedAt']! as int),
+    );
   });
 
   _exportTest('a newer head is shared again', (h) {
@@ -367,6 +459,70 @@ void main() {
     );
   });
 
+  _exportTest('leaving a community still tells its sign-in what changed', (h) {
+    h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+    h.start([subjectA]);
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent, hasLength(1));
+
+    // A withdraws, and the user switches communities within the debounce.
+    // The extension keeps showing this community's names, so the withdrawal
+    // still goes to its sign-in.
+    h.relay.deliver(
+      signedProjection(retractionTags(subjectA), createdAt: 2200),
+    );
+    h.settle();
+    h.switchTo(
+      Community(
+        id: 'community-2',
+        name: 'Other',
+        relayUrl: 'https://other.test',
+        nsec: relayKeysOther().nsec,
+        pushNotificationsEnabled: true,
+        addedAt: DateTime.utc(2026),
+      ),
+    );
+    h.settle(verifiedNamesPushExportDebounce * 2);
+
+    expect(h.sent, hasLength(2));
+    final farewell = h.sent.last;
+    expect(farewell['communityId'], 'community-1');
+    expect(farewell['notificationSessionId'], 'session-1');
+    final head = (farewell['heads']! as List).single as Map;
+    expect((head['event'] as Map)['created_at'], 2200);
+  });
+
+  _exportTest('a farewell goes only to a sign-in the extension still holds', (
+    h,
+  ) {
+    h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+    h.start([subjectA]);
+    h.settle(verifiedNamesPushExportDebounce);
+
+    // A rename is being written when A withdraws and the user switches, so
+    // the farewell waits for that write.
+    final held = h.shareGate = Completer<void>();
+    h.relay.deliver(
+      signedProjection(profileTags(subjectA, name: 'Ada K'), createdAt: 2100),
+    );
+    h.settle();
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.writeAttempts, 2);
+    h.relay.deliver(
+      signedProjection(retractionTags(subjectA), createdAt: 2200),
+    );
+    h.settle();
+    h.switchTo(null);
+
+    // The extension drops that sign-in before the farewell can go.
+    buzzPushNotificationSessions.value = const {};
+    h.settle();
+    h.shareGate = null;
+    held.complete();
+    h.settle(verifiedNamesPushExportDebounce * 2);
+    expect(h.writeAttempts, 2, reason: 'nothing more goes to that sign-in');
+  });
+
   _exportTest('a disable seen before a send goes out ahead of later names', (
     h,
   ) {
@@ -395,9 +551,13 @@ void main() {
     expect(h.sent.single['authority'], authority.pubkey);
 
     final heldShare = h.shareGate = Completer<void>();
-    h.settle(const Duration(minutes: 5, seconds: 2));
+    h.relay.deliver(
+      signedProjection(profileTags(subjectA, name: 'Ada K'), createdAt: 2100),
+    );
+    h.settle();
+    h.settle(verifiedNamesPushExportDebounce);
     expect(h.writeAttempts, 2);
-    expect(h.sent, hasLength(1), reason: 'an ordinary bridge write is pending');
+    expect(h.sent, hasLength(1), reason: 'a names write is pending');
 
     final other = VerifiedProfileAuthority(
       pubkey: relayKeysOther().public,
@@ -439,7 +599,11 @@ void main() {
     expect(h.sent.single['heads'] as List, hasLength(1));
 
     final heldShare = h.shareGate = Completer<void>();
-    h.settle(const Duration(minutes: 5, seconds: 2));
+    h.relay.deliver(
+      signedProjection(profileTags(subjectA, name: 'Ada K'), createdAt: 2100),
+    );
+    h.settle();
+    h.settle(verifiedNamesPushExportDebounce);
     expect(h.writeAttempts, 2);
     expect(h.sent, hasLength(1));
 
@@ -475,14 +639,17 @@ void main() {
   });
 
   _exportTest('a queued positive does not follow a newer disable', (h) {
-    final old = signedProjection(profileTags(subjectA));
-    h.relay.seed([old]);
+    h.relay.seed([signedProjection(profileTags(subjectA))]);
     h.start([subjectA]);
     h.settle(verifiedNamesPushExportDebounce);
     expect(h.sent.single['authority'], authority.pubkey);
 
     final heldShare = h.shareGate = Completer<void>();
-    h.settle(const Duration(minutes: 5, seconds: 2));
+    h.relay.deliver(
+      signedProjection(profileTags(subjectA, name: 'Ada K'), createdAt: 2100),
+    );
+    h.settle();
+    h.settle(verifiedNamesPushExportDebounce);
     final other = VerifiedProfileAuthority(
       pubkey: relayKeysOther().public,
       multipleIssuers: false,
@@ -497,8 +664,8 @@ void main() {
     h.relay.drop();
     h.settle(const Duration(seconds: 10));
     expect(
-      directory.confirmedExport(config)?.confirmations.single.head?.id,
-      old.id,
+      directory.confirmedExport(config)?.confirmations.single.head?.createdAt,
+      2100,
     );
     final heldReset = h.shareGate = Completer<void>();
     heldShare.complete();
