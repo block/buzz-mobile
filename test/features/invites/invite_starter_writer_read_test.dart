@@ -120,7 +120,10 @@ class _Directory extends ChannelsNotifier {
   Future<List<Channel>> build() async => [];
 
   @override
-  Future<List<Channel>> fetchFresh({bool fetchDirectory = false}) async => [
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) async => [
     _channel('welcome', 'welcome-everyone', isMember: true),
     if (starterListed)
       _channel(starterId, 'general', isMember: joined.contains(starterId)),
