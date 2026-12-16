@@ -6,6 +6,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/widgets/buzz_toast.dart';
 import '../../shared/widgets/feedback_snackbar.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/widgets/avatar_image.dart';
@@ -338,18 +339,23 @@ class _MemberTile extends ConsumerWidget {
         : ref
               .read(channelIdentityNamesProvider(channelId))
               .labelFor(member.pubkey);
-    // The sheet closes before the change is sent, so say what happened
-    // through the page's messenger.
+    // The members sheet can still be open under the notice, so say what
+    // happened above it.
+    // If the members sheet is dismissed while the change is in flight, this
+    // tile unmounts; the page's messenger, no longer covered, says it instead.
     final messenger = ScaffoldMessenger.maybeOf(context);
     Future<void> change(Future<void> Function() send) async {
       try {
         await send();
       } on MembershipRequestPending catch (request) {
-        if (messenger == null || !messenger.mounted) return;
-        messenger.showFeedbackSnackBar(
-          SnackBar(content: Text(request.message)),
-          kind: ToastKind.generic,
-        );
+        if (context.mounted) {
+          showBuzzToast(context, request.message, kind: ToastKind.generic);
+        } else if (messenger != null && messenger.mounted) {
+          messenger.showFeedbackSnackBar(
+            SnackBar(content: Text(request.message)),
+            kind: ToastKind.generic,
+          );
+        }
       }
     }
 

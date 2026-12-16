@@ -13,6 +13,7 @@ import 'package:pointycastle/digests/sha256.dart';
 
 import 'package:buzz/app.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/invites/invite_join_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
@@ -280,6 +281,64 @@ void main() {
 
       expect(joined, ['general-id', 'welcome-id']);
       expect(focusChannelId, 'welcome-id');
+    },
+  );
+
+  test(
+    'a starter join stored as a request is not sent again on Retry',
+    () async {
+      // NIP-MA: general's authority answers `pending:`, and welcome-everyone's
+      // join then fails. Retry builds a new recovery for the same account and
+      // community, so the outstanding request must outlive it: a relay that caps
+      // pending requests could refuse a second join before Retry reaches
+      // welcome-everyone.
+      final channels = [
+        _channel(id: 'general-id', name: 'general'),
+        _channel(id: 'welcome-id', name: 'welcome-everyone'),
+      ];
+      final sent = <String>[];
+      final welcomeAnswers = <Future<void> Function()>[
+        () async => throw TimeoutException('no answer'),
+        () async {},
+      ];
+      final requested = <String>{};
+      MobileInviteJoinRecovery attempt() => MobileInviteJoinRecovery(
+        loadChannels: () async => channels,
+        fetchChannel: (_) async => fail('no direct lookup expected'),
+        createChannel:
+            ({
+              required channelId,
+              required name,
+              required channelType,
+              required visibility,
+              description,
+              ttlSeconds,
+            }) async => throw StateError('starters already exist'),
+        joinChannel: (channelId) async {
+          sent.add(channelId);
+          if (channelId == 'general-id') {
+            throw const MembershipRequestPending(
+              'Join requested. The membership authority will decide.',
+            );
+          }
+          await welcomeAnswers.removeAt(0)();
+        },
+        relayHttpOrigin: 'https://relay.example.com',
+        requestedJoins: requested,
+      );
+
+      await expectLater(
+        attempt().ensureStarterChannels(),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(sent, ['general-id', 'welcome-id']);
+
+      final focusChannelId = await attempt().ensureStarterChannels();
+
+      expect(sent, ['general-id', 'welcome-id', 'welcome-id']);
+      expect(focusChannelId, 'welcome-id');
+      // Setup finished, so nothing is left to skip.
+      expect(requested, isEmpty);
     },
   );
 

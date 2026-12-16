@@ -518,20 +518,36 @@ class AddChannelMembersSheet extends HookConsumerWidget {
                         },
                       ),
               ),
+              // Live regions: the result replaces the selection and disables
+              // Add, so a screen reader would otherwise hear nothing.
               if (submitError.value case final error?) ...[
                 const SizedBox(height: Grid.xxs),
-                Text(
-                  error,
-                  style: context.textTheme.bodySmall?.copyWith(
-                    color: context.colors.error,
+                Semantics(
+                  container: true,
+                  liveRegion: true,
+                  label: error,
+                  child: ExcludeSemantics(
+                    child: Text(
+                      error,
+                      style: context.textTheme.bodySmall?.copyWith(
+                        color: context.colors.error,
+                      ),
+                    ),
                   ),
                 ),
               ] else if (submitNotice.value case final notice?) ...[
                 const SizedBox(height: Grid.xxs),
-                Text(
-                  notice,
-                  style: context.textTheme.bodySmall?.copyWith(
-                    color: context.colors.onSurfaceVariant,
+                Semantics(
+                  container: true,
+                  liveRegion: true,
+                  label: notice,
+                  child: ExcludeSemantics(
+                    child: Text(
+                      notice,
+                      style: context.textTheme.bodySmall?.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
                   ),
                 ),
               ],

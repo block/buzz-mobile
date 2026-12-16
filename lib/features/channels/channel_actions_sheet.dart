@@ -1,6 +1,7 @@
 import '../../shared/widgets/tabler_star_icon.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
+import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'dart:async';
@@ -719,13 +720,12 @@ Future<void> _confirmAndRun(
       ownerNavigator.pop(true);
     }
   } on MembershipRequestPending catch (request) {
-    // Nothing changed yet: keep the conversation open.
+    // Nothing changed yet: keep the conversation open. The sheet can still
+    // cover the page's snackbar, so say it above every route.
     detachedResult?.complete(null);
-    if (messenger == null || !messenger.mounted) return;
-    messenger.showFeedbackSnackBar(
-      SnackBar(content: Text(request.message)),
-      kind: ToastKind.generic,
-    );
+    final noticeContext = sheetContext.mounted ? sheetContext : pageContext;
+    if (!noticeContext.mounted) return;
+    showBuzzToast(noticeContext, request.message, kind: ToastKind.generic);
   } catch (error) {
     detachedResult?.complete(null);
     if (messenger == null || !messenger.mounted) return;

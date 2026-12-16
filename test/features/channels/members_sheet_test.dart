@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:buzz/features/channels/agent_activity/working_bots_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_identity_names_provider.dart';
@@ -13,6 +15,7 @@ import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'package:buzz/shared/widgets/modal_presentation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -45,12 +48,27 @@ Future<void> _pump(
   String channelType = 'stream',
   List<Override> relay = const [],
   String? currentPubkey,
+  bool asModal = false,
   Map<String, String> owners = const {},
   VoidCallback? onNamesRead,
 }) async {
   final names = IdentityNameSources.empty.scope(
     members.map((m) => m.pubkey),
     fallbackNames: {for (final m in members) m.pubkey: m.displayName!},
+  );
+  final sheet = MembersSheet(
+    channel: Channel(
+      id: 'channel',
+      name: 'Test',
+      channelType: channelType,
+      visibility: 'open',
+      description: '',
+      createdBy: _key(0),
+      createdAt: DateTime(2026),
+      memberCount: members.length,
+    ),
+    currentPubkey: currentPubkey ?? _key(0),
+    onMemberTap: (_, key) => onTap?.call(key),
   );
   await tester.pumpWidget(
     ProviderScope(
@@ -70,27 +88,25 @@ Future<void> _pump(
       child: MaterialApp(
         theme: AppTheme.light(),
         home: Scaffold(
-          body: Align(
-            alignment: Alignment.bottomCenter,
-            child: MembersSheet(
-              channel: Channel(
-                id: 'channel',
-                name: 'Test',
-                channelType: channelType,
-                visibility: 'open',
-                description: '',
-                createdBy: _key(0),
-                createdAt: DateTime(2026),
-                memberCount: members.length,
-              ),
-              currentPubkey: currentPubkey ?? _key(0),
-              onMemberTap: (_, key) => onTap?.call(key),
-            ),
-          ),
+          body: asModal
+              ? const SizedBox.shrink()
+              : Align(alignment: Alignment.bottomCenter, child: sheet),
         ),
       ),
     ),
   );
+  if (asModal) {
+    // As the app opens it, over the page and its snackbars.
+    unawaited(
+      showBuzzModalBottomSheet<void>(
+        context: tester.element(find.byType(Scaffold)),
+        title: 'Members',
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => sheet,
+      ),
+    );
+  }
   if (working.isEmpty) {
     await tester.pumpAndSettle();
   } else {
@@ -284,9 +300,11 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('a removal stored as a request says so', (tester) async {
+  testWidgets('a role change or removal stored as a request says so above '
+      'the open sheet', (tester) async {
     // NIP-MA: the channel's membership authority decides.
-    final relay = FakeRelay()..storeAsRequests((event) => event.kind == 9001);
+    final relay = FakeRelay()
+      ..storeAsRequests((event) => event.kind == 9000 || event.kind == 9001);
     final roster = _roster(2, 0);
     roster[0] = ChannelMember(
       pubkey: relay.pubkey,
@@ -294,35 +312,65 @@ void main() {
       joinedAt: DateTime(2026),
       displayName: 'Me',
     );
+    final semantics = tester.ensureSemantics();
     await _pump(
       tester,
       roster,
       relay: relay.overrides,
       currentPubkey: relay.pubkey,
+      asModal: true,
     );
     ProviderScope.containerOf(
       tester.element(find.byType(MembersSheet)),
     ).listen(relaySessionProvider, (_, _) {});
     await tester.pump(const Duration(milliseconds: 50));
-    final row = find.ancestor(
-      of: find.text('Person 1'),
-      matching: find.byType(ListTile),
-    );
-    await tester.tap(
-      find.descendant(of: row, matching: find.byIcon(BuzzIcons.ellipsis)),
-    );
+
+    Future<void> openPerson() async {
+      final row = find.ancestor(
+        of: find.text('Person 1'),
+        matching: find.byType(ListTile),
+      );
+      await tester.tap(
+        find.descendant(of: row, matching: find.byIcon(BuzzIcons.ellipsis)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    // The page's snackbar sits behind the open sheet, so a notice must come
+    // from above it: a screen reader only reaches what the sheet doesn't cover,
+    // and it is announced.
+    void expectNoticeAboveSheet(String notice) {
+      expect(find.byType(MembersSheet), findsOneWidget);
+      expect(find.text(notice), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      final label = find.bySemanticsLabel(notice);
+      expect(label, findsOneWidget);
+      expect(tester.getSemantics(label).flagsCollection.isLiveRegion, isTrue);
+    }
+
+    await openPerson();
+    await tester.tap(find.text('Admin'));
     await tester.pumpAndSettle();
+    expect(relay.published.single.kind, 9000);
+    expectNoticeAboveSheet(
+      'Role change requested. The membership authority will decide.',
+    );
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    await openPerson();
     await tester.tap(find.text('Remove from conversation'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
     await tester.pumpAndSettle();
-
-    expect(relay.published.single.kind, 9001);
-    expect(
-      find.text('Removal requested. The membership authority will decide.'),
-      findsOneWidget,
+    expect(relay.published.last.kind, 9001);
+    expectNoticeAboveSheet(
+      'Removal requested. The membership authority will decide.',
     );
     expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    semantics.dispose();
   });
 
   testWidgets('in a DM, a person may remove any verified agent but no person', (

@@ -421,11 +421,9 @@ class ChannelDetailsPage extends HookConsumerWidget {
         await ref.read(channelActionsProvider).joinChannel(resolvedChannel.id);
         if (context.mounted) Navigator.of(context).pop(false);
       } on MembershipRequestPending catch (request) {
+        // Opened as a sheet, this page's snackbar sits behind it.
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showFeedbackSnackBar(
-            SnackBar(content: Text(request.message)),
-            kind: ToastKind.generic,
-          );
+          showBuzzToast(context, request.message, kind: ToastKind.generic);
         }
       } on ChannelJoinUnconfirmed {
         if (context.mounted) {
