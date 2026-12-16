@@ -66,6 +66,54 @@ class ForumPost {
   /// `mention` references load through the rendered body instead, which
   /// backs off keys the relay said have no profile.
   List<String> get addressedPubkeys => readMentionTags(tags).mentions;
+
+  /// [posts] newest first, and posts created in the same second by
+  /// ascending id, which is the relay's order (NIP-CW: `created_at DESC,
+  /// id ASC`).
+  static List<ForumPost> newestFirst(Iterable<ForumPost> posts) =>
+      posts.toList()..sort((a, b) {
+        final newestFirst = b.createdAt.compareTo(a.createdAt);
+        return newestFirst != 0 ? newestFirst : a.eventId.compareTo(b.eventId);
+      });
+
+  /// [next], with each post that shows what a post of [previous] shows
+  /// replaced by that post, and [previous] itself when the two lists show
+  /// the same. A read gives new objects for posts that did not change, and
+  /// a card is built again only for a post that is a different object.
+  static List<ForumPost> keepUnchanged(
+    List<ForumPost> previous,
+    List<ForumPost> next,
+  ) {
+    final previousById = {for (final post in previous) post.eventId: post};
+    var unchanged = previous.length == next.length;
+    final kept = <ForumPost>[];
+    for (final (index, post) in next.indexed) {
+      final earlier = previousById[post.eventId];
+      final same = earlier != null && earlier._showsSameAs(post);
+      kept.add(same ? earlier : post);
+      unchanged = unchanged && same && identical(previous[index], earlier);
+    }
+    return unchanged ? previous : kept;
+  }
+
+  bool _showsSameAs(ForumPost other) =>
+      eventId == other.eventId &&
+      pubkey == other.pubkey &&
+      content == other.content &&
+      kind == other.kind &&
+      createdAt == other.createdAt &&
+      channelId == other.channelId &&
+      _sameTags(tags, other.tags) &&
+      threadSummary == other.threadSummary;
+}
+
+bool _sameTags(List<List<String>> a, List<List<String>> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var index = 0; index < a.length; index++) {
+    if (!listEquals(a[index], b[index])) return false;
+  }
+  return true;
 }
 
 /// Summary of replies on a forum post.
@@ -95,6 +143,22 @@ class ForumThreadSummary {
           const [],
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ForumThreadSummary &&
+      replyCount == other.replyCount &&
+      descendantCount == other.descendantCount &&
+      lastReplyAt == other.lastReplyAt &&
+      listEquals(participants, other.participants);
+
+  @override
+  int get hashCode => Object.hash(
+    replyCount,
+    descendantCount,
+    lastReplyAt,
+    Object.hashAll(participants),
+  );
 }
 
 /// A reply within a forum thread.
@@ -210,13 +274,11 @@ class ForumPostsResponse {
 
   /// Build the newest [limit] posts from [candidates]: one [ForumPost] per
   /// event of the post kinds (45001, 9 and 40002), replies included, in any
-  /// order, from one request or several.
+  /// order, from one source or several.
   ///
   /// A candidate with a reply parent is a reply, never a post, whatever its
   /// kind. A candidate that appears twice is one post. The posts of every
-  /// request are merged into one list sorted newest-first, and posts created
-  /// in the same second by ascending id, which is the relay's order (NIP-CW:
-  /// `created_at DESC, id ASC`).
+  /// source are merged into one list in the order of [ForumPost.newestFirst].
   factory ForumPostsResponse.newest(
     Iterable<ForumPost> candidates, {
     required int limit,
@@ -226,13 +288,8 @@ class ForumPostsResponse {
         if (parseThreadReference(candidate.tags).parentId == null)
           candidate.eventId: candidate,
     };
-    final posts = postsById.values.toList()
-      ..sort((a, b) {
-        final newestFirst = b.createdAt.compareTo(a.createdAt);
-        return newestFirst != 0 ? newestFirst : a.eventId.compareTo(b.eventId);
-      });
     return ForumPostsResponse(
-      posts: posts.take(limit).toList(),
+      posts: ForumPost.newestFirst(postsById.values).take(limit).toList(),
       nextCursor: null,
     );
   }
