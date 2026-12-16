@@ -4679,29 +4679,78 @@ void main() {
     bar().selectTab(MobileTab.messages);
     await tester.pumpAndSettle();
     expect(find.text('Your Inbox, your way'), findsNothing);
-
-    await tester.pumpWidget(const SizedBox.shrink());
-    tester.view.physicalSize = const Size(669, 951);
-    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
-      top: 82,
-    );
-    await tester.pumpWidget(
-      IosNavigationMetricsHost(child: await buildHome(tipSeen: false)),
-    );
-    IosNavigationMetrics.updatePortraitHeader(
-      tester.element(find.byType(HomePage)),
-      [669, 951, 0, 20, 535, 56],
-    );
-    await tester.pumpAndSettle();
-    final options = nativeNavigationControl('Inbox options');
-    expect(tester.getCenter(options).dy, lessThan(82));
-    final target = find.byKey(const ValueKey('inbox-tip-target'));
-    expect(target, findsOneWidget);
-    expect(tester.getCenter(target), tester.getCenter(options));
-    await tester.tap(target);
-    await tester.pumpAndSettle();
-    expect(find.text('Show Updates tab'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final tab in [MobileTab.home, MobileTab.activity]) {
+    for (final lateHeader in [false, true]) {
+      testWidgets('Inbox Duo unfold on $tab with late header $lateHeader', (
+        tester,
+      ) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          IosNavigationMetricsHost(
+            child: await buildHome(
+              tipSeen: false,
+              disableAnimations: lateHeader,
+            ),
+          ),
+        );
+        if (tab == MobileTab.activity) {
+          tester
+              .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+              .selectTab(tab);
+        }
+        tester.view.physicalSize = const Size(669, 951);
+        tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+          top: 82,
+        );
+        await tester.pump();
+        final target = find.byKey(const ValueKey('inbox-tip-target'));
+        if (lateHeader) {
+          await tester.pumpAndSettle();
+          expect(target, findsOneWidget);
+          expect(
+            (await SharedPreferences.getInstance()).getBool(
+              'inbox.optionsTip.v2',
+            ),
+            isTrue,
+          );
+        }
+        IosNavigationMetrics.updatePortraitHeader(
+          tester.element(find.byType(HomePage)),
+          [669, 951, 0, 20, 535, 56],
+        );
+        await tester.pumpAndSettle();
+        final options = nativeNavigationControl('Inbox options');
+        expect(target, findsOneWidget);
+        final glyph = find.descendant(
+          of: options,
+          matching: find.byType(UiKitView),
+        );
+        expect(
+          tester.widget<UiKitView>(glyph).creationParams,
+          containsPair('icon', 'more'),
+        );
+        expect(tester.getCenter(target), tester.getCenter(glyph));
+        final button = tester.getRect(options);
+        expect(button.center.dy, lessThan(82));
+        final sliver = tester
+            .element(options)
+            .findAncestorRenderObjectOfType<RenderSliver>()!;
+        expect(sliver.geometry!.visible, isTrue);
+        final edge = find.descendant(
+          of: find.byType(PinnedHeaderSliver),
+          matching: find.byType(NavigationBackdrop),
+        );
+        expect(tester.getRect(edge).bottom, lessThanOrEqualTo(button.top));
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        expect(find.text('Show Updates tab'), findsOneWidget);
+      }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+    }
+  }
 
   for (final action in ['Escape', 'Back', 'Enter', 'Tab + Enter', 'Space']) {
     testWidgets('Inbox tip keyboard and Back handling via $action', (

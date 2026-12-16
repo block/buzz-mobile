@@ -120,18 +120,27 @@ List<Widget> activityHeaderSlivers(
       SliverToBoxAdapter(child: _FixedDuringSwipe(child: segments)),
     ];
   }
+  // The Duo row shares vertical space with the status indicators. Keep
+  // it inside the painted toolbar sliver and below the pinned fade.
+  final header =
+      scrollingToolbar != null && defaultTargetPlatform == TargetPlatform.iOS
+      ? IosNavigationMetrics.of(
+          context,
+        ).portraitHeaderFor(MediaQuery.sizeOf(context))
+      : null;
+  final edge = header == null ? top : header.top.clamp(0.0, top);
   return [
-    PinnedHeaderSliver(child: _statusEdge(top)),
+    PinnedHeaderSliver(child: _statusEdge(edge)),
     if (scrollingToolbar != null)
       SliverToBoxAdapter(
         child: SizedBox(
-          height: (toolbarHeight! - top).clamp(0.0, double.infinity),
+          height: (toolbarHeight! - edge).clamp(0.0, double.infinity),
           child: Stack(
             clipBehavior: Clip.none,
             children: [
               // The native bar already includes the status inset.
               Positioned.fill(
-                top: -top,
+                top: -edge,
                 child: Stack(
                   children: [
                     _FixedDuringSwipe(

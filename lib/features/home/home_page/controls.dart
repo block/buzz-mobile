@@ -573,7 +573,6 @@ class _InboxTipAnchor extends HookConsumerWidget {
       prefs,
       size,
       topInset,
-      header,
       scrolling,
       adjacent,
     ];
@@ -607,9 +606,13 @@ class _InboxTipAnchor extends HookConsumerWidget {
       ),
       [reveal],
     );
+    // A late UIKit measurement moves an existing tip without replaying
+    // the reveal or treating the saved preference as a dismissal.
+    final anchor = useRef(Offset.zero);
+    useEffect(() => remove, eligibility);
     useEffect(() {
       if (!active ||
-          prefs.containsKey(key) ||
+          (entry.value == null && prefs.containsKey(key)) ||
           prefs.getBool('inbox.showSummary.v1') == false) {
         return null;
       }
@@ -623,7 +626,7 @@ class _InboxTipAnchor extends HookConsumerWidget {
             held.value ||
             adjacent?.selectedId != null ||
             scrolling?.value == true ||
-            prefs.containsKey(key) ||
+            (entry.value == null && prefs.containsKey(key)) ||
             prefs.getBool('inbox.showSummary.v1') == false ||
             ModalRoute.isCurrentOf(context) != true ||
             !TickerMode.valuesOf(context).enabled ||
@@ -643,10 +646,15 @@ class _InboxTipAnchor extends HookConsumerWidget {
             (button.top < topInset && !inHeader)) {
           return;
         }
+        anchor.value = center;
+        if (entry.value case final current?) {
+          current.markNeedsBuild();
+          return;
+        }
         // A separate entry isolates semantics from the toolbar without
         // pushing a route that would hide native navigation.
         final overlay = OverlayEntry(
-          builder: (_) => _InboxTip(center, opacity, markSeen, close, () {
+          builder: (_) => _InboxTip(anchor.value, opacity, markSeen, close, () {
             close();
             openOptions();
           }),
@@ -658,6 +666,10 @@ class _InboxTipAnchor extends HookConsumerWidget {
 
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (cancelled) return;
+        if (entry.value != null) {
+          present();
+          return;
+        }
         reveal.addListener(present);
         if (reduced) {
           reveal.value = 1;
@@ -668,9 +680,8 @@ class _InboxTipAnchor extends HookConsumerWidget {
       return () {
         cancelled = true;
         reveal.removeListener(present);
-        remove();
       };
-    }, eligibility);
+    }, [...eligibility, header]);
     return PopScope<Object?>(
       canPop: !visible,
       onPopInvokedWithResult: (popped, _) {
