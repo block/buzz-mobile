@@ -247,22 +247,30 @@ class ChannelDetailsPage extends HookConsumerWidget {
       resolvedChannel.id,
       previewMembers.map((member) => member.pubkey),
     );
-    // NIP-MA: the key the relay says signs this channel's member list. Read
-    // from the channel list, which every refresh rebuilds from the latest
-    // kind:39000, so a handoff or removal that arrives while settings is open
-    // updates the row without starting a metadata read of its own.
-    final latestAuthority = regularChannel
+    // NIP-MA: the key the relay says signs this channel's member list. Take
+    // it from whichever kind:39000 is newer: the channel list's copy, which
+    // a refresh or a handoff while settings is open updates, or the one the
+    // conversation passed in, which may be newer than a directory entry or
+    // a remembered link. A newer removal wins too. Settings starts no
+    // metadata read of its own, and only the winning key rebuilds the row.
+    final authority = regularChannel
         ? ref.watch(
-            channelByIdProvider(resolvedChannel.id).select(
-              (listed) => listed == null ? null : (listed.membershipAuthority,),
-            ),
+            channelByIdProvider(resolvedChannel.id).select((listed) {
+              if (listed == null) return resolvedChannel.membershipAuthority;
+              final opened = resolvedChannel.metadataRevision;
+              final fromList = listed.metadataRevision;
+              final openedIsNewer =
+                  opened != null &&
+                  (fromList == null ||
+                      opened.createdAt > fromList.createdAt ||
+                      (opened.createdAt == fromList.createdAt &&
+                          opened.id.compareTo(fromList.id) < 0));
+              return openedIsNewer
+                  ? resolvedChannel.membershipAuthority
+                  : listed.membershipAuthority;
+            }),
           )
         : null;
-    final authority = !regularChannel
-        ? null
-        : latestAuthority != null
-        ? latestAuthority.$1
-        : resolvedChannel.membershipAuthority;
     if (authority != null) requestLinkedProfiles(ref, {authority});
     final authorityLabel = authority == null
         ? null

@@ -4549,6 +4549,12 @@ void main() {
       // Channels without an authority save the same bytes as before, so the
       // saved list doesn't grow toward its size cap.
       expect(expired.toJson().containsKey('membership_authority'), isFalse);
+      // The kind:39000 revision that orders metadata copies stays in memory:
+      // saving drops it and adds no bytes.
+      expect(expired.metadataRevision, isNotNull);
+      final saved = Channel.fromJson(expired.toJson());
+      expect(saved.metadataRevision, isNull);
+      expect(jsonEncode(saved.toJson()), jsonEncode(expired.toJson()));
     },
   );
 
