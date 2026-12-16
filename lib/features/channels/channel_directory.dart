@@ -721,6 +721,10 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       if (_observedUnreadEventsByChannel[channel.id]!.length >=
           _unreadCatchUpLimit) {
         _completeWindows.remove(channel.id);
+        // A full window may have pushed an older unread message out. Recheck
+        // passes that later drop its messages as quiet, one sender at a
+        // time, still need to know it filled ([_requiet]).
+        _fullUnreadWindows.add(channel.id);
       }
     }
 

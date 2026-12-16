@@ -3863,6 +3863,55 @@ void main() {
       });
     }
 
+    test('a window live posts filled stays unread when its senders turn '
+        'quiet one at a time', () async {
+      // One person and 998 from alice; two live posts from bob then fill the
+      // window and push the person's message out.
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 998; i >= 1; i--) post('m-$i', 100 + i),
+          post('m-0', 100, by: 'carol'),
+        ],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      await _waitUntil(() => session.queryBatches.any(isUnread));
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.length, 999);
+
+      session
+        ..emit(post('b-0', 2000, by: 'bob'))
+        ..emit(post('b-1', 2001, by: 'bob'));
+      await _settle();
+      final held = notifier.observedUnreadEventsByChannel[_channelA]!;
+      expect(held.length, 1000);
+      expect(held.keys, isNot(contains('m-0')));
+
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      expect(
+        notifier.observedUnreadEventsByChannel[_channelA]?.keys,
+        unorderedEquals(['b-0', 'b-1']),
+      );
+      container.read(_laterAgentsProvider.notifier).found('bob');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['b-0']);
+      expect(notifier.latestObservedByChannel[_channelA], 2000);
+    });
+
     test('a read channel forgets that its window filled', () async {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, myPk)],
