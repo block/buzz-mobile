@@ -3,7 +3,7 @@ part of '../home_page.dart';
 extension _HomeControls on HomePage {
   ({
     Widget Function() profileButton,
-    Widget Function(bool) inboxOptions,
+    Widget Function(bool, ConversationPaneController?) inboxOptions,
     Widget Function() searchButton,
     Widget Function(ValueChanged<bool>) newMessageButton,
     Widget Function() activityButton,
@@ -97,17 +97,18 @@ extension _HomeControls on HomePage {
       );
       if (filters == true && context.mounted) openActivityFilters();
     });
-    Widget inboxOptions(bool visible) => NavigationIconButton(
-      overlay: !visible
-          ? null
-          : _InboxTipAnchor(mayCover, () {
-              if (context.mounted) openOptions();
-            }),
-      icon: IosGlassNavigationIcon.more,
-      materialIcon: BuzzIcons.ellipsis,
-      semanticLabel: 'Inbox options',
-      onPressed: openOptions,
-    );
+    Widget inboxOptions(bool visible, ConversationPaneController? adjacent) =>
+        NavigationIconButton(
+          overlay: !visible
+              ? null
+              : _InboxTipAnchor(adjacent, mayCover, () {
+                  if (context.mounted) openOptions();
+                }),
+          icon: IosGlassNavigationIcon.more,
+          materialIcon: BuzzIcons.ellipsis,
+          semanticLabel: 'Inbox options',
+          onPressed: openOptions,
+        );
     Widget searchButton() => NavigationIconButton(
       icon: IosGlassNavigationIcon.search,
       materialIcon: BuzzIcons.search,
@@ -491,7 +492,8 @@ Widget _workspaceList(
 }
 
 class _InboxTipAnchor extends HookConsumerWidget {
-  const _InboxTipAnchor(this.mayCover, this.openOptions);
+  const _InboxTipAnchor(this.adjacent, this.mayCover, this.openOptions);
+  final ConversationPaneController? adjacent;
   final VoidCallback openOptions;
   final bool Function() mayCover;
   @override
@@ -501,10 +503,27 @@ class _InboxTipAnchor extends HookConsumerWidget {
     final entry = useRef<OverlayEntry?>(null);
     final size = MediaQuery.sizeOf(context);
     final reduced = reduceMotionOf(context);
+    // The Updates feed stays mounted when its adjacent chat changes.
+    final chatOpen = useListenableSelector(
+      adjacent,
+      () => adjacent?.selectedId != null,
+    );
+    // Android scrolls the toolbar with the feed. Restart the pause after
+    // both the drag and any ballistic motion have ended.
+    final scrolling = Scrollable.maybeOf(
+      context,
+      axis: Axis.vertical,
+    )?.position.isScrollingNotifier;
+    final moving = useListenableSelector(
+      scrolling,
+      () => !prefs.containsKey(key) && scrolling?.value == true,
+    );
     final active =
+        !chatOpen &&
+        !moving &&
         ModalRoute.isCurrentOf(context) == true &&
         TickerMode.valuesOf(context).enabled;
-    final eligibility = [active, reduced, prefs, size];
+    final eligibility = [active, reduced, prefs, size, scrolling, adjacent];
     final showing = useValueNotifier(false, eligibility);
     final visible = useValueListenable(showing);
     void remove() {
@@ -540,6 +559,8 @@ class _InboxTipAnchor extends HookConsumerWidget {
         reveal.removeListener(present);
         if (cancelled ||
             !context.mounted ||
+            adjacent?.selectedId != null ||
+            scrolling?.value == true ||
             prefs.containsKey(key) ||
             prefs.getBool('inbox.showSummary.v1') == false ||
             ModalRoute.isCurrentOf(context) != true ||
@@ -550,7 +571,8 @@ class _InboxTipAnchor extends HookConsumerWidget {
         final box = context.findRenderObject() as RenderBox?;
         if (box == null || !box.hasSize) return;
         final center = box.localToGlobal(box.size.center(Offset.zero));
-        if (!(Offset.zero & MediaQuery.sizeOf(context)).contains(center)) {
+        if (!(Offset.zero & size).contains(center) ||
+            center.dy < box.size.height / 2) {
           return;
         }
         // A separate entry isolates semantics from the toolbar without

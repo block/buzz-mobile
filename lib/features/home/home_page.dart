@@ -642,8 +642,7 @@ class HomePage extends HookConsumerWidget {
       // Every other layout has New in its tab bar or rail.
       creationActions: tabless ? creationActions : const [],
       headerActions: [
-        if (!tabless)
-          inboxOptions(homeSelected && showWorkspaceNavigation && !chatShown),
+        if (!tabless) inboxOptions(visible, expandHome ? null : conversations),
         if (showProfile) ...[const SizedBox(width: Grid.xxs), profileButton()],
         if (!phoneNavigation) searchButton(),
       ],
@@ -912,11 +911,7 @@ class HomePage extends HookConsumerWidget {
                         senderFilter: activitySender,
                         leading: communityMenuButton(),
                         actions: [
-                          inboxOptions(
-                            activitySelected &&
-                                showWorkspaceNavigation &&
-                                !activityChatShown,
-                          ),
+                          inboxOptions(activitySelected, activityConversations),
                           if (showProfile) ...[
                             const SizedBox(width: Grid.xxs),
                             profileButton(),

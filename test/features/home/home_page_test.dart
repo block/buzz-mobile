@@ -40,6 +40,8 @@ import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/shortcuts/home_screen_shortcuts.dart';
+import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart'
+    show registerShortcutComposer;
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
@@ -4442,6 +4444,97 @@ void main() {
       );
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final tab in [MobileTab.home, MobileTab.activity]) {
+    testWidgets('Inbox defers the tip beside a tablet chat on $tab', (
+      tester,
+    ) async {
+      useTablet(tester);
+      await tester.pumpWidget(await buildHome(tipSeen: false));
+      MessagesNavigationBar bar() =>
+          tester.widget(find.byType(MessagesNavigationBar));
+      bar().selectTab(
+        tab == MobileTab.home ? MobileTab.messages : MobileTab.activity,
+      );
+      await tester.pump();
+      final pane = tab == MobileTab.home
+          ? messagesPane(tester)
+          : activityPane(tester);
+      final chat = openWorkingChat(tester, pane, staged: () => false);
+      await tester.pumpAndSettle();
+      if (tab == MobileTab.home) bar().selectTab(tab);
+      await tester.pumpAndSettle();
+      final prefs = await SharedPreferences.getInstance();
+      expect(find.text('Conversation'), findsOneWidget);
+      expect(find.text('Your Inbox, your way'), findsNothing);
+      expect(prefs.containsKey('inbox.optionsTip.v2'), isFalse);
+      var focused = false;
+      addTearDown(
+        registerShortcutComposer(chat.context(), () => focused = true),
+      );
+      await pressModShortcut(tester, LogicalKeyboardKey.keyL);
+      await tester.pumpAndSettle();
+      expect(focused, isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(pane.selectedId, isNull);
+      expect(bar().selectedTab, tab);
+      expect(prefs.containsKey('inbox.optionsTip.v2'), isTrue);
+      expect(find.text('Your Inbox, your way'), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('Inbox waits for a toolbar drag before locating options', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await tester.pump();
+    await tester.tap(find.text('All Activity'));
+    await tester.pump();
+    ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    ).read(activityProvider.notifier).state = AsyncData(
+      HomeFeedResponse(
+        mentions: [
+          for (var i = 0; i < 30; i++)
+            FeedItem(
+              id: 'item-$i',
+              kind: 9,
+              pubkey: 'f' * 64,
+              content: 'Row $i',
+              createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 - i,
+              channelId: 'channel',
+              channelName: 'General',
+              tags: const [],
+              category: 'mention',
+            ),
+        ],
+        activity: [],
+        agentActivity: [],
+        needsAction: [],
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    final prefs = await SharedPreferences.getInstance();
+    final drag = await tester.startGesture(const Offset(185, 500));
+    await drag.moveBy(const Offset(0, -70));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Your Inbox, your way'), findsNothing);
+    expect(prefs.containsKey('inbox.optionsTip.v2'), isFalse);
+    await drag.moveBy(const Offset(0, 100));
+    await tester.pump(const Duration(milliseconds: 200));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+    expect(
+      tester.getCenter(find.byKey(const ValueKey('inbox-tip-target'))),
+      tester.getCenter(find.byTooltip('Inbox options')),
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('Inbox tip fades in over Updates', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
