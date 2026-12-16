@@ -190,6 +190,11 @@ Future<T?> showNativeProfileSheet<T>({
     if (cancelled || !context.mounted || !navigator.mounted) return null;
     if (presented) {
       final closed = navigator.push(route);
+      // UIKit moves the live Flutter surface into the sheet. Keep it behind
+      // the chat snapshot until the first profile frame has rasterized.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!route.isActive) return await closed;
+      await _waitForRaster();
       if (!route.isActive) return await closed;
       var shown = false;
       try {
@@ -214,17 +219,7 @@ Future<T?> showNativeProfileSheet<T>({
             final binding = WidgetsBinding.instance;
             await binding.endOfFrame;
             if (interactiveDismissal) {
-              // A one-pixel offscreen draw queues behind the submitted chat on
-              // Flutter's raster runner, without waiting for batched telemetry.
-              final recorder = ui.PictureRecorder();
-              final canvas = Canvas(recorder);
-              canvas.drawColor(Colors.black, BlendMode.src);
-              final picture = recorder.endRecording();
-              try {
-                (await picture.toImage(1, 1)).dispose();
-              } finally {
-                picture.dispose();
-              }
+              await _waitForRaster();
               await binding.endOfFrame;
             }
           } finally {
@@ -241,4 +236,18 @@ Future<T?> showNativeProfileSheet<T>({
     offset.dispose();
   }
   return !cancelled && context.mounted ? await fallback() : null;
+}
+
+Future<void> _waitForRaster() async {
+  // A one-pixel offscreen draw queues behind the submitted frame on
+  // Flutter's raster runner, without waiting for batched telemetry.
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.drawColor(Colors.black, BlendMode.src);
+  final picture = recorder.endRecording();
+  try {
+    (await picture.toImage(1, 1)).dispose();
+  } finally {
+    picture.dispose();
+  }
 }

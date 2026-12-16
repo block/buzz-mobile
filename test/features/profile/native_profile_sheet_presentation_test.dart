@@ -28,7 +28,12 @@ void main() {
                 fallback: () async {
                   calls.add('fallback');
                 },
-                builder: (_) => const Text('Native profile'),
+                builder: (_) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    calls.add('profile frame');
+                  });
+                  return const Text('Native profile');
+                },
               ),
               child: const Text('Open'),
             ),
@@ -37,7 +42,14 @@ void main() {
       );
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
-      expect(calls, ['prepare', 'present', 'dismiss', 'reveal', 'fallback']);
+      expect(calls, [
+        'prepare',
+        'profile frame',
+        'present',
+        'dismiss',
+        'reveal',
+        'fallback',
+      ]);
       expect(find.text('Native profile'), findsNothing);
       expect(find.text('Open').hitTestable(), findsOneWidget);
     },
