@@ -47,6 +47,7 @@ class _FeedCard extends HookConsumerWidget {
       selected.value = message.id;
       addReactionPickerFor(
         context: context,
+        channelId: channelId,
         message: message,
         onPicked: (emoji) {
           if (cached ||
