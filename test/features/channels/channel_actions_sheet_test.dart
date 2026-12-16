@@ -85,8 +85,13 @@ Widget _modalApp({
   List<Override>? sectionOverrides,
   String? sectionId,
   FutureOr<void> Function(BuildContext context, String pubkey)? onMemberTap,
+  FutureOr<ChannelDetails> Function()? channelDetails,
 }) => ProviderScope(
   overrides: [
+    if (channelDetails != null)
+      channelDetailsProvider(
+        channel.id,
+      ).overrideWith((ref) async => channelDetails()),
     currentPubkeyProvider.overrideWith((ref) => _currentPubkey),
     channelMembersProvider(channel.id).overrideWith((ref) => loadMembers()),
     ...sectionOverrides ??
@@ -1136,10 +1141,11 @@ void main() {
           .map((group) => (group as List).cast<Map>())
           .toList();
       final members = sections.firstWhere(
-        (rows) => rows.any((row) => row['id'] == 'membership-authority'),
+        (rows) =>
+            rows.any((row) => row['id'] == 'membership-authority:$authority'),
       );
       final row = members.firstWhere(
-        (row) => row['id'] == 'membership-authority',
+        (row) => row['id'] == 'membership-authority:$authority',
       );
       expect(row['label'], startsWith('Members managed by '));
       expect(row['subtitle'], contains('requests it decides'));
@@ -1154,7 +1160,7 @@ void main() {
         isNot(contains('loading')),
         reason: 'members have loaded',
       );
-      result.complete('membership-authority');
+      result.complete('membership-authority:$authority');
       await tester.pumpAndSettle();
       expect(opened, [authority]);
       final selected = <String>[];
@@ -1180,7 +1186,74 @@ void main() {
       );
       handle.dispose();
       await tester.tap(label);
-      expect(selected, ['membership-authority']);
+      expect(selected, ['membership-authority:$authority']);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'iPhone native details: a choice made before a handoff opens no one',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 912);
+      addTearDown(tester.view.reset);
+      final a = 'a' * 64;
+      final b = 'b' * 64;
+      Channel managedBy(String key) => Channel.fromJson({
+        ..._channel().toJson(),
+        'membership_authority': key,
+      });
+      var details = ChannelDetails.fromChannel(managedBy(a));
+      final opened = <String>[];
+      await tester.pumpWidget(
+        _modalApp(
+          channel: managedBy(a),
+          details: true,
+          loadMembers: () async => [],
+          createChannelActions: (ref) => _FakeChannelActions(ref),
+          onMemberTap: (_, pubkey) => opened.add(pubkey),
+          channelDetails: () => details,
+        ),
+      );
+      const bridge = MethodChannel('buzz/channel_actions_sheet');
+      final result = Completer<String?>();
+      Map? payload;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
+        call,
+      ) async {
+        if (call.method == 'present' || call.method == 'update') {
+          payload = call.arguments as Map;
+        }
+        return call.method == 'present' ? result.future : null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          bridge,
+          null,
+        ),
+      );
+      Iterable<String> ids() => (payload!['sections'] as List)
+          .expand((group) => group as List)
+          .map((row) => (row as Map)['id'] as String);
+      await tester.tap(find.text('Open actions'));
+      await tester.pumpAndSettle();
+      final tappedA = ids().singleWhere(
+        (id) => id.startsWith('membership-authority'),
+      );
+      expect(tappedA, 'membership-authority:$a');
+
+      // The metadata hands off to B while UIKit is still dismissing.
+      details = ChannelDetails.fromChannel(managedBy(b));
+      ProviderScope.containerOf(
+        tester.element(find.text('Open actions')),
+      ).invalidate(channelDetailsProvider(_channel().id));
+      await tester.pumpAndSettle();
+      expect(ids(), contains('membership-authority:$b'));
+      expect(ids(), isNot(contains(tappedA)));
+
+      result.complete(tappedA);
+      await tester.pumpAndSettle();
+      expect(opened, isEmpty);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );

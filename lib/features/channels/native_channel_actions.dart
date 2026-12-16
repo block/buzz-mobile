@@ -150,13 +150,21 @@ class _NativeChannelActions extends HookConsumerWidget {
         ]);
       } else if (group is SheetActionSection) {
         final rows = <Map<String, Object>>[];
-        for (final child in group.children) {
-          // A row wrapped in Semantics for its role (the membership authority
-          // row) still crosses the bridge, carrying that role with it.
-          final wrapped = child is Semantics && child.child is AppListRow;
-          final buttonRole = wrapped && child.properties.button == true;
-          final row = wrapped ? child.child! : child;
-          if (row is _ChannelMemberPreviewRow) {
+        for (final row in group.children) {
+          if (row is _MembershipAuthorityRow) {
+            // Keyed by the manager, like member previews: a choice made
+            // before a handoff finds no action rather than the next manager.
+            rows.add({
+              ...entry(
+                row.title,
+                () => row.onMemberTap(context, row.pubkey),
+                icon: BuzzIcons.shieldCheck,
+                id: 'membership-authority:${row.pubkey}',
+              ),
+              'subtitle': _MembershipAuthorityRow.subtitle,
+              'button': true,
+            });
+          } else if (row is _ChannelMemberPreviewRow) {
             rows.add({
               ...entry(
                 row.member.pubkey,
@@ -184,14 +192,11 @@ class _NativeChannelActions extends HookConsumerWidget {
                     ? 'workspace'
                     : row.icon == BuzzIcons.headphones
                     ? 'huddle'
-                    : row.icon == BuzzIcons.shieldCheck
-                    ? 'membership-authority'
                     : row.title,
                 destructive: row.titleColor == colors.error,
               ),
               if (row.subtitle != null) 'subtitle': row.subtitle!,
-              if (buttonRole) 'button': true,
-              if (row.subtitle != null && settings != null && !buttonRole)
+              if (row.subtitle != null && settings != null)
                 'agent': {
                   'avatarUrl': imageSource(settings!.agentAvatarUrl),
                   'initial': settings!.agentInitial,
