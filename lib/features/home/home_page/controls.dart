@@ -744,16 +744,7 @@ class _InboxTip extends HookWidget {
                       Positioned(
                         left: center.dx - Grid.sm,
                         top: center.dy - Grid.sm,
-                        child: Semantics(
-                          button: true,
-                          label: 'Inbox options',
-                          child: GestureDetector(
-                            key: const ValueKey('inbox-tip-target'),
-                            behavior: HitTestBehavior.opaque,
-                            onTap: openOptions,
-                            child: const SizedBox.square(dimension: Grid.xl),
-                          ),
-                        ),
+                        child: _InboxTipTarget(openOptions),
                       ),
                       Positioned(
                         top: top - 7,
@@ -847,6 +838,50 @@ class _InboxTip extends HookWidget {
       ),
     );
   }
+}
+
+class _InboxTipTarget extends StatelessWidget {
+  const _InboxTipTarget(this.openOptions);
+  final VoidCallback openOptions;
+
+  @override
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.enter): openOptions,
+      const SingleActivator(LogicalKeyboardKey.space): openOptions,
+    },
+    child: Focus(
+      child: Builder(
+        builder: (context) {
+          final focused = Focus.of(context).hasPrimaryFocus;
+          return Semantics(
+            button: true,
+            label: 'Inbox options',
+            child: GestureDetector(
+              key: const ValueKey('inbox-tip-target'),
+              behavior: HitTestBehavior.opaque,
+              onTap: openOptions,
+              child: SizedBox.square(
+                dimension: Grid.xl,
+                child: focused
+                    ? DecoratedBox(
+                        key: const ValueKey('inbox-tip-focus-ring'),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Theme.of(context).colorScheme.primary,
+                            width: 2,
+                          ),
+                        ),
+                      )
+                    : null,
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
 }
 
 class _Spot extends CustomClipper<Path> {

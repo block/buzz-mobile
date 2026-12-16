@@ -4681,8 +4681,8 @@ void main() {
     expect(find.text('Your Inbox, your way'), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  for (final action in ['Escape', 'Back', 'Enter']) {
-    testWidgets('Inbox tip confines focus and dismisses via $action', (
+  for (final action in ['Escape', 'Back', 'Enter', 'Tab + Enter', 'Space']) {
+    testWidgets('Inbox tip keyboard and Back handling via $action', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(390, 844);
@@ -4693,25 +4693,35 @@ void main() {
       expect(find.semantics.byLabel('Dismiss Inbox tip'), findsOne);
       expect(find.semantics.byLabel('Inbox options'), findsOne);
       expect(find.semantics.byLabel('All Activity'), findsNothing);
-      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      await tester.pumpAndSettle();
-      expect(
-        Focus.of(
-          tester.element(find.byKey(const ValueKey('inbox-tip-fade'))),
-        ).hasFocus,
-        isTrue,
-      );
+      final opens = action == 'Tab + Enter' || action == 'Space';
+      final ring = find.byKey(const ValueKey('inbox-tip-focus-ring'));
+      expect(ring, findsNothing);
+      if (action != 'Enter') {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(ring, findsOneWidget);
+        expect(
+          Focus.of(
+            tester.element(find.byKey(const ValueKey('inbox-tip-target'))),
+          ).hasPrimaryFocus,
+          isTrue,
+        );
+      }
       if (action == 'Back') {
         await tester.binding.handlePopRoute();
       } else {
-        await tester.sendKeyEvent(
-          action == 'Escape'
-              ? LogicalKeyboardKey.escape
-              : LogicalKeyboardKey.enter,
-        );
+        await tester.sendKeyEvent(switch (action) {
+          'Escape' => LogicalKeyboardKey.escape,
+          'Space' => LogicalKeyboardKey.space,
+          _ => LogicalKeyboardKey.enter,
+        });
       }
       await tester.pumpAndSettle();
       expect(find.text('Your Inbox, your way'), findsNothing);
+      expect(
+        find.text('Show Updates tab'),
+        opens ? findsOneWidget : findsNothing,
+      );
       expect(
         tester
             .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
