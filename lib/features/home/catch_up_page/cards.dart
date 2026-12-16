@@ -48,6 +48,11 @@ class _ExpandableHomeCard extends HookWidget {
   @override
   Widget build(BuildContext context) {
     final expanded = useState(initiallyExpanded);
+    final overflows = useState(false);
+    // Keeps the layout, and the focus inside it, when reduced motion turns on
+    // or off and the AnimatedSize around it comes or goes.
+    final layoutKey = useMemoized(GlobalKey.new);
+    final reduced = _usePreviewReducedMotion(context);
     final limit =
         4 *
         MediaQuery.textScalerOf(context).scale(chatBodyTextStyle.fontSize!) *
@@ -67,113 +72,68 @@ class _ExpandableHomeCard extends HookWidget {
         wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
       ),
     );
-    // The clip hides controls below the limit from sight but not from focus
-    // traversal, so focusing one (Tab onto a code block's Copy button) expands
-    // the preview to show it.
-    final body = useFocusNode(skipTraversal: true, canRequestFocus: false);
-    final toggle = useFocusNode();
-    // Traversal scrolls before expansion, when the feed can still be too
-    // short to reveal the target. Retry once the new height has settled.
-    final revealAfterExpansion = useRef(false);
-    final reduced = _usePreviewReducedMotion(context);
-    void showFocusedControl() {
-      if (!revealAfterExpansion.value) return;
-      revealAfterExpansion.value = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!context.mounted || !expanded.value) return;
-        if (!body.hasFocus && !toggle.hasFocus) return;
-        final target = FocusManager.instance.primaryFocus?.context;
-        if (target != null) Scrollable.ensureVisible(target, alignment: .5);
-      });
-    }
-
-    final reveal = useRef<VoidCallback>(() {});
-    reveal.value = () {
-      final focused = FocusManager.instance.primaryFocus;
-      if (expanded.value || focused == null || !body.hasFocus) {
-        return;
-      }
-      final target = focused.context?.findRenderObject();
-      final box = body.context?.findRenderObject();
-      if (target is! RenderBox ||
-          box is! RenderBox ||
-          !target.hasSize ||
-          !box.hasSize) {
-        return;
-      }
-      final bottom = target
-          .localToGlobal(target.size.bottomLeft(Offset.zero), ancestor: box)
-          .dy;
-      if (bottom <= limit) return;
-      revealAfterExpansion.value = true;
-      expanded.value = true;
-      if (reduced) showFocusedControl();
-      onExpansionChanged?.call(true);
-    };
-    useEffect(() {
-      void listener() => reveal.value();
-      FocusManager.instance.addListener(listener);
-      return () => FocusManager.instance.removeListener(listener);
-    }, const []);
-    final layout = _PreviewLayout(
-      limit: limit,
-      expanded: expanded.value,
-      fadeColor: color,
-      labelStyle: labelStyle,
-      textScaler: MediaQuery.textScalerOf(context),
-      body: Focus(focusNode: body, includeSemantics: false, child: child),
-      // Built during layout, and only once the body is known to overflow.
-      button: LayoutBuilder(
-        builder: (_, constraints) => constraints.maxHeight == 0
-            ? const SizedBox.shrink()
-            : TextButton(
-                focusNode: toggle,
-                onPressed: () {
-                  expanded.value = !expanded.value;
-                  onExpansionChanged?.call(expanded.value);
-                  if (!expanded.value) {
-                    if (body.hasFocus) toggle.requestFocus();
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (context.mounted) {
-                        Scrollable.ensureVisible(
-                          context,
-                          alignmentPolicy:
-                              ScrollPositionAlignmentPolicy.keepVisibleAtStart,
-                        );
-                      }
-                    });
-                  }
-                },
-                style: TextButton.styleFrom(
-                  foregroundColor: foreground,
-                  textStyle: themeLabel,
-                  minimumSize: _PreviewButton.minimum,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.standard,
-                  padding: _PreviewButton.padding,
+    final layout = KeyedSubtree(
+      key: layoutKey,
+      child: _PreviewLayout(
+        limit: limit,
+        expanded: expanded.value,
+        fadeColor: color,
+        labelStyle: labelStyle,
+        textScaler: MediaQuery.textScalerOf(context),
+        onOverflowChanged: (value) {
+          if (context.mounted) overflows.value = value;
+        },
+        // The clip hides controls from sight but not from focus traversal, so a
+        // collapsed preview takes its message out of traversal and its button
+        // is the way in. Collapsing also moves focus off a control it hides.
+        body: ExcludeFocus(
+          excluding: overflows.value && !expanded.value,
+          child: child,
+        ),
+        // Built during layout, and only once the body is known to overflow.
+        button: LayoutBuilder(
+          builder: (_, constraints) => constraints.maxHeight == 0
+              ? const SizedBox.shrink()
+              : TextButton(
+                  onPressed: () {
+                    expanded.value = !expanded.value;
+                    onExpansionChanged?.call(expanded.value);
+                    if (!expanded.value) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (context.mounted) {
+                          Scrollable.ensureVisible(
+                            context,
+                            alignmentPolicy: ScrollPositionAlignmentPolicy
+                                .keepVisibleAtStart,
+                          );
+                        }
+                      });
+                    }
+                  },
+                  style: TextButton.styleFrom(
+                    foregroundColor: foreground,
+                    textStyle: themeLabel,
+                    minimumSize: _PreviewButton.minimum,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.standard,
+                    padding: _PreviewButton.padding,
+                  ),
+                  child: Text(
+                    _PreviewButton.label(expanded.value),
+                    textAlign: TextAlign.center,
+                  ),
                 ),
-                child: Text(
-                  _PreviewButton.label(expanded.value),
-                  textAlign: TextAlign.center,
-                ),
-              ),
+        ),
       ),
-    );
-    // The unclipped body can extend past subsequent cards. Keep its controls
-    // before the toggle even while the preview is animating.
-    final preview = FocusTraversalGroup(
-      policy: WidgetOrderTraversalPolicy(),
-      child: layout,
     );
     // A zero-duration AnimatedSize still resizes from inside its own layout,
     // which asserts in debug, so reduced motion skips it entirely.
-    if (reduced) return preview;
+    if (reduced) return layout;
     return AnimatedSize(
-      onEnd: showFocusedControl,
       duration: const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
       alignment: Alignment.topCenter,
-      child: preview,
+      child: layout,
     );
   }
 }
@@ -201,6 +161,7 @@ class _PreviewLayout
     required this.fadeColor,
     required this.labelStyle,
     required this.textScaler,
+    required this.onOverflowChanged,
     required this.body,
     required this.button,
   });
@@ -209,6 +170,7 @@ class _PreviewLayout
   final Color fadeColor;
   final TextStyle labelStyle;
   final TextScaler textScaler;
+  final ValueChanged<bool> onOverflowChanged;
   final Widget body, button;
 
   @override
@@ -228,6 +190,7 @@ class _PreviewLayout
     labelStyle,
     textScaler,
     Directionality.of(context),
+    onOverflowChanged,
   );
 
   @override
@@ -238,7 +201,8 @@ class _PreviewLayout
       ..fadeColor = fadeColor
       ..labelStyle = labelStyle
       ..textScaler = textScaler
-      ..textDirection = Directionality.of(context);
+      ..textDirection = Directionality.of(context)
+      ..onOverflowChanged = onOverflowChanged;
   }
 }
 
@@ -251,7 +215,15 @@ class _RenderPreview extends RenderBox
     this._labelStyle,
     this._textScaler,
     this._textDirection,
+    this.onOverflowChanged,
   );
+
+  /// Told after the frame whenever layout finds the body newly overflowing
+  /// or fitting, since widgets can't rebuild during layout.
+  ValueChanged<bool> onOverflowChanged;
+  // Null until the first layout, which always reports: the card's state
+  // can outlive a render object.
+  bool? _reportedOverflow;
 
   double get limit => _limit;
   double _limit;
@@ -366,6 +338,13 @@ class _RenderPreview extends RenderBox
     final body = _body
       ..layout(_bodyConstraints(constraints), parentUsesSize: true);
     _overflows = body.size.height > limit;
+    if (_overflows != _reportedOverflow) {
+      final overflows = _overflows;
+      _reportedOverflow = overflows;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => onOverflowChanged(overflows),
+      );
+    }
     if (!_overflows) {
       _button.layout(const BoxConstraints.tightFor(width: 0, height: 0));
       size = constraints.constrain(body.size);
@@ -670,6 +649,9 @@ class _ReactionBubble extends HookConsumerWidget {
     );
     final reduced = MediaQuery.disableAnimationsOf(context);
     final reducePreviewMotion = _usePreviewReducedMotion(context);
+    // Keeps the bubble, and the expanded card in it, when the footer's size
+    // animation comes or goes with a motion setting.
+    final bubbleKey = useMemoized(GlobalKey.new);
     final ready =
         !selected &&
         reactions.any(
@@ -756,7 +738,10 @@ class _ReactionBubble extends HookConsumerWidget {
                 ),
               ),
             ),
-      child: wrapMessage?.call(bubble) ?? bubble,
+      child: KeyedSubtree(
+        key: bubbleKey,
+        child: wrapMessage?.call(bubble) ?? bubble,
+      ),
     );
     if (own || trailing == null) return footer;
     return Column(
