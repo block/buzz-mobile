@@ -185,9 +185,13 @@ void main() {
     expect(await actions.hasPendingJoin(_channelId), isTrue);
     expect(await actions.hasPendingJoin('another-channel'), isFalse);
     // Asked of the relay for this account's own requests, then their decisions.
-    expect(relay.queries[1].single, containsPair('kinds', [9021, 9022]));
-    expect(relay.queries[1].single, containsPair('authors', [relay.pubkey]));
-    expect(relay.queries[1].single, containsPair('#h', [_channelId]));
+    expect(relay.queries[1], hasLength(2));
+    expect(relay.queries[1][0], containsPair('kinds', [9021, 9022]));
+    expect(relay.queries[1][0], containsPair('authors', [relay.pubkey]));
+    expect(relay.queries[1][0], containsPair('#h', [_channelId]));
+    expect(relay.queries[1][1], containsPair('kinds', [9001]));
+    expect(relay.queries[1][1], containsPair('#p', [relay.pubkey]));
+    expect(relay.queries[1][1], containsPair('#h', [_channelId]));
     expect(relay.queries[2].single, containsPair('kinds', [9023]));
     expect(relay.queries[2].single, containsPair('#e', [request.id]));
 
@@ -256,6 +260,24 @@ void main() {
       ),
     ]);
     expect(await actions.hasPendingJoin(_channelId), isTrue);
+
+    // An admin's kind:9001 naming this account, newer than the join, removed
+    // it the same way. One naming someone else, or older than the join, doesn't.
+    NostrEvent removal(int createdAt, String person) => relay.sign(
+      kind: 9001,
+      createdAt: createdAt,
+      tags: [
+        ['h', _channelId],
+        ['p', person],
+      ],
+    );
+    relay.seed([
+      removal(1700000040, 'a' * 64),
+      removal(1700000025, relay.pubkey),
+    ]);
+    expect(await actions.hasPendingJoin(_channelId), isTrue);
+    relay.seed([removal(1700000050, relay.pubkey)]);
+    expect(await actions.hasPendingJoin(_channelId), isFalse);
   });
 
   test('leave completes without waiting for the saved-page purge', () async {
