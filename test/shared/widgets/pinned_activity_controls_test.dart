@@ -31,7 +31,7 @@ void main() {
                       toolbarHeight: 100,
                       scrollingToolbar: toolbar,
                       segments: tabs
-                          ? const SizedBox(height: 48, child: Text('Summary'))
+                          ? const SizedBox(height: 48, child: Text('Updates'))
                           : const SizedBox.shrink(),
                     ),
                     const SliverToBoxAdapter(child: SizedBox(height: 3000)),
@@ -55,11 +55,11 @@ void main() {
         expect(controller.offset, greaterThan(400));
         expect(tester.getTopLeft(options), start);
         expect(options.hitTestable(), findsOneWidget);
-        expect(find.text('Summary').hitTestable(), findsNothing);
+        expect(find.text('Updates').hitTestable(), findsNothing);
         controller.jumpTo(0);
         await tester.pumpAndSettle();
         expect(
-          find.text('Summary').hitTestable(),
+          find.text('Updates').hitTestable(),
           tabs ? findsOneWidget : findsNothing,
         );
         await tester.dragFrom(const Offset(150, 550), const Offset(0, -210));

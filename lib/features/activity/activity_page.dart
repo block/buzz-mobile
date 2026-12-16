@@ -421,6 +421,15 @@ class ActivityPage extends HookConsumerWidget {
           (!threadOnly || threadReferenceOf(e.tags).rootId == root);
       if (current.any((g) => g.events.any(hidden))) return null;
       final reads = ref.read(readStateProvider);
+      // A mute or an older read window can hide a manually unread post.
+      // Advancing the frontier past its baseline would release that mark.
+      for (final force in reads.forcedUnreadContexts.entries) {
+        if (force.value == id &&
+            force.key.startsWith(msgContextPrefix) &&
+            !marks.containsKey(force.key.substring(msgContextPrefix.length))) {
+          return null;
+        }
+      }
       for (final row in ref.read(inboxItemsProvider)) {
         for (final e in row.groupItems) {
           if (hidden(e) &&
@@ -453,14 +462,11 @@ class ActivityPage extends HookConsumerWidget {
             {for (final event in item.groupItems) event.id: event.createdAt};
         inbox.clearUnread(marks.keys);
         final id = item.item.channelId;
-        if (!rowsArePartial && id != null) {
+        if (id != null) {
           final frontier = readFrontier(item, id, marks);
           if (frontier != null) {
-            notifier.markContextRead(
-              frontier,
-              item.latestActivityAt,
-              explicit: true,
-            );
+            notifier.clearCovered(displayed: marks.keys);
+            notifier.markContextRead(frontier, item.latestActivityAt);
             if (frontier == id) {
               ref
                   .read(channelsProvider.notifier)

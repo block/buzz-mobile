@@ -1,12 +1,17 @@
 part of '../home_page.dart';
 
-class _ActivitySegments extends HookWidget {
-  const _ActivitySegments({required this.progress, required this.onChanged});
+class _ActivitySegments extends HookConsumerWidget {
+  const _ActivitySegments({
+    required this.progress,
+    required this.selectedTab,
+    required this.onChanged,
+  });
   final Animation<double> progress;
   final ValueChanged<MobileTab> onChanged;
+  final ValueNotifier<MobileTab> selectedTab;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final ios = defaultTargetPlatform == TargetPlatform.iOS;
     final style = ios
         ? FilterChipBar.iosLabelStyle
@@ -14,16 +19,19 @@ class _ActivitySegments extends HookWidget {
             fontWeight: FontWeight.w600,
             fontSize: 16,
           );
-    const labels = ['Summary', 'All Activity'];
+    final selected = useValueListenable(selectedTab);
+    final count = ref.watch(catchUpCountProvider);
+    const labels = ['Updates', 'All Activity'];
+    final suffix = count != null && count > 0 ? '· $count' : null;
     final direction = Directionality.of(context);
-    final widths = [
-      for (final label in labels)
-        (TextPainter(
-          text: TextSpan(text: label, style: style),
-          textDirection: direction,
-          textScaler: MediaQuery.textScalerOf(context),
-        )..layout()).width,
-    ];
+    double measure(String label) => (TextPainter(
+      text: TextSpan(text: label, style: style),
+      textDirection: direction,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout()).width;
+    final labelWidth = measure(labels.first);
+    final suffixWidth = suffix == null ? 0.0 : Grid.half + measure(suffix);
+    final activity = measure(labels.last) + Grid.twelve + Grid.half;
     final height = FilterChipBar.slidingFilterHeight(context);
     final scroll = useScrollController(keepScrollOffset: false);
     // Both feeds host a copy of the strip. Keep the selected label visible
@@ -47,7 +55,7 @@ class _ActivitySegments extends HookWidget {
       settled(progress.status);
       progress.addStatusListener(settled);
       return () => progress.removeStatusListener(settled);
-    }, [progress, height]);
+    }, [progress, height, count]);
     return LayoutBuilder(
       key: const ValueKey('inbox-tabs'),
       builder: (context, bounds) => AnimatedBuilder(
@@ -55,10 +63,8 @@ class _ActivitySegments extends HookWidget {
         builder: (context, _) {
           final t = progress.value;
           const gap = Grid.sm;
-          const arrow = Grid.twelve + Grid.half;
-          final summary = widths.first;
-          final activity = widths.last + arrow;
-          final width = summary * (1 - t) + activity * t;
+          final summary = labelWidth + suffixWidth * (1 - t);
+          final width = (labelWidth + suffixWidth) * (1 - t) + activity * t;
           Widget tab(int index, MobileTab target) {
             final amount = index == 0 ? 1 - t : t;
             final color = Color.lerp(
@@ -93,7 +99,29 @@ class _ActivitySegments extends HookWidget {
                               style: style.copyWith(color: color),
                             ),
                           ),
-                          // Reserve the arrow's full width so the label stays fixed.
+                          // Collapse the count and its gap with the same swipe progress.
+                          if (index == 0 && suffix != null) ...[
+                            SizedBox(width: Grid.half * amount),
+                            Align(
+                              widthFactor: amount,
+                              heightFactor: 1,
+                              child: Offstage(
+                                offstage: amount == 0,
+                                child: Transform.scale(
+                                  scale: amount,
+                                  child: RollingCount(
+                                    count: count!,
+                                    prefix: '· ',
+                                    hasUpdates:
+                                        amount == 1 &&
+                                        selected == MobileTab.home,
+                                    style: style.copyWith(color: color),
+                                    semanticsLabel: '$count unread',
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                           if (index == 1 && t > 0) ...[
                             const SizedBox(width: Grid.half),
                             Transform.scale(
@@ -122,7 +150,7 @@ class _ActivitySegments extends HookWidget {
               ),
               PositionedDirectional(
                 bottom: 0,
-                start: (summary + gap) * t,
+                start: (labelWidth + gap) * t,
                 width: width,
                 height: 2,
                 child: DecoratedBox(
@@ -135,7 +163,9 @@ class _ActivitySegments extends HookWidget {
             ],
           );
           final contentWidth = summary + gap + activity;
-          if (contentWidth <= bounds.maxWidth) return strip;
+          if (labelWidth + suffixWidth + gap + activity <= bounds.maxWidth) {
+            return strip;
+          }
           return SingleChildScrollView(
             controller: scroll,
             scrollDirection: Axis.horizontal,

@@ -350,6 +350,32 @@ Future<void> _scrollToCard(WidgetTester tester, String section) async {
 }
 
 void main() {
+  testWidgets(
+    'partial counts publish all known updates and defer only the clear',
+    (tester) async {
+      final count = ValueNotifier(4);
+      final ready = ValueNotifier(false);
+      addTearDown(count.dispose);
+      addTearDown(ready.dispose);
+      await _openHome(
+        tester,
+        liveCount: count,
+        liveReady: ready,
+        page: Consumer(
+          builder: (context, ref, _) =>
+              Text('Badge ${ref.watch(attentionBadgeProvider)}'),
+        ),
+      );
+      expect(find.text('Badge 4'), findsOneWidget);
+      count.value = 0;
+      await tester.pumpAndSettle();
+      expect(find.text('Badge null'), findsOneWidget);
+      ready.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('Badge 0'), findsOneWidget);
+    },
+  );
+
   testWidgets('badge skips hidden DM presentation after a profile update', (
     tester,
   ) async {
@@ -365,6 +391,13 @@ void main() {
       tester.element(find.text('Badge 5')),
     );
     expect(scope.exists(catchUpFeedProvider), isFalse);
+    final directory = scope.read(channelsProvider.notifier) as _Channels;
+    expect(directory.dmWindowReads, 0);
+    scope.invalidate(inboxItemsProvider);
+    scope.invalidate(observedInboxItemsProvider);
+    await tester.pumpAndSettle();
+    expect(scope.read(attentionBadgeProvider), 5);
+    expect(directory.dmWindowReads, 0);
     final subscription = scope.listen(attentionGroupsProvider, (_, _) {});
     addTearDown(subscription.close);
     expect(subscription.read(), hasLength(5));
@@ -471,7 +504,10 @@ void main() {
       final scope = ProviderScope.containerOf(
         tester.element(find.byType(CatchUpPage)),
       );
-      expect(scope.read(attentionBadgeProvider), isNull);
+      await scope.read(authProvider.future);
+      expect(scope.read(catchUpCountReadyProvider), isFalse);
+      expect(scope.read(attentionBadgeProvider), 5);
+      expect(scope.read(catchUpCountProvider), 5);
       expect(find.byKey(const ValueKey('source:DM')), findsNothing);
       expect(find.text('Update in DM'), findsNothing);
       expect(find.byType(SkeletonShimmer), findsNWidgets(2));
@@ -897,9 +933,20 @@ void main() {
     final pill = tester.widget<MessageMentionPill>(
       find.byType(MessageMentionPill),
     );
+    final title = find.descendant(
+      of: card,
+      matching: find.text('Honey mentioned you in'),
+    );
+    final channel = find.descendant(of: card, matching: find.text('#mobile'));
+    expect(tester.widget<Text>(title).style?.fontSize, 16);
+    expect(tester.widget<Text>(title).style?.fontWeight, FontWeight.w600);
     expect(
-      tester.widget<Text>(find.text('Honey mentioned you')).style?.fontSize,
-      16,
+      tester.widget<Text>(channel).style,
+      tester.widget<Text>(title).style,
+    );
+    expect(
+      tester.getBottomLeft(title).dy,
+      lessThanOrEqualTo(tester.getTopLeft(channel).dy),
     );
     expect(
       find.descendant(of: card, matching: find.byType(Card)),
@@ -3142,8 +3189,13 @@ void main() {
   }
 
   testWidgets('Home shows only the total above the cards', (tester) async {
+    await tester.runAsync(
+      () => (FontLoader(
+        'Inter',
+      )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+    );
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(500, 1200);
+    tester.view.physicalSize = const Size(390, 1200);
     addTearDown(tester.view.reset);
     final pane = ConversationPaneController();
     await _openHome(tester, pane: pane);
@@ -3155,9 +3207,10 @@ void main() {
     final colors = Theme.of(tester.element(total)).colorScheme;
     expect(tester.widget<Text>(prefix).style?.color, colors.onSurfaceVariant);
     expect(tester.widget<Text>(total).style?.color, colors.onSurface);
+    expect(tester.getTopLeft(prefix).dy, tester.getTopLeft(total).dy);
     expect(
-      tester.getBottomLeft(prefix).dy,
-      lessThanOrEqualTo(tester.getTopLeft(total).dy),
+      tester.getTopLeft(total).dx,
+      greaterThan(tester.getTopRight(prefix).dx),
     );
     expect(count, findsNothing);
     expect(find.byIcon(Icons.chevron_right), findsNothing);

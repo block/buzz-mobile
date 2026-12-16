@@ -65,6 +65,7 @@ import '../channels/channels_page.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import '../search/search_page.dart';
 import 'catch_up_feed.dart';
+import 'rolling_count.dart';
 import 'catch_up_page.dart';
 import 'home_screen_shortcut_host.dart';
 import 'messages_navigation_bar.dart';

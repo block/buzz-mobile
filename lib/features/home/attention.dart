@@ -1,6 +1,6 @@
 part of 'catch_up_feed.dart';
 
-/// Preserve the last icon value while a community is being hydrated.
+/// Publish known updates immediately. Only a complete window can clear the icon.
 final attentionBadgeProvider = Provider<int?>((ref) {
   final auth = ref.watch(authProvider);
   if (auth.isLoading) return null;
@@ -8,8 +8,9 @@ final attentionBadgeProvider = Provider<int?>((ref) {
     case AuthStatus.unauthenticated:
       return 0;
     case AuthStatus.authenticated:
-      if (!ref.watch(catchUpCountReadyProvider)) return null;
-      return ref.watch(catchUpCountProvider);
+      final count = ref.watch(catchUpCountProvider);
+      if (count == 0 && !ref.watch(catchUpCountReadyProvider)) return null;
+      return count;
     default:
       return null;
   }
@@ -142,10 +143,12 @@ final _attentionInventoryProvider = Provider((ref) {
   final forced = reads.locallyForcedChannelIds;
   final manual = <Channel>[];
   for (final c in joined.values) {
-    if (c.isDm || c.isSoloChat(legacy)) {
+    // DM recaps already enter the inbox as Activity events. Only Solo
+    // can contribute a recap that did not appear in those rows.
+    if (!c.isDm && c.isSoloChat(legacy)) {
       for (final record
           in observed[c.id]?.values ?? const <ObservedUnreadEvent>[]) {
-        if (!c.isDm && record.activityEvent != null) continue;
+        if (record.activityEvent != null) continue;
         final e = record.recapEvent;
         if (e == null ||
             e.content.trim().isEmpty ||
@@ -158,8 +161,8 @@ final _attentionInventoryProvider = Provider((ref) {
                     0)) {
           continue;
         }
-        add(c.id, c.isDm ? 'dm:${threadReferenceOf(e.tags).rootId}' : 'solo');
-        if (!c.isDm) break;
+        add(c.id, 'solo');
+        break;
       }
     }
     if (forced.contains(c.id) && !scopes.containsKey(c.id)) manual.add(c);

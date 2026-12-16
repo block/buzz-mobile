@@ -385,6 +385,7 @@ class _ChannelRecap extends StatelessWidget {
       color: ink,
     );
 
+    final titleStyle = typography.copyWith(fontWeight: FontWeight.w600);
     final avatarSize = _cardMessageAvatarSize(context);
     final multipleAuthors = messages.map((e) => e.pubkey).toSet().length > 1;
     Widget bubble(NostrEvent event) => reactionBubble(
@@ -441,12 +442,9 @@ class _ChannelRecap extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(senderTitle ?? source!, style: titleStyle),
                 if (source != null && senderTitle != null)
-                  Text(source!, style: typography.copyWith(fontSize: 14)),
-                Text(
-                  senderTitle ?? source!,
-                  style: typography.copyWith(fontWeight: FontWeight.w600),
-                ),
+                  Text(source!, style: titleStyle),
               ],
             ),
           ),

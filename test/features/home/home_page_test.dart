@@ -1382,7 +1382,7 @@ void main() {
       tester.widget<MessagesNavigationBar>(bar).selectedTab,
       MobileTab.activity,
     );
-    await tester.tap(find.text('Summary'));
+    await tester.tap(find.text('Updates'));
     await tester.pumpAndSettle();
     expect(
       tester.widget<MessagesNavigationBar>(bar).selectedTab,
@@ -4089,8 +4089,87 @@ void main() {
   }
 
   testWidgets(
-    'Summary card owns left swipes while the header still pages',
+    'Updates rolls the changing digit up and down without moving the dot',
     (tester) async {
+      tester.view.physicalSize = const Size(420, 912);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final count = ValueNotifier(12);
+      addTearDown(count.dispose);
+      await tester.pumpWidget(
+        await buildHome(
+          overrides: [
+            catchUpCountProvider.overrideWith((ref) {
+              count.addListener(ref.invalidateSelf);
+              ref.onDispose(() => count.removeListener(ref.invalidateSelf));
+              return count.value;
+            }),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final next in [13, 12, 9, 10]) {
+        count.value = next;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        final digit = find
+            .descendant(
+              of: inboxTabs,
+              matching: find.text((next % 10).toString()),
+            )
+            .first;
+        final incoming = find
+            .ancestor(of: digit, matching: find.byType(FractionalTranslation))
+            .first;
+        expect(
+          tester.widget<FractionalTranslation>(incoming).translation.dy,
+          next == 13 || next == 10 ? greaterThan(0) : lessThan(0),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('· $next'), findsOneWidget);
+      }
+      await tester.tap(find.text('All Activity'));
+      await tester.pumpAndSettle();
+      count.value = 8;
+      await tester.pumpAndSettle();
+      expect(find.text('· 8'), findsNothing);
+      await tester.tap(find.text('Updates'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 380));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        find.descendant(of: inboxTabs, matching: find.text('8')),
+        findsOneWidget,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('· 8'), findsOneWidget);
+      final navigator = Navigator.of(tester.element(find.text('Updates')));
+      navigator.push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
+      await tester.pumpAndSettle();
+      count.value = 7;
+      await tester.pumpAndSettle();
+      navigator.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        find.descendant(of: inboxTabs, matching: find.text('7')),
+        findsOneWidget,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('· 7'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Updates card owns left swipes while the header still pages',
+    (tester) async {
+      await tester.runAsync(
+        () => (FontLoader(
+          'Inter',
+        )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+      );
       tester.view.physicalSize = const Size(420, 912);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -4140,6 +4219,17 @@ void main() {
             matching: find.byType(Card),
           )
           .first;
+      final suffix = find.text('· 1');
+      expect(suffix, findsOneWidget);
+      final activityPosition = tester.getTopLeft(find.text('All Activity'));
+      expect(find.text('You have'), findsNothing);
+      expect(
+        tester.getTopLeft(card).dy -
+            tester
+                .getBottomLeft(find.byKey(const ValueKey('inbox-tab-divider')))
+                .dy,
+        12,
+      );
       checkToolbarOrder(tester, card);
       expect(
         find.descendant(
@@ -4167,6 +4257,18 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(ActivityPage), findsOneWidget);
+      expect(suffix, findsNothing);
+      expect(
+        tester.getTopLeft(find.text('All Activity')).dx -
+            tester.getTopRight(find.text('Updates')).dx,
+        closeTo(Grid.sm, .1),
+      );
+      await tester.tap(
+        find.descendant(of: inboxTabs, matching: find.text('Updates')),
+      );
+      await tester.pumpAndSettle();
+      expect(suffix, findsOneWidget);
+      expect(tester.getTopLeft(find.text('All Activity')), activityPosition);
     },
     variant: TargetPlatformVariant({
       TargetPlatform.iOS,
@@ -4233,7 +4335,9 @@ void main() {
       await drag.cancel();
       await tester.pumpAndSettle();
       await tester.dragFrom(
-        tester.getCenter(find.text('Summary')),
+        tester.getCenter(
+          find.descendant(of: inboxTabs, matching: find.text('Updates')),
+        ),
         const Offset(275, 0),
       );
       await tester.pumpAndSettle();
@@ -4253,7 +4357,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(await buildHome());
     await tester.pumpAndSettle();
-    final summary = tester.getCenter(find.text('Summary'));
+    final summary = tester.getCenter(find.text('Updates'));
     final activity = tester.getCenter(find.text('All Activity'));
     await tester.tapAt(activity);
     await tester.pump();
@@ -4296,7 +4400,7 @@ void main() {
       () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
     );
     double? arrowCenter;
-    for (final label in ['All Activity', 'Summary']) {
+    for (final label in ['All Activity', 'Updates']) {
       await tester.tap(find.text(label));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 180));
@@ -4328,7 +4432,7 @@ void main() {
       expect(
         tester
             .getTopLeft(
-              find.byType(label == 'Summary' ? CatchUpPage : ActivityPage),
+              find.byType(label == 'Updates' ? CatchUpPage : ActivityPage),
             )
             .dx,
         0,
@@ -4337,7 +4441,7 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets(
-    'Inbox options turn Summary off and restore it without losing Activity',
+    'Inbox options turn the Updates tab off and restore it without losing Activity',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -4363,9 +4467,9 @@ void main() {
       }
 
       Future<void> toggle() async {
-        await tester.tap(find.text('Show Summary'));
+        await tester.tap(find.text('Show Updates tab'));
         await tester.pumpAndSettle();
-        Navigator.of(tester.element(find.text('Show Summary'))).pop();
+        Navigator.of(tester.element(find.text('Show Updates tab'))).pop();
         await tester.pumpAndSettle();
       }
 
@@ -4374,7 +4478,14 @@ void main() {
         findsNothing,
       );
       await openOptions();
-      expect(find.text('Show Summary'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('inbox-show-summary')),
+          matching: find.byIcon(BuzzIcons.fileTextSpark),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Show Updates tab'), findsOneWidget);
       expect(find.text('Activity filters'), findsOneWidget);
       await toggle();
       expect(
@@ -4390,7 +4501,7 @@ void main() {
       expect(find.text('Activity filters'), findsOneWidget);
       await toggle();
       expect(inboxTabs, findsOneWidget);
-      await tester.tap(find.text('Summary'));
+      await tester.tap(find.text('Updates'));
       await tester.pumpAndSettle();
       expect(find.byType(CatchUpPage), findsOneWidget);
     },
@@ -4480,12 +4591,12 @@ void main() {
 
       expectInboxBlur();
       void expectTabStyle(String active) {
-        final summary = tester.getRect(find.text('Summary'));
+        final summary = tester.getRect(find.text('Updates'));
         final activity = tester.getRect(find.text('All Activity'));
         expect(summary.left, Grid.gutter);
         expect(activity.left - summary.right, closeTo(24, .01));
         final ink = tester.element(inboxTabs).colors.onSurface;
-        for (final label in ['Summary', 'All Activity']) {
+        for (final label in ['Updates', 'All Activity']) {
           final style = tester.widget<Text>(find.text(label)).style!;
           expect(style.fontSize, 17);
           expect(style.fontFamily, filterChipTextStyle.fontFamily);
@@ -4498,7 +4609,7 @@ void main() {
         }
       }
 
-      expectTabStyle('Summary');
+      expectTabStyle('Updates');
       final summaryRect = tester.getRect(inboxTabs);
       await tester.dragFrom(const Offset(335, 365), const Offset(-290, 0));
       await tester.pumpAndSettle();
@@ -4828,7 +4939,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.getSize(inboxTabs).height, greaterThan(48));
-    for (final label in ['All Activity', 'Summary']) {
+    for (final label in ['All Activity', 'Updates']) {
       final tab = find.text(label);
       await Scrollable.ensureVisible(tester.element(tab), alignment: .5);
       await tester.pumpAndSettle();
@@ -4842,7 +4953,7 @@ void main() {
       await tester.tap(tab);
       await tester.pumpAndSettle();
       expect(
-        find.byType(label == 'Summary' ? CatchUpPage : ActivityPage),
+        find.byType(label == 'Updates' ? CatchUpPage : ActivityPage),
         findsOneWidget,
       );
     }

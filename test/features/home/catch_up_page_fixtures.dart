@@ -209,6 +209,7 @@ class _Channels extends ChannelsNotifier {
   final bool forum;
   ObservedUnreadEvent? incoming;
   void deliver(ObservedUnreadEvent event) {
+    _revision++;
     incoming = event;
     state = AsyncData([...state.requireValue]);
   }
@@ -268,9 +269,20 @@ class _Channels extends ChannelsNotifier {
     );
   }
 
+  int _revision = 0;
+  int dmWindowReads = 0;
   @override
   Map<String, Map<String, ObservedUnreadEvent>>
-  get observedUnreadEventsByChannel => {
+  get observedUnreadEventsByChannel => ObservedUnreadSnapshot(
+    _records,
+    (_) => _revision,
+    admit: (id, events) {
+      if (id == 'DM') dmWindowReads++;
+      return events;
+    },
+  );
+
+  Map<String, Map<String, ObservedUnreadEvent>> get _records => {
     for (final name in names)
       name: {
         if (name == 'mobile')

@@ -511,7 +511,9 @@ class _FeedCard extends HookConsumerWidget {
           senderTitle: directMessage
               ? item.source
               : mentionAuthor != null
-              ? '$mentionAuthor mentioned you'
+              ? openOnStack
+                    ? '$mentionAuthor mentioned you'
+                    : '$mentionAuthor mentioned you in'
               : null,
           source: switch ((threadCard, openOnStack)) {
             (true, true) => 'Thread reply',

@@ -61,6 +61,7 @@ import '../channels/open_conversation.dart';
 import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';
+import 'rolling_count.dart';
 import '../channels/date_formatters.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/profile/user_profile.dart';
@@ -290,6 +291,7 @@ class CatchUpPage extends HookConsumerWidget {
         ? (camera?.top ?? 29.3)
         : frostedAppBarHeight(context);
     final heading = _catchUpHeading(context);
+    final updateStyle = heading.copyWith(fontSize: 32);
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(40),
     );
@@ -495,6 +497,11 @@ class CatchUpPage extends HookConsumerWidget {
       );
     }
 
+    final countInTabs =
+        segmentControl != null &&
+        (total ?? 0) > 0 &&
+        !incomplete &&
+        !showLoadingHeader.value;
     final intro = SliverLayoutBuilder(
       builder: (context, constraints) => SliverToBoxAdapter(
         child: Padding(
@@ -536,25 +543,24 @@ class CatchUpPage extends HookConsumerWidget {
                                   )
                                 : caughtUp
                                 ? Text(headline, style: heading)
-                                : feedPending || total == null
+                                : countInTabs || feedPending || total == null
                                 ? const SizedBox.shrink()
-                                : Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
+                                : Wrap(
+                                    spacing: Grid.xxs,
                                     children: [
                                       _UpdateHeadline(
                                         text: 'You have',
                                         hasUpdates: visible,
                                         wipe: hasShownLoader.value,
                                         count: 0,
-                                        style: heading.copyWith(
+                                        style: updateStyle.copyWith(
                                           color:
                                               context.colors.onSurfaceVariant,
                                         ),
                                       ),
                                       _UpdateHeadline(
                                         text: headline,
-                                        style: heading,
+                                        style: updateStyle,
                                         hasUpdates: visible,
                                         wipe: hasShownLoader.value,
                                         count: total,
@@ -696,6 +702,16 @@ class CatchUpPage extends HookConsumerWidget {
             itemBuilder: (_, index) => buildCard(ordered[index + 1]),
           ),
         ),
+      if (ready &&
+          total != null &&
+          total > ordered.length &&
+          showAllActivity != null)
+        SliverToBoxAdapter(
+          child: TextButton(
+            onPressed: showAllActivity,
+            child: Text('View ${total - ordered.length} more in All Activity'),
+          ),
+        ),
       if (!feedPending && !caughtUp)
         SliverToBoxAdapter(child: SizedBox(height: feedBottomPadding)),
     ];
@@ -719,22 +735,14 @@ class CatchUpPage extends HookConsumerWidget {
           SliverToBoxAdapter(
             child: SizedBox(
               key: const ValueKey('summary-title-gap'),
-              height: pinnedInbox ? inboxHeadingGap : Grid.sm,
+              height: countInTabs
+                  ? Grid.twelve
+                  : pinnedInbox
+                  ? inboxHeadingGap
+                  : Grid.sm,
             ),
           ),
-        intro,
-        if (ready &&
-            total != null &&
-            total > ordered.length &&
-            showAllActivity != null)
-          SliverToBoxAdapter(
-            child: TextButton(
-              onPressed: showAllActivity,
-              child: Text(
-                'View ${total - ordered.length} more in All Activity',
-              ),
-            ),
-          ),
+        if (!countInTabs || showStaleNotice) intro,
         for (final (i, sliver) in cardSlivers.indexed)
           SliverIgnorePointer(
             ignoring: !cardsInteractive,

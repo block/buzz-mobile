@@ -158,6 +158,7 @@ void main() {
     ActivityNotifier Function()? activityNotifier,
     Map<String, UserProfile>? users,
     Map<String, int> readContexts = const {},
+    Map<String, String> forced = const {},
     List<Channel>? channels,
     Set<String> hiddenDmIds = const {},
     TextScaler? textScaler,
@@ -192,7 +193,7 @@ void main() {
         ),
         knownAgentPubkeysProvider.overrideWithValue(knownAgentPubkeys),
         readStateProvider.overrideWith(
-          () => _FakeReadStateNotifier(readContexts),
+          () => _FakeReadStateNotifier(readContexts, forced),
         ),
         composeDraftsProvider.overrideWith(
           () => _FakeComposeDraftsNotifier(drafts),
@@ -997,58 +998,68 @@ void main() {
     },
   );
 
-  testWidgets('one complete 900-message DM advances a single frontier', (
-    tester,
-  ) async {
-    final dmChannel = Channel(
-      id: 'dm1',
-      name: 'dm',
-      channelType: 'dm',
-      visibility: 'private',
-      description: '',
-      createdBy: 'x',
-      createdAt: DateTime(2025),
-      memberCount: 2,
-      isMember: true,
-      participants: const ['Alice'],
-    );
-    FeedItem dmMessage(String id, int age) => FeedItem(
-      id: id,
-      kind: 9,
-      pubkey:
-          'a11ce00000000000000000000000000000000000000000000000000000000000',
-      content: 'dm body $id',
-      createdAt: now - age,
-      channelId: 'dm1',
-      channelName: '',
-      tags: const [],
-      category: 'activity',
-    );
+  for (final hidden in [false, true]) {
+    testWidgets(
+      hidden
+          ? 'a grouped DM swipe preserves a hidden manual unread post'
+          : 'People reads a complete 900-message DM with one frontier',
+      (tester) async {
+        final dmChannel = Channel(
+          id: 'dm1',
+          name: 'dm',
+          channelType: 'dm',
+          visibility: 'private',
+          description: '',
+          createdBy: 'x',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+          participants: const ['Alice'],
+        );
+        FeedItem dmMessage(String id, int age) => FeedItem(
+          id: id,
+          kind: 9,
+          pubkey:
+              'a11ce00000000000000000000000000000000000000000000000000000000000',
+          content: 'dm body $id',
+          createdAt: now - age,
+          channelId: 'dm1',
+          channelName: '',
+          tags: const [],
+          category: 'activity',
+        );
 
-    final messages = [for (int i = 0; i < 900; i++) dmMessage('m-$i', i + 1)];
-    await tester.pumpWidget(
-      await buildTestable(
-        channels: [dmChannel],
-        feed: HomeFeedResponse(
-          mentions: const [],
-          needsAction: const [],
-          activity: messages,
-          agentActivity: const [],
-        ),
-        groups: Provider<List<AttentionGroup>?>(
-          (_) => [(events: messages, soloMarks: const <String, int>{})],
-        ),
-      ),
+        final messages = [
+          for (int i = 0; i < (hidden ? 1 : 900); i++) dmMessage('m-$i', i + 1),
+        ];
+        final sender = ValueNotifier(hidden ? 'Anyone' : 'People');
+        addTearDown(sender.dispose);
+        await tester.pumpWidget(
+          await buildTestable(
+            senderFilter: sender,
+            forced: hidden ? const {'msg:older': 'dm1'} : const {'dm1': 'dm1'},
+            channels: [dmChannel],
+            feed: HomeFeedResponse(
+              mentions: const [],
+              needsAction: const [],
+              activity: messages,
+              agentActivity: const [],
+            ),
+            groups: Provider<List<AttentionGroup>?>(
+              (_) => [(events: messages, soloMarks: const <String, int>{})],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.drag(_unreadRow('m-0'), const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        final reads = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+        ).read(readStateProvider).contexts;
+        expect(reads, {if (hidden) 'msg:m-0': now - 1 else 'dm1': now - 1});
+      },
     );
-    await tester.pumpAndSettle();
-    await tester.drag(_unreadRow('m-0'), const Offset(-600, 0));
-    await tester.pumpAndSettle();
-    final reads = ProviderScope.containerOf(
-      tester.element(find.byType(ActivityPage)),
-    ).read(readStateProvider).contexts;
-    expect(reads, {'dm1': now - 1});
-  });
-
+  }
   testWidgets('multiple top-level messages in one DM render one row', (
     tester,
   ) async {
@@ -2556,13 +2567,15 @@ class _RecordingUserCacheNotifier extends _FakeUserCacheNotifier {
 
 class _FakeReadStateNotifier extends ReadStateNotifier {
   final Map<String, int> _contexts;
-  _FakeReadStateNotifier(this._contexts);
+  final Map<String, String> forced;
+  _FakeReadStateNotifier(this._contexts, this.forced);
 
   @override
   ReadStateState build() => ReadStateState(
     isReady: true,
     pubkey: 'me_pk',
     contexts: Map.unmodifiable(_contexts),
+    forcedUnreadContexts: forced,
     version: 1,
   );
 

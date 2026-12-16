@@ -83,8 +83,8 @@ extension _HomeControls on HomePage {
                   ),
                   SwitchListTile.adaptive(
                     key: const ValueKey('inbox-show-summary'),
-                    secondary: const AppListRowIcon(BuzzIcons.sparkles),
-                    title: const Text('Show Summary'),
+                    secondary: const AppListRowIcon(BuzzIcons.fileTextSpark),
+                    title: const Text('Show Updates tab'),
                     value: visible,
                     onChanged: (value) {
                       if (!value && !changeTab(MobileTab.activity)) {
@@ -199,6 +199,7 @@ extension _HomeControls on HomePage {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
           child: _ActivitySegments(
+            selectedTab: selectedTab,
             progress: page,
             onChanged: (value) {
               if (value == MobileTab.activity &&
