@@ -82,6 +82,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   // Channels whose last whole unread read filled its window (see _requiet).
   final _fullUnreadWindows = <String>{};
   final _mutedSkips = <String, int>{};
+  // Times a channel's held window reached its limit, so a catch-up can tell
+  // whether live posts filled it while the read ran.
+  final _unreadOverflows = <String, int>{};
   int? _settledUnreadGeneration;
   Completer<void> _unreadReadinessChanged = Completer<void>();
   Set<String> _desiredLiveChannelIds = const {};

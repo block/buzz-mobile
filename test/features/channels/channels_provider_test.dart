@@ -3956,6 +3956,65 @@ void main() {
       expect(notifier.latestObservedByChannel[_channelA], 2000);
     });
 
+    test('a window live posts overflowed during a catch-up that turned '
+        'short stays incomplete and unread', () async {
+      // The read mark is recent, so each refresh rereads the whole window.
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 998; i >= 0; i--) post('a-$i', now - 1000 + i),
+        ],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          readStateProvider.overrideWith(_ActivityReadState.new),
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      (container.read(readStateProvider.notifier) as _ActivityReadState)
+          .markReadThrough(_channelA, now - 1200);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.length, 999);
+      expect(notifier.hasCompleteUnreadWindow(_channelA), isTrue);
+
+      // While a refresh reads, carol's delayed post fills the window and
+      // bob's newer one pushes it out; then alice turns out to be an agent,
+      // so the read comes back with nothing to hold.
+      session.pauseNextUnreadCatchUpQuery();
+      final refreshing = notifier.refresh();
+      await session.nextUnreadCatchUpQueryStarted;
+      session
+        ..emit(post('c-0', now - 1100, by: 'carol'))
+        ..emit(post('b-0', now, by: 'bob'));
+      await _settle();
+      expect(
+        notifier.observedUnreadEventsByChannel[_channelA]?.keys,
+        isNot(contains('c-0')),
+      );
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      session.resumePausedUnreadCatchUpQuery();
+      await refreshing;
+      await notifier.waitForUnreadCatchUp();
+      await _settle();
+      expect(notifier.hasCompleteUnreadWindow(_channelA), isFalse);
+
+      container.read(_laterAgentsProvider.notifier).found('bob');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['b-0']);
+    });
+
     test('a read channel forgets that its window filled', () async {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, myPk)],

@@ -217,12 +217,14 @@ extension _UnreadCatchUp on ChannelsNotifier {
       catchUpChannelIds = channelById.keys.toSet();
       _completeWindows.removeWhere((id, _) => !channelById.containsKey(id));
       _mutedSkips.removeWhere((id, _) => !channelById.containsKey(id));
+      _unreadOverflows.removeWhere((id, _) => !channelById.containsKey(id));
       final myPk = _lifecycleRef.read(myPubkeyProvider);
       if (myPk == null) return;
 
       final session = _lifecycleRef.read(relaySessionProvider.notifier);
       final mutedChannelIds = _mutedChannelIds();
       final mutedSkipsAtStart = Map.of(_mutedSkips);
+      final overflowsAtStart = Map.of(_unreadOverflows);
       final readState = _lifecycleRef.read(readStateProvider);
       final requestedAt = currentUnixSeconds();
       final savedScopeAtStart = _lifecycleRef.read(savedMessageScopeProvider);
@@ -462,9 +464,14 @@ extension _UnreadCatchUp on ChannelsNotifier {
             previous.sentAt == cursorsAtStart[id]?.sentAt &&
             previous.baseline <= baseline &&
             previous.muted == muted;
+        // A held window that filled while the read ran may have pushed out
+        // a message the read never returned, even if quiet senders have
+        // since shrunk it again.
+        final overflowed = _unreadOverflows[id] != overflowsAtStart[id];
         final complete =
             !failedChannelIds.contains(id) &&
             _mutedSkips[id] == mutedSkipsAtStart[id] &&
+            !overflowed &&
             (windowSizeByChannel[id] ?? 0) < _unreadCatchUpLimit &&
             (_observedUnreadEventsByChannel[id]?.length ?? 0) <
                 _unreadCatchUpLimit &&
@@ -472,9 +479,9 @@ extension _UnreadCatchUp on ChannelsNotifier {
         // A whole read says whether the window filled; an incremental one
         // leaves what the last whole read found. Live posts merged in while
         // the read ran can fill it too, so a short read clears the mark only
-        // when the merged window is short as well.
+        // when the merged window is short as well and never filled meanwhile.
         final windowFull =
-            (windowSizeByChannel[id] ?? 0) >= _unreadCatchUpLimit;
+            (windowSizeByChannel[id] ?? 0) >= _unreadCatchUpLimit || overflowed;
         if (!failedChannelIds.contains(id)) {
           if (windowFull) {
             _fullUnreadWindows.add(id);

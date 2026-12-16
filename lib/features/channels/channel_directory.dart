@@ -725,6 +725,11 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
         // passes that later drop its messages as quiet, one sender at a
         // time, still need to know it filled ([_requiet]).
         _fullUnreadWindows.add(channel.id);
+        _unreadOverflows.update(
+          channel.id,
+          (count) => count + 1,
+          ifAbsent: () => 1,
+        );
       }
     }
 
