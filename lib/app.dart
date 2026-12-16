@@ -112,14 +112,8 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
   final String _relayHttpOrigin;
   final bool Function() _isScopeCurrent;
 
-  /// Ids of starters whose join the relay stored as a request. A retry skips
-  /// them: the join is outstanding, and sending it again can't help.
-  final Set<String> _requestedJoins;
-
   /// Creates recovery from channel-loading, single-channel lookup, creation,
-  /// and join operations. [requestedJoins] lets a retry remember which starter
-  /// joins are outstanding; pass the same set for the same account and
-  /// community.
+  /// and join operations.
   MobileInviteJoinRecovery({
     required Future<List<Channel>> Function() loadChannels,
     required Future<Channel?> Function(String channelId) fetchChannel,
@@ -135,14 +129,12 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
     required Future<void> Function(String channelId) joinChannel,
     required String relayHttpOrigin,
     bool Function()? isScopeCurrent,
-    Set<String>? requestedJoins,
   }) : _loadChannels = loadChannels,
        _fetchChannel = fetchChannel,
        _createChannel = createChannel,
        _joinChannel = joinChannel,
        _relayHttpOrigin = relayHttpOrigin,
-       _isScopeCurrent = isScopeCurrent ?? _alwaysCurrent,
-       _requestedJoins = requestedJoins ?? <String>{};
+       _isScopeCurrent = isScopeCurrent ?? _alwaysCurrent;
 
   /// Ensures memberships in the same public starter channels as desktop.
   ///
@@ -220,16 +212,13 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
 
       _ensureScopeCurrent();
       if (!channel.isMember) {
-        // The channel's membership authority decides. Sending the join again
-        // can't help, and a relay that caps requests could refuse it before a
-        // retry reaches the next starter. Setup doesn't wait on it, and
-        // doesn't open a channel the user isn't in yet.
-        if (_requestedJoins.contains(channel.id)) continue;
         try {
           await _joinChannel(channel.id);
         } on MembershipRequestPending {
+          // The channel's membership authority decides. Sending the join
+          // again can't help, so setup doesn't wait on it, and doesn't open
+          // a channel the user isn't in yet.
           _ensureScopeCurrent();
-          _requestedJoins.add(channel.id);
           continue;
         }
         _ensureScopeCurrent();
@@ -239,8 +228,6 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
       }
     }
 
-    // Setup is done, so nothing retries: forget what was outstanding.
-    _requestedJoins.clear();
     return welcomeEveryoneId;
   }
 
@@ -304,15 +291,6 @@ String desktopStarterChannelId({
     'starter-channel:v1:$scope:$slug',
   );
 }
-
-/// Starter joins the relay stored as requests, per account and community. A
-/// retry builds a new recovery, so the memory outlives it. A plain map rather
-/// than a provider family, so the key (which holds the account's secret) never
-/// becomes a provider argument that diagnostics print.
-final _requestedStarterJoinsProvider =
-    Provider<Map<({String relayHttpOrigin, String? nsec}), Set<String>>>(
-      (ref) => {},
-    );
 
 /// Builds one fresh, identity-scoped invite recovery against the app container.
 InviteJoinRecovery buildMobileInviteJoinRecovery(
@@ -378,10 +356,6 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
     joinChannel: channelActions.joinChannel,
     relayHttpOrigin: scope.relayHttpOrigin,
     isScopeCurrent: isScopeCurrent,
-    requestedJoins: ref.read(_requestedStarterJoinsProvider).putIfAbsent((
-      relayHttpOrigin: scope.relayHttpOrigin,
-      nsec: scope.nsec,
-    ), () => <String>{}),
   );
 }
 
