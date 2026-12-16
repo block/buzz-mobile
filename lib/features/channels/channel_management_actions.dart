@@ -57,9 +57,14 @@ class DmAddUnconfirmed implements Exception {
 /// list. Nothing that follows an applied change (purging saved messages,
 /// showing or hiding the channel) may run. [message] says what was requested.
 class MembershipRequestPending implements Exception {
-  const MembershipRequestPending(this.message);
+  const MembershipRequestPending(this.message, {this.requested = const {}});
 
   final String message;
+
+  /// For an add, the pubkeys the relay stored as requests. The rest of the
+  /// batch got an ordinary OK: a target already listed at the requested role
+  /// is not stored as a request (NIP-MA), so it is a member now.
+  final Set<String> requested;
 
   @override
   String toString() => message;
@@ -313,7 +318,10 @@ class ChannelActions {
       throw AddMembersException(failures, requested: requested);
     }
     if (requested.isNotEmpty) {
-      throw const MembershipRequestPending('Add requested. $_authorityDecides');
+      throw MembershipRequestPending(
+        'Add requested. $_authorityDecides',
+        requested: requested,
+      );
     }
   }
 
