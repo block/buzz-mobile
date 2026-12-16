@@ -320,6 +320,11 @@ String desktopStarterChannelId({
   );
 }
 
+/// How long a starter join waits for the relay's NIP-11 to say whether it has
+/// membership authorities. A slow info endpoint must not hold up onboarding on
+/// an ordinary relay, so a late answer counts as "no" and the join is sent.
+const _supportsAuthorityDeadline = Duration(seconds: 1);
+
 /// Builds one fresh, identity-scoped invite recovery against the app container.
 InviteJoinRecovery buildMobileInviteJoinRecovery(
   Ref ref,
@@ -344,11 +349,22 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
     }
   }
 
+  // Only a relay with membership authorities (NIP-MA) keeps a join waiting,
+  // so any other relay gets the join, as before. The relay's NIP-11 is read
+  // once for the attempt, started with the channel load so the two overlap; a
+  // failed read says no.
   Future<bool>? supportsAuthority;
+  Future<bool>? supportsAuthorityWithinDeadline;
+  Future<bool> startSupportsAuthorityRead() => supportsAuthority ??= ref
+      .read(
+        relaySupportsMembershipAuthorityProvider(scope.relayHttpOrigin).future,
+      )
+      .then((supported) => supported, onError: (Object _) => false);
 
   return MobileInviteJoinRecovery(
     loadChannels: () async {
       ensureScopeCurrent();
+      unawaited(startSupportsAuthorityRead());
       await ref.read(activeCommunityProvider.future);
       ensureScopeCurrent();
       await _waitForInviteRelay(ref, isScopeCurrent);
@@ -385,13 +401,13 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
         ),
     joinChannel: channelActions.joinChannel,
     hasPendingJoin: (channelId) async {
-      // Only a relay with membership authorities (NIP-MA) keeps a join
-      // waiting, so any other relay gets the join, as before. The relay's
-      // NIP-11 is read once for the attempt; a failed read says no.
-      supportsAuthority ??= ref.read(
-        relaySupportsMembershipAuthorityProvider(scope.relayHttpOrigin).future,
+      // One deadline for the attempt, counted from the first join that asks,
+      // so later starters don't each wait it out again.
+      supportsAuthorityWithinDeadline ??= startSupportsAuthorityRead().timeout(
+        _supportsAuthorityDeadline,
+        onTimeout: () => false,
       );
-      if (!await supportsAuthority!) return false;
+      if (!await supportsAuthorityWithinDeadline!) return false;
       ensureScopeCurrent();
       return channelActions.hasPendingJoin(channelId);
     },

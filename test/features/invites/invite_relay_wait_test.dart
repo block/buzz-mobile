@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:buzz/app.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
@@ -7,6 +9,7 @@ import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/relay/relay_author_provider.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -252,6 +255,62 @@ void main() {
       expect(sent, ['general', 'welcome-everyone']);
     });
   }
+  test('the NIP-11 read starts with the channel load, not after it', () async {
+    channels.joined.clear();
+    await container.read(activeCommunityProvider.future);
+    setStatus(SessionStatus.connected);
+    channels.freshGate = Completer<void>();
+    var infoReads = 0;
+    relayInformation = () async {
+      infoReads++;
+      return {
+        'supported_extensions': ['buzz-membership-authority'],
+      };
+    };
+
+    final result = attempt();
+    await pumpEventQueue();
+    expect(channels.freshReads, 1);
+    expect(infoReads, 1);
+
+    channels.freshGate!.complete();
+    expect(await result, 'welcome-everyone');
+    expect(infoReads, 1);
+  });
+
+  test('a NIP-11 that answers too late does not hold up the join', () {
+    fakeAsync((async) {
+      channels.joined.clear();
+      container.read(activeCommunityProvider.future);
+      async.flushMicrotasks();
+      setStatus(SessionStatus.connected);
+      final asked = <String>[];
+      final sent = <String>[];
+      hasPendingJoin = (channelId) async {
+        asked.add(channelId);
+        return true;
+      };
+      // The info endpoint never answers.
+      relayInformation = () => Completer<Map<String, Object?>?>().future;
+      join = (channelId) async {
+        sent.add(channelId);
+        channels.joined.add(channelId);
+      };
+
+      String? result;
+      attempt().then((value) => result = value);
+      async.flushMicrotasks();
+      async.elapse(const Duration(milliseconds: 900));
+      expect(sent, isEmpty);
+      expect(result, isNull);
+
+      async.elapse(const Duration(milliseconds: 200));
+      async.flushMicrotasks();
+      expect(result, 'welcome-everyone');
+      expect(asked, isEmpty);
+      expect(sent, ['general', 'welcome-everyone']);
+    });
+  });
 }
 
 class _JoinActions extends ChannelActions {
@@ -278,6 +337,7 @@ class _JoinActions extends ChannelActions {
 
 class _Channels extends ChannelsNotifier {
   int freshReads = 0;
+  Completer<void>? freshGate;
   final joined = {'general', 'welcome-everyone'};
   List<Channel> get _starters => [
     for (final name in ['general', 'welcome-everyone'])
@@ -301,6 +361,7 @@ class _Channels extends ChannelsNotifier {
     bool fetchLastMessage = true,
   }) async {
     freshReads++;
+    await freshGate?.future;
     return _starters;
   }
 }
