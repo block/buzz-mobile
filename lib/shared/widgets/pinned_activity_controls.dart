@@ -130,7 +130,38 @@ List<Widget> activityHeaderSlivers(
       : null;
   final edge = header == null ? top : header.top.clamp(0.0, top);
   return [
-    PinnedHeaderSliver(child: _statusEdge(edge)),
+    PinnedHeaderSliver(
+      // Only the short edge contributes to scroll extent. Paint the full
+      // status inset beside the row without pushing the toolbar down.
+      child: header == null || edge == top
+          ? _statusEdge(edge)
+          : Stack(
+              clipBehavior: Clip.none,
+              children: [
+                SizedBox(height: edge, width: double.infinity),
+                Positioned(
+                  left: header.left,
+                  top: 0,
+                  width: header.width,
+                  child: _statusEdge(edge),
+                ),
+                if (header.left > 0)
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    width: header.left,
+                    child: _statusEdge(top),
+                  ),
+                if (header.right < MediaQuery.sizeOf(context).width)
+                  Positioned(
+                    left: header.right,
+                    top: 0,
+                    right: 0,
+                    child: _statusEdge(top),
+                  ),
+              ],
+            ),
+    ),
     if (scrollingToolbar != null)
       SliverToBoxAdapter(
         child: SizedBox(

@@ -4484,6 +4484,32 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
 
+  void fillActivity(WidgetTester tester) {
+    ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    ).read(activityProvider.notifier).state = AsyncData(
+      HomeFeedResponse(
+        mentions: [
+          for (var i = 0; i < 30; i++)
+            FeedItem(
+              id: 'item-$i',
+              kind: 9,
+              pubkey: 'f' * 64,
+              content: 'Row $i',
+              createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 - i,
+              channelId: 'channel',
+              channelName: 'General',
+              tags: const [],
+              category: 'mention',
+            ),
+        ],
+        activity: [],
+        agentActivity: [],
+        needsAction: [],
+      ),
+    );
+  }
+
   testWidgets(
     'Inbox waits for a toolbar drag before locating options',
     (tester) async {
@@ -4497,29 +4523,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('All Activity'));
       await tester.pump();
-      ProviderScope.containerOf(
-        tester.element(find.byType(HomePage)),
-      ).read(activityProvider.notifier).state = AsyncData(
-        HomeFeedResponse(
-          mentions: [
-            for (var i = 0; i < 30; i++)
-              FeedItem(
-                id: 'item-$i',
-                kind: 9,
-                pubkey: 'f' * 64,
-                content: 'Row $i',
-                createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 - i,
-                channelId: 'channel',
-                channelName: 'General',
-                tags: const [],
-                category: 'mention',
-              ),
-          ],
-          activity: [],
-          agentActivity: [],
-          needsAction: [],
-        ),
-      );
+      fillActivity(tester);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 320));
       final prefs = await SharedPreferences.getInstance();
@@ -4744,10 +4748,37 @@ void main() {
           of: find.byType(PinnedHeaderSliver),
           matching: find.byType(NavigationBackdrop),
         );
-        expect(tester.getRect(edge).bottom, lessThanOrEqualTo(button.top));
+        List<Rect> fades() => [
+          for (var i = 0; i < edge.evaluate().length; i++)
+            tester.getRect(edge.at(i)),
+        ];
+        expect(fades(), contains(const Rect.fromLTRB(0, 0, 535, 20)));
+        expect(fades().any((rect) => rect.overlaps(button)), isFalse);
         await tester.tap(target);
         await tester.pumpAndSettle();
         expect(find.text('Show Updates tab'), findsOneWidget);
+        if (tab == MobileTab.activity) {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          fillActivity(tester);
+          await tester.pumpAndSettle();
+          final feed = tester
+              .widget<CustomScrollView>(
+                find.descendant(
+                  of: find.byType(ActivityPage),
+                  matching: find.byType(CustomScrollView),
+                ),
+              )
+              .controller!;
+          feed.jumpTo(160);
+          await tester.pumpAndSettle();
+          expect(feed.offset, greaterThan(82));
+          expect(fades(), contains(const Rect.fromLTRB(535, 0, 669, 82)));
+          expect(
+            fades().any((rect) => rect.contains(const Offset(441, 48))),
+            isFalse,
+          );
+        }
       }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
     }
   }
