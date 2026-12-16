@@ -141,8 +141,9 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
   /// All starter work is fenced to the community and identity that started it.
   /// A partial setup remains recoverable, so a failed operation deliberately
   /// propagates to the invite flow instead of being reported as success. The
-  /// exception is an occupied starter whose holder is unusable or cannot be
-  /// opened. Skip that optional starter so the member can enter the community.
+  /// exception is an occupied starter whose holder is archived, is unusable in
+  /// the directory, or cannot be read at all. Skip that optional starter so the
+  /// member can enter the community.
   @override
   Future<String?> ensureStarterChannels() async {
     _ensureScopeCurrent();
@@ -188,8 +189,9 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
             // be created there.
             if (archivedAtId) continue;
             // A duplicate confirms the relay has reserved the id. If a direct
-            // read still cannot open it, it may be private. When it can be
-            // opened, retain the existing recovery for a settling starter.
+            // read of the writer still cannot open it, treat it as private.
+            // When it can be opened, retain the existing recovery for a
+            // settling starter.
             if (!nameTaken && _isDuplicateChannelError(error)) {
               final atId = await _fetchChannel(channelId);
               _ensureScopeCurrent();
@@ -320,9 +322,11 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
     },
     fetchChannel: (channelId) async {
       ensureScopeCurrent();
+      // A miss skips the starter for good, so read the writer: a replica can
+      // still lack a public starter that another invitee just created.
       final channel = await ref
           .read(channelsProvider.notifier)
-          .fetchOpenChannel(channelId);
+          .fetchOpenChannel(channelId, strong: true);
       ensureScopeCurrent();
       return channel;
     },

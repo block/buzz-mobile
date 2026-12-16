@@ -1092,10 +1092,28 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// filters the read by the caller's access, so call this only on a
   /// connected session. Like directory discovery, a private channel or DM
   /// opens only from the member list. Returns null when no channel qualifies.
-  Future<Channel?> fetchOpenChannel(String channelId) async {
-    final metas = await ref
-        .read(relaySessionProvider.notifier)
-        .fetchHistory(NostrFilters.channelMetadata([channelId]));
+  ///
+  /// A WebSocket REQ may be served by a replica that lags the writer. With
+  /// [strong], the read goes through the relay's HTTP query with
+  /// `consistency: strong`, which pins the writer, so a channel created
+  /// moments ago is not reported missing.
+  Future<Channel?> fetchOpenChannel(
+    String channelId, {
+    bool strong = false,
+  }) async {
+    final session = ref.read(relaySessionProvider.notifier);
+    final metas = strong
+        ? await session.queryRelay([
+            NostrFilter(
+              kinds: const [39000],
+              tags: {
+                '#d': [channelId],
+              },
+              limit: 1,
+              extensions: const {'consistency': 'strong'},
+            ),
+          ])
+        : await session.fetchHistory(NostrFilters.channelMetadata([channelId]));
     final latest = _latestChannelEvents(
       metas,
       kind: 39000,
