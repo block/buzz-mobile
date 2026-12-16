@@ -1,6 +1,90 @@
 part of '../channel_detail_page_test.dart';
 
 void _loadingReviewTests() {
+  testWidgets(
+    'a queued send stays above the composer when its pending row disappears',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const scope = (communityId: 'community', pubkey: 'self');
+      final delivered = _textMsg(
+        id: 'delivered',
+        pubkey: 'self',
+        content: 'Queued offline',
+        createdAt: 1100,
+      );
+      final saved = await tester.runAsync(() async {
+        final dir = await Directory.systemTemp.createTemp('queued-send');
+        final store = TextOutboxStore(directory: () async => dir);
+        try {
+          await store.enqueue(scope, 'queued', (
+            channelId: _channelId,
+            parentId: null,
+            rootId: null,
+            text: delivered.content,
+            content: delivered.content,
+            recipients: const [],
+            tags: const [],
+            implicitSoloAgent: null,
+            personal: false,
+            dmPartners: null,
+            mentions: null,
+          ), possiblySent: delivered);
+          return await store.list(scope);
+        } finally {
+          store.close();
+          await dir.delete(recursive: true);
+        }
+      });
+      final history = [
+        for (var i = 0; i < 25; i++)
+          _textMsg(
+            id: 'msg$i',
+            pubkey: i.isEven ? 'alice' : 'bob',
+            content: 'History $i',
+            createdAt: 1000 + i,
+          ),
+      ];
+      final notifier = _FakeMessagesNotifier(history);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: history,
+          messagesNotifier: notifier,
+          extraOverrides: [
+            textOutboxSupportedProvider.overrideWithValue(true),
+            textOutboxScopeProvider.overrideWithValue(scope),
+            textOutboxMessagesProvider(
+              scope,
+            ).overrideWith((ref) async => saved!),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Pending'), findsOneWidget);
+      notifier.setMessages([...history, delivered]);
+      await tester.pumpAndSettle();
+      expect(find.text('Pending'), findsNothing);
+      expect(
+        tester
+            .getBottomLeft(
+              find.byKey(const ValueKey('channel-message-group-delivered')),
+            )
+            .dy,
+        closeTo(
+          tester
+              .getTopLeft(find.byKey(const ValueKey('channel-composer-dock')))
+              .dy,
+          1,
+        ),
+      );
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   for (final (count, target) in [(0, null), (3, null), (40, null), (40, 5)]) {
     testWidgets(
       'thread stays visible while loading $count replies target=$target',

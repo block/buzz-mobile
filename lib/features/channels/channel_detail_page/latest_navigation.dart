@@ -12,7 +12,7 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
   final latestNavigationRequest = useState(0);
   final latestNavigationTargetId = useRef<String?>(null);
 
-  Future<void> performLatestNavigation() async {
+  Future<void> performLatestNavigation({double? arrivalAlignment}) async {
     if (!context.mounted || !itemScrollController.isAttached) {
       isAutoScrolling.value = false;
       return;
@@ -29,7 +29,7 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
       }
       await itemScrollController.scrollTo(
         index: targetIndex,
-        alignment: latestAlignment(),
+        alignment: arrivalAlignment ?? latestAlignment(),
         duration: jumpToLatestScrollDuration,
         curve: jumpToLatestScrollCurve,
       );
@@ -48,10 +48,14 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
     onStart();
     latestNavigationTargetId.value = targetMessageId;
     if (afterArrival && targetMessageId == null) {
-      // Let the new row report its position before using the same scroll
-      // path. The next frame needn't rebuild the list to run this callback.
+      // Match the position reported by this frame to its dock height. The
+      // pending row can disappear with the arrival, shrinking the dock
+      // before the list has reported positions for the new padding.
+      final alignment = latestAlignment();
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) unawaited(latestNavigation.value());
+        if (context.mounted) {
+          unawaited(latestNavigation.value(arrivalAlignment: alignment));
+        }
       });
       WidgetsBinding.instance.ensureVisualUpdate();
     } else {
