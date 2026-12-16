@@ -383,12 +383,24 @@ void main() {
         );
         expect(scope.read(catchUpCountProvider), 1);
         expect(find.text('Badge null'), findsOneWidget);
+        // Initialization timed out. The first remote snapshot is still pending.
+        reads.apply(
+          const ReadStateState(
+            isReady: true,
+            loadPending: true,
+            pubkey: 'reader',
+            contexts: prior,
+            version: 1,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(scope.read(attentionBadgeProvider), isNull);
         reads.apply(
           ReadStateState(
             isReady: true,
             pubkey: 'reader',
             contexts: {...prior, if (alreadyRead) 'msg:mention': 99},
-            version: 1,
+            version: 2,
           ),
         );
         await tester.pumpAndSettle();

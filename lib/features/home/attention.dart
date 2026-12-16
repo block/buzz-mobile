@@ -8,9 +8,13 @@ final attentionBadgeProvider = Provider<int?>((ref) {
     case AuthStatus.unauthenticated:
       return 0;
     case AuthStatus.authenticated:
-      if (!ref.watch(readStateProvider.select((reads) => reads.isReady))) {
-        return null;
-      }
+      // Initialization can finish before a timed-out first snapshot retries.
+      final readsReady = ref.watch(
+        readStateProvider.select(
+          (reads) => reads.isReady && !reads.loadPending,
+        ),
+      );
+      if (!readsReady) return null;
       final channelsReady = ref.watch(
         channelsProvider.select(
           (channels) => !channels.isLoading && channels.asData != null,
