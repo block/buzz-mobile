@@ -84,6 +84,7 @@ Widget _modalApp({
   Future<ChannelCanvas>? pendingCanvas,
   List<Override>? sectionOverrides,
   String? sectionId,
+  FutureOr<void> Function(BuildContext context, String pubkey)? onMemberTap,
 }) => ProviderScope(
   overrides: [
     currentPubkeyProvider.overrideWith((ref) => _currentPubkey),
@@ -118,7 +119,7 @@ Widget _modalApp({
                   context: context,
                   channel: channel,
                   currentPubkey: _currentPubkey,
-                  onMemberTap: (_, _) {},
+                  onMemberTap: onMemberTap ?? (_, _) {},
                   personalChat: soloDetails,
                   soloSettings: soloDetails
                       ? (rename, render) => render(
@@ -1061,6 +1062,102 @@ void main() {
       final payload =
           calls.firstWhere((call) => call.method == 'present').arguments as Map;
       expect(payload['details'], _channel().toJson());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'iPhone native details keep the membership authority row and its action',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 912);
+      tester.view.padding = const FakeViewPadding(top: 62);
+      tester.view.viewPadding = const FakeViewPadding(top: 62);
+      addTearDown(tester.view.reset);
+      final authority = 'b' * 64;
+      final managed = Channel.fromJson({
+        ..._channel().toJson(),
+        'membership_authority': authority,
+      });
+      final opened = <String>[];
+      await tester.pumpWidget(
+        _modalApp(
+          channel: managed,
+          details: true,
+          loadMembers: () async => [],
+          createChannelActions: (ref) => _FakeChannelActions(ref),
+          onMemberTap: (_, pubkey) => opened.add(pubkey),
+        ),
+      );
+      const bridge = MethodChannel('buzz/channel_actions_sheet');
+      final result = Completer<String?>();
+      Map? payload;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
+        call,
+      ) async {
+        // The sheet re-sends its model as members load; keep the latest.
+        if (call.method == 'present' || call.method == 'update') {
+          payload = call.arguments as Map;
+        }
+        return call.method == 'present' ? result.future : null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          bridge,
+          null,
+        ),
+      );
+      await tester.tap(find.text('Open actions'));
+      await tester.pumpAndSettle();
+      final sections = (payload!['sections'] as List)
+          .map((group) => (group as List).cast<Map>())
+          .toList();
+      final members = sections.firstWhere(
+        (rows) => rows.any((row) => row['id'] == 'membership-authority'),
+      );
+      final row = members.firstWhere(
+        (row) => row['id'] == 'membership-authority',
+      );
+      expect(row['label'], startsWith('Members managed by '));
+      expect(row['subtitle'], contains('requests it decides'));
+      expect(row['button'], isTrue);
+      expect(row['enabled'], isTrue);
+      expect(row.containsKey('agent'), isFalse);
+
+      // The embedded sheet renders the row as a button with its explanation.
+      final model = Map<String, dynamic>.from(payload!);
+      expect(
+        model['sections'].toString(),
+        isNot(contains('loading')),
+        reason: 'members have loaded',
+      );
+      result.complete('membership-authority');
+      await tester.pumpAndSettle();
+      expect(opened, [authority]);
+      final selected = <String>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('embedded-sheet-engine'),
+          child: MaterialApp(
+            theme: utilitySurfaceThemeData(AppTheme.light()),
+            home: ChannelSheetContent(data: model, onSelect: selected.add),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final label = find.textContaining('Members managed by ');
+      await tester.ensureVisible(label);
+      expect(find.textContaining('requests it decides'), findsOneWidget);
+      final handle = tester.ensureSemantics();
+      expect(
+        tester.getSemantics(
+          find.ancestor(of: label, matching: find.byType(Semantics)).first,
+        ),
+        isSemantics(isButton: true, hasTapAction: true),
+      );
+      handle.dispose();
+      await tester.tap(label);
+      expect(selected, ['membership-authority']);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
