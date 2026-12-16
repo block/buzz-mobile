@@ -545,12 +545,15 @@ class _InboxTipAnchor extends HookConsumerWidget {
       adjacent,
       () => adjacent?.selectedId != null,
     );
-    // Android scrolls the toolbar with the feed. Restart the pause after
+    final topInset = MediaQuery.viewPaddingOf(context).top;
+    // Restart the pause after
     // both the drag and any ballistic motion have ended.
-    final scrolling = Scrollable.maybeOf(
-      context,
-      axis: Axis.vertical,
-    )?.position.isScrollingNotifier;
+    final scrolling =
+        ActivityScrollScaffold.pinnedScrollingOf(context) ??
+        Scrollable.maybeOf(
+          context,
+          axis: Axis.vertical,
+        )?.position.isScrollingNotifier;
     final moving = useListenableSelector(
       scrolling,
       () => !prefs.containsKey(key) && scrolling?.value == true,
@@ -561,7 +564,15 @@ class _InboxTipAnchor extends HookConsumerWidget {
         !moving &&
         ModalRoute.isCurrentOf(context) == true &&
         TickerMode.valuesOf(context).enabled;
-    final eligibility = [active, reduced, prefs, size, scrolling, adjacent];
+    final eligibility = [
+      active,
+      reduced,
+      prefs,
+      size,
+      topInset,
+      scrolling,
+      adjacent,
+    ];
     final showing = useValueNotifier(false, eligibility);
     final visible = useValueListenable(showing);
     void remove() {
@@ -571,7 +582,14 @@ class _InboxTipAnchor extends HookConsumerWidget {
       current?.dispose();
     }
 
+    void markSeen() {
+      if (context.mounted && entry.value != null && !prefs.containsKey(key)) {
+        unawaited(prefs.setBool(key, true));
+      }
+    }
+
     void close() {
+      markSeen();
       remove();
       if (context.mounted) showing.value = false;
     }
@@ -593,7 +611,8 @@ class _InboxTipAnchor extends HookConsumerWidget {
       }
       var cancelled = false;
       void present() {
-        if (opacity.value <= 0) return;
+        // Match RenderAnimatedOpacity's eight-bit paint threshold.
+        if (Color.getAlphaFromOpacity(opacity.value) == 0) return;
         reveal.removeListener(present);
         if (cancelled ||
             !context.mounted ||
@@ -611,26 +630,16 @@ class _InboxTipAnchor extends HookConsumerWidget {
         if (box == null || !box.hasSize) return;
         final center = box.localToGlobal(box.size.center(Offset.zero));
         if (!(Offset.zero & size).contains(center) ||
-            center.dy < box.size.height / 2) {
+            center.dy - box.size.height / 2 < topInset) {
           return;
         }
         // A separate entry isolates semantics from the toolbar without
         // pushing a route that would hide native navigation.
         final overlay = OverlayEntry(
-          builder: (_) => _InboxTip(
-            center,
-            opacity,
-            () {
-              if (context.mounted && entry.value != null) {
-                unawaited(prefs.setBool(key, true));
-              }
-            },
-            close,
-            () {
-              close();
-              openOptions();
-            },
-          ),
+          builder: (_) => _InboxTip(center, opacity, markSeen, close, () {
+            close();
+            openOptions();
+          }),
         );
         entry.value = overlay;
         Overlay.of(context).insert(overlay);
@@ -666,12 +675,12 @@ class _InboxTip extends HookWidget {
   const _InboxTip(
     this.center,
     this.opacity,
-    this.onVisible,
+    this.onRevealed,
     this.close,
     this.openOptions,
   );
   final Animation<double> opacity;
-  final VoidCallback onVisible;
+  final VoidCallback onRevealed;
   final Offset center;
   final VoidCallback close;
   final VoidCallback openOptions;
@@ -688,11 +697,17 @@ class _InboxTip extends HookWidget {
     final top = center.dy + 42;
 
     useEffect(() {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) onVisible();
-      });
-      return null;
-    }, const []);
+      void afterReveal() {
+        if (!opacity.isCompleted) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) onRevealed();
+        });
+      }
+
+      afterReveal();
+      opacity.addListener(afterReveal);
+      return () => opacity.removeListener(afterReveal);
+    }, [opacity]);
     return BlockSemantics(
       child: FocusScope(
         child: CallbackShortcuts(

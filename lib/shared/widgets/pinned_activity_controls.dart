@@ -24,6 +24,16 @@ Widget _statusEdge(double top) => IgnorePointer(
   ),
 );
 
+// The pinned toolbar is a sibling of the viewport, outside Scrollable.of.
+class _PinnedFeed extends InheritedWidget {
+  const _PinnedFeed(this.scrolling, {required super.child});
+  final ValueNotifier<bool> scrolling;
+
+  @override
+  bool updateShouldNotify(_PinnedFeed oldWidget) =>
+      scrolling != oldWidget.scrolling;
+}
+
 /// Both feeds send scroll depth to UIKit without rebuilding their rows.
 class ActivityScrollScaffold extends HookWidget {
   const ActivityScrollScaffold({
@@ -36,9 +46,13 @@ class ActivityScrollScaffold extends HookWidget {
   final Widget body;
   final Widget toolbar;
 
+  static ValueNotifier<bool>? pinnedScrollingOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_PinnedFeed>()?.scrolling;
+
   @override
   Widget build(BuildContext context) {
     final offset = useValueNotifier(0.0);
+    final scrolling = useValueNotifier(false);
     return IosScrollToTop(
       child: IosNavigationScrollScope(
         offset: offset,
@@ -46,6 +60,12 @@ class ActivityScrollScaffold extends HookWidget {
           onNotification: (notification) {
             if (notification.depth == 0 &&
                 notification.metrics.axis == Axis.vertical) {
+              if (notification is ScrollStartNotification) {
+                scrolling.value = true;
+              }
+              if (notification is ScrollEndNotification) {
+                scrolling.value = false;
+              }
               offset.value = notification.metrics.pixels;
             }
             return false;
@@ -72,7 +92,7 @@ class ActivityScrollScaffold extends HookWidget {
                           child: Stack(
                             key: const ValueKey('inbox-toolbar-overlay'),
                             clipBehavior: Clip.none,
-                            children: [toolbar],
+                            children: [_PinnedFeed(scrolling, child: toolbar)],
                           ),
                         ),
                       ),
