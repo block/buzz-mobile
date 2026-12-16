@@ -7,6 +7,7 @@ import 'profile_sheet_bottom_inset.dart';
 
 const _channel = MethodChannel('buzz/profile_sheet');
 int _nextId = 0;
+final _frames = <(int, bool), Completer<void>>{};
 final _sessions =
     <
       int,
@@ -149,6 +150,13 @@ Future<T?> showNativeProfileSheet<T>({
   );
   _channel.setMethodCallHandler((call) async {
     final args = call.arguments as Map;
+    if (call.method == 'frame') {
+      _frames.remove((
+        args['id'] as int,
+        args['restoring'] as bool,
+      ))?.complete();
+      return;
+    }
     final session = _sessions[args['id']];
     if (call.method == 'dismissed') session?.dismiss(interactive: true);
     if (call.method == 'compactVisibility') {
@@ -176,30 +184,40 @@ Future<T?> showNativeProfileSheet<T>({
     offset: offset,
   );
   var presented = false;
+  var shown = false;
+  String? marker;
+  var pushed = false;
   try {
     try {
-      presented =
-          await _channel.invokeMethod<bool>('prepare', {
-            'id': id,
-            'expanded': initiallyExpanded,
-          }) ??
-          false;
+      final response = await _channel.invokeMethod<Object>('prepare', {
+        'id': id,
+        'expanded': initiallyExpanded,
+      });
+      if (response is String) marker = response;
+      presented = marker != null || response == true;
     } on MissingPluginException {
       presented = false;
     }
     if (cancelled || !context.mounted || !navigator.mounted) return null;
     if (presented) {
       final closed = navigator.push(route);
-      // UIKit moves the live Flutter surface into the sheet. Keep it behind
-      // the chat snapshot until the first profile frame has rasterized.
+      pushed = true;
       await WidgetsBinding.instance.endOfFrame;
       if (!route.isActive) return await closed;
-      await _waitForRaster();
+      final ready =
+          marker == null ||
+          await _waitForComposition(
+            navigator,
+            id,
+            marker,
+            cancelled: closed.then((_) {}),
+          );
       if (!route.isActive) return await closed;
-      var shown = false;
       try {
-        shown =
-            await _channel.invokeMethod<bool>('present', {'id': id}) ?? false;
+        if (ready) {
+          shown =
+              await _channel.invokeMethod<bool>('present', {'id': id}) ?? false;
+        }
       } on PlatformException {
         // UIKit can reject presentation while another controller is transitioning.
       }
@@ -218,7 +236,9 @@ Future<T?> showNativeProfileSheet<T>({
           try {
             final binding = WidgetsBinding.instance;
             await binding.endOfFrame;
-            if (interactiveDismissal) {
+            if (!shown && pushed && marker != null) {
+              await _waitForComposition(navigator, id, marker);
+            } else if (interactiveDismissal) {
               await _waitForRaster();
               await binding.endOfFrame;
             }
@@ -236,6 +256,52 @@ Future<T?> showNativeProfileSheet<T>({
     offset.dispose();
   }
   return !cancelled && context.mounted ? await fallback() : null;
+}
+
+// Insert only after submitting the route change. A queued chat frame cannot
+// contain this platform view. UIKit acknowledges it on the display refresh
+// after attachment, even when sheet animation is disabled.
+Future<bool> _waitForComposition(
+  NavigatorState navigator,
+  int id,
+  String viewType, {
+  Future<void>? cancelled,
+}) async {
+  final overlay = navigator.overlay;
+  if (overlay == null || !overlay.mounted) return false;
+  final restoring = cancelled == null;
+  final key = (id, restoring);
+  final frame = _frames[key] = Completer<void>();
+  final entry = OverlayEntry(
+    builder: (_) => Positioned(
+      top: 0,
+      left: 0,
+      width: 1,
+      height: 1,
+      child: IgnorePointer(
+        child: ExcludeSemantics(
+          child: UiKitView(
+            viewType: viewType,
+            creationParams: {'id': id, 'restoring': restoring},
+            creationParamsCodec: const StandardMessageCodec(),
+          ),
+        ),
+      ),
+    ),
+  );
+  overlay.insert(entry);
+  try {
+    // A detached window may never display the marker. Release the cover
+    // and let the ordinary fallback handle a failed presentation.
+    return await Future.any([
+      frame.future.then((_) => true),
+      if (cancelled != null) cancelled.then((_) => false),
+    ]).timeout(const Duration(seconds: 2), onTimeout: () => false);
+  } finally {
+    _frames.remove(key);
+    entry.remove();
+    entry.dispose();
+  }
 }
 
 Future<void> _waitForRaster() async {

@@ -234,6 +234,7 @@ import os.log
     huddleMediaPlugin = HuddleMediaPlugin(messenger: messenger)
     if let registrar = engine.registrar(forPlugin: "BuzzIosNavigationBar") {
       registrar.register(ProfileGlobeFactory(messenger: messenger), withId: "buzz/profile_globe")
+      registrar.register(ProfileFrameFactory(messenger: messenger), withId: "buzz/profile_frame")
       registrar.register(ProfileVibrantLabelFactory(), withId: "buzz/profile_vibrant_label")
       registrar.register(IosNavigationBarFactory(messenger: messenger, parentProvider: { registrar.viewController }), withId: "buzz/ios_navigation_bar")
     }
