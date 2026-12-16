@@ -375,10 +375,14 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
   }
 
+  /// The relay's deadline body is 27 bytes; anything far larger is some
+  /// other answer and isn't parsed inside the wake's budget.
+  private static let maxDeadlineBodyBytes = 4096
+
   /// The relay ran out of time on its own query deadline: a 503 whose JSON
   /// body says `"error": "query timed out"`, as the app also reads it.
   private static func isRelayDeadline(_ data: Data?) -> Bool {
-    guard let data,
+    guard let data, data.count <= maxDeadlineBodyBytes,
       let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let message = body["error"] as? String
     else { return false }

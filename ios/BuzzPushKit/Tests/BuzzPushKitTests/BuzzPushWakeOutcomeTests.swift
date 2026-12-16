@@ -140,6 +140,15 @@ extension BuzzPushNotificationResolverTests {
         { Self.response($0, status: 503, data: Data(#"{"error":"query timed out"}"#.utf8)) },
         .relayFailed, .timeout
       ),
+      (
+        "relay deadline in an oversized body",
+        {
+          Self.response(
+            $0, status: 503,
+            data: Data((#"{"error":"query timed out"}"# + String(repeating: " ", count: 4096)).utf8))
+        },
+        .relayFailed, .other
+      ),
       ("unreadable answer", { Self.response($0, status: 200, data: Data("no".utf8)) }, .relayFailed, .other),
       ("timed out twice", { _ in throw URLError(.timedOut) }, .relayFailed, .timeout),
       ("offline", { _ in throw URLError(.notConnectedToInternet) }, .relayFailed, .other),
