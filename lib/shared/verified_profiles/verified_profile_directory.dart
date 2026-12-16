@@ -715,7 +715,8 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
   /// confirmed and when it did. A timeout, retry, truncated response or failed
   /// discovery adds nothing, which means no new information, never a
   /// withdrawal. The most recently tracked subjects come first, at most
-  /// [limit].
+  /// [limit]. A [limit] of zero reads only the signer, without visiting a
+  /// subject, so it is cheap to ask on every revision.
   VerifiedProfileExport? confirmedExport(
     RelayConfig expected, {
     int limit = verifiedProfileExportLimit,
@@ -735,22 +736,35 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
         authorityConfirmedAt: authorityConfirmedAt,
       );
     }
-    final subjects = [
-      for (final subject in _facts.keys)
-        if (_wanted.containsKey(subject)) subject,
-    ]..sort((a, b) => _wanted[b]!.compareTo(_wanted[a]!));
+    final confirmations = <VerifiedProfileConfirmation>[];
+    if (limit > 0 && _facts.isNotEmpty) {
+      // [track] sets a key's interest once, when it is inserted, so the
+      // interest map is in interest order and walking it backwards lists the
+      // most recently tracked subjects first, with no sort. One pass over at
+      // most [_wantedLimit] keys.
+      final wanted = _wanted.keys.toList(growable: false);
+      for (
+        var i = wanted.length - 1;
+        i >= 0 && confirmations.length < limit;
+        i--
+      ) {
+        final subject = wanted[i];
+        if (_facts[subject] case final fact?) {
+          confirmations.add(
+            VerifiedProfileConfirmation(
+              pubkey: subject,
+              head: fact.head,
+              confirmedAt: fact.observedAt,
+            ),
+          );
+        }
+      }
+    }
     return VerifiedProfileExport(
       authority: authority.pubkey,
       discoveryOrigin: origin,
       authorityConfirmedAt: authorityConfirmedAt,
-      confirmations: [
-        for (final subject in subjects.take(limit))
-          VerifiedProfileConfirmation(
-            pubkey: subject,
-            head: _facts[subject]!.head,
-            confirmedAt: _facts[subject]!.observedAt,
-          ),
-      ],
+      confirmations: confirmations,
     );
   }
 

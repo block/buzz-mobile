@@ -22,14 +22,20 @@ import 'verified_profile_fixture.dart';
 /// Counts the iterations started over [keys], which [entries] and [values]
 /// also use. Each one costs a walk past every slot that earlier removals left
 /// behind, so one per eviction is quadratic even when it stops at the first key.
+/// [lookups], when given, counts reads of a single key.
 class _CountingMap extends MapBase<String, int> {
-  _CountingMap(this.iterations);
+  _CountingMap(this.iterations, [this.lookups]);
 
   final void Function() iterations;
+  final void Function()? lookups;
   final Map<String, int> _inner = {};
 
   @override
-  int? operator [](Object? key) => _inner[key];
+  int? operator [](Object? key) {
+    lookups?.call();
+    return _inner[key];
+  }
+
   @override
   void operator []=(String key, int value) => _inner[key] = value;
   @override
@@ -43,7 +49,11 @@ class _CountingMap extends MapBase<String, int> {
   @override
   bool get isNotEmpty => _inner.isNotEmpty;
   @override
-  bool containsKey(Object? key) => _inner.containsKey(key);
+  bool containsKey(Object? key) {
+    lookups?.call();
+    return _inner.containsKey(key);
+  }
+
   @override
   Iterable<String> get keys sync* {
     iterations();
@@ -52,12 +62,13 @@ class _CountingMap extends MapBase<String, int> {
 }
 
 class _CountingNotifier extends VerifiedProfilesNotifier {
-  _CountingNotifier(this.iterations);
+  _CountingNotifier(this.iterations, [this.lookups]);
 
   final void Function() iterations;
+  final void Function()? lookups;
 
   @override
-  Map<String, int> newInterestMap() => _CountingMap(iterations);
+  Map<String, int> newInterestMap() => _CountingMap(iterations, lookups);
 }
 
 class _ParseCountingNotifier extends VerifiedProfilesNotifier {
@@ -156,6 +167,44 @@ void main() {
       expect(iterations, 1);
     });
   });
+
+  test(
+    'an export reads the interest map in one pass; a signer probe not at all',
+    () {
+      fakeAsync((async) {
+        var iterations = 0;
+        var lookups = 0;
+        final h = Harness(
+          async,
+          notifier: () =>
+              _CountingNotifier(() => iterations++, () => lookups++),
+        );
+        addTearDown(h.container.dispose);
+        h.relay.seed([signedProjection(profileTags(subjectA))]);
+        h.start([subjectA, subjectB]);
+        final notifier = h.container.read(verifiedProfilesProvider.notifier);
+        final config = h.container.read(relayConfigProvider);
+        iterations = 0;
+        lookups = 0;
+
+        // The exporter asks for the signer alone on every revision.
+        final probe = notifier.confirmedExport(config, limit: 0)!;
+        expect(probe.authority, authority.pubkey);
+        expect(probe.confirmations, isEmpty);
+        expect((iterations, lookups), (0, 0), reason: 'it visits no subject');
+
+        final export = notifier.confirmedExport(config)!;
+        expect(
+          [for (final c in export.confirmations) c.pubkey],
+          [subjectB, subjectA],
+          reason: 'the most recently tracked subject comes first',
+        );
+        // One walk in interest order: a sort, or a filter over the facts,
+        // reads the interest map once per subject.
+        expect((iterations, lookups), (1, 0));
+      });
+    },
+  );
 
   test('a later batch reuses profiles already parsed', () {
     fakeAsync((async) {

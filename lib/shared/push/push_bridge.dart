@@ -622,15 +622,17 @@ Future<void> registerBuzzPushCommunitySnapshot(
 }
 
 /// Shares names the relay confirmed for one community with the iOS
-/// notification extension, as the `verifiedNames` snapshot section. Failures
-/// propagate to the verified-names exporter, which sends again on the next
-/// change.
-Future<void> shareVerifiedNamesWithNotifications(
-  Map<String, Object?> payload,
-) async {
+/// notification extension, as the `verifiedNames` snapshot section. [frame]
+/// is the section as UTF-8 JSON, built off the UI isolate, so the platform
+/// channel only copies its bytes. Failures propagate to the verified-names
+/// exporter, which sends again on the next change.
+Future<void> shareVerifiedNamesWithNotifications(Uint8List frame) async {
   if (defaultTargetPlatform != TargetPlatform.iOS) return;
   try {
-    await _channel.invokeMethod<void>('syncPushSnapshot', payload);
+    await _channel.invokeMethod<void>('syncPushSnapshot', {
+      'section': 'verifiedNames',
+      'frame': frame,
+    });
   } on MissingPluginException {
     // Flutter tests and non-Runner embeddings do not install the native bridge.
   }

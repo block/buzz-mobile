@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -14,34 +15,42 @@ import 'push_bridge.dart';
 /// shares them. Confirmations arrive in bursts, one batch after another.
 const verifiedNamesPushExportDebounce = Duration(seconds: 1);
 
-/// The `syncPushSnapshot` arguments for [export], confirmed for [community]
-/// signed in as [account] under the extension's [notificationSessionId].
+/// One write to the notification extension: [export], confirmed for the
+/// community [communityId] at [relayUrl], signed in as [account] under the
+/// extension's [notificationSessionId]. It carries no key, so it can go to a
+/// worker isolate.
+typedef VerifiedNamesPushRequest = ({
+  String communityId,
+  String relayUrl,
+  String account,
+  String notificationSessionId,
+  VerifiedProfileExport export,
+});
+
+/// The `verifiedNames` snapshot section for [request].
 ///
 /// Times are Unix milliseconds. Each entry carries the time the relay
 /// confirmed it; a subject left out means no new information. A disabled
 /// export carries no authority and no entries.
-Map<String, Object?> verifiedNamesPushPayload({
-  required Community community,
-  required String account,
-  required String notificationSessionId,
-  required VerifiedProfileExport export,
-}) => {
+Map<String, Object?> verifiedNamesPushPayload(
+  VerifiedNamesPushRequest request,
+) => {
   'section': 'verifiedNames',
-  'communityId': community.id,
-  'notificationSessionId': notificationSessionId,
-  'relayUrl': community.relayUrl,
-  'account': account,
-  'discoveryOrigin': export.discoveryOrigin,
-  'authority': export.authority,
-  'authorityConfirmedAt': export.authorityConfirmedAt,
-  'disabled': export.disabled,
+  'communityId': request.communityId,
+  'notificationSessionId': request.notificationSessionId,
+  'relayUrl': request.relayUrl,
+  'account': request.account,
+  'discoveryOrigin': request.export.discoveryOrigin,
+  'authority': request.export.authority,
+  'authorityConfirmedAt': request.export.authorityConfirmedAt,
+  'disabled': request.export.disabled,
   'heads': [
-    for (final confirmation in export.confirmations)
+    for (final confirmation in request.export.confirmations)
       if (confirmation.head case final head?)
         {'event': head.toJson(), 'confirmedAt': confirmation.confirmedAt},
   ],
   'absent': [
-    for (final confirmation in export.confirmations)
+    for (final confirmation in request.export.confirmations)
       if (confirmation.head == null)
         {
           'pubkey': confirmation.pubkey,
@@ -50,9 +59,66 @@ Map<String, Object?> verifiedNamesPushPayload({
   ],
 };
 
-/// Sends one [verifiedNamesPushPayload] to the notification extension.
-typedef VerifiedNamesPushWriter =
-    Future<void> Function(Map<String, Object?> payload);
+/// [verifiedNamesPushPayload] as UTF-8 JSON, the frame the extension reads.
+///
+/// It lists up to [verifiedProfileExportLimit] signed heads of up to 4,096
+/// units each, and JSON spends up to six bytes on a unit, so a frame can reach
+/// about 6.5 MB: production builds it on a worker isolate.
+Uint8List verifiedNamesPushFrame(VerifiedNamesPushRequest request) =>
+    utf8.encode(jsonEncode(verifiedNamesPushPayload(request)));
+
+/// Identifies [request]'s [verifiedNamesPushPayload] without building or
+/// encoding it, so checking an unchanged export encodes no head.
+///
+/// Every head an export lists is proven, so its id commits to everything in it
+/// but its signature, which is included too: equal fingerprints mean equal
+/// payloads. Heads and absences are listed in the payload's order. At most
+/// [verifiedProfileExportLimit] fixed-size entries after the scalars.
+String verifiedNamesPushFingerprint(VerifiedNamesPushRequest request) {
+  final export = request.export;
+  final fingerprint = StringBuffer(
+    jsonEncode([
+      request.communityId,
+      request.notificationSessionId,
+      request.relayUrl,
+      request.account,
+      export.discoveryOrigin,
+      export.authority,
+      export.authorityConfirmedAt,
+    ]),
+  );
+  for (final confirmation in export.confirmations) {
+    if (confirmation.head case final head?) {
+      fingerprint.write(
+        '\n+${head.id} ${head.sig} ${confirmation.confirmedAt}',
+      );
+    }
+  }
+  for (final confirmation in export.confirmations) {
+    if (confirmation.head == null) {
+      fingerprint.write(
+        '\n-${confirmation.pubkey} ${confirmation.confirmedAt}',
+      );
+    }
+  }
+  return fingerprint.toString();
+}
+
+/// Builds one [verifiedNamesPushFrame].
+typedef VerifiedNamesPushEncoder =
+    Future<Uint8List> Function(VerifiedNamesPushRequest request);
+
+/// Production builds each frame on a worker isolate, so a large export never
+/// stalls the UI isolate. Tests build it in place, under fake time.
+final verifiedNamesPushEncoderProvider = Provider<VerifiedNamesPushEncoder>(
+  (ref) => _encodeOnWorker,
+);
+
+Future<Uint8List> _encodeOnWorker(VerifiedNamesPushRequest request) =>
+    Isolate.run(() => verifiedNamesPushFrame(request));
+
+/// Sends one [verifiedNamesPushFrame] to the notification extension.
+typedef VerifiedNamesPushWriter = Future<void> Function(Uint8List frame);
 
 final verifiedNamesPushWriterProvider = Provider<VerifiedNamesPushWriter>(
   (ref) => shareVerifiedNamesWithNotifications,
@@ -65,11 +131,11 @@ typedef _Target = ({
   String session,
 });
 
-/// One write: its payload, the signer it tells the extension about, the
+/// One write: what it carries, the signer it tells the extension about, the
 /// last observation it accounts for, and its fingerprint when it carries the
 /// current names.
 typedef _Plan = ({
-  Map<String, Object?> payload,
+  VerifiedNamesPushRequest request,
   String? authority,
   int through,
   String? fingerprint,
@@ -93,8 +159,10 @@ String _binding(Community community, String session) =>
 ///
 /// Sends run one at a time, and each write is worked out afresh from the
 /// current state, so names queued behind a slow write never follow a newer
-/// disable. An unchanged payload is not sent again; a failed one is sent on
-/// the next change. When the signer, or whether the feature is on, changed
+/// disable. Each frame is built off the UI isolate: one whose signer changed
+/// meanwhile is worked out again, and names that changed meanwhile follow in
+/// the next write. An unchanged export is not sent again, and noticing that
+/// encodes nothing; a failed one is sent on the next change. When the signer, or whether the feature is on, changed
 /// and changed back while a send waited, the latest observation that differs
 /// goes out first, with its own confirmation time, so the extension still
 /// drops names confirmed before the change. A confirmed change is delivered
@@ -110,6 +178,9 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
   // last send, oldest first, each with its order of arrival.
   final observations = <String, List<(int, VerifiedProfileExport)>>{};
   var observed = 0;
+  // Counts changes of the bound sign-in, so a frame built under an earlier
+  // one is recognized even after that sign-in comes back.
+  var bindings = 0;
   String? bound;
 
   _Target? target() {
@@ -146,6 +217,7 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
     ref.read(verifiedProfilesProvider.notifier).bindExportSession(binding);
     if (binding != bound) {
       bound = binding;
+      bindings++;
       observations.clear();
       sentAuthority.clear();
       lastSent.clear();
@@ -153,9 +225,9 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
     return binding;
   }
 
-  /// The next payload the extension needs, or null when it is up to date.
-  /// Worked out afresh before every write, so a payload queued behind a slow
-  /// write never goes out after the state it describes has changed.
+  /// The next write the extension needs, or null when it is up to date.
+  /// Worked out afresh before every write, so a write queued behind a slow
+  /// one never goes out after the signer it describes has changed.
   _Plan? plan(_Target current) {
     final id = current.community.id;
     final export = ref
@@ -164,13 +236,13 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
     final seen = observations[id] ?? const <(int, VerifiedProfileExport)>[];
     final told = sentAuthority.containsKey(id);
     final last = sentAuthority[id];
-    Map<String, Object?> payloadFor(VerifiedProfileExport value) =>
-        verifiedNamesPushPayload(
-          community: current.community,
-          account: current.account,
-          notificationSessionId: current.session,
-          export: value,
-        );
+    VerifiedNamesPushRequest requestFor(VerifiedProfileExport value) => (
+      communityId: current.community.id,
+      relayUrl: current.community.relayUrl,
+      account: current.account,
+      notificationSessionId: current.session,
+      export: value,
+    );
     (int, VerifiedProfileExport)? latestDiffering(
       bool Function(String? authority) differs,
     ) {
@@ -186,7 +258,7 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
       final pending = latestDiffering((a) => !told || a != last);
       if (pending == null) return null;
       return (
-        payload: payloadFor(pending.$2),
+        request: requestFor(pending.$2),
         authority: pending.$2.authority,
         through: pending.$1,
         fingerprint: null,
@@ -198,18 +270,20 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
       final reset = latestDiffering((a) => a != export.authority);
       if (reset != null) {
         return (
-          payload: payloadFor(reset.$2),
+          request: requestFor(reset.$2),
           authority: reset.$2.authority,
           through: reset.$1,
           fingerprint: null,
         );
       }
     }
-    final payload = payloadFor(export);
-    final fingerprint = jsonEncode(payload);
+    // Compared before anything is built, so an unchanged export encodes no
+    // head.
+    final request = requestFor(export);
+    final fingerprint = verifiedNamesPushFingerprint(request);
     if (fingerprint == lastSent[id]) return null;
     return (
-      payload: payload,
+      request: request,
       authority: export.authority,
       through: observed,
       fingerprint: fingerprint,
@@ -217,24 +291,47 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
   }
 
   Future<void> share() async {
+    final encode = ref.read(verifiedNamesPushEncoderProvider);
     final writer = ref.read(verifiedNamesPushWriterProvider);
     while (true) {
       final current = target();
       if (current == null) return;
+      final binding = _binding(current.community, current.session);
       // Already bound by the listeners; this only guards against a change
       // they have not seen yet.
-      if (bind() != _binding(current.community, current.session)) return;
+      if (bind() != binding) return;
       final next = plan(current);
       if (next == null) return;
+      final planned = (bindings: bindings, observed: observed);
+      final Uint8List frame;
+      try {
+        frame = await encode(next.request);
+      } catch (error) {
+        debugPrint('[VerifiedNamesPushExport] encode failed: $error');
+        return;
+      }
+      if (!ref.mounted) return;
+      // The frame was built off the UI isolate, so the state may have moved
+      // on meanwhile: check the target again, as each pass does. A sign-in
+      // change has already reset what was sent and forgotten the facts, so
+      // the frame is dropped, even if that sign-in has since come back. A
+      // signer change must go out first, so plan again. Newer names alone go
+      // out with the next write.
+      if (target() == null ||
+          bind() != binding ||
+          bindings != planned.bindings) {
+        return;
+      }
+      if (observed != planned.observed) continue;
       final id = current.community.id;
       try {
-        await writer(next.payload);
+        await writer(frame);
       } catch (error) {
         debugPrint('[VerifiedNamesPushExport] share failed: $error');
         return;
       }
       // A sign-in change during the write has already reset what was sent.
-      if (bound != _binding(current.community, current.session)) return;
+      if (bindings != planned.bindings) return;
       sentAuthority[id] = next.authority;
       if (next.fingerprint case final fingerprint?) lastSent[id] = fingerprint;
       observations[id]?.removeWhere((entry) => entry.$1 <= next.through);

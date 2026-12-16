@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/shared/push/verified_names_push_export.dart';
 import 'package:buzz/shared/relay/nip11_document.dart';
+import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/relay/relay_provider.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
@@ -51,14 +53,19 @@ class _Harness {
           await proofGate?.future;
           return [for (final e in events) hasVerifiedEventProof(e)];
         }),
-        verifiedNamesPushWriterProvider.overrideWithValue((payload) async {
+        verifiedNamesPushEncoderProvider.overrideWithValue((request) async {
+          encodeAttempts++;
+          await encodeGate?.future;
+          return verifiedNamesPushFrame(request);
+        }),
+        verifiedNamesPushWriterProvider.overrideWithValue((frame) async {
           writeAttempts++;
           await shareGate?.future;
           if (failures > 0) {
             failures--;
             throw StateError('bridge unavailable');
           }
-          sent.add(payload);
+          sent.add(jsonDecode(utf8.decode(frame)) as Map<String, Object?>);
         }),
       ],
     );
@@ -75,7 +82,9 @@ class _Harness {
   int proofAttempts = 0;
   int discoveryReads = 0;
   int writeAttempts = 0;
+  int encodeAttempts = 0;
   Completer<void>? proofGate;
+  Completer<void>? encodeGate;
   Completer<void>? shareGate;
 
   void settle([Duration duration = const Duration(milliseconds: 100)]) =>
@@ -120,13 +129,9 @@ void _exportTest(
 
 void main() {
   test('a disabled export clears with no authority and no entries', () {
-    final payload = verifiedNamesPushPayload(
-      community: Community(
-        id: 'community-1',
-        name: 'Test',
-        relayUrl: 'https://relay.test',
-        addedAt: DateTime.utc(2026),
-      ),
+    final request = (
+      communityId: 'community-1',
+      relayUrl: 'https://relay.test',
       account: 'f' * 64,
       notificationSessionId: 'session-1',
       export: const VerifiedProfileExport.disabled(
@@ -134,6 +139,7 @@ void main() {
         authorityConfirmedAt: 1797300000000,
       ),
     );
+    final payload = verifiedNamesPushPayload(request);
     expect(payload, {
       'section': 'verifiedNames',
       'communityId': 'community-1',
@@ -147,6 +153,94 @@ void main() {
       'heads': <Object>[],
       'absent': <Object>[],
     });
+    expect(
+      jsonDecode(utf8.decode(verifiedNamesPushFrame(request))),
+      payload,
+      reason: 'the frame is the payload as UTF-8 JSON',
+    );
+  });
+
+  test('the fingerprint changes exactly when the payload does', () {
+    final head = signedProjection(profileTags(subjectA));
+    final resigned = signedProjection(profileTags(subjectA));
+    final newer = signedProjection(
+      profileTags(subjectA, name: 'Ada King'),
+      createdAt: 2001,
+    );
+    VerifiedProfileConfirmation confirmed(
+      NostrEvent? head, {
+      String? pubkey,
+      int at = 1797300000001,
+    }) => VerifiedProfileConfirmation(
+      pubkey: pubkey ?? subjectA,
+      head: head,
+      confirmedAt: at,
+    );
+    VerifiedProfileExport export(
+      List<VerifiedProfileConfirmation> confirmations, {
+      String? signer,
+      int at = 1797300000000,
+    }) => VerifiedProfileExport(
+      authority: signer ?? authority.pubkey,
+      discoveryOrigin: 'https://relay.test',
+      authorityConfirmedAt: at,
+      confirmations: confirmations,
+    );
+    final absentB = confirmed(null, pubkey: subjectB);
+    final exports = [
+      export([confirmed(head), absentB]),
+      // The payload lists heads, then absences, so this one is equal.
+      export([absentB, confirmed(head)]),
+      export([confirmed(resigned), absentB]),
+      export([confirmed(newer), absentB]),
+      export([confirmed(head, at: 1797300000002), absentB]),
+      export([confirmed(head), confirmed(null, pubkey: subjectB, at: 2)]),
+      export([confirmed(null), absentB]),
+      export([confirmed(head)]),
+      export(const []),
+      export([confirmed(head), absentB], signer: 'c' * 64),
+      export([confirmed(head), absentB], at: 1797300000009),
+      const VerifiedProfileExport.disabled(
+        discoveryOrigin: 'https://relay.test',
+        authorityConfirmedAt: 1797300000000,
+      ),
+    ];
+    VerifiedNamesPushRequest requestFor(
+      String session,
+      VerifiedProfileExport value,
+    ) => (
+      communityId: 'community-1',
+      relayUrl: 'https://relay.test',
+      account: 'f' * 64,
+      notificationSessionId: session,
+      export: value,
+    );
+    final cases = [
+      for (final session in ['session-1', 'session-2'])
+        for (final value in exports)
+          (
+            payload: jsonEncode(
+              verifiedNamesPushPayload(requestFor(session, value)),
+            ),
+            fingerprint: verifiedNamesPushFingerprint(
+              requestFor(session, value),
+            ),
+          ),
+    ];
+    for (final a in cases) {
+      for (final b in cases) {
+        expect(
+          a.fingerprint == b.fingerprint,
+          a.payload == b.payload,
+          reason: '${a.payload}\nvs\n${b.payload}',
+        );
+      }
+    }
+    expect(
+      cases.map((c) => c.payload).toSet().length,
+      greaterThan(exports.length),
+      reason: 'the table covers distinct payloads',
+    );
   });
 
   _exportTest('shares confirmed names once, after the burst settles', (h) {
@@ -206,6 +300,71 @@ void main() {
     expect(h.sent, hasLength(2));
     final head = (h.sent.last['heads']! as List).single as Map;
     expect((head['event'] as Map)['created_at'], 2200);
+  });
+
+  _exportTest('a frame built for a replaced signer is never sent', (h) {
+    h.relay.seed([signedProjection(profileTags(subjectA))]);
+    h.start([subjectA]);
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent.single['authority'], authority.pubkey);
+
+    // A newer head starts a frame, held while it is built.
+    final held = h.encodeGate = Completer<void>();
+    h.relay.deliver(
+      signedProjection(retractionTags(subjectA), createdAt: 2200),
+    );
+    h.settle();
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.encodeAttempts, 2);
+
+    // The relay rotates its signer before the frame is ready.
+    final other = VerifiedProfileAuthority(
+      pubkey: relayKeysOther().public,
+      multipleIssuers: false,
+    );
+    h.discovery = discoveryDocument(other);
+    h.settle(const Duration(minutes: 5));
+    h.encodeGate = null;
+    held.complete();
+    h.settle(verifiedNamesPushExportDebounce * 2);
+
+    expect(h.sent.skip(1).map((p) => p['authority']), [
+      other.pubkey,
+    ], reason: 'the frame for the old signer is worked out again');
+  });
+
+  _exportTest('a frame built before its sign-in started over is never sent', (
+    h,
+  ) {
+    h.relay.seed([signedProjection(profileTags(subjectA))]);
+    h.start([subjectA]);
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent, hasLength(1));
+
+    // A newer head starts a frame, held while it is built.
+    final held = h.encodeGate = Completer<void>();
+    h.relay.deliver(
+      signedProjection(retractionTags(subjectA), createdAt: 2200),
+    );
+    h.settle();
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.encodeAttempts, 2);
+
+    // The sign-in changes and comes back before the frame is ready, so its
+    // facts are forgotten.
+    buzzPushNotificationSessions.value = const {'community-1': 'session-2'};
+    h.settle();
+    buzzPushNotificationSessions.value = const {'community-1': 'session-1'};
+    h.settle();
+    h.encodeGate = null;
+    held.complete();
+    h.settle(verifiedNamesPushExportDebounce * 2);
+
+    expect(
+      h.sent,
+      hasLength(1),
+      reason: 'facts confirmed before the sign-in started over are not shared',
+    );
   });
 
   _exportTest('a disable seen before a send goes out ahead of later names', (
