@@ -764,13 +764,23 @@ void _forumListJourneys() {
         expect(relay.messageRequests, hasLength(messageRequests));
         expect(find.byType(ForumPostCard), findsNothing);
 
+        // A channel that was refused answers Retry with a later post only:
+        // the post from before the refusal does not come back with it.
         relay
           ..posts = [mobilePost]
-          ..window = window;
+          ..window = channelRefused
+              ? [
+                  _desktopPost(3, 'Later desktop post', createdAt: 400),
+                  _windowEnd(),
+                ]
+              : window;
         await tester.tap(retryPage);
         await _settle(tester);
         expect(find.text(failed), findsNothing);
-        expect(_shownPosts(tester), ['Desktop post', 'Mobile post']);
+        expect(_shownPosts(tester), [
+          channelRefused ? 'Later desktop post' : 'Desktop post',
+          'Mobile post',
+        ]);
         await _unmount(tester);
       });
     }
