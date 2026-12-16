@@ -885,5 +885,14 @@ List<InboxItem> _inboxRows(Ref ref, Iterable<FeedItem> items) {
     for (final channel in channels)
       if (channel.isDm) channel.id,
   };
-  return buildInboxItems(items, isDmChannel: dmChannelIds.contains);
+  // During refresh the feed can still contain messages admitted only
+  // because a now-hidden DM was visible. Addressed posts remain eligible
+  // and still belong to one DM, even after it leaves the channel list.
+  final hidden = ref.read(channelsProvider.notifier).hiddenDmIds;
+  return buildInboxItems(
+    items.where(
+      (item) => item.category != 'activity' || !hidden.contains(item.channelId),
+    ),
+    isDmChannel: (id) => dmChannelIds.contains(id) || hidden.contains(id),
+  );
 }

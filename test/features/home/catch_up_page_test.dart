@@ -135,6 +135,7 @@ Future<void> _openHome(
   bool includeDm = false,
   bool groupDm = false,
   Future<HomeFeedResponse> Function()? activityLoad,
+  bool useLiveRows = false,
   List<InboxItem>? observedRows,
   List<InboxItem>? inbox,
   ValueNotifier<List<InboxItem>>? liveInbox,
@@ -319,10 +320,11 @@ Future<void> _openHome(
             ref.watch(relayConfigProvider);
             return activityLoad();
           }),
-        observedInboxItemsProvider.overrideWith(
-          observedRows == null ? readInbox : (_) => observedRows,
-        ),
-        inboxItemsProvider.overrideWith(readInbox),
+        if (!useLiveRows)
+          observedInboxItemsProvider.overrideWith(
+            observedRows == null ? readInbox : (_) => observedRows,
+          ),
+        if (!useLiveRows) inboxItemsProvider.overrideWith(readInbox),
       ],
       child: MaterialApp(
         theme: dark ? AppTheme.dark() : AppTheme.light(),
@@ -507,65 +509,107 @@ void main() {
     },
   );
 
-  testWidgets('a joined DM refresh keeps the pending approval and Solo badge', (
-    tester,
-  ) async {
-    final relay = _ReactionRelay();
-    await _openHome(
-      tester,
-      relay: relay,
-      relayUrl: 'wss://one.example.org',
-      historyReady: false,
-      observedRows: const [],
-      inbox: buildInboxItems([
-        FeedItem(
-          id: 'approval',
-          kind: 46010,
-          pubkey: author,
-          content: 'Approve',
-          createdAt: 101,
-          channelId: null,
-          channelName: '',
-          tags: const [],
-          category: 'needs_action',
+  testWidgets(
+    'DM changes retain approvals and group only addressed posts after hiding',
+    (tester) async {
+      NostrEvent event(String id, {bool addressed = false}) => NostrEvent(
+        id: id,
+        kind: id == 'approval' ? 46010 : 9,
+        pubkey: author,
+        content: id,
+        createdAt: 101,
+        sig: '',
+        tags: [
+          if (id != 'approval') ['h', manualDm.id],
+          if (addressed) ['p', 'reader'],
+        ],
+      );
+      final approval = event('approval', addressed: true);
+      final relay = _ReactionRelay()
+        ..activityResponse = Future.value([approval]);
+      await _openHome(
+        tester,
+        relay: relay,
+        relayUrl: 'wss://one.example.org',
+        historyReady: false,
+        useLiveRows: true,
+        page: Consumer(
+          builder: (context, ref, _) =>
+              Text('Badge ${ref.watch(attentionBadgeProvider)}'),
         ),
-      ]),
-      page: Consumer(
-        builder: (context, ref, _) =>
-            Text('Badge ${ref.watch(attentionBadgeProvider)}'),
-      ),
-    );
-    final scope = ProviderScope.containerOf(
-      tester.element(find.text('Badge 2')),
-    );
-    final directory = scope.read(channelsProvider.notifier) as _Channels;
-    final pending = Completer<List<NostrEvent>>();
-    relay.activityResponse = pending.future;
-    directory.loaded([...scope.read(channelsProvider).requireValue, manualDm]);
-    await tester.pump();
-    expect(scope.read(activityProvider).isLoading, isTrue);
-    expect(scope.read(attentionBadgeProvider), 2);
-    expect(scope.read(catchUpCountProvider), 2);
-    pending.complete([]);
-    await tester.pumpAndSettle();
-    expect(scope.read(attentionBadgeProvider), 2);
+      );
+      final scope = ProviderScope.containerOf(
+        tester.element(find.text('Badge 2')),
+      );
+      final directory = scope.read(channelsProvider.notifier) as _Channels;
+      final visible = [...scope.read(channelsProvider).requireValue, manualDm];
+      for (final addressed in [false, true]) {
+        final pending = Completer<List<NostrEvent>>();
+        relay.activityResponse = pending.future;
+        directory.hiddenDmIds = const {};
+        directory.loaded(visible);
+        await tester.pump();
+        expect(scope.read(activityProvider).isLoading, isTrue);
+        expect(scope.read(attentionBadgeProvider), 2);
+        expect(scope.read(catchUpCountProvider), 2);
+        pending.complete([
+          approval,
+          event('plain-1'),
+          event('plain-2'),
+          if (addressed) event('mention-1', addressed: true),
+          if (addressed) event('mention-2', addressed: true),
+        ]);
+        await tester.pumpAndSettle();
+        expect(scope.read(attentionBadgeProvider), 3);
 
-    // A second DM-list update during a relay switch must not restore the old approval.
-    final next = Completer<List<NostrEvent>>();
-    relay.activityResponse = next.future;
-    scope
-        .read(relayConfigProvider.notifier)
-        .update(baseUrl: 'wss://two.example.org');
-    await tester.pump();
-    expect(scope.read(attentionBadgeProvider), 1);
-    directory.loaded(
-      scope.read(channelsProvider).requireValue.where((c) => !c.isDm).toList(),
-    );
-    await tester.pump();
-    expect(scope.read(attentionBadgeProvider), 1);
-    next.complete([]);
-    await tester.pumpAndSettle();
-  });
+        final hidden = Completer<List<NostrEvent>>();
+        relay.activityResponse = hidden.future;
+
+        directory.hiddenDmIds = {manualDm.id};
+        directory.loaded(visible.where((c) => !c.isDm).toList());
+        await tester.pump();
+        expect(scope.read(activityProvider).isRefreshing, isTrue);
+        expect(scope.read(attentionBadgeProvider), addressed ? 3 : 2);
+        final dm = scope
+            .read(inboxItemsProvider)
+            .where((row) => row.item.channelId == manualDm.id);
+        if (addressed) {
+          expect(
+            dm.single.groupItems.map((e) => e.id),
+            unorderedEquals(['mention-1', 'mention-2']),
+          );
+        } else {
+          expect(dm, isEmpty);
+        }
+        if (addressed) {
+          hidden.complete([approval]);
+        } else {
+          // Fall back to separate queries and leave one source incomplete.
+          relay.failAgentHistory = true;
+          relay.parentEvents.add(approval);
+          hidden.completeError(StateError('Batch unavailable'));
+        }
+        await tester.pumpAndSettle();
+        expect(scope.read(activityProvider).requireValue.complete, addressed);
+        expect(scope.read(attentionBadgeProvider), 2);
+      }
+
+      // A second DM-list update during a relay switch must not restore the old approval.
+      final next = Completer<List<NostrEvent>>();
+      relay.activityResponse = next.future;
+      scope
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'wss://two.example.org');
+      await tester.pump();
+      expect(scope.read(attentionBadgeProvider), 1);
+      directory.hiddenDmIds = const {};
+      directory.loaded(visible);
+      await tester.pump();
+      expect(scope.read(attentionBadgeProvider), 1);
+      next.complete([]);
+      await tester.pumpAndSettle();
+    },
+  );
 
   testWidgets('reconnect keeps cards and badge until a community change', (
     tester,

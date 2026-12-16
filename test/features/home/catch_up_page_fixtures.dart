@@ -32,6 +32,7 @@ class _ReactionRelay extends RelaySessionNotifier {
   final bool serveThreadWindow;
   final SessionStatus initialStatus;
   Future<List<NostrEvent>>? activityResponse;
+  bool failAgentHistory = false;
   Future<int>? nextDescendantCount;
   Future<List<NostrEvent>>? parentResponse;
 
@@ -124,6 +125,9 @@ class _ReactionRelay extends RelaySessionNotifier {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
+    if (failAgentHistory && filter.kinds.contains(43001)) {
+      throw StateError('Agent history unavailable');
+    }
     parents.add(filter);
     return await parentResponse ?? parentEvents;
   }
@@ -200,6 +204,9 @@ class _Reactions extends Fake implements ChannelActions {
 }
 
 class _Channels extends ChannelsNotifier {
+  @override
+  Set<String> hiddenDmIds = const {};
+
   @override
   bool hasCompleteUnreadWindow(String id) => completeWindow;
   _Channels({
