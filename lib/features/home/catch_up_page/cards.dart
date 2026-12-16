@@ -7,6 +7,29 @@ double _cardMessageAvatarSize(BuildContext context) => math.min(
           messageBodyTextStyle.height!,
 );
 
+// iOS can toggle Reduce Motion without changing MediaQuery.disableAnimations.
+class _PreviewMotionObserver extends WidgetsBindingObserver {
+  _PreviewMotionObserver(this.onChanged);
+  final VoidCallback onChanged;
+
+  @override
+  void didChangeAccessibilityFeatures() => onChanged();
+}
+
+bool _usePreviewReducedMotion(BuildContext context) {
+  final dispatcher = View.of(context).platformDispatcher;
+  final motion = useState(dispatcher.accessibilityFeatures.reduceMotion);
+  useEffect(() {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return null;
+    final observer = _PreviewMotionObserver(() {
+      motion.value = dispatcher.accessibilityFeatures.reduceMotion;
+    });
+    WidgetsBinding.instance.addObserver(observer);
+    return () => WidgetsBinding.instance.removeObserver(observer);
+  }, [dispatcher]);
+  return reduceMotionOf(context);
+}
+
 class _ExpandableHomeCard extends HookWidget {
   const _ExpandableHomeCard({
     super.key,
@@ -48,22 +71,43 @@ class _ExpandableHomeCard extends HookWidget {
     // traversal, so focusing one (Tab onto a code block's Copy button) expands
     // the preview to show it.
     final body = useFocusNode(skipTraversal: true, canRequestFocus: false);
+    final toggle = useFocusNode();
+    // Traversal scrolls before expansion, when the feed can still be too
+    // short to reveal the target. Retry once the new height has settled.
+    final revealAfterExpansion = useRef(false);
+    final reduced = _usePreviewReducedMotion(context);
+    void showFocusedControl() {
+      if (!revealAfterExpansion.value) return;
+      revealAfterExpansion.value = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted || !expanded.value) return;
+        if (!body.hasFocus && !toggle.hasFocus) return;
+        final target = FocusManager.instance.primaryFocus?.context;
+        if (target != null) Scrollable.ensureVisible(target, alignment: .5);
+      });
+    }
+
     final reveal = useRef<VoidCallback>(() {});
     reveal.value = () {
       final focused = FocusManager.instance.primaryFocus;
-      if (expanded.value ||
-          focused == null ||
-          !focused.ancestors.contains(body)) {
+      if (expanded.value || focused == null || !body.hasFocus) {
         return;
       }
       final target = focused.context?.findRenderObject();
       final box = body.context?.findRenderObject();
-      if (target is! RenderBox || box is! RenderBox) return;
+      if (target is! RenderBox ||
+          box is! RenderBox ||
+          !target.hasSize ||
+          !box.hasSize) {
+        return;
+      }
       final bottom = target
           .localToGlobal(target.size.bottomLeft(Offset.zero), ancestor: box)
           .dy;
       if (bottom <= limit) return;
+      revealAfterExpansion.value = true;
       expanded.value = true;
+      if (reduced) showFocusedControl();
       onExpansionChanged?.call(true);
     };
     useEffect(() {
@@ -83,10 +127,12 @@ class _ExpandableHomeCard extends HookWidget {
         builder: (_, constraints) => constraints.maxHeight == 0
             ? const SizedBox.shrink()
             : TextButton(
+                focusNode: toggle,
                 onPressed: () {
                   expanded.value = !expanded.value;
                   onExpansionChanged?.call(expanded.value);
                   if (!expanded.value) {
+                    if (body.hasFocus) toggle.requestFocus();
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       if (context.mounted) {
                         Scrollable.ensureVisible(
@@ -113,14 +159,21 @@ class _ExpandableHomeCard extends HookWidget {
               ),
       ),
     );
+    // The unclipped body can extend past subsequent cards. Keep its controls
+    // before the toggle even while the preview is animating.
+    final preview = FocusTraversalGroup(
+      policy: WidgetOrderTraversalPolicy(),
+      child: layout,
+    );
     // A zero-duration AnimatedSize still resizes from inside its own layout,
     // which asserts in debug, so reduced motion skips it entirely.
-    if (reduceMotionOf(context)) return layout;
+    if (reduced) return preview;
     return AnimatedSize(
+      onEnd: showFocusedControl,
       duration: const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
       alignment: Alignment.topCenter,
-      child: layout,
+      child: preview,
     );
   }
 }
@@ -349,8 +402,10 @@ class _RenderPreview extends RenderBox
       : body;
 
   @override
-  double computeMinIntrinsicWidth(double height) =>
-      _intrinsicWidth(_body.getMinIntrinsicWidth(height));
+  double computeMinIntrinsicWidth(double height) => math.min(
+    _intrinsicWidth(_body.getMinIntrinsicWidth(height)),
+    computeMaxIntrinsicWidth(height),
+  );
 
   @override
   double computeMaxIntrinsicWidth(double height) =>
@@ -614,6 +669,7 @@ class _ReactionBubble extends HookConsumerWidget {
       initialValue: 1,
     );
     final reduced = MediaQuery.disableAnimationsOf(context);
+    final reducePreviewMotion = _usePreviewReducedMotion(context);
     final ready =
         !selected &&
         reactions.any(
@@ -659,7 +715,7 @@ class _ReactionBubble extends HookConsumerWidget {
     final footer = MessageFooterLayout(
       trailing: own ? trailing : null,
       footerEndPadding: own ? avatarGutter + Grid.xxs : 0,
-      animateSize: entrance == null && !reduceMotionOf(context),
+      animateSize: entrance == null && !reducePreviewMotion,
       overlap: Grid.xs * space,
       footer: reactions.isEmpty
           ? const SizedBox.shrink()

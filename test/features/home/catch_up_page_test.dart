@@ -1418,65 +1418,108 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('Keyboard focus on a clipped control expands the Home card', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(500, 1200));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await _openHome(
-      tester,
-      viewer: author,
-      mentionBody: [
-        ...List.filled(6, 'Long message line'),
-        '```',
-        'final copied = true;',
-        '```',
-      ].join('\n'),
-    );
-    final card = find.byKey(const ValueKey('mention'));
-    final copy = find.descendant(
-      of: card,
-      matching: find.byTooltip('Copy code'),
-    );
-    final preview = find
-        .ancestor(of: find.text('See more'), matching: _previewLayout)
-        .first;
-    // The code block sits under the clip, below the fourth line.
-    expect(
-      tester.getTopLeft(copy).dy,
-      greaterThan(tester.getTopLeft(preview).dy + 4 * 21.0),
-    );
-    bool copyFocused() {
-      final focused = FocusManager.instance.primaryFocus?.context;
-      if (focused == null) return false;
-      var found = false;
-      focused.visitAncestorElements((element) {
-        final widget = element.widget;
-        found = widget is Tooltip && widget.message == 'Copy code';
-        return !found;
-      });
-      return found;
-    }
+  for (final reduced in [false, true]) {
+    testWidgets(
+      'Tab reveals a clipped control on a long Home card (reduce motion: $reduced)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(500, 1200));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await _openHome(
+          tester,
+          viewer: author,
+          mentionBody: [
+            ...List.filled(90, 'Long message line'),
+            '```',
+            'final copied = true;',
+            '```',
+          ].join('\n'),
+        );
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            FakeAccessibilityFeatures(reduceMotion: reduced);
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+        await tester.pumpAndSettle();
+        final card = find.byKey(const ValueKey('mention'));
+        final copy = find.descendant(
+          of: card,
+          matching: find.byTooltip('Copy code'),
+        );
+        final preview = find
+            .ancestor(of: find.text('See more'), matching: _previewLayout)
+            .first;
+        // The code block sits under the clip, below the fourth line.
+        expect(
+          tester.getTopLeft(copy).dy,
+          greaterThan(tester.getTopLeft(preview).dy + 4 * 21.0),
+        );
+        bool copyFocused() {
+          final focused = FocusManager.instance.primaryFocus?.context;
+          if (focused == null) return false;
+          var found = false;
+          focused.visitAncestorElements((element) {
+            final widget = element.widget;
+            found = widget is Tooltip && widget.message == 'Copy code';
+            return !found;
+          });
+          return found;
+        }
 
-    for (var step = 0; !copyFocused(); step++) {
-      expect(step, lessThan(100), reason: 'Tab never reached Copy code');
-      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      await tester.pump();
-    }
-    await tester.pumpAndSettle();
-    expect(copyFocused(), isTrue);
-    expect(find.text('See more'), findsNothing);
-    final less = find.ancestor(
-      of: find.text('Show less'),
-      matching: find.byType(TextButton),
+        for (var step = 0; !copyFocused(); step++) {
+          expect(step, lessThan(100), reason: 'Tab never reached Copy code');
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          final toggle = find.text('See more');
+          if (toggle.evaluate().isNotEmpty) {
+            expect(
+              Focus.of(tester.element(toggle)).hasFocus,
+              isFalse,
+              reason: 'Tab should reach the message before its toggle',
+            );
+          }
+        }
+        await tester.pumpAndSettle();
+        expect(copyFocused(), isTrue);
+        expect(find.text('See more'), findsNothing);
+        final less = find.ancestor(
+          of: find.text('Show less'),
+          matching: find.byType(TextButton),
+        );
+        expect(less, findsOneWidget);
+        expect(copy.hitTestable(), findsOneWidget);
+        // Copy is now above the button row, inside the shown preview.
+        expect(
+          tester.getBottomLeft(copy).dy,
+          lessThanOrEqualTo(tester.getTopLeft(less).dy),
+        );
+        await tester.ensureVisible(less);
+        await tester.pumpAndSettle();
+        await tester.tap(less);
+        await tester.pumpAndSettle();
+        expect(copyFocused(), isFalse);
+        expect(
+          Focus.of(tester.element(find.text('See more'))).hasFocus,
+          isTrue,
+        );
+
+        // Shift-Tab back into the message and Tab forward during expansion.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pump();
+        expect(copyFocused(), isTrue);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(
+          Focus.of(tester.element(find.text('Show less'))).hasFocus,
+          isTrue,
+        );
+        expect(less.hitTestable(), findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
-    expect(less, findsOneWidget);
-    // Copy is now above the button row, inside the shown preview.
-    expect(
-      tester.getBottomLeft(copy).dy,
-      lessThanOrEqualTo(tester.getTopLeft(less).dy),
-    );
-  });
+  }
 
   for (final (name, features, platform) in [
     ('default motion', null, TargetPlatform.android),
@@ -1659,10 +1702,21 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  testWidgets('A narrow clipped reply keeps its expansion label on one line', (
+  testWidgets('Narrow replies size the expansion label only when needed', (
     tester,
   ) async {
-    await openReplies(tester, [threadReply('r0', '1\n2\n3\n4\n5')]);
+    await openReplies(tester, [
+      threadReply('r0', '1\n2\n3\n4\n5'),
+      threadReply('r1', 'i i i i i'),
+    ]);
+    // This reply wraps past the limit only at its minimum width.
+    final box = tester.renderObject<RenderBox>(
+      find.descendant(of: replyRow('r1'), matching: _previewLayout),
+    );
+    expect(
+      box.getMinIntrinsicWidth(double.infinity),
+      lessThanOrEqualTo(box.getMaxIntrinsicWidth(double.infinity)),
+    );
     final more = find.descendant(
       of: replyRow('r0'),
       matching: find.text('See more'),
@@ -1721,14 +1775,16 @@ void main() {
 
   testWidgets('With iOS Reduce Motion, an expanded reply never overlaps the '
       'next one', (tester) async {
-    tester.platformDispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(reduceMotion: true);
-    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     final long = List.filled(10, 'Just some ordinary text').join('\n');
     await openReplies(tester, [
       threadReply('r0', long),
       threadReply('r1', 'next', who: 'peer'),
     ]);
+    // iOS can change just this flag while the feed stays mounted.
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpAndSettle();
     final more = find.descendant(
       of: replyRow('r0'),
       matching: find.text('See more'),
