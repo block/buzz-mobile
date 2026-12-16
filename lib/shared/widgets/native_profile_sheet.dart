@@ -297,9 +297,14 @@ Future<bool> _waitForComposition(
   overlay.insert(entry);
   try {
     if (cancelled != null) {
-      // Start the deadline after the profile's first frame, so a pause before
-      // that frame (the app backgrounding mid-open) can't expire it.
-      await Future.any([WidgetsBinding.instance.endOfFrame, cancelled]);
+      // Start the deadline after a profile frame drawn with frames enabled, so
+      // backgrounding mid-open can't expire it. A frame requested before the
+      // app paused can still draw while paused.
+      var closed = false;
+      unawaited(cancelled.then((_) => closed = true));
+      do {
+        await Future.any([WidgetsBinding.instance.endOfFrame, cancelled]);
+      } while (!closed && !WidgetsBinding.instance.framesEnabled);
     }
     // A detached window may never display the marker. Release the cover
     // and let the ordinary fallback handle a failed presentation.
