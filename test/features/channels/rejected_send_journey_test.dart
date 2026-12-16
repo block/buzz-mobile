@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
@@ -46,12 +47,43 @@ final _otherChannel = Channel(
 /// The channel page behind a launcher, on the in-memory relay and an outbox
 /// kept in [directory], with the outbox runner running as it does in the app.
 class _Chat {
-  _Chat(this.tester);
+  _Chat(this.tester, {bool direct = false}) {
+    channel = ValueNotifier(
+      direct
+          ? Channel(
+              id: '77777777-2222-4333-8444-555555555555',
+              name: 'dm',
+              channelType: 'dm',
+              visibility: 'private',
+              description: '',
+              createdBy: relay.pubkey,
+              createdAt: DateTime(2025),
+              memberCount: 2,
+              isMember: true,
+              participantPubkeys: [relay.pubkey, 'a' * 64],
+            )
+          : _channel,
+    );
+    identity = NotifierProvider<_Identity, TextOutboxScope>(
+      () => _Identity((communityId: 'test-community', pubkey: relay.pubkey)),
+    );
+  }
 
   final WidgetTester tester;
   final relay = FakeRelay();
   final copied = <Object?>[];
-  final channel = ValueNotifier(_channel);
+  late final ValueNotifier<Channel> channel;
+  late final NotifierProvider<_Identity, TextOutboxScope> identity;
+
+  /// Signs in as someone else in another community.
+  void switchIdentity() {
+    ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp)),
+    ).read(identity.notifier).value = (
+      communityId: 'other-community',
+      pubkey: 'b' * 64,
+    );
+  }
 
   Future<void> start(Directory directory) async {
     SharedPreferences.setMockInitialValues({});
@@ -79,10 +111,7 @@ class _Chat {
           savedPrefsProvider.overrideWithValue(prefs),
           appLifecycleProvider.overrideWith(_Resumed.new),
           textOutboxSupportedProvider.overrideWithValue(true),
-          textOutboxScopeProvider.overrideWithValue((
-            communityId: 'test-community',
-            pubkey: relay.pubkey,
-          )),
+          textOutboxScopeProvider.overrideWith((ref) => ref.watch(identity)),
           textOutboxDirectoryProvider.overrideWith((_) async => directory),
         ],
         child: Consumer(
@@ -322,6 +351,62 @@ void main() {
     expect(find.text('fifth'), findsOneWidget);
   });
 
+  testWidgets('a draft replaced while the send was prepared does not erase it '
+      'when the page is left before the refusal', (tester) async {
+    final chat = _Chat(tester, direct: true);
+    await chat.start(directory);
+
+    // A direct message first looks up who is in it, which the relay holds.
+    final lookup = chat.relay.holdReq();
+    ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp)),
+    ).invalidate(channelMembersProvider(chat.channel.value.id));
+    final answer = Completer<void>();
+    chat.relay.rejectNext(
+      'restricted: not allowed here',
+      after: answer.future,
+      match: (event) =>
+          event.kind == EventKind.streamMessage && event.content == 'A',
+    );
+    await chat.type('A');
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await tester.pump();
+    expect(chat.draft(), 'A', reason: 'nothing was shown, so nothing cleared');
+    // B replaces the saved draft before A appears.
+    await chat.typeNext('B');
+    lookup.complete();
+    await chat.waitFor(
+      () => chat.published().contains('A'),
+      'the message to be published',
+    );
+    await chat.leave();
+    answer.complete();
+    await chat.waitFor(
+      () => chat.shown(find.byType(SnackBar)),
+      'the failure report',
+    );
+
+    await chat.open();
+    await chat.waitFor(
+      () => chat.shown(find.text('Not sent')),
+      'the saved row to load',
+    );
+    expect(
+      find.descendant(
+        of: find.byType(TextOutboxRows),
+        matching: find.text('A'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('collapsed-composer-input')),
+        matching: find.textContaining('B'),
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('a refused send that cannot be saved says so', (tester) async {
     // A file where the outbox's folder should be makes every write fail.
     final blocker = File('${directory.path}/blocker')..writeAsStringSync('x');
@@ -346,7 +431,35 @@ void main() {
       {'text': 'lost'},
     ]);
     expect(chat.draft(), 'newer');
+
+    // Another account must not be handed this one's message: the report goes
+    // when the account changes, and a copy action already in hand does
+    // nothing. Using the action closed the first report, so this is a second.
+    await chat.sendRefused(
+      'private',
+      'restricted: not allowed here',
+      meanwhile: () => chat.typeNext('newer still'),
+    );
+    final copy = tester.widget<SnackBarAction>(find.byType(SnackBarAction));
+    chat.copied.clear();
+    chat.switchIdentity();
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    copy.onPressed();
+    await tester.pump();
+    expect(chat.copied, isEmpty);
   });
+}
+
+class _Identity extends Notifier<TextOutboxScope> {
+  _Identity(this._initial);
+
+  final TextOutboxScope _initial;
+
+  @override
+  TextOutboxScope build() => _initial;
+
+  set value(TextOutboxScope scope) => state = scope;
 }
 
 class _Resumed extends AppLifecycleNotifier {

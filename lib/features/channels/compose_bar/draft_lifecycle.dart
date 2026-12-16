@@ -23,6 +23,8 @@ Future<void> _sendTextOnlyDraft({
   required ObjectRef<int> draftRevision,
   required int submittedDraftRevision,
   required String submittedText,
+  required ProviderContainer container,
+  required String draftKey,
   required VoidCallback cleanupStoredDraft,
   required FocusNode focusNode,
   required VoidCallback clearComposer,
@@ -40,6 +42,9 @@ Future<void> _sendTextOnlyDraft({
   int? clearedDraftRevision;
   List<List<String>>? sentTags;
   final queueAtSubmit = onQueueText;
+  // What the send was made as. A report shown later checks it before it
+  // hands the text to anyone.
+  final submitScope = container.read(textOutboxScopeProvider);
 
   bool draftChanged() =>
       draftRevision.value != submittedDraftRevision ||
@@ -66,6 +71,14 @@ Future<void> _sendTextOnlyDraft({
     return true;
   }
 
+  bool draftHoldsSubmission() => context.mounted
+      ? !draftChanged()
+      : container
+                .read(composeDraftsProvider.notifier)
+                .draftFor(draftKey)
+                ?.text ==
+            submittedText;
+
   /// Keeps the text of a send the relay refused for good once a newer draft
   /// has taken its place, or the composer is gone, as a "Not sent" row in the
   /// outbox. The row goes to the conversation this send was made in: the queue
@@ -79,10 +92,10 @@ Future<void> _sendTextOnlyDraft({
     final tags = sentTags;
     if (queue == null ||
         tags == null ||
-        // A composer that is gone cleared the draft only if the send did, and
-        // a draft it never cleared is still saved. A live one still holds the
-        // text unless the person changed it.
-        (clearedDraftText == null && (!context.mounted || !draftChanged()))) {
+        // The text is already kept where the send left it when the send never
+        // cleared it and the editor, or for a composer that is gone the saved
+        // draft, still holds it. A replacement draft leaves it nowhere else.
+        (clearedDraftText == null && draftHoldsSubmission())) {
       return null;
     }
     try {
@@ -181,7 +194,10 @@ Future<void> _sendTextOnlyDraft({
     final notSaved = restoreClearedDraft()
         ? null
         : await keepRefusedSend(error);
-    messenger?.showFeedbackSnackBar(
+    // The messenger outlives a sign-out and an account switch, so the report
+    // leaves with the scope it was made in.
+    ProviderSubscription<TextOutboxScope?>? scopeWatch;
+    final report = messenger?.showFeedbackSnackBar(
       SnackBar(
         content: Text(_sendFailureMessage(notSaved ?? error)),
         // Neither the editor nor the outbox holds this text now, so the
@@ -193,13 +209,24 @@ Future<void> _sendTextOnlyDraft({
             ? null
             : SnackBarAction(
                 label: 'Copy text',
-                onPressed: () => unawaited(
-                  Clipboard.setData(ClipboardData(text: submittedText)),
-                ),
+                onPressed: () {
+                  if (container.read(textOutboxScopeProvider) != submitScope) {
+                    return;
+                  }
+                  unawaited(
+                    Clipboard.setData(ClipboardData(text: submittedText)),
+                  );
+                },
               ),
       ),
       kind: ToastKind.error,
     );
+    if (report != null && notSaved != null) {
+      scopeWatch = container.listen(textOutboxScopeProvider, (_, scope) {
+        if (scope != submitScope) report.close();
+      });
+      unawaited(report.closed.then((_) => scopeWatch?.close()));
+    }
   }
 }
 

@@ -7,6 +7,7 @@ import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/utils/stylus_handwriting.dart';
 
 import 'composer_send_origin.dart';
+import 'text_outbox_provider.dart';
 
 import 'dart:async';
 import 'dart:collection';
@@ -63,6 +64,7 @@ import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/share/pending_share.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
+import '../../shared/outbox/text_outbox_store.dart';
 import 'camera_capture_cleanup.dart';
 import 'channel.dart';
 import 'channel_management_provider.dart';
