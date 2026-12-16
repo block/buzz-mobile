@@ -49,13 +49,20 @@ final attentionGroupsProvider = Provider.autoDispose<List<AttentionGroup>?>((
   final cached = ref.watch(homeCachedFeedProvider);
   if (cached == null && !ref.watch(_attentionSourcesReadyProvider)) return null;
   final live = cached == null ? ref.watch(_catchUpGroupsProvider) : null;
-  final entries = cached ?? live!.entries;
+  // Until history settles, let All Activity read its own conversation
+  // rows with one marker per DM or thread. Solo has no equivalent row.
+  final soloOnly = cached == null && !ref.watch(catchUpCountReadyProvider);
+  final entries = soloOnly
+      ? live!.entries.where((entry) => entry.section == 'Solo')
+      : cached ?? live!.entries;
+  final dms = soloOnly ? null : live?.dms;
   final original = {
-    for (final row in ref.watch(_homeInboxProvider))
-      for (final event in row.groupItems) event.id: event,
+    if (!soloOnly)
+      for (final row in ref.watch(_homeInboxProvider))
+        for (final event in row.groupItems) event.id: event,
   };
   return [
-    for (final dm in live?.dms ?? const <_DmGroup>[])
+    for (final dm in dms ?? const <_DmGroup>[])
       (
         soloMarks: const <String, int>{},
         events: [
@@ -200,6 +207,8 @@ final _attentionInventoryProvider = Provider((ref) {
       continue;
     }
     for (final e in _unreadRowEvents(row, reads, local)) {
+      // A retained feed can outlive membership in the conversation.
+      if (channel == null && e.category == 'activity') continue;
       if (channel?.isDm == true && _dmMessage(e, viewer)) {
         add(id, 'dm:${threadReferenceOf(e.tags).rootId}');
       } else {

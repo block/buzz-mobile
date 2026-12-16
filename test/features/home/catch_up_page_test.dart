@@ -118,7 +118,7 @@ Future<void> _openHome(
   bool hasExistingReaction = true,
   bool dark = false,
   bool settle = true,
-  bool historyReady = true,
+  bool? historyReady = true,
   SharedPreferences? existingPrefs,
   HomeFeedSnapshotStorage? homeSnapshots,
   String? relayUrl,
@@ -258,12 +258,13 @@ Future<void> _openHome(
             ref.onDispose(() => liveCount.removeListener(ref.invalidateSelf));
             return liveCount.value;
           }),
-        catchUpCountReadyProvider.overrideWith((ref) {
-          if (liveReady == null) return historyReady;
-          liveReady.addListener(ref.invalidateSelf);
-          ref.onDispose(() => liveReady.removeListener(ref.invalidateSelf));
-          return liveReady.value;
-        }),
+        if (historyReady != null)
+          catchUpCountReadyProvider.overrideWith((ref) {
+            if (liveReady == null) return historyReady;
+            liveReady.addListener(ref.invalidateSelf);
+            ref.onDispose(() => liveReady.removeListener(ref.invalidateSelf));
+            return liveReady.value;
+          }),
         if (liveIncomplete != null)
           catchUpIncompleteProvider.overrideWith((ref) {
             liveIncomplete.addListener(ref.invalidateSelf);
@@ -274,7 +275,7 @@ Future<void> _openHome(
           })
         else if (liveReady != null)
           catchUpIncompleteProvider.overrideWithValue(false)
-        else if (!historyReady && !completeWindow)
+        else if (historyReady == false && !completeWindow)
           catchUpIncompleteProvider.overrideWithValue(true),
         ...buildRootProviderScope(
           prefs: prefs,
@@ -509,6 +510,93 @@ void main() {
     },
   );
 
+  for (final refreshing in [true, false]) {
+    testWidgets(
+      'one read per conversation during ${refreshing ? 'refresh' : 'partial Activity'}',
+      (tester) async {
+        final messages = [
+          for (final thread in [false, true])
+            for (var i = 0; i < 900; i++)
+              FeedItem(
+                id: '${thread ? 'reply' : 'dm'}-$i',
+                kind: 9,
+                pubkey: author,
+                content: 'Message $i',
+                createdAt: 2000 - i,
+                channelId: thread ? 'mobile' : manualDm.id,
+                channelName: '',
+                tags: thread
+                    ? const [
+                        ['e', root, '', 'reply'],
+                      ]
+                    : const [],
+                category: 'activity',
+              ),
+        ];
+        HomeFeedResponse feed(bool complete) => HomeFeedResponse(
+          mentions: [],
+          needsAction: [],
+          activity: messages,
+          agentActivity: [],
+          complete: complete,
+        );
+        final pending = Completer<HomeFeedResponse>();
+        var reload = false;
+        await _openHome(
+          tester,
+          historyReady: null,
+          relay: _ReactionRelay(),
+          useLiveRows: true,
+          reads: () => _Reads(
+            initial: const ReadStateState(
+              isReady: true,
+              pubkey: 'reader',
+              contexts: {},
+              version: 0,
+              forcedUnreadContexts: {'manual-dm': 'manual-dm'},
+            ),
+          ),
+          activityLoad: () async => reload ? pending.future : feed(true),
+          page: ActivityPage(
+            attentionGroups: attentionGroupsProvider,
+            manualChannels: manualInboxChannelsProvider,
+          ),
+        );
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+        );
+        final directory = scope.read(channelsProvider.notifier) as _Channels;
+        final ready = scope.listen(catchUpCountReadyProvider, (_, _) {});
+        addTearDown(ready.close);
+        directory.loaded([
+          ...scope.read(channelsProvider).requireValue,
+          manualDm,
+        ]);
+        await tester.pumpAndSettle();
+        expect(scope.read(catchUpCountReadyProvider), isTrue);
+        reload = true;
+        scope.invalidate(activityProvider);
+        if (!refreshing) pending.complete(feed(false));
+        await tester.pumpAndSettle();
+        expect(scope.read(activityProvider).isRefreshing, refreshing);
+        expect(scope.read(activityProvider).requireValue.complete, refreshing);
+        expect(scope.read(catchUpCountReadyProvider), isFalse);
+        for (final id in ['dm-0', 'reply-0']) {
+          await tester.drag(
+            find.byKey(ValueKey('inbox-row-$id')),
+            const Offset(-600, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+        final markers = scope.read(readStateProvider).contexts;
+        expect(markers.length, 2);
+        expect(markers, {manualDm.id: 2000, threadContextKey(root): 2000});
+        if (refreshing) pending.complete(feed(true));
+        await tester.pumpAndSettle();
+      },
+    );
+  }
+
   testWidgets(
     'DM changes retain approvals and group only addressed posts after hiding',
     (tester) async {
@@ -543,7 +631,11 @@ void main() {
       );
       final directory = scope.read(channelsProvider.notifier) as _Channels;
       final visible = [...scope.read(channelsProvider).requireValue, manualDm];
-      for (final addressed in [false, true]) {
+      for (final (hide, addressed) in [
+        (false, false),
+        (true, false),
+        (true, true),
+      ]) {
         final pending = Completer<List<NostrEvent>>();
         relay.activityResponse = pending.future;
         directory.hiddenDmIds = const {};
@@ -565,7 +657,7 @@ void main() {
         final hidden = Completer<List<NostrEvent>>();
         relay.activityResponse = hidden.future;
 
-        directory.hiddenDmIds = {manualDm.id};
+        directory.hiddenDmIds = hide ? {manualDm.id} : const {};
         directory.loaded(visible.where((c) => !c.isDm).toList());
         await tester.pump();
         expect(scope.read(activityProvider).isRefreshing, isTrue);
@@ -578,7 +670,7 @@ void main() {
             dm.single.groupItems.map((e) => e.id),
             unorderedEquals(['mention-1', 'mention-2']),
           );
-        } else {
+        } else if (hide) {
           expect(dm, isEmpty);
         }
         if (addressed) {

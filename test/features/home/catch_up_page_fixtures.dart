@@ -205,6 +205,9 @@ class _Reactions extends Fake implements ChannelActions {
 
 class _Channels extends ChannelsNotifier {
   @override
+  Future<void> waitForUnreadCatchUp() async {}
+
+  @override
   Set<String> hiddenDmIds = const {};
 
   @override
