@@ -456,7 +456,14 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       if (!readyCompleter.isCompleted) readyCompleter.complete();
     }
 
-    onRegistered?.call(cleanup);
+    try {
+      onRegistered?.call(cleanup);
+    } catch (_) {
+      cleanup();
+      rethrow;
+    }
+    // The callback may already have cancelled it.
+    if (_liveSubscriptions[subId] != subscription) return cleanup;
 
     // Before AUTH the relay closes it as auth-required, which is terminal.
     // The replay on connect sends it instead.
@@ -978,8 +985,9 @@ class RelaySessionNotifier extends Notifier<SessionState> {
           liveSub.callSite,
         );
       }
-      liveSub.onClosed?.call(message);
+      // Forget it first, so a cleanup run from onClosed sends no CLOSE.
       _removeLiveSubscription(subId, liveSub);
+      liveSub.onClosed?.call(message);
       return;
     }
     if (readyCompleter != null && !readyCompleter.isCompleted) {
@@ -1141,10 +1149,13 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
   void _unsubscribe(String subId) {
     final subscription = _liveSubscriptions[subId];
-    if (subscription != null) {
-      _removeLiveSubscription(subId, subscription);
+    if (subscription == null) return;
+    _removeLiveSubscription(subId, subscription);
+    // Only a REQ sent on this authenticated socket has anything to close.
+    if (_socketConnected &&
+        subscription.reqGeneration == _connectionGeneration) {
+      _sendClose(subId);
     }
-    _sendClose(subId);
   }
 
   void _removeLiveSubscription(String subId, _LiveSubscription subscription) {
