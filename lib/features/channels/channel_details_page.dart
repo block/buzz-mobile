@@ -247,10 +247,24 @@ class ChannelDetailsPage extends HookConsumerWidget {
       resolvedChannel.id,
       previewMembers.map((member) => member.pubkey),
     );
-    // NIP-MA: the key the relay says signs this channel's member list.
-    final authority = regularChannel
-        ? resolvedChannel.membershipAuthority
+    // NIP-MA: the key the relay says signs this channel's member list. Read
+    // from the latest metadata, so a handoff or removal that arrives while
+    // settings is open updates the row; the opening snapshot covers only the
+    // wait for the first answer.
+    final latestAuthority = regularChannel
+        ? ref.watch(
+            channelDetailsProvider(resolvedChannel.id).select(
+              (details) => details.hasValue
+                  ? (details.requireValue.membershipAuthority,)
+                  : null,
+            ),
+          )
         : null;
+    final authority = !regularChannel
+        ? null
+        : latestAuthority != null
+        ? latestAuthority.$1
+        : resolvedChannel.membershipAuthority;
     if (authority != null) requestLinkedProfiles(ref, {authority});
     final authorityLabel = authority == null
         ? null
@@ -578,14 +592,18 @@ class ChannelDetailsPage extends HookConsumerWidget {
       verticalPadding: _channelDetailsSectionPadding,
       children: [
         if (authority != null)
-          AppListRow(
+          // Opens the authority's profile, so it reads as a button.
+          Semantics(
             key: const ValueKey('channel-details-membership-authority-row'),
-            icon: BuzzIcons.shieldCheck,
-            title: 'Members managed by $authorityLabel',
-            subtitle:
-                'Joining, leaving and member changes are requests it '
-                'decides.',
-            onTap: () => onMemberTap(context, authority),
+            button: true,
+            child: AppListRow(
+              icon: BuzzIcons.shieldCheck,
+              title: 'Members managed by $authorityLabel',
+              subtitle:
+                  'Joining, leaving and member changes are requests it '
+                  'decides.',
+              onTap: () => onMemberTap(context, authority),
+            ),
           ),
         if (canAddMembers)
           AppListRowRaw(
