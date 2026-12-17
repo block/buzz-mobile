@@ -54,7 +54,6 @@ void main() {
       expect(sent['tags']['join.cause'], 'account.denied.http403');
       expect(sent['tags']['join.hint'], hint?.name);
       expect(sent['fingerprint'], [
-        '{{ default }}',
         'join.step:identityLookup',
         'join.cause:account.denied.http403',
       ]);

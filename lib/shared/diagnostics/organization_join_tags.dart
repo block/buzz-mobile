@@ -33,7 +33,10 @@ abstract final class OrganizationJoinTags {
     final pubkey = failure.pubkey;
     event.user = pubkey == null ? null : SentryUser(id: pubkey);
     event.fingerprint = [
-      SentryEvent.defaultFingerprint,
+      // Setup-required 403s throw at a different frame. Sentry's default
+      // grouping would split them from other direct 403s by stack trace.
+      if (failure.cause != 'account.denied.http403')
+        SentryEvent.defaultFingerprint,
       '$stepTag:$step',
       '$causeTag:${failure.cause}',
     ];
