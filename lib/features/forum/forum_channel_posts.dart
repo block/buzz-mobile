@@ -1,9 +1,9 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/edit_authority_evidence.dart';
+import '../../shared/channels/message_edit_rules.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel_messages_provider.dart';
-import '../channels/timeline_message.dart';
 import 'forum_models.dart';
 
 /// The most desktop and agent posts kept for one forum.
@@ -45,12 +45,12 @@ typedef ForumChannelPosts = ({
 /// history, it requests up to 200 events total, including replies. Use
 /// [ForumChannelPostsNotifier.retry] after a failed or refused channel read.
 ///
-/// A post shows as the channel timeline would show it: [TimelineFormatter]
-/// applies the edits it accepts and leaves out a post that a deletion event
-/// names. A post stays once loaded, with the edits of it, when a later read
-/// of the channel leaves it out. It goes when a deletion event names it,
-/// when newer posts fill the list, when the relay refuses access to the
-/// channel, and when the account or the community changes.
+/// A post shows as the channel timeline would show it: with the edit
+/// [winningEdits] accepts for it applied, and left out when a deletion
+/// event names it. A post stays once loaded, with the edits of it, when a
+/// later read of the channel leaves it out. It goes when a deletion event
+/// names it, when newer posts fill the list, when the relay refuses access
+/// to the channel, and when the account or the community changes.
 final forumChannelPostsProvider =
     NotifierProvider.family<
       ForumChannelPostsNotifier,
@@ -66,7 +66,6 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// What [channelMessagesProvider] keeps its history for: one object per
   /// account and community.
   Object? _historyOwner;
-  var _formatter = TimelineFormatter();
 
   /// The posts shown and the edits that name them, by event id.
   var _kept = <String, NostrEvent>{};
@@ -110,7 +109,6 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   }
 
   void _forgetPosts() {
-    _formatter = TimelineFormatter();
     _kept = {};
     _posts = const [];
   }
@@ -134,38 +132,47 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// retained from earlier, and retains the newest [_retainedPostLimit] posts
   /// of the result with the edits that name them. Returns those posts.
   List<ForumPost> _mergeAndRetain(List<NostrEvent> events) {
-    // Only the posts, with what can change or remove one, are formatted:
-    // the list shows no replies, reactions or notices.
+    // Only the posts, with what can change or remove one, are kept: the
+    // list shows no replies, reactions or notices.
     final loaded = {
       ..._kept,
       for (final event in events)
         if (_isPost(event) || _changesPosts(event)) event.id: event,
-    };
-    final formatted = loaded.values.toList();
-    final authority = watchEditAuthority(ref, formatted);
-    final shown = _formatter.format(
-      formatted,
+    }.values.toList();
+    final authority = watchEditAuthority(ref, loaded);
+    final deleted = deletionTargets(loaded);
+    final edits = winningEdits(
+      loaded,
+      deletedIds: deleted,
       agentOwners: authority.owners,
       relayPubkey: authority.relayKey,
     );
     final posts = ForumPost.newestFirst([
-      for (final message in shown)
-        ForumPost(
-          eventId: message.id,
-          pubkey: message.pubkey,
-          content: message.content,
-          kind: loaded[message.id]!.kind,
-          createdAt: message.createdAt,
-          channelId: channelId,
-          tags: message.tags,
-        ),
+      for (final event in loaded)
+        if (_isPost(event) && !deleted.contains(event.id))
+          _shownPost(event, winningEditOf(edits, event)),
     ]).take(_retainedPostLimit).toList();
     final ids = {for (final post in posts) post.eventId};
     _kept = {
-      for (final event in formatted)
+      for (final event in loaded)
         if (ids.contains(event.id) || _editsOneOf(event, ids)) event.id: event,
     };
     return ForumPost.keepUnchanged(_posts, posts);
+  }
+
+  /// [event] as the list shows it, with [edit], the edit that wins for it,
+  /// applied.
+  ForumPost _shownPost(NostrEvent event, NostrEvent? edit) {
+    final shown = contentWithEdit(event, edit);
+    return ForumPost(
+      eventId: event.id,
+      pubkey: event.pubkey,
+      content: shown.content,
+      kind: event.kind,
+      createdAt: event.createdAt,
+      channelId: channelId,
+      tags: shown.tags,
+    );
   }
 
   bool _isPost(NostrEvent event) =>
@@ -179,12 +186,8 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       previous != next;
 }
 
-bool _isDeletion(NostrEvent event) =>
-    event.kind == EventKind.deletion ||
-    event.kind == EventKind.nip29DeleteEvent;
-
 bool _changesPosts(NostrEvent event) =>
-    _isDeletion(event) || event.kind == EventKind.streamMessageEdit;
+    isDeletionEvent(event) || event.kind == EventKind.streamMessageEdit;
 
 bool _editsOneOf(NostrEvent event, Set<String> ids) =>
     event.kind == EventKind.streamMessageEdit &&
