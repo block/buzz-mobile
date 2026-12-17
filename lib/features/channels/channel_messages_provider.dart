@@ -83,7 +83,8 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// A full read ends at a notice ID. A short read ends at a message ID.
   ChannelPageCursor? _noticeCursor;
   bool _noticesReachedStart = false;
-  String? _searchFloorId;
+  ChannelPageCursor? _searchFloor;
+  bool _resumeAfterPage = false;
   Completer<void>? _noticeWait;
   int _visibleTimelines = 0;
   int _reservedNotices = 0;
@@ -357,7 +358,8 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _noticeAux.clear();
     _noticeCursor = null;
     _noticesReachedStart = false;
-    _searchFloorId = null;
+    _searchFloor = null;
+    _resumeAfterPage = false;
     _reservedNotices = 0;
     _noticeFillAgain = false;
     // A reconnect window can lag a confirmed thread query and contains only
@@ -1179,12 +1181,8 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   set _historyState(AsyncValue<List<NostrEvent>> value) => state = value;
 
   /// Concurrent callers share one in-flight page; pages continue one cursor.
-  Future<bool> fetchOlder({bool searchContext = false}) {
-    if (!searchContext) _searchFloorId = null;
-    return _olderInFlight ??= _fetchOlder(
-      searchContext,
-    ).whenComplete(() => _olderInFlight = null);
-  }
+  Future<bool> fetchOlder({bool searchContext = false}) =>
+      _requestOlder(searchContext);
 }
 
 int _currentUnixSeconds() => DateTime.now().millisecondsSinceEpoch ~/ 1000;

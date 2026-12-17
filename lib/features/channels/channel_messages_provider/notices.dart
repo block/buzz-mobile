@@ -42,11 +42,32 @@ class _RetiredWindow implements Exception {}
 extension ChannelNoticeVisibility on ChannelMessagesNotifier {
   /// An older drag can enter the page Search already fetched without
   /// reaching the threshold for another message page.
-  void resumeSearchNotices() {
-    final deferred = _searchFloorId;
-    if (deferred == null) return;
-    _searchFloorId = null;
-    if (_noticeFillVersion == null && _noticeCursor?.eventId == deferred) {
+  void resumeSearchNotices({Iterable<TimelineMessage>? visible}) {
+    final deferred = _searchFloor;
+    if (deferred == null || _resumeAfterPage) return;
+    if (visible != null) {
+      final floor = channelWindowFloor(_windowStore);
+      // Display order can interleave pages by millisecond. Only a message
+      // inside the preloaded relay interval calls for the deferred read.
+      if (floor == null ||
+          !visible.any(
+            (message) =>
+                !message.isSystem &&
+                message.createdAt == deferred.createdAt &&
+                message.id.compareTo(deferred.eventId) > 0 &&
+                (floor.createdAt < deferred.createdAt ||
+                    message.id.compareTo(floor.eventId) <= 0),
+          )) {
+        return;
+      }
+    }
+    if (_olderInFlight != null) {
+      _resumeAfterPage = true;
+      return;
+    }
+    _searchFloor = null;
+    if (_noticeFillVersion == null &&
+        _noticeCursor?.eventId == deferred.eventId) {
       unawaited(_fillNotices());
     }
   }
@@ -125,12 +146,12 @@ extension _ChannelNotices on ChannelMessagesNotifier {
           if (!isChannelCursorOlder(floor, cursor)) break;
           // Only the extra Search page may defer a short read's overlap.
           // A full response ends at a notice ID, never this message ID.
-          if (cursor.eventId == _searchFloorId &&
+          if (cursor.eventId == _searchFloor?.eventId &&
               floor.createdAt == cursor.createdAt) {
             break;
           }
         }
-        final searchFloor = _searchFloorId;
+        final searchFloor = _searchFloor;
         // Keep an initial read and its auxiliary requests independent of
         // timeline visibility, even if an older page lands mid-request.
         expanding = _windowStore.pages.length > 1;
@@ -180,8 +201,8 @@ extension _ChannelNotices on ChannelMessagesNotifier {
           // below it after this response without reaching us live.
           // Advance only after a successful read, and only if a drag
           // hasn't released the pending Search boundary in the meantime.
-          if (searchFloor != null && _searchFloorId == searchFloor) {
-            _searchFloorId = floor?.eventId;
+          if (searchFloor != null && _searchFloor == searchFloor) {
+            _searchFloor = floor;
           }
           _noticeCursor = floor;
           _noticesReachedStart = floor == null;

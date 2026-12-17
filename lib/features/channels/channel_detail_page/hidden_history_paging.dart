@@ -165,3 +165,51 @@ void _fetchOlderPage(
         onDone?.call();
       });
 }
+
+VoidCallback _watchHistoryPositions(
+  ItemPositionsListener listener,
+  ValueListenable<double>? dock,
+  ObjectRef<VoidCallback?> checkOlderPages,
+  void Function(VoidCallback checkAfterLayout) check,
+) {
+  var disposed = false;
+  void checkAfterLayout() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!disposed) check(checkAfterLayout);
+    });
+  }
+
+  void onPositionsChanged() => check(checkAfterLayout);
+  checkOlderPages.value = onPositionsChanged;
+  listener.itemPositions.addListener(onPositionsChanged);
+  dock?.addListener(checkAfterLayout);
+  checkAfterLayout();
+  return () {
+    // A replacement effect may already own checkOlderPages.
+    disposed = true;
+    listener.itemPositions.removeListener(onPositionsChanged);
+    dock?.removeListener(checkAfterLayout);
+  };
+}
+
+Iterable<TimelineMessage> _visibleHistory(
+  Iterable<ItemPosition> positions,
+  List<List<MainTimelineEntry>> rows,
+  double bottom,
+  double header,
+  double height,
+) sync* {
+  if (height <= 0) return;
+  final top = 1 - header / height;
+  if (top <= bottom) return;
+  for (final position in positions) {
+    if (position.index >= rows.length ||
+        position.itemLeadingEdge >= top ||
+        position.itemTrailingEdge <= bottom) {
+      continue;
+    }
+    for (final entry in rows.reversed.elementAt(position.index)) {
+      yield entry.message;
+    }
+  }
+}

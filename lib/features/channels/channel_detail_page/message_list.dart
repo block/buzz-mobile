@@ -128,6 +128,7 @@ class _MessageList extends HookConsumerWidget {
     final navigatingOldest = useRef(false);
     final olderFetchPaused = useRef(false);
     final viewportFillPages = useRef(0);
+    final scrollingOlder = useRef(false);
     final checkOlderPages = useRef<VoidCallback?>(null);
     final boundaryFetchInFlight = useRef(false);
     final showLoadEarlier = useState(false);
@@ -562,9 +563,12 @@ class _MessageList extends HookConsumerWidget {
     }
 
     useEffect(
-      () {
-        var disposed = false;
-        void onPositionsChanged() {
+      () => _watchHistoryPositions(
+        itemPositionsListener,
+        composerDockHeight,
+        checkOlderPages,
+        (checkAfterLayout) {
+          if (!context.mounted) return;
           final positions = itemPositionsListener.itemPositions.value;
           if (positions.isEmpty) return;
           updateStickyDateHeader(positions);
@@ -598,7 +602,22 @@ class _MessageList extends HookConsumerWidget {
           if (showLoadEarlier.value != offerLoadEarlier) {
             showLoadEarlier.value = offerLoadEarlier;
           }
-          if (!fetch || isLoadingOlder.value || navigatingOldest.value) {
+          if (navigatingOldest.value) return;
+          if (!fetch || isLoadingOlder.value) {
+            if (scrollingOlder.value) {
+              // At a clamped edge a drag can join a preload before it lands.
+              notifier.resumeSearchNotices(
+                visible: fetch
+                    ? null
+                    : _visibleHistory(
+                        positions,
+                        displayEntries,
+                        latestAlignment(),
+                        headerHeight.value,
+                        timelineViewportHeight.value,
+                      ),
+              );
+            }
             return;
           }
           viewportFillPages.value++;
@@ -609,30 +628,10 @@ class _MessageList extends HookConsumerWidget {
             olderFetchPaused,
             searchContext: searchContext,
             // Re-check: a page of hidden notices adds no entry to re-run this.
-            onDone: () => WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!disposed && context.mounted) onPositionsChanged();
-            }),
+            onDone: checkAfterLayout,
           );
-        }
-
-        void checkAfterLayout() {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!disposed && context.mounted) onPositionsChanged();
-          });
-        }
-
-        checkOlderPages.value = onPositionsChanged;
-        itemPositionsListener.itemPositions.addListener(onPositionsChanged);
-        composerDockHeight?.addListener(checkAfterLayout);
-        checkAfterLayout();
-        return () {
-          disposed = true;
-          itemPositionsListener.itemPositions.removeListener(
-            onPositionsChanged,
-          );
-          composerDockHeight?.removeListener(checkAfterLayout);
-        };
-      },
+        },
+      ),
       [
         channelId,
         searchHit,
@@ -945,8 +944,9 @@ class _MessageList extends HookConsumerWidget {
               hasUserScrolled.value = true;
               followsLatest.value = false;
               // A drag at a clamped older edge moves no positions.
-              if (notification.direction == ScrollDirection.reverse) {
-                notifier.resumeSearchNotices();
+              scrollingOlder.value =
+                  notification.direction == ScrollDirection.reverse;
+              if (scrollingOlder.value) {
                 checkOlderPages.value?.call();
               }
               if (showUnreadNavigation) {
@@ -955,7 +955,9 @@ class _MessageList extends HookConsumerWidget {
             } else if (notification is ScrollEndNotification &&
                 hasUserScrolled.value) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!context.mounted || !latestIsAtBoundary()) return;
+                if (!context.mounted) return;
+                scrollingOlder.value = false;
+                if (!latestIsAtBoundary()) return;
                 hasUserScrolled.value = false;
                 followsLatest.value = true;
                 if (!isAtLatest.value) isAtLatest.value = true;

@@ -34,6 +34,10 @@ void main() {
     (17, 'back'),
     (17, 'thread'),
     (120, 'stay'),
+    (120, 'latest'),
+    (120, 'retry'),
+    (120, 'join'),
+    (120, 'failure'),
   ]) {
     testWidgets('Search fills once at $burst rows (leave=$leave)', (
       tester,
@@ -113,7 +117,7 @@ void main() {
       expect(reads(), 1);
       await open(id: hit.id);
       expect(noticeReads(), 1);
-      if (leave != 'stay') {
+      if (burst == 17 && leave != 'stay') {
         final held = relay.holdQuery();
         await open(id: hit.id, search: true, settle: false);
         for (var i = 0; i < 10 && reads() < 2; i++) {
@@ -161,6 +165,96 @@ void main() {
         return;
       }
       if (burst == 120) {
+        if (leave != 'stay') {
+          await open(id: hit.id, search: true);
+          expect(reads(), 2);
+          final rows = relay.stored.where((e) => e.createdAt == second).toList()
+            ..sort((a, b) => a.id.compareTo(b.id));
+          final boundary = rows[7].id;
+          Completer<void>? pending;
+          await open(closed: true);
+          if (leave == 'latest') {
+            await open();
+            await tester.dragFrom(const Offset(190, 230), const Offset(0, 70));
+            await tester.pumpAndSettle();
+            expect(noticeReads(), 1);
+            expect(reads(), 2);
+          } else {
+            // The cached 58 burst rows display by milliseconds, not relay ID.
+            final cached = rows.take(58).toList()
+              ..sort(
+                (a, b) => int.parse(
+                  a.getTagValue('ms')!,
+                ).compareTo(int.parse(b.getTagValue('ms')!)),
+              );
+            if (leave == 'join') {
+              pending = relay.holdQuery();
+            } else {
+              relay.failQuery((f) => f['top_level'] == true);
+            }
+            await open(id: cached[8].id, search: true, settle: pending == null);
+            for (var i = 0; i < 10 && reads() < 3; i++) {
+              await tester.pump();
+            }
+            await tester.pump();
+            expect(reads(), 3);
+          }
+          final removal = relay.sign(
+            kind: EventKind.systemMessage,
+            content: '{"type":"member_removed","actor":"alice","target":"bob"}',
+            createdAt: second,
+            tags: [
+              ['h', _channelId],
+              ['ms', '999'],
+            ],
+          );
+          relay.seed([
+            NostrEvent.fromJson({
+              ...removal.toJson(),
+              'id': (BigInt.parse(boundary, radix: 16) + BigInt.one)
+                  .toRadixString(16)
+                  .padLeft(64, '0'),
+            }),
+          ]);
+          if (leave == 'latest') {
+            for (var i = 0; i < 20 && noticeReads() == 1; i++) {
+              await tester.dragFrom(
+                const Offset(190, 160),
+                const Offset(0, 250),
+              );
+              await tester.pumpAndSettle();
+            }
+            expect(reads(), 2);
+            expect(
+              find.byKey(const ValueKey('system-message-author-bob')),
+              findsOneWidget,
+            );
+          } else {
+            if (leave == 'failure') {
+              relay.failQuery((f) => f['top_level'] == true);
+            }
+            final retry = pending ?? relay.holdQuery();
+            await tester.dragFrom(const Offset(190, 200), const Offset(0, 80));
+            await tester.pump();
+            expect(reads(), pending == null ? 4 : 3);
+            expect(noticeReads(), 1);
+            retry.complete();
+            await tester.pumpAndSettle();
+            expect(reads(), pending == null ? 4 : 3);
+          }
+          expect(noticeReads(), 2);
+          expect(
+            relay.queries
+                .expand((q) => q)
+                .lastWhere(
+                  (f) =>
+                      (f['kinds'] as List).singleOrNull ==
+                      EventKind.systemMessage,
+                )['before_id'],
+            boundary,
+          );
+          return;
+        }
         // A failed page leaves the target usable. Reopening can retry.
         relay.failQuery((filter) => filter.containsKey('before_id'));
         await open(id: hit.id, search: true);

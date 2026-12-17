@@ -216,6 +216,19 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
     ]..sort(compareChannelTimelineEventsChronologically);
   }
 
+  Future<bool> _requestOlder(bool searchContext) {
+    // Ordinary paging can join a Search preload. Release the deferred
+    // notices once, at the new floor or the retained one on failure.
+    if (!searchContext && _searchFloor != null) _resumeAfterPage = true;
+    return _olderInFlight ??= _fetchOlder(searchContext).whenComplete(() {
+      _olderInFlight = null;
+      if (_resumeAfterPage) {
+        _resumeAfterPage = false;
+        resumeSearchNotices();
+      }
+    });
+  }
+
   Future<bool> _fetchOlder(bool searchContext) async {
     if (_reachedOldest || _initInFlight || _accessDenial != null) return false;
     final initVersion = _initVersion;
@@ -232,7 +245,7 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         // Capture before the await so a drag during the read can release it.
         if (searchContext) {
           // Warm opens share the pending boundary, even if a preload fails.
-          _searchFloorId ??= channelWindowFloor(_windowStore)?.eventId;
+          _searchFloor ??= channelWindowFloor(_windowStore);
         }
         final page = await _fetchWindowPage(session, cursor);
         if (!_isCurrentInit(initVersion)) return false;
