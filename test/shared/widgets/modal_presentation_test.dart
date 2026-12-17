@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:buzz/shared/widgets/duo_toolbar.dart';
+import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -13,6 +15,64 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final open in [false, true]) {
+    testWidgets('Duo uses native profiles in both postures (unfolded: $open)', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(open ? 900 : 390, 700);
+      const channel = MethodChannel('buzz/profile_sheet');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      Map? request;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'prepare') request = call.arguments as Map;
+        return false;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        debugDefaultTargetPlatformOverride = null;
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.iOS),
+            home: DuoToolbarScope(
+              active: true,
+              strip: const FoldStrip(
+                side: FoldStripSide.left,
+                rect: Rect.fromLTWH(0, 0, 60, 700),
+                topClearance: 0,
+                bottomClearance: 0,
+                isClearanceEstimated: true,
+              ),
+              child: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showBuzzModalBottomSheet<void>(
+                    context: context,
+                    detentCorners: true,
+                    nativeDuoProfile: true,
+                    showCloseButton: false,
+                    builder: (_) => const Text('Profile'),
+                  ),
+                  child: const Text('Show'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Show'));
+      await tester.pumpAndSettle();
+      expect(find.text('Profile'), findsOneWidget);
+      expect(request, isNotNull);
+      expect(request?['centered'] == true, open);
+      expect(request?['expanded'], open);
+      debugDefaultTargetPlatformOverride = null;
+    });
+  }
   for (final cover in [false, true]) {
     testWidgets(
       'nested actions check the profile after expansion (covered: $cover)',

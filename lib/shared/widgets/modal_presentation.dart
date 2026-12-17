@@ -46,6 +46,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
   Color? barrierColor,
   bool nativeIosBarrier = false,
   bool detentCorners = false,
+  bool nativeDuoProfile = false,
   bool initiallyExpanded = false,
   bool isScrollControlled = false,
   double scrollControlDisabledMaxHeightRatio = 9.0 / 16.0,
@@ -66,11 +67,11 @@ Future<T?> showBuzzModalBottomSheet<T>({
   bool? requestFocus,
 }) {
   final isIos = defaultTargetPlatform == TargetPlatform.iOS;
-  final startsFullWidth =
-      useDuoFullWidth &&
-      (DuoToolbarScope.maybeOf(context)?.strip ??
-              FoldGeometry.of(context).strip) !=
-          null;
+  final initialStrip = useDuoFullWidth
+      ? DuoToolbarScope.maybeOf(context)?.strip ??
+            FoldGeometry.of(context).strip
+      : null;
+  final startsFullWidth = initialStrip != null;
   final theme = Theme.of(context);
   // Explicitly colored sheets (for example the dark Huddle drawer) own their
   // complete surface treatment. Standard utility sheets use the quieter page
@@ -266,11 +267,22 @@ Future<T?> showBuzzModalBottomSheet<T>({
     );
   }
 
-  if (isIos && detentCorners && !startsFullWidth) {
+  if (isIos && detentCorners && (!startsFullWidth || nativeDuoProfile)) {
+    final centered = startsFullWidth && !isCompactDuoWindow(context);
+    final view = View.of(context);
+    final rail = !centered && showRailCloseButton && initialStrip != null
+        ? duoRailAnchor(
+            view.physicalSize / view.devicePixelRatio,
+            initialStrip,
+            IosNavigationMetrics.of(context),
+          )
+        : null;
     return showNativeProfileSheet<T>(
+      railClose: rail,
       context: context,
       builder: builder,
-      initiallyExpanded: initiallyExpanded,
+      centered: centered,
+      initiallyExpanded: centered || initiallyExpanded,
       fallback: flutterSheet,
     );
   }

@@ -784,6 +784,75 @@ void main() {
     expect(find.byType(UserProfileSheet), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  testWidgets('folded Duo profile fills the bottom inset behind its content', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    const channel = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    late Map request;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'prepare') request = call.arguments as Map;
+      return call.method == 'prepare' || call.method == 'present';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.view.physicalSize = const Size(466, 678);
+    tester.view.padding = const FakeViewPadding(right: 76, bottom: 34);
+    tester.view.viewPadding = tester.view.padding;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          userCacheProvider.overrideWith(
+            () => _UserCache({
+              scout: UserProfile(pubkey: scout, displayName: 'Scout'),
+            }),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showUserProfileSheet(
+                  context,
+                  scout,
+                  initiallyExpanded: true,
+                ),
+                child: const Text('Open profile'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open profile'));
+    await tester.pumpAndSettle();
+    final viewport = find.byType(SingleChildScrollView).first;
+    expect(
+      tester.getBottomRight(find.byType(ProfileSheetLayout)),
+      const Offset(466, 678),
+    );
+    final padding = tester.widget<SingleChildScrollView>(viewport).padding!;
+    expect(padding.resolve(TextDirection.ltr).bottom, 34);
+    expect(padding.resolve(TextDirection.ltr).right, 76);
+    expect(find.byType(NativeProfileSheet), findsOneWidget);
+    final close = find.byKey(const ValueKey('buzz-sheet-ios-glass-close'));
+    expect(close, findsNothing);
+    final anchor = request['railClose'] as List;
+    expect(anchor.first, inInclusiveRange(390, 466));
+    await messenger.handlePlatformMessage(
+      channel.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('railClose', {'id': request['id']}),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(NativeProfileSheet), findsNothing);
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets(
     'agent sheet keeps scroll content inside landscape and bottom insets',
     (tester) async {

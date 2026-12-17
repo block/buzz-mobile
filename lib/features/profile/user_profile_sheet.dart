@@ -80,6 +80,10 @@ Future<void> showUserProfileSheet(
       showCloseButton: false,
       showRailCloseButton: true,
       detentCorners: true,
+      nativeDuoProfile: true,
+      // ProfileSheetLayout insets the scroll content and paints to every edge.
+      padHorizontal: false,
+      padBottom: false,
       initiallyExpanded: expanded,
       builder: (sheetContext) => UserProfileSheet(
         pubkey: person == null ? pubkey : person.pubkey,

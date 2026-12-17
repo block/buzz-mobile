@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/utility_surface_theme.dart';
 import 'profile_sheet_bottom_inset.dart';
+import 'duo_toolbar.dart';
 
 const _channel = MethodChannel('buzz/profile_sheet');
 int _nextId = 0;
@@ -13,6 +14,7 @@ final _sessions =
       int,
       ({
         void Function({bool interactive}) dismiss,
+        VoidCallback closeFromRail,
         Future<void> closed,
         ValueNotifier<bool> expanded,
         ValueNotifier<double> compactVisibility,
@@ -119,6 +121,8 @@ class _ProfileRoute<T> extends PageRouteBuilder<T> {
 Future<T?> showNativeProfileSheet<T>({
   required BuildContext context,
   bool initiallyExpanded = false,
+  bool centered = false,
+  Offset? railClose,
   required WidgetBuilder builder,
   required Future<T?> Function() fallback,
 }) async {
@@ -145,7 +149,10 @@ Future<T?> showNativeProfileSheet<T>({
           child: child,
         ),
       ),
-      child: Builder(builder: builder),
+      child: DuoSheetCloseScope(
+        inRail: railClose != null,
+        child: Builder(builder: builder),
+      ),
     ),
   );
   _channel.setMethodCallHandler((call) async {
@@ -158,6 +165,7 @@ Future<T?> showNativeProfileSheet<T>({
       return;
     }
     final session = _sessions[args['id']];
+    if (call.method == 'railClose') session?.closeFromRail();
     if (call.method == 'dismissed') session?.dismiss(interactive: true);
     if (call.method == 'compactVisibility') {
       session?.compactVisibility.value = (args['value'] as num).toDouble();
@@ -174,6 +182,9 @@ Future<T?> showNativeProfileSheet<T>({
   final restored = Completer<void>();
   _sessions[id] = (
     closed: restored.future,
+    closeFromRail: () {
+      if (route.isCurrent) navigator.pop();
+    },
     dismiss: ({bool interactive = false}) {
       interactiveDismissal |= interactive;
       cancelled = true;
@@ -192,6 +203,8 @@ Future<T?> showNativeProfileSheet<T>({
       final response = await _channel.invokeMethod<Object>('prepare', {
         'id': id,
         'expanded': initiallyExpanded,
+        if (centered) 'centered': true,
+        if (railClose != null) 'railClose': [railClose.dx, railClose.dy],
       });
       if (response is String) marker = response;
       presented = marker != null || response == true;
