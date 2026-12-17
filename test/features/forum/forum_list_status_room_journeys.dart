@@ -50,7 +50,7 @@ void _forumListStatusRoomJourneys() {
     return relay;
   }
 
-  /// What a screen reader reads on the screen, in its order.
+  /// Returns semantics labels in simulated accessibility traversal order.
   List<String> spoken(WidgetTester tester) => [
     for (final node in tester.semantics.simulatedAccessibilityTraversal())
       node.label,
@@ -86,8 +86,8 @@ void _forumListStatusRoomJourneys() {
       await _unmount(tester);
     });
 
-    testWidgets('the room for the status gives a screen reader nothing and '
-        'takes no tap, with a status and without', (tester) async {
+    testWidgets('the hidden banners stay out of the semantics tree and hit '
+        'testing', (tester) async {
       final semantics = tester.ensureSemantics();
       final relay = await openAtEnd(tester, window: [_windowEnd()]);
       expect(banner, findsNothing);
