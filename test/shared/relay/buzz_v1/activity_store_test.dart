@@ -259,6 +259,21 @@ void main() {
     expect(clock.elapsed, lessThan(const Duration(milliseconds: 500)));
   });
 
+  test(
+    'a refused first read is distinguishable from an unloaded list',
+    () async {
+      relay.queued.add(http.Response('', 403));
+      final store = open();
+      await store.loaded;
+      expect(store.state.status, ActivityStatus.empty);
+      await store.sync();
+      expect(store.state.status, ActivityStatus.failed);
+      expect(store.retryAt, isNull);
+      await store.sync();
+      expect(store.state.status, ActivityStatus.ready);
+    },
+  );
+
   test('429 waits out Retry-After when it is longer than the backoff', () {
     fakeAsync((async) {
       relay
@@ -273,7 +288,7 @@ void main() {
       final store = open();
       store.sync();
       async.flushMicrotasks();
-      expect(store.state.status, ActivityStatus.empty);
+      expect(store.state.status, ActivityStatus.failed);
 
       async.elapse(const Duration(seconds: 29));
       expect(relay.requests, hasLength(1));
@@ -291,7 +306,7 @@ void main() {
       final store = open();
       store.sync();
       async.flushMicrotasks();
-      expect(store.state.status, ActivityStatus.empty);
+      expect(store.state.status, ActivityStatus.failed);
 
       async.elapse(const Duration(seconds: 30));
       expect(relay.requests, hasLength(2));
@@ -542,7 +557,7 @@ void main() {
       relay.failAfter(1, http.Response('', 503));
       store.sync();
       async.flushMicrotasks();
-      expect(store.state.status, ActivityStatus.empty);
+      expect(store.state.status, ActivityStatus.failed);
       expect(relay.requests.map((r) => r.url.query), [
         'limit=500',
         'limit=500&before=1',
