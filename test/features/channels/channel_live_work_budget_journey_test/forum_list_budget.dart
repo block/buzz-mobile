@@ -129,12 +129,29 @@ void _forumListBudget() {
         )
         .length;
 
+    // The live subscriptions to the channel's timeline, which alone ask for
+    // its thread summaries.
+    int timelineSubscriptions() => relay.reqs
+        .expand((req) => req.skip(2).cast<Map<String, dynamic>>())
+        .where(
+          (filter) =>
+              asksForMessages(filter) &&
+              filter['since'] is int &&
+              (filter['kinds'] as List).contains(
+                EventKind.channelThreadSummary,
+              ),
+        )
+        .length;
+
     // Opening the forum reads the channel's top-level window once, as the
     // page does for every channel. The other reads of messages are the
     // channel list's unread catch-up.
     final opened = messageReads();
     expect(opened.where((filter) => filter['top_level'] == true), hasLength(1));
     expect(historyReqs().where(asksForMessages), isEmpty);
+    // The page and the forum list both watch the channel's messages, and
+    // share its one live subscription.
+    expect(timelineSubscriptions(), 1);
     // Two turns of the forum's timer read the forum posts, and nothing else.
     final forumPostReadsWhenOpened = forumPostReads();
     await tester.pump(const Duration(seconds: 15));
@@ -220,6 +237,7 @@ void _forumListBudget() {
     expect(listPublishes, 1, reason: 'one list per flush, not per event');
     expect(cardBuilds, inInclusiveRange(6, 9), reason: 'one build per card');
     expect(messageReads(), opened);
+    expect(timelineSubscriptions(), 1);
     debugOnRebuildDirtyWidget = previous;
   });
 }
