@@ -736,7 +736,15 @@ int _compareHomeCards(CatchUpEntry a, CatchUpEntry b) {
   // Relay timestamps have second precision. Keep ties in relay history
   // order even if the saved feed and live queries enumerate them differently.
   final time = b.at.compareTo(a.at);
-  return time != 0 ? time : a.messageId.compareTo(b.messageId);
+  return time != 0 ? time : _tieId(a).compareTo(_tieId(b));
+}
+
+String _tieId(CatchUpEntry entry) {
+  var id = entry.messageId;
+  for (final mark in entry.marks.entries) {
+    if (mark.value == entry.at && mark.key.compareTo(id) < 0) id = mark.key;
+  }
+  return id;
 }
 
 /// Unread mentions and thread replies addressed to this account.
