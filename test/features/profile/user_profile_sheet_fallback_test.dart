@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'package:buzz/features/profile/profile_sheet_layout.dart';
 import 'package:buzz/features/profile/user_profile_sheet.dart';
-import 'package:buzz/shared/profile/user_cache_provider.dart';
-import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/features/profile/user_status.dart';
+import 'package:buzz/features/profile/user_status_cache_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,18 +10,40 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 class _ProfileSession extends RelaySessionNotifier {
-  int lookups = 0;
+  final requests = <String>[];
+  bool failBatch = false;
+  void connectForTest() =>
+      state = const SessionState(status: SessionStatus.connected);
   int statusLookups = 0;
   final status = Completer<List<NostrEvent>>();
   @override
   SessionState build() =>
       const SessionState(status: SessionStatus.disconnected);
   @override
+  Future<void Function()> subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+  }) async => () {};
+
+  @override
+  Future<void Function()> subscribeWithStatus(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+    required void Function(RelaySubscriptionStatus status) onStatusChanged,
+    bool resumeSince = true,
+  }) async => () {};
+
+  @override
   Future<List<NostrEvent>> fetchHistory(
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
-    if (filter.kinds.contains(0)) lookups++;
+    if (filter.kinds.contains(0)) {
+      requests.addAll(filter.authors!);
+      if (failBatch && requests.length == 2) throw StateError('offline');
+    }
     if (filter.kinds.contains(EventKind.userStatus)) {
       statusLookups++;
       return status.future;
@@ -30,31 +52,32 @@ class _ProfileSession extends RelaySessionNotifier {
   }
 }
 
-class _UserCache extends UserCacheNotifier {
-  _UserCache(this._initial);
-
-  final Map<String, UserProfile> _initial;
-  final reads = <String>[];
-  final preloads = <String>[];
-
-  @override
-  Map<String, UserProfile> build() => _initial;
-
-  @override
-  UserProfile? get(String pubkey) {
-    reads.add(pubkey);
-    return state[pubkey.toLowerCase()];
-  }
-
-  @override
-  Future<bool> preload(List<String> pubkeys) async {
-    preloads.addAll(pubkeys);
-    return true;
-  }
-}
-
 void main() {
   final scout = 'a' * 64;
+  testWidgets(
+    'failed profile batch retries on reconnect without another mount',
+    (tester) async {
+      final session = _ProfileSession()..failBatch = true;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [relaySessionProvider.overrideWith(() => session)],
+          child: MaterialApp(
+            home: Scaffold(body: UserProfileSheet(pubkey: scout)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(session.requests, [scout, scout]);
+      session.connectForTest();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(session.requests, [scout, scout, scout]);
+      session.status.complete([]);
+      await tester.pumpAndSettle();
+    },
+  );
+
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets(
       platform == TargetPlatform.iOS
@@ -70,12 +93,13 @@ void main() {
         const channel = MethodChannel('buzz/profile_sheet');
         final messenger = tester.binding.defaultBinaryMessenger;
         final session = _ProfileSession();
-        final cache = _UserCache({});
+        final mentioned = 'b' * 64;
+        final later = 'c' * 64;
         var attempted = false;
         messenger.setMockMethodCallHandler(channel, (call) async {
           if (call.method == 'present') {
             attempted = true;
-            expect(session.lookups, 1);
+            expect(session.requests, [scout]);
             await Future<void>.delayed(const Duration(milliseconds: 100));
             expect(session.statusLookups, 1);
           }
@@ -84,10 +108,7 @@ void main() {
         addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
         await tester.pumpWidget(
           ProviderScope(
-            overrides: [
-              relaySessionProvider.overrideWith(() => session),
-              userCacheProvider.overrideWith(() => cache),
-            ],
+            overrides: [relaySessionProvider.overrideWith(() => session)],
             child: MaterialApp(
               home: Builder(
                 builder: (context) => TextButton(
@@ -102,19 +123,40 @@ void main() {
             ),
           ),
         );
+        final statuses = ProviderScope.containerOf(
+          tester.element(find.text('Open')),
+          listen: false,
+        ).read(userStatusCacheProvider.notifier);
+        void mention(String key) => statuses.updateStatus(
+          scout,
+          UserStatus(
+            text: 'Working with a teammate',
+            emoji: '',
+            updatedAt: 1,
+            renderTags: [
+              ['p', key],
+            ],
+          ),
+        );
         await tester.tap(find.text('Open'));
+        await tester.pump();
+        await tester.pump();
+        mention(mentioned);
         await tester.pumpAndSettle();
         await tester.pump(const Duration(milliseconds: 150));
         await tester.pumpAndSettle();
         await tester.pump(const Duration(milliseconds: 60));
-        expect(cache.reads, isEmpty);
-        expect(cache.preloads, [scout]);
+        expect(session.requests.where((key) => key == mentioned), hasLength(1));
+        mention(later);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(session.requests.where((key) => key == later), hasLength(1));
         expect(session.statusLookups, 1);
         session.status.complete([]);
         await tester.pumpAndSettle();
         expect(find.byType(UserProfileSheet), findsOneWidget);
         expect(attempted, platform == TargetPlatform.iOS);
-        expect(session.lookups, 1);
+        expect(session.requests.where((key) => key == scout), hasLength(2));
         if (platform == TargetPlatform.android) {
           expect(
             tester.getBottomRight(find.byType(ProfileSheetLayout)).dy,

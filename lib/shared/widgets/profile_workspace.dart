@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -53,7 +54,23 @@ class ProfileWorkspace extends StatelessWidget {
       size: window?.media.size ?? MediaQuery.sizeOf(context),
       child: MediaQuery(
         data: window?.media ?? MediaQuery.of(context),
-        child: _SizedViewport(size: window?.size, child: child!),
+        // The navigator must hit-test the whole live surface when a
+        // minimized Huddle leaves or rotation makes the sheet taller.
+        // Keep the underlying routes on their original window metrics.
+        child: LayoutBuilder(
+          builder: (_, constraints) {
+            final held = window?.size;
+            return _SizedViewport(
+              size: held == null
+                  ? null
+                  : Size(
+                      math.max(held.width, constraints.maxWidth),
+                      math.max(held.height, constraints.maxHeight),
+                    ),
+              child: child!,
+            );
+          },
+        ),
       ),
     ),
   );

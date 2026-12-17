@@ -142,7 +142,9 @@ Future<void> _openLead(BuildContext context, ProfileLead lead) =>
 
 Future<String?> _loadProfile(WidgetRef ref, String pk) {
   ref.read(userStatusCacheProvider.notifier).track([pk]);
-  ref.read(userCacheProvider.notifier).preload([pk]);
+  // Keep failed batches eligible for bounded retries and reconnect. A
+  // successful empty answer remains cached independently of the About read.
+  ref.read(userCacheProvider.notifier).requestLinked([pk]);
   return ref
       .read(relaySessionProvider.notifier)
       .fetchHistory(NostrFilters.profile(pk))

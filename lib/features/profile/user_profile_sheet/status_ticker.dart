@@ -28,7 +28,9 @@ class _StatusTicker extends HookConsumerWidget {
     final resolvedKeys = {...keys, ...names.keys}.join(',');
     useEffect(() {
       if (resolvedKeys.isNotEmpty) {
-        ref.read(userCacheProvider.notifier).preload(resolvedKeys.split(','));
+        ref
+            .read(userCacheProvider.notifier)
+            .requestLinked(resolvedKeys.split(','));
       }
       return null;
     }, [resolvedKeys]);

@@ -1,5 +1,6 @@
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'dart:async';
+import 'package:buzz/shared/widgets/profile_sheet_bottom_inset.dart';
 import 'package:buzz/features/profile/profile_sheet_layout.dart';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -12,6 +13,71 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('leaving a minimized Huddle restores bottom profile taps', (
+    tester,
+  ) async {
+    const channel = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => call.method != 'dismiss',
+    );
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(951, 669);
+    final inset = ValueNotifier(80.0);
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      tester.view.reset();
+      inset.dispose();
+    });
+    var taps = 0;
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          builder: (context, child) => ValueListenableBuilder<double>(
+            valueListenable: inset,
+            child: ProfileWorkspace(child: child!),
+            builder: (_, height, app) => Padding(
+              padding: EdgeInsets.only(bottom: height),
+              child: ProfileSheetBottomInset(height: height, child: app!),
+            ),
+          ),
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showNativeProfileSheet<void>(
+                context: context,
+                centered: true,
+                initiallyExpanded: true,
+                fallback: () async {},
+                builder: (profile) => Align(
+                  alignment: Alignment.bottomCenter,
+                  child: TextButton(
+                    onPressed: () {
+                      taps++;
+                      Navigator.of(profile).pop();
+                    },
+                    child: const Text('Copy key'),
+                  ),
+                ),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(540, 621);
+    await tester.pumpAndSettle();
+    inset.value = 0;
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text('Copy key')).dy, greaterThan(589));
+    await tester.tap(find.text('Copy key'));
+    await tester.pumpAndSettle();
+    expect(taps, 1);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets(
     'centered profile menus use live bounds and return the profile result',
     (tester) async {
