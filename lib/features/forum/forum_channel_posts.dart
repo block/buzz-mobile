@@ -10,6 +10,9 @@ import 'forum_models.dart';
 /// The most desktop and agent posts kept for one forum.
 const _retainedPostLimit = 50;
 
+/// How many deleted edits are remembered for one kept post.
+const _rememberedDeletedEdits = 8;
+
 /// How far the channel's own read of its history has come, as the forum
 /// list reports it.
 enum ForumChannelHistory {
@@ -52,7 +55,9 @@ typedef ForumChannelPosts = ({
 /// event names it. A post stays once loaded, with the one edit that wins
 /// for it, when a later read of the channel leaves it out. That edit is
 /// judged again on every publish, so it stops showing once the evidence
-/// its authority rests on no longer supports it. A post goes when a
+/// its authority rests on no longer supports it. Once a deletion event
+/// names that edit, its text does not show again, whatever a later read of
+/// the channel holds. A post goes when a
 /// deletion event names it, when newer posts fill the list, when the relay
 /// refuses access to the channel, and when the account or the community
 /// changes.
@@ -75,8 +80,10 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// The posts shown, by event id, each with at most one edit of it.
   ///
   /// Bound: at most [_retainedPostLimit] posts, each with its original
-  /// event and one edit, so at most 100 events. An edit that lost to
-  /// another, or that the rules rejected, is not kept.
+  /// event and one edit, so at most 100 events, and the ids of at most
+  /// [_rememberedDeletedEdits] of its edits that a deletion took, so at
+  /// most 400 ids. An edit that lost to another, or that the rules
+  /// rejected, is not kept.
   var _kept = <String, _KeptPost>{};
   var _judgedEdits = 0;
   var _posts = const <ForumPost>[];
@@ -166,9 +173,15 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     final judged = [...posts.values, ...edits.values];
     final authority = watchEditAuthority(ref, judged);
     final deleted = deletionTargets(events);
+    // A deletion that took a kept edit still counts once the channel no
+    // longer holds the deletion event.
+    final remembered = [for (final kept in _kept.values) ...kept.deletedEdits];
+    final deletedEdits = remembered.isEmpty
+        ? deleted
+        : {...deleted, ...remembered};
     final winners = winningEdits(
       judged,
-      deletedIds: deleted,
+      deletedIds: deletedEdits,
       agentOwners: authority.owners,
       relayPubkey: authority.relayKey,
     );
@@ -179,13 +192,39 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     ]).take(_retainedPostLimit).toList();
     _kept = {
       for (final post in shown)
-        post.eventId: _KeptPost(
+        post.eventId: _keep(
           posts[post.eventId]!,
-          winners[post.eventId.toLowerCase()] ??
-              _undeleted(_kept[post.eventId]?.edit, deleted),
+          winner: winners[post.eventId.toLowerCase()],
+          earlier: _kept[post.eventId],
+          deleted: deleted,
         ),
     };
     return ForumPost.keepUnchanged(_posts, shown);
+  }
+
+  /// What is kept for [post] after a publish in which [winner] is the edit
+  /// that wins for it, [earlier] is what was kept for it before, and the
+  /// channel's deletion events name [deleted].
+  _KeptPost _keep(
+    NostrEvent post, {
+    required NostrEvent? winner,
+    required _KeptPost? earlier,
+    required Set<String> deleted,
+  }) {
+    final keptEdit = earlier?.edit;
+    final deletedEdits = earlier?.deletedEdits ?? const [];
+    if (keptEdit == null || !deleted.contains(keptEdit.id)) {
+      return _KeptPost(post, winner ?? keptEdit, deletedEdits);
+    }
+    // A deletion names the kept edit. Its id is remembered from this
+    // publish on, so no later publish that carries the edit without the
+    // deletion shows its text again.
+    return _KeptPost(post, winner, [
+      ...deletedEdits.length < _rememberedDeletedEdits
+          ? deletedEdits
+          : deletedEdits.skip(1),
+      keptEdit.id,
+    ]);
   }
 
   /// [event] as the list shows it, with [edit], the edit that wins for it,
@@ -216,7 +255,7 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
 
 /// A post the forum keeps, with at most one edit of it.
 class _KeptPost {
-  const _KeptPost(this.post, this.edit);
+  const _KeptPost(this.post, this.edit, this.deletedEdits);
 
   final NostrEvent post;
 
@@ -224,8 +263,10 @@ class _KeptPost {
   /// every publish, and stays while no other edit wins, so it shows again
   /// if the evidence for its authority returns.
   final NostrEvent? edit;
-}
 
-/// [edit], unless a deletion in [deleted] names it.
-NostrEvent? _undeleted(NostrEvent? edit, Set<String> deleted) =>
-    edit == null || deleted.contains(edit.id) ? null : edit;
+  /// The ids of the edits kept for [post] that a deletion event named,
+  /// oldest first: at most [_rememberedDeletedEdits]. When one more is
+  /// deleted the oldest id is forgotten, and only then could a publish
+  /// that carries that oldest edit without its deletion show it again.
+  final List<String> deletedEdits;
+}
