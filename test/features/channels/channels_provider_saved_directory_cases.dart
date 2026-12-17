@@ -111,13 +111,18 @@ class _SavedDirectoryHarness {
 
 void _savedDirectoryCases() {
   for (final failed in [true, false]) {
-    for (final order in [
-      'directory first',
-      'search first',
-      if (failed) 'before tap',
+    for (final (order, unlisted, full) in [
+      ('directory first', false, false),
+      ('search first', false, false),
+      if (failed) ...[
+        ('before tap', false, false),
+        ('before tap', true, false),
+        ('before tap', true, true),
+      ],
     ]) {
+      final saveTarget = failed && !unlisted;
       testWidgets(
-        'quiet removal during Search (failed list: $failed, $order)',
+        'quiet removal during Search (failed list: $failed, $order, unlisted: $unlisted, full: $full)',
         (tester) async {
           final manager = 'a' * 64;
           late _SavedDirectoryHarness app;
@@ -128,21 +133,24 @@ void _savedDirectoryCases() {
               name: 'general',
               createdAt: 100,
               membershipAuthority: manager,
+              unlisted: unlisted,
             );
             final other = _meta(id: _channelB, name: 'other');
             app = await _SavedDirectoryHarness.create(
               _FakeRelaySession(
                 memberships: const [],
-                metadata: [failed ? old : other],
+                metadata: [saveTarget ? old : other],
               ),
             );
             await app.launch();
             await app.open();
-            await app.expectSaved([failed ? 'general' : 'other']);
+            await app.expectSaved([saveTarget ? 'general' : 'other']);
             app.container.dispose();
-            app.now = app.now.add(const Duration(minutes: 5));
+            app.now = app.now.add(
+              full ? const Duration(hours: 25) : const Duration(minutes: 5),
+            );
             app.session = _FakeRelaySession(
-              memberships: const [],
+              memberships: [if (unlisted) _membership(_channelA, 'me')],
               membershipFailures: failed ? 1 : 0,
               metadata: [old],
             );
@@ -160,11 +168,13 @@ void _savedDirectoryCases() {
               await started;
             }
             app.session.metadata = [
+              if (full) other,
               _meta(
                 id: _channelA,
                 name: 'renamed',
                 createdAt: 200,
                 eventId: 'new',
+                unlisted: unlisted,
               ),
             ];
             app.session.pauseNextDirectoryQuery();
@@ -172,7 +182,11 @@ void _savedDirectoryCases() {
             await app.session.nextDirectoryQueryStarted;
             Future<void> finishDirectory() async {
               app.session.resumePausedDirectoryQuery();
-              await app.expectSaved([if (!failed) 'other', 'renamed']);
+              await app.expectSaved([
+                if (!saveTarget) 'other',
+                if (!unlisted) 'renamed',
+              ]);
+              expect(app.reads().last == null, full);
             }
 
             if (order != 'search first') await finishDirectory();
@@ -180,11 +194,12 @@ void _savedDirectoryCases() {
               // A held public row cannot authorize an open on its own.
               app.session.metadata = [];
               expect(await app.channels.fetchOpenChannel(_channelA), isNull);
+              expect(app.channels.channelForLink(_channelA), isNull);
               expect(
                 app.container
                     .read(membershipAuthorityStoreProvider)
                     .tracks(_channelA),
-                isFalse,
+                unlisted,
               );
               // A lagging reader still names the former manager.
               app.session.metadata = [old];
@@ -286,6 +301,11 @@ void _savedDirectoryCases() {
     expect(app.reads().last, isNotNull);
     expect(app.unjoined(), isEmpty);
     await app.expectSaved([]);
+    final store = app.container.read(membershipAuthorityStoreProvider);
+    expect(store[_channelA]?.revision?.createdAt, 200);
+    expect(store.tracks(_channelD), isFalse);
+    expect(await app.channels.fetchOpenChannel(_channelA), isNull);
+    expect(app.channels.channelForLink(_channelA), isNull);
   });
 
   test('a catch-up starts before the last read, by device clock', () async {

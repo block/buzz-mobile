@@ -35,26 +35,17 @@ class _PendingOpen {
   MembershipAuthorityCopy? newest;
 }
 
-/// The newest membership authority accepted for the channels the user has
-/// joined or opened: from joined channels in list reads, the directory's copy
-/// of a joined channel, each channel's own metadata read, and the copy a
-/// conversation opened with (a Search row, a link's read).
-///
-/// A later, older copy (a directory-only merge keeping a joined channel's
-/// entry, the list dropping the channel when membership ends, a list or
-/// directory row older than what a conversation opened with, or cached
-/// details older than a fresh link) never brings back a manager the relay
-/// has since replaced or removed. Once a channel is held, every list and
-/// directory row for it is offered too, so it keeps the newest. Unvisited
-/// unjoined directory channels are not kept: the held directory is their
-/// copy. So it holds one small record per joined or opened channel, in
-/// memory only, for one relay and signing identity, and never evicts.
+/// Keeps the newest signed manager or removal for joined and opened channels
+/// in one relay and signing identity. Also keeps that small record for private
+/// and unlisted channels the relay returned, since discovery drops those rows
+/// even when the membership list failed. Other unopened channels can use the
+/// held directory. The store never grants access or supplies a channel row.
 class MembershipAuthorityStore {
   // Rows carry just this token so they cannot retain the whole store.
   final scope = Object();
 
   // A lookup can still fail or return a private channel. Until an open
-  // or join succeeds, hold directory updates only for its pending readers.
+  // or join succeeds, keep discoverable rows only for pending readers.
   final _pending = <String, _PendingOpen>{};
 
   VoidCallback beginOpen(String id) {
@@ -74,12 +65,13 @@ class MembershipAuthorityStore {
     ChannelData data, {
     bool joined = false,
   }) {
-    if (!joined && !wantsMetadata(data.id)) return;
+    final retain = joined || data.isUnlisted || data.visibility == 'private';
+    if (!retain && !wantsMetadata(data.id)) return;
     if (!keepsMembershipAuthority(data.channelType, data.labels)) return;
     accept(data.id, (
       authority: data.membershipAuthority,
       revision: (createdAt: event.createdAt, id: event.id),
-    ), onlyTracked: !joined);
+    ), onlyTracked: !retain);
   }
 
   // A null entry tracks an opened snapshot until its first signed revision.
