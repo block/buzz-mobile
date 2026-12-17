@@ -75,7 +75,11 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
   int _writeFailures = 0;
   int _startupAttempts = 0;
   bool _headLoaded = false;
-  bool get relayLoaded => _headLoaded && !_legacyCache;
+  // A terminal decode failure ends startup retries, but it cannot authorize
+  // migration of the local cache. Only a newer readable head can do that.
+  NostrEvent? _unreadableHead;
+  bool get relayLoaded =>
+      _headLoaded && !_legacyCache && _unreadableHead == null;
   bool _liveSettled = false;
   bool _writing = false;
   bool _disposed = false;
@@ -308,6 +312,12 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
 
   Future<bool> _acceptRead(NostrEvent event) async {
     if (!_active || !_matches(event)) return false;
+    final blocked = _unreadableHead;
+    if (blocked != null &&
+        !_isNewer(event, blocked) &&
+        event.id != blocked.id) {
+      return true;
+    }
     final head = _head;
     if (head != null && !_isNewer(event, head)) {
       if (!_headNeedsWrite || head.id != event.id) return true;
@@ -317,9 +327,13 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       confirmed = _decodeEvent(event);
     } catch (error) {
       debugPrint('[$_coordinate] unreadable flag snapshot: $error');
+      final notify = relayLoaded;
+      _unreadableHead = event;
+      if (notify) _onChanged();
       return true;
     }
     if (_legacyCache) return await _recoverHead();
+    _unreadableHead = null;
     _head = event;
     _headNeedsWrite = true;
     _replaceConfirmed(confirmed);
