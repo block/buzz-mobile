@@ -161,6 +161,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
   bool _hasAuthoritativeMemberships = false;
+  bool _visibilityConfirmed = false;
+  Set<String>? _catchUpMutes;
   Map<String, NostrEvent> _directoryMetas = const {};
   // The scope and read times of [_directoryMetas]; a switch resets them.
   final _savedDirectory = _SavedDirectory();
@@ -268,6 +270,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _memberSnapshotPubkey = pubkey;
       _memberSnapshotsByChannelId = const {};
       _hasAuthoritativeMemberships = false;
+      _visibilityConfirmed = false;
+      _catchUpMutes = null;
       _directoryMetas = const {};
       _savedDirectory.reset();
       _hiddenDmIds = const {};
@@ -560,6 +564,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     fence.ensureCurrent();
     _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
     _hasAuthoritativeMemberships = true;
+    _visibilityConfirmed = hiddenDmIds != null;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
     // then incomplete, so it stays counted as unread and is retried.
     if (hiddenDmIds != null) _hiddenDmIds = Set.unmodifiable(hiddenDmIds);

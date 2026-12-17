@@ -75,6 +75,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
   int _writeFailures = 0;
   int _startupAttempts = 0;
   bool _headLoaded = false;
+  bool get relayLoaded => _headLoaded && !_legacyCache;
   bool _liveSettled = false;
   bool _writing = false;
   bool _disposed = false;
@@ -157,7 +158,10 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
 
   Future<void> _startReadLanes() async {
     if (!_active) return;
-    if (!_headLoaded) _headLoaded = await _recoverHead();
+    if (!_headLoaded) {
+      _headLoaded = await _recoverHead();
+      if (_active && _headLoaded && _startupAttempts > 0) _onChanged();
+    }
     if (!_active) return;
     if (!_liveSettled) {
       try {

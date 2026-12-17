@@ -8,6 +8,7 @@ import 'channel_mutes_storage.dart';
 
 class ChannelMutesState {
   final bool isReady;
+  final bool relayLoaded;
   final ChannelMuteStore store;
 
   /// Relay-confirmed mutes used to suppress channel row dots.
@@ -18,6 +19,7 @@ class ChannelMutesState {
 
   const ChannelMutesState({
     this.isReady = false,
+    this.relayLoaded = false,
     this.store = const ChannelMuteStore(),
     this.confirmedMutedChannelIds = const {},
     this.version = 0,
@@ -124,6 +126,7 @@ class ChannelMutesNotifier extends Notifier<ChannelMutesState> {
     }
     state = ChannelMutesState(
       isReady: _isInitialized,
+      relayLoaded: manager.relayLoaded,
       store: manager.store,
       confirmedMutedChannelIds: _confirmedMutes.channelIds,
       version: state.version + 1,

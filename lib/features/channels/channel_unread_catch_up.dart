@@ -23,6 +23,33 @@ class _HistoryStatus extends Notifier<bool> {
   void setIncomplete(bool value) => state = value;
 }
 
+/// What the relay unread carryover reads of the channel list.
+extension ChannelCarryReadiness on ChannelsNotifier {
+  /// A complete membership read has committed for this relay and identity,
+  /// so the list is the person's membership, not only a saved copy.
+  bool get membershipsConfirmed => _hasAuthoritativeMemberships;
+
+  bool get carryRosterReady => membershipsConfirmed && _visibilityConfirmed;
+
+  // Catch-up can discard muted posts. Re-read after an unmute before
+  // recording a permanent decision about which channels were unread.
+  bool get carryHistoryReady {
+    if (!unreadCatchUpSettled) return false;
+    final previous = _catchUpMutes;
+    if (previous == null) return false;
+    final current = _mutedChannelIds();
+    if (previous.every(current.contains)) return true;
+    _catchUpMutes = null;
+    _retryUnreadCatchUp();
+    return false;
+  }
+
+  /// The unread catch-up for the current live subscriptions has finished.
+  /// It may have hit a gap: see [unreadHistoryIncompleteProvider].
+  bool get unreadCatchUpSettled =>
+      _settledUnreadGeneration == _subscriptionVersion;
+}
+
 typedef _UnreadWindow = ({
   int generation,
   int sentAt,
@@ -204,6 +231,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
     // A catch-up that misses channels is retried, as a list read.
     var incomplete = false;
     _settledUnreadGeneration = null;
+    _catchUpMutes = null;
     var catchUpChannelIds = const <String>{};
     try {
       // Before any read that can throw, so a failed setup marks them unknown.
@@ -223,6 +251,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
 
       final session = _lifecycleRef.read(relaySessionProvider.notifier);
       final mutedChannelIds = _mutedChannelIds();
+      _catchUpMutes = mutedChannelIds;
       final mutedSkipsAtStart = Map.of(_mutedSkips);
       final overflowsAtStart = Map.of(_unreadOverflows);
       final readState = _lifecycleRef.read(readStateProvider);

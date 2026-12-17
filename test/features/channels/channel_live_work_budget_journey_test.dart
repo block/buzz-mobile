@@ -1,5 +1,12 @@
 import 'dart:convert';
 
+import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
+import 'package:buzz/shared/http/app_http_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
+import '../../shared/relay/buzz_v1/fake_buzz_v1_relay.dart';
+import '../../shared/relay/buzz_v1/memory_activity_storage.dart';
+
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -1613,6 +1620,62 @@ void main() {
       }
     },
   );
+
+  testWidgets('completed unread carryover does no work for a live burst', (
+    tester,
+  ) async {
+    final decode = debugRunBuzzV1Decode;
+    BuzzV1ActivitySwitch.debugEnabledOverride = true;
+    debugRunBuzzV1Decode = <T>(T Function() work) async => work();
+    addTearDown(() {
+      BuzzV1ActivitySwitch.debugEnabledOverride = null;
+      debugRunBuzzV1Decode = decode;
+    });
+    late FakeBuzzV1Relay activity;
+    final flags = MemoryActivityFlagStorage();
+    final app = await AppJourney.start(
+      tester,
+      channels: {_channelId: 'general'},
+      beforeLaunch: (app) {
+        activity = FakeBuzzV1Relay(pubkey: app.relay.pubkey)
+          ..put(channelRow(_channelId, at: 1));
+      },
+      overrides: [
+        buzzV1DiscoveryProvider.overrideWithValue(
+          (origin, {canSend}) async => true,
+        ),
+        buzzV1ActivityStorageProvider.overrideWithValue(
+          (_) => MemoryActivityStorage(),
+        ),
+        buzzV1ActivityFlagsProvider.overrideWithValue((_) => flags),
+        hostedHttpClientFactoryProvider.overrideWithValue(
+          ({
+            HttpTraffic traffic = HttpTraffic.api,
+            bool Function()? canSend,
+            bool Function()? canPost,
+          }) => activity.client,
+        ),
+      ],
+    );
+    await app.openTab('Messages');
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp).first),
+    );
+    expect(flags.flags?.carried, isTrue);
+    final requests = activity.requests.length;
+    final saves = flags.saves;
+    final sender = nostr.Keys.generate();
+    final posts = AgentPosts(app);
+    for (var i = 0; i < 10; i++) {
+      posts.by(sender, _channelId, 'update $i');
+    }
+    await app.settle();
+    expect(app.badges, {'general': 'Unread'});
+    expect(container.exists(buzzV1CarryChangesProvider), isFalse);
+    expect(activity.requests, hasLength(requests));
+    expect(flags.saves, saves);
+    await app.quit();
+  });
 
   testWidgets('quiet agents: a live burst from a sender not known yet asks '
       'for its profile once, and the profile quiets the burst in one '
