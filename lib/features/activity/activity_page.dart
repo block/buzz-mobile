@@ -891,23 +891,32 @@ class ActivityPage extends HookConsumerWidget {
       return ActivityScrollScaffold(
         toolbar: toolbar,
         backgroundColor: context.colors.surface,
-        body: scrollView(
-          header: [
-            ...activityHeaderSlivers(
-              context,
-              top: inset,
-              toolbarHeight: pinnedInbox && showSegments
-                  ? phoneFilterToolbarHeight(context)
-                  : top,
-              scrollingToolbar: toolbar,
-              segments: showSegments ? control : const SizedBox.shrink(),
-            ),
-            if (pinnedInbox && showSegments)
-              // The list and its first heading already inset the text by 12.
-              const SliverToBoxAdapter(
-                child: SizedBox(height: inboxHeadingGap - Grid.xxs - Grid.half),
+        // On the cover the pinned toolbar handles its own safe area.
+        // Keep the whole scrolling viewport clear of the rail independently.
+        body: Padding(
+          padding: pinnedInbox && strip != null && isCompactDuoWindow(context)
+              ? duoContentInsetsOf(context)
+              : EdgeInsets.zero,
+          child: scrollView(
+            header: [
+              ...activityHeaderSlivers(
+                context,
+                top: inset,
+                toolbarHeight: pinnedInbox && showSegments
+                    ? phoneFilterToolbarHeight(context)
+                    : top,
+                scrollingToolbar: toolbar,
+                segments: showSegments ? control : const SizedBox.shrink(),
               ),
-          ],
+              if (pinnedInbox && showSegments)
+                // The list and its first heading already inset the text by 12.
+                const SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: inboxHeadingGap - Grid.xxs - Grid.half,
+                  ),
+                ),
+            ],
+          ),
         ),
       );
     }
