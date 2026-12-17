@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
@@ -32,6 +33,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 class _ProfileSession extends RelaySessionNotifier {
   int lookups = 0;
+  int statusLookups = 0;
+  final status = Completer<List<NostrEvent>>();
   @override
   SessionState build() =>
       const SessionState(status: SessionStatus.disconnected);
@@ -41,6 +44,10 @@ class _ProfileSession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     if (filter.kinds.contains(0)) lookups++;
+    if (filter.kinds.contains(EventKind.userStatus)) {
+      statusLookups++;
+      return status.future;
+    }
     return [];
   }
 }
@@ -859,6 +866,8 @@ void main() {
           if (call.method == 'present') {
             attempted = true;
             expect(session.lookups, 1);
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            expect(session.statusLookups, 1);
           }
           return call.method == 'prepare';
         });
@@ -888,6 +897,12 @@ void main() {
           ),
         );
         await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 150));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(session.statusLookups, 1);
+        session.status.complete([]);
         await tester.pumpAndSettle();
         expect(find.byType(UserProfileSheet), findsOneWidget);
         expect(attempted, platform == TargetPlatform.iOS);

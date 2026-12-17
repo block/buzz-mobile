@@ -81,46 +81,62 @@ void main() {
         const channel = MethodChannel('buzz/profile_sheet');
         final messenger = tester.binding.defaultBinaryMessenger;
         final restored = Completer<bool>();
+        final sizes = <Size>[];
+        const cover = Size(466, 678);
+        Size? revealed;
         late int id;
         messenger.setMockMethodCallHandler(channel, (call) async {
           id = (call.arguments as Map)['id'] as int;
           if (call.method == 'dismiss') return restored.future;
+          if (call.method == 'reveal') revealed = sizes.last;
           return true;
         });
         addTearDown(() {
           messenger.setMockMethodCallHandler(channel, null);
           tester.view.reset();
         });
-        final sizes = <Size>[];
         await tester.pumpWidget(
           MaterialApp(
-            home: ProfileWorkspace(
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  sizes.addAll([box.biggest, MediaQuery.sizeOf(context)]);
-                  expect(MediaQuery.viewPaddingOf(context).left, 76);
-                  return AppKeyboardShortcuts(
-                    enabled: usesConversationPanes(context),
-                    actionFor: (_) => null,
-                    onBackWhenCovered: () {
-                      unawaited(Navigator.of(context).maybePop());
-                      return true;
-                    },
-                    child: TextButton(
-                      onPressed: () => showNativeProfileSheet<void>(
-                        context: context,
-                        centered: true,
-                        builder: (_) => const Text('Sheet'),
-                        fallback: () async {},
-                      ),
-                      child: const Text('Open'),
+            builder: (_, child) => ProfileWorkspace(child: child!),
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => LayoutBuilder(
+                      builder: (context, box) {
+                        sizes.addAll([box.biggest, MediaQuery.sizeOf(context)]);
+                        if (ProfileWorkspace.heldSizeOf(context) != null) {
+                          expect(ProfileWorkspace.heldSizeOf(context), window);
+                          expect(MediaQuery.viewPaddingOf(context).left, 76);
+                        }
+                        return AppKeyboardShortcuts(
+                          enabled: usesConversationPanes(context),
+                          actionFor: (_) => null,
+                          onBackWhenCovered: () {
+                            unawaited(Navigator.of(context).maybePop());
+                            return true;
+                          },
+                          child: TextButton(
+                            onPressed: () => showNativeProfileSheet<void>(
+                              context: context,
+                              centered: true,
+                              builder: (_) => const Text('Sheet'),
+                              fallback: () async {},
+                            ),
+                            child: const Text('Open'),
+                          ),
+                        );
+                      },
                     ),
-                  );
-                },
+                  ),
+                ),
+                child: const Text('Search'),
               ),
             ),
           ),
         );
+        await tester.tap(find.text('Search'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
         tester.view.physicalSize = sheet;
@@ -143,11 +159,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Sheet'), findsNothing);
         expect(tester.getSize(find.byType(TextButton)), window);
-        tester.view.physicalSize = window;
-        tester.view.viewPadding = const FakeViewPadding(left: 76);
-        restored.complete(false);
-        await tester.pumpAndSettle();
         expect(sizes, everyElement(window));
+        tester.view.physicalSize = swipe ? window : cover;
+        tester.view.viewPadding = const FakeViewPadding(left: 76);
+        restored.complete(true);
+        for (var frame = 0; frame < 5 && revealed == null; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(revealed, swipe ? window : cover);
         tester.view.physicalSize = const Size(960, 700);
         await tester.pumpAndSettle();
         expect(sizes.last, const Size(960, 700));

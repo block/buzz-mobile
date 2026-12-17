@@ -588,7 +588,9 @@ class App extends HookConsumerWidget {
                         excluding: pairedCommunity != null,
                         child: AbsorbPointer(
                           absorbing: pairedCommunity != null,
-                          child: child ?? const SizedBox.shrink(),
+                          child: ProfileWorkspace(
+                            child: child ?? const SizedBox.shrink(),
+                          ),
                         ),
                       ),
                       // Cover the navigator while onboarding is removed and the
@@ -611,7 +613,7 @@ class App extends HookConsumerWidget {
       onGenerateRoute: (settings) => settings.name == Navigator.defaultRouteName
           ? RootPageRoute<void>(
               settings: settings,
-              builder: (_) => ProfileWorkspace(child: latestHome.value!),
+              builder: (_) => latestHome.value!,
             )
           : null,
     );

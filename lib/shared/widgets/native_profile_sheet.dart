@@ -33,20 +33,68 @@ class ProfileWorkspace extends StatelessWidget {
   const ProfileWorkspace({required this.child, super.key});
   final Widget child;
 
+  // Pane-local MediaQuery sizes cannot identify the full workspace.
+  static Size? heldSizeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_WorkspaceSize>()?.size;
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: _coveredWindow,
     child: child,
-    builder: (context, window, child) => MediaQuery(
-      data: window?.media ?? MediaQuery.of(context),
-      child: OverflowBox(
-        alignment: Alignment.topLeft,
-        minWidth: window?.size.width,
-        maxWidth: window?.size.width,
-        minHeight: window?.size.height,
-        maxHeight: window?.size.height,
-        child: child,
+    builder: (context, window, child) => _WorkspaceSize(
+      size: window?.media.size,
+      child: MediaQuery(
+        data: window?.media ?? MediaQuery.of(context),
+        child: _SizedViewport(size: window?.size, child: child!),
       ),
+    ),
+  );
+}
+
+class _WorkspaceSize extends InheritedWidget {
+  const _WorkspaceSize({required this.size, required super.child});
+  final Size? size;
+  @override
+  bool updateShouldNotify(_WorkspaceSize oldWidget) => size != oldWidget.size;
+}
+
+class _SizedViewport extends StatelessWidget {
+  const _SizedViewport({required this.size, required this.child});
+  final Size? size;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => OverflowBox(
+    alignment: Alignment.topLeft,
+    minWidth: size?.width,
+    maxWidth: size?.width,
+    minHeight: size?.height,
+    maxHeight: size?.height,
+    child: child,
+  );
+}
+
+// Only the presented route follows the live Flutter surface. All routes below
+// it (including Search and its nested navigator) retain window constraints.
+class _ProfileViewport extends StatelessWidget {
+  const _ProfileViewport({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => MediaQuery.fromView(
+    view: View.of(context),
+    child: Builder(
+      builder: (context) {
+        final size = MediaQuery.sizeOf(context);
+        return _SizedViewport(
+          size: Size(
+            size.width,
+            (size.height - ProfileSheetBottomInset.of(context)).clamp(
+              0.0,
+              size.height,
+            ),
+          ),
+          child: child,
+        );
+      },
     ),
   );
 }
@@ -163,30 +211,31 @@ Future<T?> showNativeProfileSheet<T>({
   final inRail = ValueNotifier(allowRailClose && initiallyInRail);
   final expanded = ValueNotifier(initiallyExpanded);
   final compactVisibility = ValueNotifier(initiallyExpanded ? 0.0 : 1.0);
-  final route = _ProfileRoute<T>(
-    pageBuilder: (_, _, _) => ValueListenableBuilder<bool>(
-      valueListenable: expanded,
-      builder: (routeContext, large, child) => NativeProfileSheet(
-        id: id,
-        bottomInset: ProfileSheetBottomInset.of(routeContext),
-        expanded: large,
-        compactVisibility: compactVisibility,
-        offset: offset,
-        rosterKey: rosterKey,
-        child: Material(
-          color: utilitySurfaceThemeData(
-            Theme.of(routeContext),
-          ).scaffoldBackgroundColor,
-          child: child,
-        ),
-      ),
-      child: ValueListenableBuilder<bool>(
-        valueListenable: inRail,
-        builder: (_, rail, child) =>
-            DuoSheetCloseScope(inRail: rail, child: child!),
-        child: Builder(builder: builder),
+  final page = ValueListenableBuilder<bool>(
+    valueListenable: expanded,
+    builder: (routeContext, large, child) => NativeProfileSheet(
+      id: id,
+      bottomInset: ProfileSheetBottomInset.of(routeContext),
+      expanded: large,
+      compactVisibility: compactVisibility,
+      offset: offset,
+      rosterKey: rosterKey,
+      child: Material(
+        color: utilitySurfaceThemeData(
+          Theme.of(routeContext),
+        ).scaffoldBackgroundColor,
+        child: child,
       ),
     ),
+    child: ValueListenableBuilder<bool>(
+      valueListenable: inRail,
+      builder: (_, rail, child) =>
+          DuoSheetCloseScope(inRail: rail, child: child!),
+      child: Builder(builder: builder),
+    ),
+  );
+  final route = _ProfileRoute<T>(
+    pageBuilder: (_, _, _) => centered ? _ProfileViewport(child: page) : page,
   );
   _channel.setMethodCallHandler((call) async {
     final args = call.arguments as Map;
@@ -254,7 +303,7 @@ Future<T?> showNativeProfileSheet<T>({
         final root = navigator.context;
         _coveredWindow.value = (
           id: id,
-          media: MediaQuery.of(root),
+          media: root.getInheritedWidgetOfExactType<MediaQuery>()!.data,
           size: root.size!,
         );
       }
@@ -295,13 +344,16 @@ Future<T?> showNativeProfileSheet<T>({
         final needsFrame = await _channel.invokeMethod<bool>('dismiss', {
           'id': id,
         });
+        // Reattach first. A fold or rotation may have changed the window
+        // while UIKit was presenting the sheet. Render that size under cover.
+        if (_coveredWindow.value?.id == id) _coveredWindow.value = null;
         if (needsFrame == true) {
           try {
             final binding = WidgetsBinding.instance;
             await binding.endOfFrame;
             if (!shown && pushed && marker != null) {
               await _waitForComposition(navigator, id, marker);
-            } else if (interactiveDismissal) {
+            } else if (interactiveDismissal || centered) {
               await _waitForRaster();
               await binding.endOfFrame;
             }

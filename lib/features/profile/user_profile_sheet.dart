@@ -92,15 +92,7 @@ Future<void> showUserProfileSheet(
       initiallyExpanded: expanded,
       builder: (sheetContext) => UserProfileSheet(
         pubkey: key,
-        aboutLookup: key == null
-            ? null
-            : about ??= _lookupAbout(
-                ProviderScope.containerOf(
-                  sheetContext,
-                  listen: false,
-                ).read(relaySessionProvider.notifier),
-                key,
-              ),
+        loadProfile: (ref, pk) => about ??= _loadProfile(ref, pk),
         rosterName: person?.name,
         initialAvatarUrl: person?.avatarUrl,
         sheetControls: true,
@@ -148,17 +140,24 @@ Future<void> showUserProfileSheet(
 Future<void> _openLead(BuildContext context, ProfileLead lead) =>
     showUserProfileSheet(context, lead.pubkey, initialPerson: lead);
 
-Future<String?> _lookupAbout(RelaySessionNotifier session, String pk) => session
-    .fetchHistory(NostrFilters.profile(pk))
-    .then<String?>((events) {
-      if (events.isEmpty) return null;
-      return ProfileData.fromEvent(events.first).about ?? '';
-    })
-    .catchError((_) => null);
+Future<String?> _loadProfile(WidgetRef ref, String pk) {
+  ref.read(userStatusCacheProvider.notifier).track([pk]);
+  ref.read(userCacheProvider.notifier).preload([pk]);
+  return ref
+      .read(relaySessionProvider.notifier)
+      .fetchHistory(NostrFilters.profile(pk))
+      .then<String?>((events) {
+        if (events.isEmpty) return null;
+        return ProfileData.fromEvent(events.first).about ?? '';
+      })
+      .catchError((_) => null);
+}
 
 class UserProfileSheet extends HookConsumerWidget {
   final String? pubkey;
-  final Future<String?>? aboutLookup;
+
+  /// Shared by native presentation and its fallback for one opening.
+  final Future<String?> Function(WidgetRef, String)? loadProfile;
   final String? rosterName;
   final bool sheetControls, initiallyExpanded;
   final VoidCallback? onEditProfile;
@@ -205,7 +204,7 @@ class UserProfileSheet extends HookConsumerWidget {
     super.key,
     required this.pubkey,
     this.rosterName,
-    this.aboutLookup,
+    this.loadProfile,
     this.sheetControls = false,
     this.initiallyExpanded = false,
     this.onEditProfile,
@@ -248,22 +247,16 @@ class UserProfileSheet extends HookConsumerWidget {
 
     // Fetch about from the user's kind:0 profile event.
     final aboutFuture = useMemoized(
-      () => pk == null
-          ? null
-          : aboutLookup ??
-                _lookupAbout(ref.read(relaySessionProvider.notifier), pk),
+      () => pk == null ? null : (loadProfile ?? _loadProfile)(ref, pk),
       [pk],
     );
     final aboutSnapshot = useFuture(aboutFuture, preserveState: false);
     final about = aboutSnapshot.data ?? profile?.about ?? '';
 
-    // Ensure presence and status are tracked.
+    // Presence owns a release callback and must follow each mount.
     useEffect(() {
       if (pk == null) return null;
-      final release = ref.read(presenceCacheProvider.notifier).track([pk]);
-      ref.read(userStatusCacheProvider.notifier).track([pk]);
-      ref.read(userCacheProvider.notifier).preload([pk]);
-      return release;
+      return ref.read(presenceCacheProvider.notifier).track([pk]);
     }, [pk]);
     final photoOpen = useState(false);
     final hideHeaderPortrait = useState(false);

@@ -14,6 +14,7 @@ import 'app_route_observer.dart';
 import 'bottom_up_page_route.dart';
 import 'covered_route_keyboard_insets.dart';
 import 'ios_navigation_metrics.dart';
+import 'native_profile_sheet.dart';
 import 'duo_workspace_scaffold.dart';
 
 import '../theme/theme.dart';
@@ -380,6 +381,7 @@ class ConversationPaneScope
   static bool _isWide(BuildContext context) => usesConversationPanes(
     context,
     windowSize:
+        ProfileWorkspace.heldSizeOf(context) ??
         View.of(context).physicalSize / View.of(context).devicePixelRatio,
   );
 
