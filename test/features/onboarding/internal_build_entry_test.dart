@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/features/onboarding/self_hosted_entry_sheet.dart';
+import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'package:buzz/features/settings/settings_page.dart';
 import 'package:buzz/onboarding_app_entry.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -533,6 +534,20 @@ void main() {
     await storage.remove(organization.id);
     expect(await storage.loadAll(), isEmpty);
     expect((await everything.loadAll()).map((item) => item.id), [other.id]);
+  }, skip: skip);
+  test('internal pairing asks for desktop recovery on invalid input', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    for (final code in [
+      'nostrpair://desktop?mode=recover&extra=%FF',
+      'buzz://legacy?mode=recover',
+    ]) {
+      await container.read(pairingProvider.notifier).pair(code);
+      expect(
+        container.read(pairingProvider).errorMessage,
+        'Scan a desktop recovery code.',
+      );
+    }
   }, skip: skip);
 }
 
