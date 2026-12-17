@@ -36,6 +36,7 @@ import 'unread_badge/observed_unread_event.dart';
 import 'unread_badge/should_notify_for_event.dart';
 
 part 'channel_directory.dart';
+part 'channel_list_reads.dart';
 part 'huddle_creation_receipts.dart';
 part 'channel_lookup.dart';
 part 'channel_unread_deletions.dart';
