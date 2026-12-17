@@ -7,7 +7,6 @@ import 'dart:ui' as ui;
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -321,12 +320,13 @@ void main() {
         metadata: [_meta(id: _channelA, name: 'general', createdAt: 100)],
       );
       final sessions = [session];
+      final writes = <Future<bool>>[];
       ProviderContainer launch() {
         final container = _buildContainer(
           session: session,
           overrides: [
             openChannelDirectoryStorageProvider.overrideWithValue(
-              OpenChannelDirectoryStorage(Future.value(file)),
+              _RecordingDirectoryStorage(Future.value(file), writes),
             ),
             channelDirectoryClockProvider.overrideWithValue(() => now),
           ],
@@ -345,7 +345,8 @@ void main() {
         for (final channel in container.read(channelsProvider).requireValue)
           channel.name,
       ];
-      // Saving runs behind the list update, on real file I/O.
+      // Saving runs behind the list update, on real file I/O: waits for
+      // every save started so far, not for a fixed time.
       Future<void> expectSaved(List<String> expected) async {
         List<String> saved() {
           if (!file.existsSync()) return const [];
@@ -357,8 +358,11 @@ void main() {
           ]..sort();
         }
 
-        for (var i = 0; i < 200 && !listEquals(saved(), expected); i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
+        await _settle();
+        for (var seen = -1; seen != writes.length;) {
+          seen = writes.length;
+          await Future.wait(writes);
+          await _settle();
         }
         expect(saved(), expected);
       }

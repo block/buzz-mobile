@@ -45,7 +45,7 @@ class _SavedDirectoryHarness {
       session: session,
       overrides: [
         openChannelDirectoryStorageProvider.overrideWithValue(
-          storage ?? _RecordingDirectoryStorage(file, writes),
+          storage ?? _RecordingDirectoryStorage(Future.value(file), writes),
         ),
         channelDirectoryClockProvider.overrideWithValue(() => now),
       ],
@@ -313,7 +313,9 @@ void _savedDirectoryCases() {
       metadata: [_meta(id: _channelB, name: 'fresh', createdAt: 50)],
     );
     final file = Completer<File?>();
-    await app.launch(storage: OpenChannelDirectoryStorage(file.future));
+    await app.launch(
+      storage: _RecordingDirectoryStorage(file.future, app.writes),
+    );
     final opened = app.channels.ensureDirectoryLoaded();
     await _settle();
     app.session.pauseNextDirectoryQuery();
@@ -378,8 +380,7 @@ void _savedDirectoryCases() {
 
 /// The real file store, recording each save so a test can wait for it.
 class _RecordingDirectoryStorage extends OpenChannelDirectoryStorage {
-  _RecordingDirectoryStorage(File file, this._writes)
-    : super(Future.value(file));
+  _RecordingDirectoryStorage(super.file, this._writes);
 
   final List<Future<bool>> _writes;
 
