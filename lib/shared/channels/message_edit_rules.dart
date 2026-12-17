@@ -55,6 +55,10 @@ bool _isLaterEdit(NostrEvent edit, NostrEvent other) =>
     edit.createdAt > other.createdAt ||
     (edit.createdAt == other.createdAt && edit.id.compareTo(other.id) > 0);
 
+/// The lowercase ID of the event [edit] targets: the first valid event ID
+/// in its `e` tags. Null when it has none.
+String? editTargetOf(NostrEvent edit) => _firstEditTarget(edit.tags);
+
 /// The edit [edits], from [winningEdits], holds for [message], if any.
 NostrEvent? winningEditOf(Map<String, NostrEvent> edits, NostrEvent message) =>
     edits.isEmpty ? null : edits[message.id.toLowerCase()];
