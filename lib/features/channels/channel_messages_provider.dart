@@ -84,6 +84,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   ChannelPageCursor? _noticeCursor;
   int? _noticeCoveredSince;
   Completer<void>? _noticeWait;
+  int _visibleTimelines = 0;
+  int _reservedNotices = 0;
+  final _liveFloorIds = <String>{};
 
   /// The init a notice read is running for, so only one runs per window.
   int? _noticeFillVersion;
@@ -349,9 +352,11 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     }
     _resetWindowStore();
     _notices.clear();
+    _liveFloorIds.clear();
     _noticeAux.clear();
     _noticeCursor = null;
     _noticeCoveredSince = null;
+    _reservedNotices = 0;
     _noticeFillAgain = false;
     // A reconnect window can lag a confirmed thread query and contains only
     // top-level rows. Keep known replies as summary evidence, including their
@@ -546,6 +551,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _overflowFloors.clear();
     _deepLinkEvents.clear();
     _notices.clear();
+    _liveFloorIds.clear();
     _noticeAux.clear();
   }
 
@@ -1118,12 +1124,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   }
 
   bool _isCurrentInit(int initVersion) => initVersion == _initVersion;
-
-  List<NostrEvent> _windowEvents() => flattenChannelWindowEvents(
-    _windowStore,
-    notices: _notices.values,
-    noticeAux: _noticeAux.values,
-  );
 
   /// Stops live work for a chat that stayed hidden; resume catches it up.
   void _detachLive() {

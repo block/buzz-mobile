@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/thread_detail_page.dart';
+import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -25,7 +29,12 @@ final _channel = Channel(
 );
 
 void main() {
-  for (final (burst, leave) in [(17, false), (17, true), (120, false)]) {
+  for (final (burst, leave) in [
+    (17, 'stay'),
+    (17, 'back'),
+    (17, 'thread'),
+    (120, 'stay'),
+  ]) {
     testWidgets('Search fills once at $burst rows (leave=$leave)', (
       tester,
     ) async {
@@ -104,18 +113,48 @@ void main() {
       expect(reads(), 1);
       await open(id: hit.id);
       expect(noticeReads(), 1);
-      if (leave) {
+      if (leave != 'stay') {
         final held = relay.holdQuery();
         await open(id: hit.id, search: true, settle: false);
         for (var i = 0; i < 10 && reads() < 2; i++) {
           await tester.pump();
         }
         expect(reads(), 2);
-        await open(closed: true);
+        final covered = leave == 'thread';
+        final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+        if (covered) {
+          final messages = formatTimeline([hit]);
+          unawaited(
+            navigator.push(
+              MaterialPageRoute<void>(
+                builder: (_) => ThreadDetailPage(
+                  threadHead: messages.single,
+                  allMessages: messages,
+                  channelId: _channelId,
+                  currentPubkey: null,
+                  isMember: true,
+                  isArchived: false,
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pump();
+          expect(find.byType(ChannelDetailPage), findsNothing);
+          expect(find.byType(ThreadDetailPage), findsOneWidget);
+        } else {
+          await open(closed: true);
+        }
         held.complete();
         await tester.pumpAndSettle();
         expect(noticeReads(), 1);
-        await open(id: hit.id, search: true);
+        if (covered) {
+          navigator.pop();
+          await tester.pumpAndSettle();
+        } else {
+          await open(id: hit.id, search: true);
+        }
         expect(find.text('row 12'), findsOneWidget);
         expect(reads(), 2);
         expect(noticeReads(), 2);

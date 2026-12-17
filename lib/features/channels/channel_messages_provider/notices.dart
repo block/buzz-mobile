@@ -39,7 +39,39 @@ typedef _QueryEvents = Future<List<NostrEvent>> Function(List<NostrFilter>);
 
 class _RetiredWindow implements Exception {}
 
+extension ChannelNoticeVisibility on ChannelMessagesNotifier {
+  /// A thread can watch this channel while covering its timeline.
+  VoidCallback registerVisibleTimeline() {
+    _visibleTimelines++;
+    _wakeNoticeReader();
+    return () => _visibleTimelines--;
+  }
+}
+
 extension _ChannelNotices on ChannelMessagesNotifier {
+  List<NostrEvent> _windowEvents() => flattenChannelWindowEvents(
+    _windowStore,
+    notices: _notices.values,
+    noticeAux: _noticeAux.values,
+  );
+
+  // The live overlay discards rows below the message floor. The notice
+  // query may already have taken its snapshot of this entire second.
+  void _retainFloorNotice(NostrEvent event) {
+    if (event.channelId != channelId ||
+        _notices.containsKey(event.id) ||
+        _notices.length + _reservedNotices >= _maxNotices) {
+      return;
+    }
+    final floor = channelWindowFloor(_windowStore);
+    if (floor != null &&
+        event.createdAt == floor.createdAt &&
+        isOlderThanChannelCursor(event, floor)) {
+      _notices[event.id] = event;
+      _liveFloorIds.add(event.id);
+    }
+  }
+
   void _wakeNoticeReader() {
     _noticeWait?.complete();
     _noticeWait = null;
@@ -60,10 +92,12 @@ extension _ChannelNotices on ChannelMessagesNotifier {
     }
     _noticeFillVersion = initVersion;
     _noticeFillAgain = false;
+    var expanding = false;
     // Pause at each request boundary, including between auxiliary pages.
     // A warm return continues the same read. Detach and disposal retire it.
     Future<List<NostrEvent>> query(List<NostrFilter> filters) async {
-      while (_isCurrentInit(initVersion) && !_hasListeners) {
+      while (_isCurrentInit(initVersion) &&
+          (!_hasListeners || (expanding && _visibleTimelines == 0))) {
         await (_noticeWait ??= Completer<void>()).future;
       }
       if (!_isCurrentInit(initVersion)) throw _RetiredWindow();
@@ -83,6 +117,9 @@ extension _ChannelNotices on ChannelMessagesNotifier {
                 (cursor != null && !isChannelCursorOlder(floor, cursor)))) {
           break;
         }
+        // Keep an initial read and its auxiliary requests independent of
+        // timeline visibility, even if an older page lands mid-request.
+        expanding = _windowStore.pages.length > 1;
         final page = await query([
           NostrFilters.channelNotices(
             channelId,
@@ -114,10 +151,16 @@ extension _ChannelNotices on ChannelMessagesNotifier {
         // Pages carry their rows' reactions; notices read apart need their
         // own. Read them before the notices count as read, so a failure
         // reads the whole page again.
+        // Live notices can take free slots during these awaits.
+        _reservedNotices = events.length;
+        // A notice can arrive live and in the same response. Its slot
+        // is counted already, but it still needs its first auxiliary read.
+        events.addAll(page.where((event) => _liveFloorIds.contains(event.id)));
         final aux = await _readMessageAux(query, channelId, [
           for (final event in events) event.id,
         ]);
         if (!_isCurrentInit(initVersion)) return;
+        _reservedNotices = 0;
         if (page.length < NostrFilters.channelNoticePageSize) {
           // The inclusive since filter covered even notices below the
           // captured message ID. They become visible as the window grows.
@@ -129,6 +172,7 @@ extension _ChannelNotices on ChannelMessagesNotifier {
         }
         for (final event in events) {
           _notices[event.id] = event;
+          _liveFloorIds.remove(event.id);
         }
         for (final event in aux) {
           _noticeAux[event.id] = event;
@@ -157,6 +201,7 @@ extension _ChannelNotices on ChannelMessagesNotifier {
       );
     } finally {
       if (_noticeFillVersion == initVersion) {
+        _reservedNotices = 0;
         _noticeFillVersion = null;
         // A page that loaded during a failed read still needs its notices.
         if (_noticeFillAgain && _isCurrentInit(initVersion)) {

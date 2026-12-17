@@ -1755,6 +1755,7 @@ void main() {
     final notifier = container.read(
       channelMessagesProvider(_channelId).notifier,
     );
+    addTearDown(notifier.registerVisibleTimeline());
     expect(await notifier.fetchOlder(), isTrue);
     await _pumpEventQueue();
     expect(relaySession.noticeFilters, hasLength(3));
@@ -1833,6 +1834,7 @@ void main() {
     final notifier = container.read(
       channelMessagesProvider(_channelId).notifier,
     );
+    addTearDown(notifier.registerVisibleTimeline());
     expect(await notifier.fetchOlder(), isTrue);
     await _pumpEventQueue();
     expect(relaySession.noticeFilters, hasLength(3));
@@ -1873,10 +1875,8 @@ void main() {
         ],
       ],
     );
-    relaySession.noticeResults.addAll([
-      [_joinNotice(joinedId, 50)],
-      [_joinNotice(joinedId, 50)],
-    ]);
+    final initial = Completer<List<NostrEvent>>();
+    relaySession.noticeResults.add(initial.future);
     relaySession.auxEvents.addAll([
       aux('kept', EventKind.reaction, joinedId, content: '👍'),
       aux('removed', EventKind.reaction, joinedId, content: '🎉'),
@@ -1889,6 +1889,14 @@ void main() {
 
     container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
+    await _pumpEventQueue();
+
+    relaySession.emit(_joinNotice(joinedId, 50));
+    relaySession.emit(_joinNotice(id('21'), 50));
+    await _pumpEventQueue();
+    initial.complete([_joinNotice(joinedId, 50)]);
+    await _pumpEventQueue();
+    relaySession.emit(_joinNotice(id('22'), 50));
     await _pumpEventQueue();
 
     // The reactions the page would have carried, then their deletions: each
@@ -1916,19 +1924,28 @@ void main() {
       container
           .read(channelMessagesProvider(_channelId))
           .requireValue
-          .where((event) => event.id == joinedId),
+          .where((event) => event.kind == EventKind.systemMessage),
       isEmpty,
     );
     relaySession.emit(aux('live', EventKind.reaction, joinedId, content: '🔥'));
     final notifier = container.read(
       channelMessagesProvider(_channelId).notifier,
     );
+    addTearDown(notifier.registerVisibleTimeline());
     expect(await notifier.fetchOlder(), isTrue);
     await _pumpEventQueue();
     expect(
       reads,
       hasLength(4),
       reason: 'cached notices need no auxiliary reread',
+    );
+    expect(
+      container
+          .read(channelMessagesProvider(_channelId))
+          .requireValue
+          .where((event) => event.kind == EventKind.systemMessage)
+          .map((event) => event.id),
+      unorderedEquals([joinedId, id('21'), id('22')]),
     );
     final joined = formatTimeline(
       container.read(channelMessagesProvider(_channelId)).value!,
@@ -2178,6 +2195,7 @@ void main() {
         final notifier = container.read(
           channelMessagesProvider(_channelId).notifier,
         );
+        addTearDown(notifier.registerVisibleTimeline());
         expect(await notifier.fetchOlder(), isTrue);
         await _pumpEventQueue();
         expect(relaySession.noticeFilters, hasLength(1));
@@ -2282,6 +2300,7 @@ void main() {
         final notifier = container.read(
           channelMessagesProvider(_channelId).notifier,
         );
+        addTearDown(notifier.registerVisibleTimeline());
         for (var page = 1; page < 5; page++) {
           expect(await notifier.fetchOlder(), isTrue);
           await _pumpEventQueue();
