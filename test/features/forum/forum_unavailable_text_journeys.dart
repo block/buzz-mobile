@@ -1,5 +1,45 @@
 part of 'forum_widgets_test.dart';
 
+/// The relay's effective-edit lookup under a forum: one HTTP query for one
+/// post, which the forum sends only when it cannot tell which text applies.
+mixin _EffectiveEditLookups on RelaySessionNotifier {
+  /// What a lookup answers: the JSON the relay would send, or the error the
+  /// request fails with. Null leaves the request in [lookupReads] for the
+  /// test to answer.
+  Object? lookup;
+
+  /// The filter of every lookup, oldest first.
+  final lookupRequests = <Map<String, Object?>>[];
+  final lookupReads = <Completer<RelayQueryBody>>[];
+
+  @override
+  Future<RelayQueryBody> queryRelayBody(
+    List<Map<String, Object?>> filters, {
+    required int maxBytes,
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    lookupRequests.add(filters.single);
+    // A forum that asks again for every answer fails its test here, where
+    // it would otherwise never settle.
+    if (lookupRequests.length > 8) throw StateError('lookup asked 9 times');
+    final read = Completer<RelayQueryBody>();
+    lookupReads.add(read);
+    switch (lookup) {
+      case null:
+        break;
+      case final Exception error:
+        read.completeError(error);
+      case final answer:
+        read.complete(_lookupBody(answer));
+    }
+    return read.future;
+  }
+}
+
+/// The body of the relay's answer to a lookup that holds [answer] as JSON.
+RelayQueryBody _lookupBody(Object answer) =>
+    (bytes: utf8.encode(jsonEncode(answer)), contentType: 'application/json');
+
 /// The author of the post these journeys edit, and someone who has no
 /// right to edit it.
 final _poster = nostr.Keys.generate();
