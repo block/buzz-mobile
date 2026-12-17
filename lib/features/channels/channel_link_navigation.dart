@@ -82,19 +82,17 @@ Future<Channel?> _resolve(
     // A tap can arrive before the first list load finishes. A failed load
     // still leaves the channel's own metadata, so the tap is a real retry,
     // but without the list a channel the user belongs to may be unreadable.
-    if (ref.read(channelsProvider).asData == null) {
+    channel = notifier.channelForLink(channelId);
+    if (channel == null && ref.read(channelsProvider).asData == null) {
       try {
         await ref.read(channelsProvider.future);
       } catch (error) {
         failure = error;
       }
+      if (!context.mounted || !sameScope()) return null;
+      channel = notifier.channelForLink(channelId);
     }
-    if (!context.mounted || !sameScope()) return null;
-    channel =
-        (ref.read(channelsProvider).asData == null
-            ? null
-            : notifier.channelById(channelId)) ??
-        await notifier.fetchOpenChannel(channelId);
+    channel ??= await notifier.fetchOpenChannel(channelId);
   } catch (error) {
     failure = error;
   }

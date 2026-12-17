@@ -45,7 +45,9 @@ class ChannelDetailPage extends HookConsumerWidget {
       store.acceptChannel(channel);
       return store;
     }, [openingAuthorities, channel.id]);
-    final details = ref.watch(channelDetailsProvider(channel.id)).value;
+    final details = ref
+        .watch(channelDetailsProvider((authorities, channel.id)))
+        .value;
     final current = details == null ? channel : channel.mergeDetails(details);
     // A forum reply opened from Home shows the post's thread, not the channel.
     final forumThread =

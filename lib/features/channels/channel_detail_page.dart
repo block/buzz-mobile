@@ -273,7 +273,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       initial: initialAssistant,
       messages: relayMessagesState.value ?? const [],
     );
-    final detailsAsync = ref.watch(channelDetailsProvider(channel.id));
+    final detailsAsync = ref.watch(
+      channelDetailsProvider((openingAuthorities, channel.id)),
+    );
     final isOrdinaryStream = channel.isStream && !personalChat;
     final listedChannel = _watchListedChannel(
       ref,

@@ -191,7 +191,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // A later, older list row must not bring back a manager it replaced.
     ref.read(membershipAuthorityStoreProvider).acceptChannel(channel);
     // The open's background refresh may have listed it already.
-    if (state.value?.any((listed) => listed.id == channel.id) ?? false) return;
+    if (state.asData?.value.any((row) => row.id == channel.id) ?? false) return;
     ref.read(_openedAheadProvider.notifier).remember(channel);
   }
 

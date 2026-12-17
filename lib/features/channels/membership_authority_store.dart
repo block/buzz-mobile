@@ -107,12 +107,19 @@ class MembershipAuthorityStore {
   }
 }
 
-/// The [MembershipAuthorityStore] for the current relay and signing identity.
-/// A new one starts empty when either changes.
+/// Each relay and signer has its own revision history and details cache.
+/// Returning to that pair reuses both for the life of the container.
+final membershipAuthorityStoresProvider =
+    Provider.family<MembershipAuthorityStore, (String, String?)>(
+      (ref, _) => MembershipAuthorityStore(),
+    );
+
 final membershipAuthorityStoreProvider = Provider<MembershipAuthorityStore>((
   ref,
 ) {
-  ref.watch(relayConfigProvider.select((config) => config.baseUrl));
-  ref.watch(myPubkeyProvider);
-  return MembershipAuthorityStore();
+  final relay = ref.watch(
+    relayConfigProvider.select((config) => config.baseUrl),
+  );
+  final signer = ref.watch(myPubkeyProvider);
+  return ref.watch(membershipAuthorityStoresProvider((relay, signer)));
 });

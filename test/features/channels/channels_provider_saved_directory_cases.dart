@@ -110,6 +110,51 @@ class _SavedDirectoryHarness {
 }
 
 void _savedDirectoryCases() {
+  test('a quiet removal after a Search hit survives a failed list', () async {
+    final old = _meta(
+      id: _channelA,
+      name: 'general',
+      createdAt: 100,
+      membershipAuthority: 'a' * 64,
+    );
+    final app = await _SavedDirectoryHarness.create(
+      _FakeRelaySession(memberships: const [], metadata: [old]),
+    );
+    await app.launch();
+    await app.open();
+    await app.expectSaved(['general']);
+    app.container.dispose();
+    app.now = app.now.add(const Duration(minutes: 5));
+    app.session = _FakeRelaySession(
+      memberships: const [],
+      membershipFailures: 1,
+      metadata: [old],
+    );
+    await expectLater(app.launch(), throwsException);
+
+    // Search starts resolving the public hit at 100. The quiet refresh
+    // receives 200, but finishes after the hit has opened.
+    app.session.pauseNextMemberMetadataQuery();
+    final started = app.session.nextMemberMetadataQueryStarted;
+    final hit = app.channels.fetchOpenChannel(_channelA);
+    await started;
+    app.session.metadata = [
+      _meta(id: _channelA, name: 'renamed', createdAt: 200, eventId: 'new'),
+    ];
+    app.session.pauseNextDirectoryQuery();
+    await app.channels.ensureDirectoryLoaded();
+    await app.session.nextDirectoryQueryStarted;
+    app.session.resumePausedMemberMetadataQuery();
+    app.channels.rememberOpened((await hit)!);
+    final store = app.container.read(membershipAuthorityStoreProvider);
+    expect(store[_channelA]?.authority, 'a' * 64);
+    app.session.resumePausedDirectoryQuery();
+    await app.expectSaved(['renamed']);
+    expect(app.container.read(channelsProvider).hasError, isTrue);
+    expect(store[_channelA]?.revision?.createdAt, 200);
+    expect(store[_channelA]?.authority, isNull);
+  });
+
   test('the saved directory holds only discoverable channels', () async {
     final app = await _SavedDirectoryHarness.create(
       _FakeRelaySession(
@@ -385,7 +430,7 @@ void _savedDirectoryCases() {
       expect(store[_channelA]?.authority, 'a' * 64);
       app.session.metadata = [app.session.metadata.last];
       await expectLater(
-        app.container.read(channelDetailsProvider(_channelA).future),
+        app.container.read(_detailsFor(app.container).future),
         throwsException,
       );
       await _settle();

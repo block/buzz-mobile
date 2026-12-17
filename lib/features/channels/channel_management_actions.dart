@@ -772,7 +772,8 @@ class ChannelActions {
   }
 
   void _invalidateChannelDetails(String channelId) {
-    _ref.invalidate(channelDetailsProvider(channelId));
+    final store = _ref.read(membershipAuthorityStoreProvider);
+    _ref.invalidate(channelDetailsProvider((store, channelId)));
     _ref.invalidate(channelMembersProvider(channelId));
     _ref.invalidate(channelBotPubkeysProvider(channelId));
     _ref.invalidate(channelCanvasProvider(channelId));

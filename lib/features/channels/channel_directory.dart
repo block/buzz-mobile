@@ -846,13 +846,15 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     final visible = <NostrEvent>[];
     for (final event in _latestChannelEvents(metas, kind: 39000)) {
       final data = ChannelData.fromEvent(event);
+      // The list merge can be skipped during loading or after a failure.
+      if (authorities.tracks(data.id) ||
+          (joining?.contains(data.id) ?? false)) {
+        authorities.acceptMetadata(event, data);
+      }
       if (data.visibility != 'private' &&
           data.channelType != 'dm' &&
           !data.isUnlisted) {
         visible.add(event);
-      } else if (authorities.tracks(data.id) ||
-          (joining?.contains(data.id) ?? false)) {
-        authorities.acceptMetadata(event, data);
       }
     }
     return visible;
@@ -1159,6 +1161,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     List<Channel> channels,
     List<Channel>? previous,
   ) {
+    final store = _lifecycleRef.read(membershipAuthorityStoreProvider);
     final prevById = <String, Channel>{
       for (final c in previous ?? const <Channel>[]) c.id: c,
     };
@@ -1171,7 +1174,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
           prev.visibility != channel.visibility ||
           prev.createdBy != channel.createdBy ||
           !listEquals(prev.labels, channel.labels)) {
-        _lifecycleRef.invalidate(channelDetailsProvider(channel.id));
+        _lifecycleRef.invalidate(channelDetailsProvider((store, channel.id)));
       }
     }
     return prevById;

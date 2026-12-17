@@ -561,12 +561,12 @@ Widget _buildTestable({
       ),
       channelMutesProvider.overrideWith(_FakeChannelMutesNotifier.new),
       if (!useRealChannelProviders)
-        channelDetailsProvider(_channelId).overrideWith((ref) async {
-          final store = ref.read(membershipAuthorityStoreProvider);
+        channelDetailsProvider.overrideWith((ref, key) async {
+          final (store, id) = key;
           final details =
               await channelDetails?.call() ??
               ChannelDetails.fromChannel(resolvedChannel);
-          store.accept(_channelId, (
+          store.accept(id, (
             authority: details.membershipAuthority,
             revision: details.metadataRevision,
           ));
@@ -778,12 +778,11 @@ Widget _buildNavigationTestable({
       channelTypingProvider(
         channelB.id,
       ).overrideWith(() => _FakeTypingNotifier([], channelId: channelB.id)),
-      channelDetailsProvider(
-        channelA.id,
-      ).overrideWith((ref) async => ChannelDetails.fromChannel(channelA)),
-      channelDetailsProvider(
-        channelB.id,
-      ).overrideWith((ref) async => ChannelDetails.fromChannel(channelB)),
+      channelDetailsProvider.overrideWith(
+        (ref, key) async => ChannelDetails.fromChannel(
+          key.$2 == channelA.id ? channelA : channelB,
+        ),
+      ),
       channelMembersProvider(
         channelA.id,
       ).overrideWith((ref) async => const <ChannelMember>[]),
@@ -852,6 +851,12 @@ Future<void> _scrollDetailsTo(WidgetTester tester, Finder target) async {
 
 /// A placeholder [SavedChannelPreview.revision]; the override replaces it.
 final _anyRevision = Object();
+
+FutureProvider<ChannelDetails> _detailsFor(ProviderContainer container) =>
+    channelDetailsProvider((
+      container.read(membershipAuthorityStoreProvider),
+      _channelId,
+    ));
 
 void main() {
   group('Android thread Latest after metrics change', () {
@@ -1707,7 +1712,7 @@ void main() {
       final initial = container.read(channelsProvider.future);
       await tester.pumpAndSettle();
       await initial;
-      final details = container.read(channelDetailsProvider(_channelId).future);
+      final details = container.read(_detailsFor(container).future);
       await tester.pumpAndSettle();
       final stale = await details;
       expect(stale.labels, isEmpty);
@@ -1719,20 +1724,15 @@ void main() {
         ['agent'],
       );
       expect(solo.sent, ['After refresh']);
-      expect(
-        (await container.read(
-          channelDetailsProvider(_channelId).future,
-        )).labels,
-        ['buzz.solo'],
-      );
+      expect((await container.read(_detailsFor(container).future)).labels, [
+        'buzz.solo',
+      ]);
       session.solo = false;
       final refresh = container.read(channelsProvider.notifier).refresh();
       await tester.pumpAndSettle();
       await refresh;
       expect(
-        (await container.read(
-          channelDetailsProvider(_channelId).future,
-        )).labels,
+        (await container.read(_detailsFor(container).future)).labels,
         isEmpty,
       );
       await expectLater(
@@ -7469,7 +7469,7 @@ void main() {
             )
             .first;
         for (final offset in [24.0, 0.0]) {
-          container.invalidate(channelDetailsProvider(_channelId));
+          container.invalidate(_detailsFor(container));
           await tester.pumpAndSettle();
           tester.state<ScrollableState>(scrollable).position.jumpTo(offset);
           await tester.pumpAndSettle();
@@ -7511,8 +7511,12 @@ void main() {
           ],
           createChannelActions: (ref) => _FakeChannelActions(
             ref,
-            onUpdateChannel: (channelId, _, _) async =>
-                ref.invalidate(channelDetailsProvider(channelId)),
+            onUpdateChannel: (channelId, _, _) async => ref.invalidate(
+              channelDetailsProvider((
+                ref.read(membershipAuthorityStoreProvider),
+                channelId,
+              )),
+            ),
           ),
         ),
       );
@@ -7587,9 +7591,9 @@ void main() {
         tester.element(find.text('open pin')),
       );
       // The conversation read the channel, then closed.
-      await container.read(channelDetailsProvider(_channelId).future);
+      await container.read(_detailsFor(container).future);
       expect(reads, 1);
-      container.invalidate(channelDetailsProvider(_channelId));
+      container.invalidate(_detailsFor(container));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('open pin'));
@@ -8037,7 +8041,7 @@ void main() {
               ..put(UserProfile(pubkey: relay.pubkey, displayName: 'Viewer'));
             expect(
               container
-                  .read(channelDetailsProvider(_channelId))
+                  .read(_detailsFor(container))
                   .requireValue
                   .membershipAuthority,
               a,
@@ -8251,7 +8255,7 @@ void main() {
           expect(listed().membershipAuthority, a);
 
           serve(200);
-          final details = channelDetailsProvider(_channelId);
+          final details = _detailsFor(container);
           if (via.endsWith('Browse')) {
             await container
                 .read(channelsProvider.notifier)
@@ -8457,7 +8461,7 @@ void main() {
             ..put(UserProfile(pubkey: c, displayName: 'Owner'))
             ..put(UserProfile(pubkey: relay.pubkey, displayName: 'Viewer'));
           final notifier = container.read(channelsProvider.notifier);
-          final details = channelDetailsProvider(_channelId);
+          final details = _detailsFor(container);
           Channel? listed() => container
               .read(channelsProvider)
               .requireValue
@@ -8542,7 +8546,7 @@ void main() {
           }
 
           if (before.endsWith('scope replacement')) {
-            container.invalidate(membershipAuthorityStoreProvider);
+            container.invalidate(membershipAuthorityStoresProvider);
             await settle();
             expect(row, findsNothing);
             await tester.pageBack();
@@ -21779,12 +21783,12 @@ void main() {
         final container = ProviderScope.containerOf(
           tester.element(find.byType(ChannelDetailPage)),
         );
-        container.invalidate(channelDetailsProvider(_channelId));
+        container.invalidate(_detailsFor(container));
         await tester.pumpAndSettle();
         expect(payload['ephemeralLabel'], contains('Cleanup is due now'));
         expect(payload['subtitle'], isEmpty);
         current = conversation();
-        container.invalidate(channelDetailsProvider(_channelId));
+        container.invalidate(_detailsFor(container));
         await tester.pumpAndSettle();
         expect(payload['ephemeralLabel'], isNull);
         expect(payload['subtitle'], isNot(contains('Temporary')));
@@ -21832,12 +21836,12 @@ void main() {
         tester.element(find.byType(ChannelDetailPage)),
       );
       current = stream(deadline: DateTime(2020));
-      container.invalidate(channelDetailsProvider(_channelId));
+      container.invalidate(_detailsFor(container));
       await tester.pumpAndSettle();
       expect(tooltip(), contains('Cleanup is due now'));
 
       current = stream();
-      container.invalidate(channelDetailsProvider(_channelId));
+      container.invalidate(_detailsFor(container));
       await tester.pumpAndSettle();
       expect(badge, findsNothing);
     });
