@@ -6,7 +6,79 @@ typedef _QueuedLiveEvent = ({
   SavedMessageScope? cacheScope,
 });
 
+/// What [ChannelMessagesNotifier.liveResumes] counts from.
+///
+/// It only observes. Nothing here starts a request, changes when the channel
+/// reads, subscribes or closes its live subscription, or publishes messages.
+mixin _LiveResumes {
+  int _liveResumes = 0;
+
+  /// Whether a live subscription has been established for [_liveOwner].
+  bool _liveEstablished = false;
+
+  /// What the channel's history belonged to when its live subscription was
+  /// last established: one object per account, community and relay.
+  Object? _liveOwner;
+
+  /// Whether the live subscription has been closed since it was last
+  /// established: by the channel, or by the relay. A rebuild that Riverpod
+  /// deferred clears `_liveDetached` before the next subscription, and
+  /// leaves this as it is.
+  bool _liveClosedSinceEstablished = false;
+
+  /// Throws once the session has left the connection that the live
+  /// subscription was last established on.
+  void Function()? _liveConnectionFence;
+
+  /// How many times this channel's live updates have resumed after a gap,
+  /// for the account, community and relay in use.
+  ///
+  /// A gap is a time the channel received no live updates after it had been
+  /// receiving them: the connection was lost, the channel closed its live
+  /// subscription after nothing had shown it for a while, or the relay
+  /// closed it. The count goes up by one when the subscription that
+  /// replaces the interrupted one is established, however many causes the
+  /// gap had.
+  ///
+  /// The first subscription of an account, community and relay does not
+  /// count. Neither does one established while the relay refuses access to
+  /// the channel: a refusal discards what the channel held.
+  ///
+  /// A change of this count notifies nobody. A reader sees it with the
+  /// channel's next publish, which is the result of the read that follows
+  /// the subscription.
+  int get liveResumes => _liveResumes;
+}
+
 extension _ChannelLiveDelivery on ChannelMessagesNotifier {
+  /// Records that a live subscription is established on [session], and
+  /// counts it when it replaces one that a gap interrupted: see
+  /// [_LiveResumes.liveResumes].
+  void _noteLiveEstablished(RelaySessionNotifier session) {
+    final owner = _previewSnapshot;
+    final replaces = _liveEstablished && identical(owner, _liveOwner);
+    if (replaces &&
+        _accessDenial == null &&
+        (_liveClosedSinceEstablished || _liveConnectionReplaced())) {
+      _liveResumes++;
+    }
+    _liveEstablished = true;
+    _liveOwner = owner;
+    _liveClosedSinceEstablished = false;
+    _liveConnectionFence = session.captureConnectionFence();
+  }
+
+  /// Whether the session has reconnected since the live subscription was
+  /// last established. The session reports that only by a fence that throws.
+  bool _liveConnectionReplaced() {
+    try {
+      _liveConnectionFence?.call();
+      return false;
+    } on StateError {
+      return true;
+    }
+  }
+
   /// Enqueues a live relay event to be merged and published once in the
   /// microtask immediately following the relay session's 16 ms flush callback.
   void _enqueueLiveEvent(

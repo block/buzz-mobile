@@ -19,6 +19,7 @@ ChannelHistory watchChannelMessagesHistory(Ref ref, String channelId) {
     loaded: channel.hasLoadedHistory,
     failed: messages.hasError || channel.historyRefreshFailed,
     denied: channel.isAccessDenied,
+    liveResumes: channel.liveResumes,
   );
 }
 

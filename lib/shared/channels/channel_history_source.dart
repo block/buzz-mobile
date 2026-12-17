@@ -15,6 +15,16 @@ import '../relay/nostr_models.dart';
 /// - `failed` means the channel reports a history error and may still have
 ///   events available.
 /// - `denied` means the relay has refused access to the channel.
+/// - `liveResumes` counts the times the channel's live updates have resumed
+///   after a gap, for this `owner`: after the connection was lost, after
+///   the channel closed its live subscription because nothing had shown it
+///   for a while, or after the relay closed it. The first live subscription
+///   of an owner does not count, and neither does one established while
+///   access is refused. Events published during a gap are not delivered
+///   live, and the read that follows leaves a deleted event out without a
+///   deletion event. Compare the count with the one last seen to learn
+///   that a gap has ended. It does not start over when `owner` changes, so
+///   take the count at that change as already seen.
 typedef ChannelHistory = ({
   Object owner,
   List<NostrEvent> events,
@@ -22,6 +32,7 @@ typedef ChannelHistory = ({
   bool loaded,
   bool failed,
   bool denied,
+  int liveResumes,
 });
 
 /// Watches the [ChannelHistory] of [channelId] through [ref], so the

@@ -39,7 +39,7 @@ const _channelLiveEventKinds = [
 /// window fast path, falling back to the legacy websocket history path when the
 /// relay does not return a valid NIP-CW bounds overlay.
 class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
-    with _SummaryEditAuthority {
+    with _SummaryEditAuthority, _LiveResumes {
   final String channelId;
   final bool flatTimeline;
   void Function()? _unsubscribe;
@@ -432,6 +432,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
           return;
         }
         _unsubscribe = unsubscribe;
+        _noteLiveEstablished(session);
       } catch (error) {
         if (!_isCurrentInit(initVersion)) return;
         debugPrint(
@@ -1129,6 +1130,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _liveDetachTimer?.cancel();
     _liveDetachTimer = null;
     _liveDetached = true;
+    _liveClosedSinceEstablished = true;
     // Retire an unfinished init so its subscription can't install later.
     _initVersion++;
     _initInFlight = false;
