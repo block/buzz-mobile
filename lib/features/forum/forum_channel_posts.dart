@@ -1,8 +1,8 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/channels/edit_authority_evidence.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel_messages_provider.dart';
-import '../channels/edit_authority.dart';
 import '../channels/timeline_message.dart';
 import 'forum_models.dart';
 

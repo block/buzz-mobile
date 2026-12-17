@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/channels/edit_authority_evidence.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/home/home_feed_snapshot_storage.dart';
