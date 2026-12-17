@@ -70,6 +70,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
       count(SignInStage.joining, subject: subject);
       var activated = false;
       void joined() {
+        if (activated) return;
         activated = true;
         count(SignInStage.succeeded, subject: subject);
       }

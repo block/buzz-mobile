@@ -479,13 +479,13 @@ void main() {
         storage.failNext = true;
       }
     });
-    addTearDown(subscription.close);
     await tester.tap(find.bySemanticsLabel(RegExp('^Use ')));
     await harness.settle();
     expect(find.text('Home'), findsOneWidget);
 
     expect(harness.outcomes.last.stage, SignInStage.succeeded);
     expect(stageAtActivation, SignInStage.joining);
+    subscription.close();
     storage.held!.complete();
 
     await harness.settle();
@@ -502,6 +502,18 @@ void main() {
       ['admission other.StateError'],
     );
     expect(harness.outcomes.last.stage, SignInStage.succeeded);
+
+    // The sheet stays open after the failed read. Retrying the same key
+    // finishes cleanup for the join that already activated the community.
+    await tester.tap(find.bySemanticsLabel(RegExp('^Use ')));
+    await harness.settle();
+    expect(find.text('Home'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Use ')), findsNothing);
+    expect(harness.outcomes.map((event) => event.stage), [
+      SignInStage.started,
+      SignInStage.joining,
+      SignInStage.succeeded,
+    ]);
   }, skip: skip);
 
   test('communities on other relays stay stored but hidden and are never '
