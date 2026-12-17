@@ -534,9 +534,12 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
   /// Force a reconnect (e.g., returning from background).
   Future<void> reconnect() async {
+    // Pending headers can finish while disconnect yields and schedule a retry.
+    final generation = ++_connectionGeneration;
     _reconnectTimer?.cancel();
     _socketConnected = false;
     await _socket?.disconnect();
+    if (!_isActiveConnection(generation)) return;
     _reconnectDelayMs = _baseReconnectDelayMs;
     final config = ref.read(relayConfigProvider);
     await _connect(config);

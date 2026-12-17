@@ -141,11 +141,13 @@ void main() {
     'switch',
     'first sign-in',
     'explicit reconnect',
+    'simultaneous discovery and reconnect',
     'failed discovery',
   ]) {
     testWidgets('hosted socket recovery during $stage', (tester) async {
       final explicit = stage == 'explicit reconnect';
-      final first = stage == 'first sign-in' || explicit;
+      final racing = stage == 'simultaneous discovery and reconnect';
+      final first = stage == 'first sign-in' || explicit || racing;
       final failed = stage == 'failed discovery';
       if (!first) await saveMember();
       final started = Completer<void>();
@@ -253,8 +255,24 @@ void main() {
           }
         }
         release.complete();
+        if (racing) {
+          scheduleMicrotask(
+            () => unawaited(
+              container.read(relaySessionProvider.notifier).reconnect(),
+            ),
+          );
+        }
         await tester.pump();
-        if (failed) {
+        if (racing) {
+          expect(
+            container.read(relaySessionProvider).status,
+            SessionStatus.connected,
+          );
+          expect(discoveries, 2);
+          await tester.pump(const Duration(seconds: 3));
+          expect(discoveries, 2);
+          expect(issued, ['renewed']);
+        } else if (failed) {
           expect(
             container.read(relaySessionProvider).status,
             SessionStatus.reconnecting,
