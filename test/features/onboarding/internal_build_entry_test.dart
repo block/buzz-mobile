@@ -374,6 +374,24 @@ void main() {
     skip: skip,
   );
   testWidgets(
+    'setup required preserves the identity refusal as a counted outcome',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final tenant = _Tenant()
+        ..needsDetails = true
+        ..identityStatus = 403;
+      final harness = _Harness(tester, tenant);
+      await harness.open();
+      await harness.signIn();
+      expect(
+        harness.outcomes.last.cause,
+        'account.denied.http403.setupRequired',
+      );
+      expect(harness.reports, isEmpty);
+    },
+    skip: skip,
+  );
+  testWidgets(
     'denials followed by a successful retry stay with the same account',
     (tester) async {
       FlutterSecureStorage.setMockInitialValues({});
@@ -381,6 +399,9 @@ void main() {
       final harness = _Harness(tester, tenant);
       await harness.open();
       await harness.signIn();
+      tenant.refuseSessionCheck = true;
+      await harness.signIn();
+      tenant.refuseSessionCheck = false;
       tenant.identityStatus = 403;
       await harness.signIn();
       tenant.serverDate = 'Mon, 01 Jan 2001 00:00:00 GMT';
@@ -394,6 +415,7 @@ void main() {
             .map((e) => e.cause),
         [
           'account.denied.http401.validSession',
+          'account.denied.http401.sessionCheck403',
           'account.denied.http403.buzzListed',
           'account.denied.http403.clockSkewSuspected',
         ],
@@ -433,7 +455,9 @@ void main() {
     await harness.settle();
     expect(find.text('Home'), findsOneWidget);
 
+    expect(harness.outcomes.last.stage, SignInStage.succeeded);
     storage.held!.complete();
+
     await harness.settle();
 
     expect(
@@ -447,6 +471,7 @@ void main() {
       harness.reports.map((failure) => '${failure.step.name} ${failure.cause}'),
       ['admission other.StateError'],
     );
+    expect(harness.outcomes.last.stage, SignInStage.succeeded);
   }, skip: skip);
 
   test('communities on other relays stay stored but hidden and are never '
@@ -492,6 +517,8 @@ final _otherKey = nostr.Keys.generate();
 class _Tenant {
   String? bound;
   int? identityStatus;
+  var refuseSessionCheck = false;
+  var needsDetails = false;
   String? serverDate;
   List<String>? products = ['BUILDERLAB_PRODUCT_BUZZ'];
   String? browserError;
@@ -511,11 +538,14 @@ class _Tenant {
           'session_credential': 'session',
           'expires_at': expiry.toIso8601String(),
         };
+      case '/v1/auth/me' when refuseSessionCheck:
+        return http.Response('{}', 403);
       case '/v1/auth/me':
         result = {
           'subject': 'member',
           'expires_at': expiry.toIso8601String(),
           'enabled_products': ?products,
+          if (needsDetails) 'account_status': 'ACCOUNT_STATUS_NEEDS_DETAILS',
         };
       case '/v1/buzz/nostr-identities/current' when identityStatus != null:
         return http.Response(
@@ -770,6 +800,7 @@ class _Auth extends AuthNotifier {
   Future<void> authenticateWithCommunity(
     Community community, {
     bool Function()? shouldContinue,
+    void Function()? onActivated,
     bool activate = true,
   }) async {
     if (dropNext) {
@@ -778,6 +809,7 @@ class _Auth extends AuthNotifier {
     }
     final storage = CommunityStorage();
     await storage.saveAll([...await storage.loadAll(), community]);
+    if (activate) onActivated?.call();
     if (onAdmitted case final admitted?) {
       onAdmitted = null;
       admitted();

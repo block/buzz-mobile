@@ -736,6 +736,7 @@ class BuilderlabAccountClient {
           if (status == 401 || status == 403) {
             final evidence = Zone.current[RefusalEvidence];
             if (evidence is RefusalEvidence) {
+              evidence._sessionCheck = path == '/v1/auth/me';
               evidence._status = status;
               evidence._clockHint = status == 401
                   ? null
@@ -859,6 +860,7 @@ class BuilderlabAccountClient {
 
 /// What [BuilderlabAccountClient.observingRefusals] collects for one operation.
 class RefusalEvidence {
+  bool _sessionCheck = false;
   int? _status;
   int? _clockHint;
   int? get clockHint => _clockHint;
@@ -867,12 +869,16 @@ class RefusalEvidence {
       runZoned(operation, zoneValues: {RefusalEvidence: this});
 
   /// A product snapshot and a clock offset are clues, not proof of cause.
-  String lookupDenial(bool? buzzEnabled) => switch (_status) {
-    401 => 'account.denied.http401.validSession',
-    403 when buzzEnabled == false => 'account.denied.http403.buzzNotListed',
-    403 when clockHint != null => 'account.denied.http403.clockSkewSuspected',
-    403 when buzzEnabled == true => 'account.denied.http403.buzzListed',
-    403 => 'account.denied.http403.unknown',
-    _ => 'account.denied',
-  };
+  String lookupDenial(bool? buzzEnabled, {required bool setupRequired}) =>
+      switch (_status) {
+        403 when _sessionCheck => 'account.denied.http401.sessionCheck403',
+        403 when setupRequired => 'account.denied.http403.setupRequired',
+        401 => 'account.denied.http401.validSession',
+        403 when buzzEnabled == false => 'account.denied.http403.buzzNotListed',
+        403 when clockHint != null =>
+          'account.denied.http403.clockSkewSuspected',
+        403 when buzzEnabled == true => 'account.denied.http403.buzzListed',
+        403 => 'account.denied.http403.unknown',
+        _ => 'account.denied',
+      };
 }

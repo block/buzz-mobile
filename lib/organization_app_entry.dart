@@ -67,15 +67,22 @@ class OrganizationAppEntry extends HookConsumerWidget {
       final session = account.account;
       final subject = session?.subject;
       count(SignInStage.joining, subject: subject);
-      void joined() => count(SignInStage.succeeded, subject: subject);
+      var activated = false;
+      void joined() {
+        activated = true;
+        count(SignInStage.succeeded, subject: subject);
+      }
+
       final lookup = RefusalEvidence();
       void report(String cause, [StackTrace? stackTrace]) {
-        count(
-          SignInStage.failed,
-          subject: subject,
-          step: step.name,
-          cause: cause,
-        );
+        if (!activated) {
+          count(
+            SignInStage.failed,
+            subject: subject,
+            step: step.name,
+            cause: cause,
+          );
+        }
         // Access refusals are outcomes, not application exceptions.
         if (step == OrganizationJoinStep.identityLookup &&
             cause.startsWith('account.denied')) {
@@ -170,14 +177,17 @@ class OrganizationAppEntry extends HookConsumerWidget {
         step = OrganizationJoinStep.admission;
         await ref
             .read(authProvider.notifier)
-            .authenticateWithCommunity(community, shouldContinue: current);
+            .authenticateWithCommunity(
+              community,
+              shouldContinue: current,
+              onActivated: joined,
+            );
         // Admission can return early after cancellation. Check the durable
         // record before retiring the only retry copy of a generated key.
         final saved = await storage.loadAll();
         if (saved.any(
           (item) => item.id == community.id && item.nsec == community.nsec,
         )) {
-          joined();
           await entry.complete(community);
         }
       } catch (error, stackTrace) {
@@ -185,8 +195,12 @@ class OrganizationAppEntry extends HookConsumerWidget {
         if (context.mounted) {
           report(
             step == OrganizationJoinStep.identityLookup &&
-                    error == AccountFailure.denied
-                ? lookup.lookupDenial(session?.buzzEnabled)
+                    (error == AccountFailure.denied ||
+                        error == AccountFailure.accountSetupRequired)
+                ? lookup.lookupDenial(
+                    session?.buzzEnabled,
+                    setupRequired: error == AccountFailure.accountSetupRequired,
+                  )
                 : OrganizationJoinFailure.causeOf(error, account),
             stackTrace,
           );

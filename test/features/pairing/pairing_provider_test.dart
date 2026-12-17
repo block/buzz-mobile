@@ -1454,6 +1454,7 @@ class FakeAuthNotifier extends AsyncNotifier<AuthState>
   Future<void> authenticateWithCommunity(
     Community community, {
     bool Function()? shouldContinue,
+    void Function()? onActivated,
     bool activate = true,
   }) async {
     if (shouldContinue != null && !shouldContinue()) return;

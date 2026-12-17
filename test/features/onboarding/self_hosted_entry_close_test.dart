@@ -43,6 +43,7 @@ class _Auth extends AuthNotifier {
   Future<void> authenticateWithCommunity(
     Community community, {
     bool Function()? shouldContinue,
+    void Function()? onActivated,
     bool activate = true,
   }) async {}
 }
@@ -55,6 +56,7 @@ class _HeldAuth extends _Auth {
   Future<void> authenticateWithCommunity(
     Community community, {
     bool Function()? shouldContinue,
+    void Function()? onActivated,
     bool activate = true,
   }) => admission.future;
 }

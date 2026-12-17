@@ -118,12 +118,12 @@ Future<bool> showSelfHostedEntry(
             await auth.authenticateWithCommunity(
               community,
               shouldContinue: current,
+              onActivated: onJoined,
             );
             final saved = await storage.loadAll();
             if (saved.any(
               (item) => item.id == community.id && item.nsec == community.nsec,
             )) {
-              onJoined?.call();
               await service.complete(community);
             }
           } catch (error, stackTrace) {
@@ -206,14 +206,17 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
         admitting = true;
         await ref
             .read(authProvider.notifier)
-            .authenticateWithCommunity(community, shouldContinue: current);
+            .authenticateWithCommunity(
+              community,
+              shouldContinue: current,
+              onActivated: onJoined,
+            );
         // Admission can return early after cancellation. Check the durable
         // record before retiring the only retry copy of a generated key.
         final saved = await storage.loadAll();
         if (saved.any(
           (item) => item.id == community.id && item.nsec == community.nsec,
         )) {
-          onJoined?.call();
           await service.complete(community);
         }
         if (close && current() && context.mounted) {
