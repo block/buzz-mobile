@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/http/app_http_client.dart';
@@ -1632,15 +1634,18 @@ void main() {
       debugRunBuzzV1Decode = decode;
     });
     late FakeBuzzV1Relay activity;
+    late String nsec;
     final flags = MemoryActivityFlagStorage();
     final app = await AppJourney.start(
       tester,
       channels: {_channelId: 'general'},
       beforeLaunch: (app) {
+        nsec = app.relay.keys.nsec;
         activity = FakeBuzzV1Relay(pubkey: app.relay.pubkey)
           ..put(channelRow(_channelId, at: 1));
       },
       overrides: [
+        communityListProvider.overrideWith(() => _ActivityMembership(nsec)),
         buzzV1DiscoveryProvider.overrideWithValue(
           (origin, {canSend}) async => true,
         ),
@@ -1661,6 +1666,9 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(MaterialApp).first),
     );
+    final reader = container.listen(buzzV1ActivityProvider, (_, _) {});
+    addTearDown(reader.close);
+    await app.settle();
     expect(flags.flags?.carried, isTrue);
     final requests = activity.requests.length;
     final saves = flags.saves;
@@ -1791,5 +1799,14 @@ class _LinkChannels extends ChannelsNotifier {
       createdAt: DateTime(2025),
       memberCount: 1,
     ),
+  ];
+}
+
+class _ActivityMembership extends CommunityListNotifier {
+  _ActivityMembership(this.nsec);
+  final String nsec;
+  @override
+  Future<List<Community>> build() async => [
+    Community.create(name: 'Test', relayUrl: 'https://relay.test', nsec: nsec),
   ];
 }
