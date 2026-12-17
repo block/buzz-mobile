@@ -25,8 +25,8 @@ final _channel = Channel(
 );
 
 void main() {
-  for (final burst in [17, 120]) {
-    testWidgets('Search fills once at the edge of a $burst-message second', (
+  for (final (burst, leave) in [(17, false), (17, true), (120, false)]) {
+    testWidgets('Search fills once at $burst rows (leave=$leave)', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
@@ -59,11 +59,21 @@ void main() {
           .expand((q) => q)
           .where((f) => f['top_level'] == true)
           .length;
+      int noticeReads() => relay.queries
+          .expand((q) => q)
+          .where(
+            (f) => switch (f['kinds']) {
+              [EventKind.systemMessage] => true,
+              _ => false,
+            },
+          )
+          .length;
       var opens = 0;
       Future<void> open({
         String? id,
         bool search = false,
         bool settle = true,
+        bool closed = false,
       }) async {
         await tester.pumpWidget(
           ProviderScope(
@@ -74,12 +84,14 @@ void main() {
             ],
             child: MaterialApp(
               theme: AppTheme.light(),
-              home: ChannelDetailPage(
-                key: ValueKey(opens++),
-                channel: _channel,
-                initialMessageId: id,
-                targetsAwaitWindow: search,
-              ),
+              home: closed
+                  ? const SizedBox.shrink()
+                  : ChannelDetailPage(
+                      key: ValueKey(opens++),
+                      channel: _channel,
+                      initialMessageId: id,
+                      targetsAwaitWindow: search,
+                    ),
             ),
           ),
         );
@@ -91,6 +103,24 @@ void main() {
       await open(id: relay.stored.last.id, search: true);
       expect(reads(), 1);
       await open(id: hit.id);
+      expect(noticeReads(), 1);
+      if (leave) {
+        final held = relay.holdQuery();
+        await open(id: hit.id, search: true, settle: false);
+        for (var i = 0; i < 10 && reads() < 2; i++) {
+          await tester.pump();
+        }
+        expect(reads(), 2);
+        await open(closed: true);
+        held.complete();
+        await tester.pumpAndSettle();
+        expect(noticeReads(), 1);
+        await open(id: hit.id, search: true);
+        expect(find.text('row 12'), findsOneWidget);
+        expect(reads(), 2);
+        expect(noticeReads(), 2);
+        return;
+      }
       if (burst == 120) {
         // A failed page leaves the target usable. Reopening can retry.
         relay.failQuery((filter) => filter.containsKey('before_id'));
@@ -112,6 +142,7 @@ void main() {
         await open(id: hit.id, search: true);
         expect(find.text('search hit'), findsOneWidget);
         expect(reads(), 3);
+        expect(noticeReads(), 1);
         return;
       }
       expect(find.text('row 13'), findsOneWidget);

@@ -35,7 +35,16 @@ ChannelPageCursor _nextCursor(
   return ChannelPageCursor(createdAt: last.createdAt, eventId: last.id);
 }
 
+typedef _QueryEvents = Future<List<NostrEvent>> Function(List<NostrFilter>);
+
+class _RetiredWindow implements Exception {}
+
 extension _ChannelNotices on ChannelMessagesNotifier {
+  void _wakeNoticeReader() {
+    _noticeWait?.complete();
+    _noticeWait = null;
+  }
+
   /// Reads the window's system notices newest first, down to its oldest
   /// loaded row. Pages leave notices out (see
   /// [EventKind.channelWindowPageKinds]), so the messages show first and the
@@ -51,24 +60,34 @@ extension _ChannelNotices on ChannelMessagesNotifier {
     }
     _noticeFillVersion = initVersion;
     _noticeFillAgain = false;
-    final session = _summarySession;
+    // Pause at each request boundary, including between auxiliary pages.
+    // A warm return continues the same read. Detach and disposal retire it.
+    Future<List<NostrEvent>> query(List<NostrFilter> filters) async {
+      while (_isCurrentInit(initVersion) && !_hasListeners) {
+        await (_noticeWait ??= Completer<void>()).future;
+      }
+      if (!_isCurrentInit(initVersion)) throw _RetiredWindow();
+      return _summarySession.queryRelay(filters);
+    }
+
     try {
       while (_isCurrentInit(initVersion) &&
-          !_noticesReachedStart &&
+          _noticeCoveredSince != 0 &&
           _notices.length < _maxNotices) {
         final cursor = _noticeCursor;
+        final covered = _noticeCoveredSince;
         final floor = channelWindowFloor(_windowStore);
         // Notices below the oldest loaded row wait for the next page.
-        if (cursor != null &&
-            floor != null &&
-            !isChannelCursorOlder(floor, cursor)) {
+        if (floor != null &&
+            ((covered != null && floor.createdAt >= covered) ||
+                (cursor != null && !isChannelCursorOlder(floor, cursor)))) {
           break;
         }
-        final page = await session.queryRelay([
+        final page = await query([
           NostrFilters.channelNotices(
             channelId,
             since: floor?.createdAt,
-            until: cursor?.createdAt,
+            until: covered == null ? cursor?.createdAt : covered - 1,
             beforeId: cursor?.eventId,
           ),
         ]);
@@ -95,22 +114,17 @@ extension _ChannelNotices on ChannelMessagesNotifier {
         // Pages carry their rows' reactions; notices read apart need their
         // own. Read them before the notices count as read, so a failure
         // reads the whole page again.
-        final aux = await readChannelMessageAux(session, channelId, [
+        final aux = await _readMessageAux(query, channelId, [
           for (final event in events) event.id,
         ]);
         if (!_isCurrentInit(initVersion)) return;
         if (page.length < NostrFilters.channelNoticePageSize) {
-          if (floor == null) {
-            _noticesReachedStart = true;
-          } else {
-            // Only this range is exhausted. Resume below its message floor
-            // when older pages arrive, even if it was empty. Same-second
-            // notices below the floor are retained and may be read again;
-            // merging by id keeps them unique. Use the captured floor: a
-            // page may have extended the window while this read was in flight.
-            _noticeCursor = floor;
-          }
+          // The inclusive since filter covered even notices below the
+          // captured message ID. They become visible as the window grows.
+          _noticeCoveredSince = floor?.createdAt ?? 0;
+          _noticeCursor = null;
         } else {
+          _noticeCoveredSince = null;
           _noticeCursor = _nextCursor(page, cursor, 'System notices');
         }
         for (final event in events) {
@@ -135,6 +149,8 @@ extension _ChannelNotices on ChannelMessagesNotifier {
         _lastKnownMessages = merged;
         _historyState = AsyncData(merged);
       }
+    } on _RetiredWindow {
+      return;
     } catch (error) {
       debugPrint(
         '[ChannelMessagesNotifier] system notices failed for $channelId: $error',
@@ -158,9 +174,21 @@ Future<List<NostrEvent>> readChannelMessageAux(
   String channelId,
   List<String> messageIds, {
   bool includeEdits = false,
+}) => _readMessageAux(
+  session.queryRelay,
+  channelId,
+  messageIds,
+  includeEdits: includeEdits,
+);
+
+Future<List<NostrEvent>> _readMessageAux(
+  _QueryEvents query,
+  String channelId,
+  List<String> messageIds, {
+  bool includeEdits = false,
 }) async {
   if (messageIds.isEmpty) return const [];
-  final aux = await _readTargeting(session, channelId, messageIds, [
+  final aux = await _readTargeting(query, channelId, messageIds, [
     ...NostrFilters.channelAuxKinds,
     if (includeEdits) EventKind.streamMessageEdit,
   ]);
@@ -172,7 +200,7 @@ Future<List<NostrEvent>> readChannelMessageAux(
   ];
   if (deletableIds.isEmpty) return aux;
   final removed = await _readTargeting(
-    session,
+    query,
     channelId,
     deletableIds,
     _deletionKinds,
@@ -184,7 +212,7 @@ Future<List<NostrEvent>> readChannelMessageAux(
 /// deletions that target them with no channel, [_auxTargetBatch] targets
 /// per read. See [NostrFilters.channelAux].
 Future<List<NostrEvent>> _readTargeting(
-  RelaySessionNotifier session,
+  _QueryEvents query,
   String channelId,
   List<String> eventIds,
   List<int> kinds,
@@ -193,12 +221,12 @@ Future<List<NostrEvent>> _readTargeting(
   for (var start = 0; start < eventIds.length; start += _auxTargetBatch) {
     final batch = eventIds.skip(start).take(_auxTargetBatch).toList();
     final inChannel = await _readAllAux(
-      session,
+      query,
       batch,
       kinds,
       channelId: channelId,
     );
-    final deletions = await _readAllAux(session, batch, _deletionKinds);
+    final deletions = await _readAllAux(query, batch, _deletionKinds);
     for (final event in [...inChannel, ...deletions]) {
       byId[event.id] = event;
     }
@@ -209,7 +237,7 @@ Future<List<NostrEvent>> _readTargeting(
 /// Every [NostrFilters.channelAux] event of [kinds] for [eventIds], page
 /// by page.
 Future<List<NostrEvent>> _readAllAux(
-  RelaySessionNotifier session,
+  _QueryEvents query,
   List<String> eventIds,
   List<int> kinds, {
   String? channelId,
@@ -217,7 +245,7 @@ Future<List<NostrEvent>> _readAllAux(
   final events = <NostrEvent>[];
   ChannelPageCursor? cursor;
   for (var page = 0; page < _maxAuxPages; page++) {
-    final read = await session.queryRelay([
+    final read = await query([
       NostrFilters.channelAux(
         eventIds,
         channelId: channelId,

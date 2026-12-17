@@ -1732,7 +1732,7 @@ void main() {
         .map((event) => event.id)
         .toList();
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -1817,7 +1817,7 @@ void main() {
         .map((event) => event.id)
         .toList();
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -1887,7 +1887,7 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -1977,10 +1977,20 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    final held = relaySession.holdAux = Completer<void>();
+    final provider = channelMessagesProvider(_channelId);
+    final listener = container.listen(provider, (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
+    expect(relaySession.auxFilters, hasLength(1));
+    listener.close();
+    held.complete();
+    await _pumpEventQueue();
+    expect(relaySession.auxFilters, hasLength(1));
 
+    container.listen(provider, (_, _) {});
+    await _pumpEventQueue();
+    expect(relaySession.noticeFilters, hasLength(1));
     final reactionReads = relaySession.auxFilters
         .where((filter) => filter.kinds.contains(EventKind.reaction))
         .toList();
@@ -2025,7 +2035,7 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -2076,7 +2086,7 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -2117,7 +2127,7 @@ void main() {
       ]);
       final container = _buildContainer(relaySession);
       addTearDown(container.dispose);
-      container.read(channelMessagesProvider(_channelId));
+      container.listen(channelMessagesProvider(_channelId), (_, _) {});
       await relaySession.subscribed;
       await _pumpEventQueue();
       expect(relaySession.noticeFilters, hasLength(1));
@@ -2160,7 +2170,7 @@ void main() {
         final container = _buildContainer(relaySession);
         addTearDown(container.dispose);
 
-        container.read(channelMessagesProvider(_channelId));
+        container.listen(channelMessagesProvider(_channelId), (_, _) {});
         await relaySession.subscribed;
         await _pumpEventQueue();
         expect(relaySession.noticeFilters, hasLength(1));
@@ -2181,6 +2191,7 @@ void main() {
         expect(relaySession.noticeFilters, hasLength(2));
         expect(relaySession.noticeFilters.first.since, 100);
         expect(relaySession.noticeFilters.last.since, isNull);
+        expect(relaySession.noticeFilters.last.until, fails ? null : 99);
         expect(
           container
               .read(channelMessagesProvider(_channelId))
@@ -2213,7 +2224,7 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -2265,7 +2276,7 @@ void main() {
         ]);
         final container = _buildContainer(relaySession);
         addTearDown(container.dispose);
-        container.read(channelMessagesProvider(_channelId));
+        container.listen(channelMessagesProvider(_channelId), (_, _) {});
         await relaySession.subscribed;
         await _pumpEventQueue();
         final notifier = container.read(
@@ -8457,6 +8468,7 @@ class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
   /// Notice reaction and deletion reads ([NostrFilters.channelAux]), kept
   /// apart from [queryFilters].
   /// They answer from [auxEvents] the way the relay does.
+  Completer<void>? holdAux;
   final List<NostrFilter> auxFilters = [];
   final List<NostrEvent> auxEvents = [];
   final List<void Function(NostrEvent)> _listeners = [];
@@ -8509,6 +8521,7 @@ class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
         )) {
       final filter = filters.single;
       auxFilters.add(filter);
+      if (holdAux != null) await holdAux!.future;
       // As for a system channel (NIP-CL): a read sees the channel's events
       // only when it names the channel in `#h`, and sees events with no
       // channel only when it does not.

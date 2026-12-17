@@ -80,14 +80,14 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// Reactions to [_notices] and deletions of those reactions.
   final Map<String, NostrEvent> _noticeAux = {};
 
-  /// Where the next older notice read starts: null before the first read.
+  /// Full pages continue by ID. Short pages cover every ID since a second.
   ChannelPageCursor? _noticeCursor;
-  bool _noticesReachedStart = false;
+  int? _noticeCoveredSince;
+  Completer<void>? _noticeWait;
 
   /// The init a notice read is running for, so only one runs per window.
   int? _noticeFillVersion;
 
-  /// Whether a page loaded while a notice read ran, so the read runs again.
   bool _noticeFillAgain = false;
   final Set<String> _liveSummaryRootsDuringInitialWindowQuery = {};
 
@@ -308,6 +308,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     });
     ref.onResume(() {
       _hasListeners = true;
+      _wakeNoticeReader();
       _liveDetachTimer?.cancel();
       _liveDetachTimer = null;
       if (_liveDetached) {
@@ -323,6 +324,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     });
     ref.onDispose(() {
       _initVersion++;
+      _wakeNoticeReader();
       _liveDetachTimer?.cancel();
       _liveDetachTimer = null;
       _deletionOwnerQueue.pause();
@@ -349,7 +351,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _notices.clear();
     _noticeAux.clear();
     _noticeCursor = null;
-    _noticesReachedStart = false;
+    _noticeCoveredSince = null;
     _noticeFillAgain = false;
     // A reconnect window can lag a confirmed thread query and contains only
     // top-level rows. Keep known replies as summary evidence, including their
@@ -1130,6 +1132,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _liveDetached = true;
     // Retire an unfinished init so its subscription can't install later.
     _initVersion++;
+    _wakeNoticeReader();
     _initInFlight = false;
     _initialWindowQueryInFlight = false;
     _liveSummaryRootsDuringInitialWindowQuery.clear();
