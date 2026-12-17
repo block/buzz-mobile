@@ -388,6 +388,40 @@ void _forumUnavailableTextJourneys() {
       await _unmount(tester);
     });
 
+    testWidgets('an answer that comes after newer posts took the post\'s '
+        'place among the fifty kept changes nothing', (tester) async {
+      final relay = await _deleteOnlyEditSeen(tester);
+      List<String> listed() => [
+        for (final post in ProviderScope.containerOf(
+          tester.element(find.byType(ForumPostsView)),
+        ).read(forumPostListProvider(_channelId)))
+          post.textUnavailable ? _unavailable : post.content,
+      ];
+      expect(listed(), [_unavailable]);
+
+      for (var n = 0; n < 50; n++) {
+        relay.emit(_desktopPost(100 + n, 'Post $n', createdAt: 1000 + n));
+      }
+      await _elapse(tester, seconds: 1);
+      expect(listed(), hasLength(50));
+      expect(listed(), isNot(contains(_unavailable)));
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+
+      // The answer is not kept for later. The channel still holds the
+      // post, so it shows again once there is room for it, judged anew
+      // from what the channel holds: the post, and its one deleted edit.
+      relay.emit(_deletion(700, names: 100, createdAt: 2000));
+      await _elapse(tester, seconds: 1);
+      expect(listed(), hasLength(50));
+      expect(listed().last, 'Original text');
+      expect(listed(), isNot(contains('Earlier edit')));
+      expect(relay.lookupRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
     testWidgets('an answer that comes after another account signs in '
         'changes nothing', (tester) async {
       final relay = await _deleteLaterEdit(tester);
