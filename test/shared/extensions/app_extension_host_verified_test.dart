@@ -354,10 +354,10 @@ void main() {
       expect(harness.relay.closes, isEmpty);
 
       auth.complete();
-      await tester.pumpAndSettle();
+      // Through the reconnect, so the replacement socket is covered too.
+      await harness.finish(tester);
       expect(_sinces(harness.relay.reqs), isEmpty);
       expect(harness.relay.closes, isEmpty);
-      await harness.finish(tester);
     });
 
     testWidgets('verified: $verified, a relay refusing the first REQ gets no '
