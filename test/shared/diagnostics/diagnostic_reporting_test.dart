@@ -697,6 +697,11 @@ void main() {
           step: 'identityLookup',
           cause: 'account.denied.http403.unknown',
         ));
+        expect(
+          metrics.sent.keys.where((key) => key.startsWith('user.')),
+          isEmpty,
+        );
+        expect(metrics.sent['install.id'], 'installation');
         expect(metrics.sent['outcome'], 'failed');
         expect(metrics.sent['join.step'], 'identityLookup');
         expect(metrics.sent['join.cause'], 'account.denied.http403.unknown');
@@ -815,7 +820,12 @@ class _SignInMetrics extends Fake implements SentryMetrics {
         name: name,
         value: value,
         traceId: SentryId.newId(),
-        attributes: attributes!,
+        attributes: {
+          ...attributes!,
+          'install.id': SentryAttribute.string('installation'),
+          'user.id': SentryAttribute.string('previous'),
+          'user.name': SentryAttribute.string('old'),
+        },
       ),
     );
     sent = metric.attributes.map(

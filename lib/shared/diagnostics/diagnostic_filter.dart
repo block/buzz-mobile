@@ -227,6 +227,7 @@ abstract final class DiagnosticFilter {
     final contexts = event.contexts;
     // Rebuild from typed, event-local evidence after removing SDK contexts.
     if (hint?.get(refusalHint) case final List<IdentityRefusal> refusals) {
+      event.user = null;
       for (final refusal in refusals) {
         if (refusal.status != 401 && refusal.status != 403) continue;
         contexts[refusal.sessionCheck ? 'session_check' : 'identity_lookup'] = {
@@ -306,13 +307,18 @@ abstract final class DiagnosticFilter {
 
   /// Filters a count.
   static SentryMetric filterMetric(SentryMetric metric) {
-    metric.attributes.removeWhere(
-      (key, _) =>
-          !allowsAttribute(key) &&
-          !(metric.name == 'organization.sign_in' &&
-              (key == 'account.subject' ||
-                  OrganizationJoinTags.tags.contains(key))),
-    );
+    final signIn = metric.name == 'organization.sign_in';
+    metric.attributes.removeWhere((key, _) {
+      // The SDK may still have the previous member on its scope.
+      if (signIn) {
+        if (key.startsWith('user.')) return true;
+        if (key == 'account.subject' ||
+            OrganizationJoinTags.tags.contains(key)) {
+          return false;
+        }
+      }
+      return !allowsAttribute(key);
+    });
 
     return metric;
   }

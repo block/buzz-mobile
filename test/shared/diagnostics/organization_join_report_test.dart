@@ -27,6 +27,7 @@ void main() {
       ..transport = transport
       ..sendClientReports = false;
     hub = Hub(options);
+    hub.configureScope((scope) => scope.setUser(SentryUser(id: 'previous')));
   });
   tearDown(() => hub.close());
 
@@ -145,6 +146,7 @@ void main() {
         await pumpEventQueue();
         final sent = transport.events.single;
         expect(sent['level'], 'info');
+        expect(jsonEncode(sent), isNot(contains('previous')));
         expect(sent['contexts']['identity_lookup'], {
           'http_status': 401,
           if (header == '0123456789ABCDEF-SFO') 'cf_ray': '0123456789abcdef',
@@ -166,6 +168,15 @@ void main() {
 
   test('a report is tagged with its step and cause, is about the bound key, '
       'and is grouped by step and cause', () async {
+    await hub.captureException(
+      OrganizationJoinFailure(
+        step: OrganizationJoinStep.identityLookup,
+        cause: 'account.unavailable.timedOut',
+      ),
+      stackTrace: StackTrace.current,
+    );
+    expect(jsonEncode(transport.events.single), isNot(contains('previous')));
+    transport.events.clear();
     const pubkey =
         'aa00000000000000000000000000000000000000000000000000000000000001';
     await hub.captureException(
