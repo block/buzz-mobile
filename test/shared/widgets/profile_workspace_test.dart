@@ -1,5 +1,6 @@
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'dart:async';
+import 'package:buzz/features/profile/profile_sheet_layout.dart';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
@@ -98,6 +99,7 @@ void main() {
         expect(tester.getRect(control).bottom, lessThanOrEqualTo(621));
         expect(tester.getRect(control).right, lessThanOrEqualTo(540));
       }
+      expect(tester.getRect(close).right, lessThanOrEqualTo(540 - 76));
       tester.widget<IosGlassNavigationButton>(close).onPressed!();
       await tester.pumpAndSettle();
       expect(find.text('Share'), findsNothing);
@@ -124,6 +126,8 @@ void main() {
         tester.view.viewPadding = const FakeViewPadding(left: 76);
         const channel = MethodChannel('buzz/profile_sheet');
         final messenger = tester.binding.defaultBinaryMessenger;
+        final photo = ValueNotifier(false);
+        addTearDown(photo.dispose);
         final restored = Completer<bool>();
         final sizes = <Size>[];
         const cover = Size(466, 678);
@@ -140,44 +144,58 @@ void main() {
           tester.view.reset();
         });
         await tester.pumpWidget(
-          MaterialApp(
-            builder: (_, child) => ProfileWorkspace(child: child!),
-            home: Builder(
-              builder: (context) => TextButton(
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => LayoutBuilder(
-                      builder: (context, box) {
-                        sizes.addAll([box.biggest, MediaQuery.sizeOf(context)]);
-                        if (box.biggest == window) {
-                          expect(
-                            ProfileWorkspace.windowSizeOf(context),
-                            window,
-                          );
-                          expect(MediaQuery.viewPaddingOf(context).left, 76);
-                        }
-                        return AppKeyboardShortcuts(
-                          enabled: usesConversationPanes(context),
-                          actionFor: (_) => null,
-                          onBackWhenCovered: () {
-                            unawaited(Navigator.of(context).maybePop());
-                            return true;
-                          },
-                          child: TextButton(
-                            onPressed: () => showNativeProfileSheet<void>(
-                              context: context,
-                              centered: true,
-                              builder: (_) => const Text('Sheet'),
-                              fallback: () async {},
+          ProviderScope(
+            child: MaterialApp(
+              builder: (_, child) => ProfileWorkspace(child: child!),
+              home: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => LayoutBuilder(
+                        builder: (context, box) {
+                          sizes.addAll([
+                            box.biggest,
+                            MediaQuery.sizeOf(context),
+                          ]);
+                          if (box.biggest == window) {
+                            expect(
+                              ProfileWorkspace.windowSizeOf(context),
+                              window,
+                            );
+                            expect(MediaQuery.viewPaddingOf(context).left, 76);
+                          }
+                          return AppKeyboardShortcuts(
+                            enabled: usesConversationPanes(context),
+                            actionFor: (_) => null,
+                            onBackWhenCovered: () {
+                              unawaited(Navigator.of(context).maybePop());
+                              return true;
+                            },
+                            child: TextButton(
+                              onPressed: () => showNativeProfileSheet<void>(
+                                context: context,
+                                centered: true,
+                                builder: (_) => ValueListenableBuilder<bool>(
+                                  valueListenable: photo,
+                                  builder: (_, open, _) => ProfileSheetLayout(
+                                    hero: const Text('Sheet'),
+                                    body: const SizedBox(height: 200),
+                                    photoOpen: open,
+                                    enlargedPhoto: const Text('Photo'),
+                                    onPhotoBack: () => photo.value = false,
+                                  ),
+                                ),
+                                fallback: () async {},
+                              ),
+                              child: const Text('Open'),
                             ),
-                            child: const Text('Open'),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
                   ),
+                  child: const Text('Search'),
                 ),
-                child: const Text('Search'),
               ),
             ),
           ),
@@ -199,9 +217,21 @@ void main() {
             (_) {},
           );
         } else {
-          await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-          await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
-          await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+          Future<void> back() async {
+            await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+            await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
+            await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+            await tester.pumpAndSettle();
+          }
+
+          photo.value = true;
+          await tester.pumpAndSettle();
+          expect(find.text('Photo'), findsOneWidget);
+          await back();
+          expect(photo.value, isFalse);
+          expect(find.text('Photo'), findsNothing);
+          expect(find.text('Sheet'), findsOneWidget);
+          await back();
         }
         await tester.pumpAndSettle();
         expect(find.text('Sheet'), findsNothing);

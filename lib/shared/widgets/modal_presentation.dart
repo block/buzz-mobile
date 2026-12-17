@@ -136,8 +136,8 @@ Future<T?> showBuzzModalBottomSheet<T>({
                   child: SafeArea(
                     top: false,
                     bottom: false,
-                    left: fullWidth && padHorizontal,
-                    right: fullWidth && padHorizontal,
+                    left: (fullWidth || localProfile) && padHorizontal,
+                    right: (fullWidth || localProfile) && padHorizontal,
                     child: _SheetContent(
                       title: title,
                       showCloseButton: showCloseButton,
