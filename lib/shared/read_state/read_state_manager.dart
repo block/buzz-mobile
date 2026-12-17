@@ -296,6 +296,10 @@ class ReadStateManager {
   // Whether the newest snapshot read succeeded. A publish that skips its own
   // snapshot clears [syncError] only on this evidence.
   bool _lastSnapshotSucceeded = false;
+  // Whether every one of the account's own read-state and unread records in
+  // the newest successful snapshot decrypted and decoded. One that didn't
+  // holds state this device never loaded.
+  bool _snapshotComplete = true;
   // The error a failed snapshot read set: a later successful read clears
   // only this one, not a publish or capacity error.
   Object? _snapshotError;
@@ -660,9 +664,13 @@ class ReadStateManager {
       final events = await _relaySession!.fetchReadStateSnapshot();
       final decrypt = await _crypto.prefetch(events);
       if (_disposed || !_servesThisCommunity) return false;
-      final newest = _settleSnapshot(read, succeeded: true);
-      _mergeEvents(events, decrypt: decrypt);
-      if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+      final newest = _settleSnapshot(read);
+      final complete = _mergeEvents(events, decrypt: decrypt);
+      if (newest) {
+        _snapshotComplete = complete;
+        if (!complete) _onChanged();
+        _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+      }
       _followsLoaded = true;
       _applySeedBaseline();
       _retryRefusedReadingClears();
@@ -687,7 +695,7 @@ class ReadStateManager {
       _onChanged();
       return true;
     } catch (error) {
-      if (_settleSnapshot(read, succeeded: false)) {
+      if (_settleSnapshot(read, error: error)) {
         syncError = error;
         _snapshotError = error;
       }
@@ -698,20 +706,15 @@ class ReadStateManager {
     }
   }
 
-  /// Records snapshot read [read]'s outcome unless a newer read already
-  /// settled. Returns whether it was recorded.
-  bool _settleSnapshot(int read, {required bool succeeded}) {
-    if (read < _newestSettledSnapshot) return false;
-    _newestSettledSnapshot = read;
-    _lastSnapshotSucceeded = succeeded;
-    return true;
-  }
-
-  void _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
-    if (!_servesThisCommunity) return;
+  /// Merges [events]. Returns whether each of the account's own read-state
+  /// and unread records among them decrypted and decoded.
+  bool _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
+    if (!_servesThisCommunity) return true;
     decrypt ??= _crypto.decrypt;
+    var complete = true;
     for (final event in events) {
-      if (event.pubkey.toLowerCase() == pubkey.toLowerCase()) {
+      final mine = event.pubkey.toLowerCase() == pubkey.toLowerCase();
+      if (mine) {
         if (threadFollowsSlotOf(event) case final slot?) {
           _mergeFollowEvent(event, slot, decrypt);
           continue;
@@ -723,7 +726,10 @@ class ReadStateManager {
         decrypt: decrypt,
         blobMemo: _crypto.memoBlob,
       );
-      if (decoded == null) continue;
+      if (decoded == null) {
+        complete &= !mine || !_isRecord(event);
+        continue;
+      }
       if (_isPlausibleCreatedAt(event.createdAt)) {
         _maxFetchedCreatedAt = max(_maxFetchedCreatedAt, event.createdAt);
       }
@@ -773,6 +779,7 @@ class ReadStateManager {
         }
       }
     }
+    return complete;
   }
 
   /// Whether the live subscription is open on the session's current build.
@@ -955,11 +962,21 @@ class ReadStateManager {
         } catch (error) {
           // Retry on the same backoff as a failed sync; the retry re-syncs
           // and publishes the journaled marks.
-          if (_settleSnapshot(read, succeeded: false)) _snapshotError = error;
+          if (_settleSnapshot(read, error: error)) _snapshotError = error;
           _retrySnapshotUnlessPermanent(error);
           rethrow;
         }
-        final newest = _settleSnapshot(read, succeeded: true);
+        final merges =
+            _servesThisCommunity &&
+            _ownsJournal &&
+            (!_disposed || allowDisposed);
+        // A snapshot this manager won't merge, or one from a connection
+        // that has since changed, is thrown away undecoded, so it settles
+        // nothing: the gate keeps the verdict of the last snapshot that was
+        // merged, or failed.
+        if (!merges) return;
+        checkConnection?.call();
+        final newest = _settleSnapshot(read);
         if (newest) {
           // This read was the retry the backoff timer was waiting to make.
           _snapshotRetryAttempt = 0;
@@ -968,15 +985,12 @@ class ReadStateManager {
           if (identical(syncError, _snapshotError)) syncError = null;
           _snapshotError = null;
         }
-        if (!_servesThisCommunity ||
-            !_ownsJournal ||
-            (_disposed && !allowDisposed)) {
-          return;
-        }
-        checkConnection?.call();
         snapshot = events;
-        _mergeEvents(events, decrypt: decrypt);
-        if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+        final complete = _mergeEvents(events, decrypt: decrypt);
+        if (newest) {
+          _snapshotComplete = complete;
+          _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+        }
         _followsLoaded = recovered = true;
         _applySeedBaseline();
         _retryRefusedReadingClears();

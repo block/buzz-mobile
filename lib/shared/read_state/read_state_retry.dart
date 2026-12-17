@@ -33,6 +33,12 @@ extension ReadStateRetry on ReadStateManager {
       !_followsLoaded &&
       !_remoteUnsupported;
 
+  /// Whether the newest snapshot read succeeded and each of the account's
+  /// own read-state and unread records in it decrypted and decoded. Unlike
+  /// [syncError], which publish and capacity failures set too, only a
+  /// snapshot moves it.
+  bool get snapshotRead => _lastSnapshotSucceeded && _snapshotComplete;
+
   /// Retry now after a failed sync: the remote snapshot again if the last one
   /// failed, else any unpublished state. Does nothing while in sync.
   Future<void> retrySync() async {
@@ -62,6 +68,15 @@ extension ReadStateRetry on ReadStateManager {
     }
     _remoteUnsupported = true;
     _applySeedBaseline();
+  }
+
+  /// Records snapshot read [read]'s outcome, a success or [error], unless a
+  /// newer read already settled.
+  bool _settleSnapshot(int read, {Object? error}) {
+    if (read < _newestSettledSnapshot) return false;
+    _newestSettledSnapshot = read;
+    _lastSnapshotSucceeded = error == null;
+    return true;
   }
 
   void _scheduleSnapshotRetry() {
@@ -192,3 +207,8 @@ extension ReadStateRetry on ReadStateManager {
     return false;
   }
 }
+
+/// A read-state or unread record, as opposed to a follow slot or another
+/// application's event.
+bool _isRecord(NostrEvent event) =>
+    hasValidReadStateTags(event) || hasValidUnreadStateTags(event);
