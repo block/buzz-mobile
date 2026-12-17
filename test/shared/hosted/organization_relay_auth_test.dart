@@ -216,14 +216,16 @@ void main() {
       expect(lookups, 1);
     });
 
-    for (final (lateSuccess, newWaiter, cold) in [
-      (true, false, false),
-      (false, false, false),
-      (false, true, false),
-      (true, false, true),
+    for (final (lateSuccess, newWaiter, cold, inBrowser) in [
+      (true, false, false, false),
+      (false, false, false, false),
+      (false, true, false, false),
+      (true, false, true, false),
+      (true, false, false, true),
+      (false, false, false, true),
     ]) {
       test(
-        'both old calls stop after a login switch (late success: $lateSuccess, new waiter: $newWaiter, cold: $cold)',
+        'both old calls stop after a login switch (late success: $lateSuccess, new waiter: $newWaiter, cold: $cold, browser open: $inBrowser)',
         () async {
           final started = Completer<void>();
           final release = Completer<void>();
@@ -273,8 +275,12 @@ void main() {
           final waiting = auth.headers(relay);
           if (cold) await started.future;
           await client.clearLocalSession();
-          await saveSession('other', 'second');
-          expect((await client.restore())?.subject, 'other');
+          Future<void> replaceLogin() async {
+            await saveSession('other', 'second');
+            expect((await client.restore())?.subject, 'other');
+          }
+
+          if (!inBrowser) await replaceLogin();
           final next = newWaiter ? auth.headers(relay) : null;
           final stopped = [
             for (final call in [first, waiting])
@@ -282,6 +288,10 @@ void main() {
           ];
           release.complete();
           await Future.wait(stopped);
+          if (inBrowser) {
+            expect(auth.failure, isNull);
+            await replaceLogin();
+          }
           if (!newWaiter) {
             expect(issuers, ['org-secret', if (lateSuccess) 'org-secret']);
           }

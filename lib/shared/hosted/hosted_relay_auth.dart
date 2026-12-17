@@ -517,10 +517,13 @@ class HostedRelayAuth extends ChangeNotifier {
       }
       return token;
     } on AccountFailure catch (error) {
-      // A late refusal must not put a different login into recovery. A
-      // recheck that expired this login still needs signed-out handling.
-      if (issuingLogin != account.relayLogin &&
-          (account.account != null || !identical(account, organization))) {
+      // A browser switch leaves no account until the callback arrives.
+      // Only a session expiry belongs in organization recovery during that gap.
+      final expired =
+          identical(account, organization) &&
+          account.account == null &&
+          error == AccountFailure.signedOut;
+      if (issuingLogin != account.relayLogin && !expired) {
         throw AccountFailure.denied;
       }
       // Issuers run in parallel, so a failure that started before another
