@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/top_edge_fade.dart';
 
 import 'dart:async';
@@ -153,8 +154,7 @@ class SearchPage extends HookConsumerWidget {
         usesConversationPanes(
           context,
           strip: toolbar?.strip,
-          windowSize:
-              View.of(context).physicalSize / View.of(context).devicePixelRatio,
+          windowSize: ProfileWorkspace.windowSizeOf(context),
         );
     return DuoToolbarPortal(
       strip: toolbar?.strip,

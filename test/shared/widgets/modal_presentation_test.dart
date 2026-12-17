@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'dart:async';
 import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';

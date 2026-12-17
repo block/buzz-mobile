@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/utility_surface_theme.dart';
 import 'profile_sheet_bottom_inset.dart';
+import 'profile_workspace.dart';
 import 'duo_toolbar.dart';
 
 const _channel = MethodChannel('buzz/profile_sheet');
@@ -22,82 +23,6 @@ final _sessions =
         ValueNotifier<double> offset,
       })
     >{};
-
-// UIKit lends the single Flutter view to a narrow form sheet. Keep the
-// covered workspace and its keyboard shortcuts at the original window size
-// until the surface has returned, including the first frame after a swipe.
-final _coveredWindow =
-    ValueNotifier<({int id, MediaQueryData media, Size size})?>(null);
-
-class ProfileWorkspace extends StatelessWidget {
-  const ProfileWorkspace({required this.child, super.key});
-  final Widget child;
-
-  // Pane-local MediaQuery sizes cannot identify the full workspace.
-  static Size? heldSizeOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_WorkspaceSize>()?.size;
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: _coveredWindow,
-    child: child,
-    builder: (context, window, child) => _WorkspaceSize(
-      size: window?.media.size,
-      child: MediaQuery(
-        data: window?.media ?? MediaQuery.of(context),
-        child: _SizedViewport(size: window?.size, child: child!),
-      ),
-    ),
-  );
-}
-
-class _WorkspaceSize extends InheritedWidget {
-  const _WorkspaceSize({required this.size, required super.child});
-  final Size? size;
-  @override
-  bool updateShouldNotify(_WorkspaceSize oldWidget) => size != oldWidget.size;
-}
-
-class _SizedViewport extends StatelessWidget {
-  const _SizedViewport({required this.size, required this.child});
-  final Size? size;
-  final Widget child;
-  @override
-  Widget build(BuildContext context) => OverflowBox(
-    alignment: Alignment.topLeft,
-    minWidth: size?.width,
-    maxWidth: size?.width,
-    minHeight: size?.height,
-    maxHeight: size?.height,
-    child: child,
-  );
-}
-
-// Only the presented route follows the live Flutter surface. All routes below
-// it (including Search and its nested navigator) retain window constraints.
-class _ProfileViewport extends StatelessWidget {
-  const _ProfileViewport({required this.child});
-  final Widget child;
-  @override
-  Widget build(BuildContext context) => MediaQuery.fromView(
-    view: View.of(context),
-    child: Builder(
-      builder: (context) {
-        final size = MediaQuery.sizeOf(context);
-        return _SizedViewport(
-          size: Size(
-            size.width,
-            (size.height - ProfileSheetBottomInset.of(context)).clamp(
-              0.0,
-              size.height,
-            ),
-          ),
-          child: child,
-        );
-      },
-    ),
-  );
-}
 
 /// External navigation must land on the full-screen app after UIKit restores it.
 Future<void>? dismissNativeProfilesForNavigation() {
@@ -235,7 +160,7 @@ Future<T?> showNativeProfileSheet<T>({
     ),
   );
   final route = _ProfileRoute<T>(
-    pageBuilder: (_, _, _) => centered ? _ProfileViewport(child: page) : page,
+    pageBuilder: (_, _, _) => centered ? ProfileWorkspace.viewport(page) : page,
   );
   _channel.setMethodCallHandler((call) async {
     final args = call.arguments as Map;
@@ -299,14 +224,7 @@ Future<T?> showNativeProfileSheet<T>({
     }
     if (cancelled || !context.mounted || !navigator.mounted) return null;
     if (presented) {
-      if (centered) {
-        final root = navigator.context;
-        _coveredWindow.value = (
-          id: id,
-          media: root.getInheritedWidgetOfExactType<MediaQuery>()!.data,
-          size: root.size!,
-        );
-      }
+      if (centered) ProfileWorkspace.hold(id, navigator.context);
       final closed = navigator.push(route);
       pushed = true;
       // Insert the marker in the push build so it rides the profile's first
@@ -346,7 +264,7 @@ Future<T?> showNativeProfileSheet<T>({
         });
         // Reattach first. A fold or rotation may have changed the window
         // while UIKit was presenting the sheet. Render that size under cover.
-        if (_coveredWindow.value?.id == id) _coveredWindow.value = null;
+        ProfileWorkspace.release(id);
         if (needsFrame == true) {
           try {
             final binding = WidgetsBinding.instance;
@@ -363,7 +281,7 @@ Future<T?> showNativeProfileSheet<T>({
         }
       }
     } finally {
-      if (_coveredWindow.value?.id == id) _coveredWindow.value = null;
+      ProfileWorkspace.release(id);
       _sessions.remove(id);
       restored.complete();
     }
