@@ -12,6 +12,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
+import 'package:buzz/features/forum/forum_channel_posts.dart';
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
 import 'package:buzz/features/forum/forum_posts_view.dart';
@@ -22,7 +23,9 @@ import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/channels/saved_message_store.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/relay/relay_author_provider.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
@@ -32,6 +35,7 @@ part 'forum_channel_retry_journeys.dart';
 part 'forum_list_journeys.dart';
 part 'forum_list_status_room_journeys.dart';
 part 'forum_reply_draft.dart';
+part 'forum_stored_edit_journeys.dart';
 part 'forum_test_support.dart';
 part 'forum_thread_journeys.dart';
 
@@ -195,6 +199,7 @@ void main() {
 
   _forumChannelRetryJourneys();
   _forumListJourneys();
+  _forumStoredEditJourneys();
   _forumThreadJourneys();
 
   group('ForumPostCard', () {

@@ -240,11 +240,13 @@ class _ChannelPage extends ConsumerWidget {
 Widget _buildForumList(
   _ForumRelay relay, {
   Duration? Function(int retryCount, Object error) retry = relayProviderRetry,
+  List<Override> overrides = const [],
 }) => _buildLiveForum(
   relay,
   _ChannelPage(currentPubkey: relay.keys.public),
   retry: retry,
   overrides: [
+    ...overrides,
     relayConfigProvider.overrideWithBuild(
       (_, _) => RelayConfig(
         baseUrl: 'https://relay.example.org',

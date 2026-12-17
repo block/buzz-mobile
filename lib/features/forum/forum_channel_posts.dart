@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/channel_history_source.dart';
@@ -48,10 +49,13 @@ typedef ForumChannelPosts = ({
 ///
 /// A post shows as the channel timeline would show it: with the edit
 /// [winningEdits] accepts for it applied, and left out when a deletion
-/// event names it. A post stays once loaded, with the edits of it, when a
-/// later read of the channel leaves it out. It goes when a deletion event
-/// names it, when newer posts fill the list, when the relay refuses access
-/// to the channel, and when the account or the community changes.
+/// event names it. A post stays once loaded, with the one edit that wins
+/// for it, when a later read of the channel leaves it out. That edit is
+/// judged again on every publish, so it stops showing once the evidence
+/// its authority rests on no longer supports it. A post goes when a
+/// deletion event names it, when newer posts fill the list, when the relay
+/// refuses access to the channel, and when the account or the community
+/// changes.
 final forumChannelPostsProvider =
     NotifierProvider.family<
       ForumChannelPostsNotifier,
@@ -68,8 +72,13 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// community.
   Object? _historyOwner;
 
-  /// The posts shown and the edits that name them, by event id.
-  var _kept = <String, NostrEvent>{};
+  /// The posts shown, by event id, each with at most one edit of it.
+  ///
+  /// Bound: at most [_retainedPostLimit] posts, each with its original
+  /// event and one edit, so at most 100 events. An edit that lost to
+  /// another, or that the rules rejected, is not kept.
+  var _kept = <String, _KeptPost>{};
+  var _judgedEdits = 0;
   var _posts = const <ForumPost>[];
   var _history = ForumChannelHistory.pending;
 
@@ -103,8 +112,18 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     state = (posts: _posts, history: _history);
   }
 
+  /// How many events are kept from earlier publishes, and how many edits
+  /// the last publish judged, for tests that bound them.
+  @visibleForTesting
+  ({int keptEvents, int judgedEdits}) get debugEditWork => (
+    keptEvents:
+        _kept.length + _kept.values.where((kept) => kept.edit != null).length,
+    judgedEdits: _judgedEdits,
+  );
+
   void _forgetPosts() {
     _kept = {};
+    _judgedEdits = 0;
     _posts = const [];
   }
 
@@ -120,35 +139,53 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   }
 
   /// Merges [events], the channel's messages, with the posts and edits
-  /// retained from earlier, and retains the newest [_retainedPostLimit] posts
-  /// of the result with the edits that name them. Returns those posts.
+  /// kept from earlier, and keeps the newest [_retainedPostLimit] posts of
+  /// the result, each with the edit that wins for it. Returns those posts.
+  ///
+  /// Work per publish: one pass over [events] for its posts and edits and
+  /// one for its deletions, then the edit rules over those and the kept
+  /// events, which are at most 100. A kept post contributes one edit,
+  /// however many edits of it there have been.
   List<ForumPost> _mergeAndRetain(List<NostrEvent> events) {
-    // Only the posts, with what can change or remove one, are kept: the
+    // Only the posts, with what can change or remove one, are judged: the
     // list shows no replies, reactions or notices.
-    final loaded = {
-      ..._kept,
-      for (final event in events)
-        if (_isPost(event) || _changesPosts(event)) event.id: event,
-    }.values.toList();
-    final authority = watchEditAuthority(ref, loaded);
-    final deleted = deletionTargets(loaded);
-    final edits = winningEdits(
-      loaded,
+    final posts = <String, NostrEvent>{};
+    final edits = <String, NostrEvent>{};
+    for (final kept in _kept.values) {
+      posts[kept.post.id] = kept.post;
+      if (kept.edit case final edit?) edits[edit.id] = edit;
+    }
+    for (final event in events) {
+      if (_isPost(event)) {
+        posts.putIfAbsent(event.id, () => event);
+      } else if (event.kind == EventKind.streamMessageEdit) {
+        edits.putIfAbsent(event.id, () => event);
+      }
+    }
+    _judgedEdits = edits.length;
+    final judged = [...posts.values, ...edits.values];
+    final authority = watchEditAuthority(ref, judged);
+    final deleted = deletionTargets(events);
+    final winners = winningEdits(
+      judged,
       deletedIds: deleted,
       agentOwners: authority.owners,
       relayPubkey: authority.relayKey,
     );
-    final posts = ForumPost.newestFirst([
-      for (final event in loaded)
-        if (_isPost(event) && !deleted.contains(event.id))
-          _shownPost(event, winningEditOf(edits, event)),
+    final shown = ForumPost.newestFirst([
+      for (final post in posts.values)
+        if (!deleted.contains(post.id))
+          _shownPost(post, winningEditOf(winners, post)),
     ]).take(_retainedPostLimit).toList();
-    final ids = {for (final post in posts) post.eventId};
     _kept = {
-      for (final event in loaded)
-        if (ids.contains(event.id) || _editsOneOf(event, ids)) event.id: event,
+      for (final post in shown)
+        post.eventId: _KeptPost(
+          posts[post.eventId]!,
+          winners[post.eventId.toLowerCase()] ??
+              _undeleted(_kept[post.eventId]?.edit, deleted),
+        ),
     };
-    return ForumPost.keepUnchanged(_posts, posts);
+    return ForumPost.keepUnchanged(_posts, shown);
   }
 
   /// [event] as the list shows it, with [edit], the edit that wins for it,
@@ -177,14 +214,18 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       previous != next;
 }
 
-bool _changesPosts(NostrEvent event) =>
-    isDeletionEvent(event) || event.kind == EventKind.streamMessageEdit;
+/// A post the forum keeps, with at most one edit of it.
+class _KeptPost {
+  const _KeptPost(this.post, this.edit);
 
-bool _editsOneOf(NostrEvent event, Set<String> ids) =>
-    event.kind == EventKind.streamMessageEdit &&
-    event.tags.any(
-      (tag) =>
-          tag.length >= 2 &&
-          tag[0] == 'e' &&
-          ids.contains(tag[1].toLowerCase()),
-    );
+  final NostrEvent post;
+
+  /// The edit the shared rules last chose for [post]. It is judged again on
+  /// every publish, and stays while no other edit wins, so it shows again
+  /// if the evidence for its authority returns.
+  final NostrEvent? edit;
+}
+
+/// [edit], unless a deletion in [deleted] names it.
+NostrEvent? _undeleted(NostrEvent? edit, Set<String> deleted) =>
+    edit == null || deleted.contains(edit.id) ? null : edit;
