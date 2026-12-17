@@ -172,7 +172,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
 
   private func matchingPrivateKey(for community: PushLeaseCommunity) -> String? {
     guard let scope = BuzzNotificationCacheScope(community: community),
-      loadCommunities().contains(where: { BuzzNotificationCacheScope(community: $0) == scope })
+      loadCommunities().contains(where: {
+        BuzzNotificationCacheScope(community: $0) == scope
+          && $0.eligibilityInstallationId == community.eligibilityInstallationId
+      })
     else { return nil }
     return accountPrivateKey(for: community)
   }
@@ -225,16 +228,21 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         completion([], assertion)
         return
       }
-      completion(
-        Self.messages(
-          events: events.filter { event in
-            event.hasValidIDAndSignature()
-              && community.policies.contains { policy in
-                PushLeaseMatcher.matches(event: event, policy: policy)
-              }
-          },
-          community: community
-        ), assertion)
+      let candidates = Self.messages(
+        events: events.filter { event in
+          event.hasValidIDAndSignature()
+            && community.policies.contains { policy in
+              PushLeaseMatcher.matches(event: event, policy: policy)
+            }
+        },
+        community: community
+      )
+      guard let installation = community.eligibilityInstallationId else {
+        completion(candidates, assertion)
+        return
+      }
+      self.eligible(candidates, installation: installation, community: community,
+        relayURL: relayURL, privateKey: privateKey, assertion: assertion, completion: completion)
     }
   }
 
@@ -300,6 +308,61 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     retrySessions = []
     retryLock.unlock()
     sessions.forEach { $0.invalidateAndCancel() }
+  }
+
+  // Filter before claiming anything. Never fall back to the locally newest
+  // message when the installation requires a relay decision.
+  private func eligible(
+    _ messages: [VerifiedNostrEvent], installation: String, community: PushLeaseCommunity,
+    relayURL: URL, privateKey: String, assertion: BuzzRelayAssertion?,
+    completion: @escaping ([VerifiedNostrEvent], BuzzRelayAssertion?) -> Void
+  ) {
+    var seen = Set<String>()
+    let unique = messages.filter { seen.insert($0.id).inserted }
+    guard !unique.isEmpty, installation.utf8.count == 32,
+      installation.allSatisfy({ $0.isHexDigit && !$0.isUppercase }),
+      let url = URL(string: "/buzz/v1/push/eligible", relativeTo: relayURL)
+    else { completion([], assertion); return }
+
+    func batch(_ start: Int, _ allowed: [VerifiedNostrEvent]) {
+      self.retryLock.lock()
+      let cancelled = self.isCancelled
+      self.retryLock.unlock()
+      guard !cancelled, self.matchingPrivateKey(for: community) == privateKey,
+        self.isCurrent(assertion)
+      else { completion([], assertion); return }
+      guard start < unique.count else { completion(allowed, assertion); return }
+      let events = unique.dropFirst(start).prefix(64)
+      let ids = events.map { $0.id }
+      guard let body = try? JSONSerialization.data(withJSONObject: [
+        "installation_id": installation, "event_ids": ids
+      ] as [String: Any]),
+        let auth = try? NostrHTTPAuth.authorizationHeader(
+          url: url, method: "POST", body: body, privateKeyHex: privateKey)
+      else { completion([], assertion); return }
+      var request = URLRequest(url: url)
+      request.httpMethod = "POST"
+      request.httpBody = body
+      request.timeoutInterval = 4
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue(auth, forHTTPHeaderField: "Authorization")
+      request.setValue(assertion?.header, forHTTPHeaderField: "Nostr-Federated-Identity")
+      BuzzNotificationDownload.start(request: request, configuration: self.session.configuration,
+        maximumBytes: 8192, requiredStatus: 200) { result in
+        struct Verdict: Decodable { let eligible_event_ids: [String] }
+        guard case .success(let data) = result,
+          let verdict = try? JSONDecoder().decode(Verdict.self, from: data)
+        else { completion([], assertion); return }
+        let accepted = Set(verdict.eligible_event_ids)
+        let selected = events.filter { accepted.contains($0.id) }
+        guard selected.map({ $0.id }) == verdict.eligible_event_ids else {
+          completion([], assertion)
+          return
+        }
+        batch(start + events.count, allowed + selected)
+      }
+    }
+    batch(0, [])
   }
 
   private func send(

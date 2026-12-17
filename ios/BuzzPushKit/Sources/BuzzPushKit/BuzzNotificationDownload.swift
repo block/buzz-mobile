@@ -9,6 +9,7 @@ final class BuzzNotificationDownload: NSObject, URLSessionDataDelegate, @uncheck
     case challenged
     case empty, invalidResponse
   }
+  private var requiredStatus: Int?
   private let maximumBytes: Int
   private let completion: (Result<Data, Error>) -> Void
   private var received = Data()
@@ -22,9 +23,10 @@ final class BuzzNotificationDownload: NSObject, URLSessionDataDelegate, @uncheck
 
   static func start(
     request: URLRequest, configuration: URLSessionConfiguration,
-    maximumBytes: Int, completion: @escaping (Result<Data, Error>) -> Void
+    maximumBytes: Int, requiredStatus: Int? = nil, completion: @escaping (Result<Data, Error>) -> Void
   ) {
     let transfer = BuzzNotificationDownload(maximumBytes: maximumBytes, completion: completion)
+    transfer.requiredStatus = requiredStatus
     let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
     transfer.session = session
     session.dataTask(with: request).resume()
@@ -39,7 +41,7 @@ final class BuzzNotificationDownload: NSObject, URLSessionDataDelegate, @uncheck
       completionHandler(.cancel)
       return
     }
-    guard (200..<300).contains(response.statusCode) else {
+    guard (200..<300).contains(response.statusCode), requiredStatus == nil || requiredStatus == response.statusCode else {
       failure =
         BuzzRelayAssertionIssuer.isChallenge(response)
         ? Failure.challenged : Failure.status(response.statusCode)
