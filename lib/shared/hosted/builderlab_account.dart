@@ -205,6 +205,12 @@ class BuilderlabAccountClient {
   int get relayLogin => _relayLogin;
   int _relayLogin = 0;
 
+  // A socket may reconnect after a credential refresh for the same member.
+  // A sign-out breaks continuity even if that member signs back in.
+  int _firstLoginForMember = 0;
+  bool renewedSince(int login) =>
+      login >= _firstLoginForMember && login < _relayLogin && _account != null;
+
   /// Runs operations one at a time in call order, so a callback exchange that
   /// arrives during startup restore waits instead of failing.
   Future<T> _serial<T>(Future<T> Function() operation) {
@@ -379,6 +385,9 @@ class BuilderlabAccountClient {
         _account?.needsAccountSetup != verified.needsAccountSetup;
     if (reauthenticated || (_credential != null && _credential != credential)) {
       _relayLogin++;
+      if (_account?.subject != verified.subject) {
+        _firstLoginForMember = _relayLogin;
+      }
     }
     _credential = credential;
     // Assigned before notifying, so subject listeners see the new account.
@@ -617,7 +626,7 @@ class BuilderlabAccountClient {
           _credential = null;
           _unshared = null;
           _account = null;
-          _relayLogin++;
+          _firstLoginForMember = ++_relayLogin;
           if (!_disposed) {
             _subject.value = null;
             _sessionGeneration.value++;
@@ -674,7 +683,7 @@ class BuilderlabAccountClient {
     _credential = null;
     _unshared = null;
     _account = null;
-    _relayLogin++;
+    _firstLoginForMember = ++_relayLogin;
     if (!_disposed) {
       _subject.value = null;
       _sessionGeneration.value++;

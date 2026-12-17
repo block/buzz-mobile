@@ -268,6 +268,7 @@ class HostedRelayAuth extends ChangeNotifier {
     final client = _accountFor(config);
     if (client == null) return const {};
     final login = client.relayLogin;
+    final started = _sequence;
     try {
       if (_hostedOrigin(config, client) case final origin?
           when !await _requires(origin, fresh)) {
@@ -278,6 +279,25 @@ class HostedRelayAuth extends ChangeNotifier {
       // Cleanup still reaches a relay that does not enforce assertions; an
       // enforcing relay refuses, and the caller's durable retry tries again.
       if (background) return const {};
+      if (!_disposed &&
+          !identical(client, organization) &&
+          login != client.relayLogin) {
+        // Only a fresh socket for the same member may retry. Never resume
+        // this operation with another credential.
+        if (client.renewedSince(login)) throw AccountFailure.unavailable;
+        if (client.account == null) {
+          if (_failureSequence <= started || this.failure == null) {
+            _record(
+              config.baseUrl,
+              pubkeyFromNsec(config.nsec),
+              AccountFailure.signedOut,
+              ++_sequence,
+            );
+          }
+          throw AccountFailure.signedOut;
+        }
+        throw AccountFailure.denied;
+      }
       // Without an organization session, connect as before and let the relay
       // decide: an enforcing relay refuses, and sign-in is offered.
       if (failure == AccountFailure.signedOut &&
@@ -499,7 +519,8 @@ class HostedRelayAuth extends ChangeNotifier {
     } on AccountFailure catch (error) {
       // A late refusal must not put a different login into recovery. A
       // recheck that expired this login still needs signed-out handling.
-      if (account.account != null && issuingLogin != account.relayLogin) {
+      if (issuingLogin != account.relayLogin &&
+          (account.account != null || !identical(account, organization))) {
         throw AccountFailure.denied;
       }
       // Issuers run in parallel, so a failure that started before another
