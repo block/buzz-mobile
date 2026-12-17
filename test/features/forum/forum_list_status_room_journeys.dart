@@ -101,6 +101,8 @@ void _forumListStatusRoomJourneys() {
       );
       expect(hiddenRetry, findsOneWidget);
       expect(hiddenRetry.hitTestable(), findsNothing);
+      // The loading indicator it lays out is still: no animation runs.
+      expect(tester.binding.transientCallbackCount, 0);
       expect(spoken(tester), contains('Post 1'));
       for (final label in [
         'Retry',
