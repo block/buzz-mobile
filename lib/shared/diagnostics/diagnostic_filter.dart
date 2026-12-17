@@ -243,7 +243,9 @@ abstract final class DiagnosticFilter {
     // Add only typed evidence from this join after dropping SDK fields.
     if (event.throwable case final OrganizationJoinFailure failure) {
       if (failure.subject case final subject?
-          when subject.isNotEmpty && !subject.contains('@')) {
+          when subject.isNotEmpty &&
+              !subject.contains('@') &&
+              !subject.contains(_mayHoldUrl)) {
         event.tags = {...?event.tags, 'account.subject': subject};
       }
       for (final refusal in failure.refusals) {

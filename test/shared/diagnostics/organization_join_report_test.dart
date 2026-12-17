@@ -124,6 +124,31 @@ void main() {
   }
 
   test(
+    'join reports omit URL and email subjects throughout the event',
+    () async {
+      for (final subject in [
+        'https://example.org/id?token=private#fragment',
+        'private@example.org',
+        'id#fragment',
+      ]) {
+        await hub.captureException(
+          OrganizationJoinFailure(
+            step: OrganizationJoinStep.identityLookup,
+            cause: 'account.denied',
+            subject: subject,
+          ),
+          stackTrace: StackTrace.current,
+        );
+        final event = transport.events.single;
+        expect(event['tags'], isNot(contains('account.subject')));
+        expect(jsonEncode(event), isNot(contains('private')));
+        expect(jsonEncode(event), isNot(contains('fragment')));
+        transport.events.clear();
+      }
+    },
+  );
+
+  test(
     'lookup and recheck keep only their own status and validated Ray ID',
     () async {
       final reporter = SentryDiagnosticReporter(hub: hub);
