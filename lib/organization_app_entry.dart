@@ -47,11 +47,11 @@ class OrganizationAppEntry extends HookConsumerWidget {
       // Reports name the request that failed during this attempt, not before.
       account.lastUnavailableCause = null;
       account.lastRejectedRequest = null;
-      account.lastAssertedPubkey = null;
       // Read now: the identity sheet can report after this landing unmounts.
       final reporter = ref.read(diagnosticReporterProvider);
       // A failed session recheck can clear the verified account.
       final session = account.account;
+      account.clearAssertedPubkey(session);
       final lookup = RefusalEvidence();
       void report(
         String cause, [
@@ -65,7 +65,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
             subject: session?.subject,
             refusals: evidence?.refusals ?? const [],
             // A first join binds its key at the assertion.
-            pubkey: bound ?? account.lastAssertedPubkey,
+            pubkey: bound ?? account.assertedPubkeyFor(session),
           ),
           stackTrace ?? StackTrace.current,
           operation: DiagnosticOperation.organizationJoin,
@@ -77,10 +77,13 @@ class OrganizationAppEntry extends HookConsumerWidget {
 
       void reportFailure(Object failure, StackTrace stackTrace) {
         final error = failure is ProbeLookupFailure ? failure.error : failure;
-        final evidence = failure is ProbeLookupFailure
+        final candidate = failure is ProbeLookupFailure
             ? failure.lookup
             : step == OrganizationJoinStep.identityLookup
             ? lookup
+            : null;
+        final evidence = candidate != null && candidate.belongsTo(session)
+            ? candidate
             : null;
         final denied =
             error == AccountFailure.denied ||

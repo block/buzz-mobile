@@ -318,6 +318,7 @@ class HostedRelayAuth extends ChangeNotifier {
     final relay = Uri.parse(config.wsUrl).replace(path: '').toString();
     final pubkey = pubkeyFromNsec(config.nsec);
     if (pubkey == null) throw AccountFailure.denied;
+    final callerSession = client.account;
     while (!_disposed) {
       final cached = background
           ? null
@@ -339,7 +340,7 @@ class HostedRelayAuth extends ChangeNotifier {
               pending.pubkey == pubkey &&
               failedRelay == config.baseUrl &&
               failedPubkey == pubkey) {
-            pending.evidence.forwardToCaller();
+            pending.evidence.forwardToCaller(callerSession);
             rethrow;
           }
         }
@@ -369,7 +370,7 @@ class HostedRelayAuth extends ChangeNotifier {
           return {'Nostr-Federated-Identity': 'Bearer $token'};
         }
       } on AccountFailure {
-        evidence.forwardToCaller();
+        evidence.forwardToCaller(callerSession);
         rethrow;
       } finally {
         if (identical(_pending[client]?.operation, operation)) {

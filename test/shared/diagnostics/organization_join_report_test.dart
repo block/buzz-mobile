@@ -8,6 +8,8 @@ import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/organization_join_failure.dart';
 import 'package:buzz/shared/hosted/self_hosted_entry.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:nostr/nostr.dart' as nostr;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -16,6 +18,7 @@ import 'package:sentry_flutter/sentry_flutter.dart';
 /// A failed organization join, read back as the serialized event, so its
 /// cause is a fixed value and the member can be found without the error text.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late _MemoryTransport transport;
   late Hub hub;
 
@@ -217,6 +220,90 @@ void main() {
       }
     },
   );
+
+  for (final asserted in [false, true]) {
+    test(
+      'late assertion cannot replace the new session key (asserted $asserted)',
+      () async {
+        final old = nostr.Keys.generate();
+        final current = nostr.Keys.generate();
+        final origin = Uri.parse('https://id.example.org');
+        final started = Completer<void>();
+        final delayed = Completer<http.Response>();
+        final account = BuilderlabAccountClient(
+          accountOrigin: origin,
+          httpClient: MockClient((request) async {
+            final subject = request.headers['X-BB-Session-Credential'];
+            if (request.url.path.endsWith('/auth/me')) {
+              return http.Response(
+                jsonEncode({
+                  'subject': subject,
+                  'expires_at': DateTime.now()
+                      .toUtc()
+                      .add(const Duration(days: 1))
+                      .toIso8601String(),
+                }),
+                200,
+              );
+            }
+            expect(request.url.path, endsWith('/identity/assertions'));
+            if (subject == 'first') {
+              started.complete();
+              return delayed.future;
+            }
+            return http.Response('{}', 200);
+          }),
+        );
+        addTearDown(account.dispose);
+        Future<void> signIn(String subject) async {
+          FlutterSecureStorage.setMockInitialValues({
+            'buzz_hosted_session_id_example_org_v1': jsonEncode({
+              'origin': origin.toString(),
+              'subject': subject,
+              'credential': subject,
+            }),
+          });
+          expect((await account.restore())?.subject, subject);
+        }
+
+        await signIn('first');
+        const relay = 'wss://relay.example.org';
+        final pending = account.relayAssertion(
+          relay,
+          old.nsec,
+          expectedSubject: 'first',
+        );
+        await started.future;
+        await account.clearLocalSession();
+        await signIn('second');
+        final session = account.account!;
+        if (asserted) {
+          await account.relayAssertion(
+            relay,
+            current.nsec,
+            expectedSubject: 'second',
+          );
+        }
+        delayed.complete(http.Response('{}', 200));
+        await pending;
+        await hub.captureException(
+          OrganizationJoinFailure(
+            step: asserted
+                ? OrganizationJoinStep.communityPrepare
+                : OrganizationJoinStep.identityLookup,
+            cause: asserted ? 'relay.closed' : 'account.denied',
+            subject: session.subject,
+            pubkey: account.assertedPubkeyFor(session),
+          ),
+          stackTrace: StackTrace.current,
+        );
+        final event = transport.events.single;
+        expect(event['tags']['account.subject'], 'second');
+        expect(event['user']?['id'], asserted ? current.public : null);
+        expect(jsonEncode(event), isNot(contains(old.public)));
+      },
+    );
+  }
 
   test('a report is tagged with its step and cause, is about the bound key, '
       'and is grouped by step and cause', () async {
