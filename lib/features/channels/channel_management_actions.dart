@@ -192,6 +192,7 @@ class ChannelActions {
       ttlSeconds: details.ttlSeconds,
       ttlDeadline: details.ttlDeadline,
       membershipAuthority: details.membershipAuthority,
+      metadataRevision: details.metadataRevision,
     );
   }
 

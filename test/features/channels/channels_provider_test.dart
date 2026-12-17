@@ -4869,6 +4869,15 @@ void main() {
       expect(active.membershipAuthority, 'b' * 64);
       expect(Channel.fromJson(active.toJson()).membershipAuthority, 'b' * 64);
       expect(expired.membershipAuthority, isNull);
+      // Channels without an authority save the same bytes as before, so the
+      // saved list doesn't grow toward its size cap.
+      expect(expired.toJson().containsKey('membership_authority'), isFalse);
+      // The kind:39000 revision that orders metadata copies stays in memory:
+      // saving drops it and adds no bytes.
+      expect(expired.metadataRevision, isNotNull);
+      final saved = Channel.fromJson(expired.toJson());
+      expect(saved.metadataRevision, isNull);
+      expect(jsonEncode(saved.toJson()), jsonEncode(expired.toJson()));
     },
   );
 
@@ -4937,10 +4946,10 @@ void main() {
   );
 
   test(
-    'a membership authority change invalidates cached channelDetailsProvider',
+    'a membership authority change does not reread channel details',
     () async {
-      // Star Lord on #223: an authority-only change kept the cached details,
-      // so reopening the conversation merged the old authority over the list.
+      // The authority row reads the channel list, so a manager-only change
+      // must not send a details read beyond the list's own refresh.
       final a = 'a' * 64;
       final b = 'b' * 64;
       final session = _FakeRelaySession(
@@ -4952,26 +4961,42 @@ void main() {
       final container = _buildContainer(session: session);
       addTearDown(container.dispose);
       await container.read(channelsProvider.future);
-      final primed = await container.read(
-        channelDetailsProvider(_channelA).future,
-      );
-      expect(primed.membershipAuthority, a);
 
-      for (final next in [b, null]) {
+      // Hold a listener, as an open conversation does.
+      final sub = container.listen(
+        channelDetailsProvider(_channelA),
+        (_, _) {},
+      );
+      addTearDown(sub.close);
+      await container.read(channelDetailsProvider(_channelA).future);
+
+      int detailsReads() => session.historyFilters
+          .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
+          .length;
+
+      Future<int> refreshReads(String? authority) async {
         session.metadata
           ..clear()
           ..add(
-            _meta(id: _channelA, name: 'managed', membershipAuthority: next),
+            _meta(
+              id: _channelA,
+              name: 'managed',
+              membershipAuthority: authority,
+            ),
           );
+        final before = detailsReads();
         await container.read(channelsProvider.notifier).refresh();
+        await container.read(channelDetailsProvider(_channelA).future);
+        return detailsReads() - before;
+      }
+
+      final unchanged = await refreshReads(a);
+      for (final next in [b, null]) {
+        expect(await refreshReads(next), unchanged);
         expect(
           container.read(channelsProvider).value!.single.membershipAuthority,
           next,
         );
-        final details = await container.read(
-          channelDetailsProvider(_channelA).future,
-        );
-        expect(details.membershipAuthority, next);
       }
     },
   );

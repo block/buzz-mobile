@@ -878,6 +878,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       isUnlisted: data.isUnlisted,
       joinsAsGuest: data.joinsAsGuest,
       membershipAuthority: data.membershipAuthority,
+      metadataRevision: (createdAt: event.createdAt, id: event.id),
     );
   }
 

@@ -85,13 +85,10 @@ Widget _modalApp({
   List<Override>? sectionOverrides,
   String? sectionId,
   FutureOr<void> Function(BuildContext context, String pubkey)? onMemberTap,
-  FutureOr<ChannelDetails> Function()? channelDetails,
+  ChannelsNotifier Function()? channels,
 }) => ProviderScope(
   overrides: [
-    if (channelDetails != null)
-      channelDetailsProvider(
-        channel.id,
-      ).overrideWith((ref) async => channelDetails()),
+    if (channels != null) channelsProvider.overrideWith(channels),
     currentPubkeyProvider.overrideWith((ref) => _currentPubkey),
     channelMembersProvider(channel.id).overrideWith((ref) => loadMembers()),
     ...sectionOverrides ??
@@ -1071,6 +1068,29 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  // NIP-MA: the long-press sheet opens without a conversation, so it must not
+  // start the channel's metadata read, which main never sends from here. It
+  // shows the authority the channel list already has.
+  testWidgets('channel details sheet does not start a metadata read', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _modalApp(
+        channel: _channel(),
+        details: true,
+        loadMembers: () async => [],
+        createChannelActions: (ref) => _FakeChannelActions(ref),
+      ),
+    );
+    await tester.tap(find.text('Open actions'));
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ChannelDetailsPage)),
+    );
+    expect(container.exists(channelDetailsProvider(_channel().id)), isFalse);
+  });
+
   testWidgets(
     'iPhone native details keep the membership authority row and its action',
     (tester) async {
@@ -1180,7 +1200,7 @@ void main() {
         ..._channel().toJson(),
         'membership_authority': key,
       });
-      var details = ChannelDetails.fromChannel(managedBy(a));
+      final listed = _ListedChannels([managedBy(a)]);
       final opened = <String>[];
       await tester.pumpWidget(
         _modalApp(
@@ -1189,7 +1209,7 @@ void main() {
           loadMembers: () async => [],
           createChannelActions: (ref) => _FakeChannelActions(ref),
           onMemberTap: (_, pubkey) => opened.add(pubkey),
-          channelDetails: () => details,
+          channels: () => listed,
         ),
       );
       const bridge = MethodChannel('buzz/channel_actions_sheet');
@@ -1219,11 +1239,8 @@ void main() {
       );
       expect(tappedA, 'membership-authority:$a');
 
-      // The metadata hands off to B while UIKit is still dismissing.
-      details = ChannelDetails.fromChannel(managedBy(b));
-      ProviderScope.containerOf(
-        tester.element(find.text('Open actions')),
-      ).invalidate(channelDetailsProvider(_channel().id));
+      // The channel list hands off to B while UIKit is still dismissing.
+      listed.setChannels([managedBy(b)]);
       await tester.pumpAndSettle();
       expect(ids(), contains('membership-authority:$b'));
       expect(ids(), isNot(contains(tappedA)));
@@ -1910,6 +1927,20 @@ class _FakeChannelActions extends ChannelActions {
 }
 
 /// Lists the sheet's channel with whatever [latest] holds when asked.
+class _ListedChannels extends ChannelsNotifier {
+  _ListedChannels(this._channels);
+
+  List<Channel> _channels;
+
+  @override
+  Future<List<Channel>> build() => SynchronousFuture(_channels);
+
+  void setChannels(List<Channel> channels) {
+    _channels = channels;
+    state = AsyncData(channels);
+  }
+}
+
 class _KnownTimesChannels extends ChannelsNotifier {
   int? latest;
 
