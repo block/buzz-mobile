@@ -140,10 +140,12 @@ void main() {
     'exchange',
     'switch',
     'first sign-in',
+    'explicit reconnect',
     'failed discovery',
   ]) {
     testWidgets('hosted socket recovery during $stage', (tester) async {
-      final first = stage == 'first sign-in';
+      final explicit = stage == 'explicit reconnect';
+      final first = stage == 'first sign-in' || explicit;
       final failed = stage == 'failed discovery';
       if (!first) await saveMember();
       final started = Completer<void>();
@@ -265,6 +267,16 @@ void main() {
             container.read(relaySessionProvider).status,
             SessionStatus.reconnecting,
           );
+          if (explicit) {
+            unawaited(
+              container.read(relaySessionProvider.notifier).reconnect(),
+            );
+            await tester.pump();
+            expect(
+              container.read(relaySessionProvider).status,
+              SessionStatus.connected,
+            );
+          }
           await tester.pump(const Duration(seconds: 3));
           expect(
             container.read(relaySessionProvider).status,
