@@ -5,6 +5,7 @@ import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -27,6 +28,12 @@ final _alice = nostr.Keys('a' * 64);
 final _skeleton = find.byKey(const Key('forum-connection-skeleton'));
 final _retry = find.byKey(const ValueKey('load-error-retry'));
 const _failed = 'Failed to load posts';
+
+/// The indicator the forum's list shows over its posts while it is loading.
+final _loadingMore = find.descendant(
+  of: find.byKey(const ValueKey('forum-list-status')),
+  matching: find.byType(BuzzLoadingIndicator),
+);
 
 /// The two requests a forum's list rests on: its forum-post read, and the
 /// channel's live subscription.
@@ -214,6 +221,41 @@ void main() {
     expect(find.widgetWithText(ForumPostCard, 'Forum post'), findsOneWidget);
     expect(find.text('Couldn’t load all posts'), findsNothing);
     expect(_titleRefreshing(tester), isFalse);
+    await _close(tester);
+  });
+
+  testWidgets('a desktop post stays on screen, with the title marked, while '
+      'the forum-post read is unanswered and the session reconnects', (
+    tester,
+  ) async {
+    final relay = _relayWithForum(
+      (relay) => [
+        _post(relay, EventKind.streamMessage, 'Desktop post', 20),
+        _post(relay, EventKind.forumPost, 'Forum post', 30),
+      ],
+    );
+    // The relay admits the forum-post read and sends it nothing, not even
+    // the end of its stored events.
+    relay.stallReplay(_forumPostRead, after: 0);
+    await _openForum(tester, relay);
+    final card = find.widgetWithText(ForumPostCard, 'Desktop post');
+    expect(card, findsOneWidget);
+    expect(find.widgetWithText(ForumPostCard, 'Forum post'), findsNothing);
+    expect(_loadingMore, findsOneWidget);
+    expect(_titleRefreshing(tester), isFalse);
+
+    // A forced reconnect replaces the socket and fails no read, where a lost
+    // connection fails every read in flight. The forum-post read is still
+    // waiting for its answer, so the forum is loading with a post to show.
+    final authenticated = relay.holdAuth();
+    unawaited(relay.session.reconnect());
+    await _elapse(tester, const Duration(seconds: 3));
+    expect(relay.session.state.status, SessionStatus.reconnecting);
+    expect(authenticated.isCompleted, isFalse);
+    expect(card, findsOneWidget);
+    expect(_loadingMore, findsOneWidget);
+    expect(_skeleton, findsNothing);
+    expect(_titleRefreshing(tester), isTrue);
     await _close(tester);
   });
 
