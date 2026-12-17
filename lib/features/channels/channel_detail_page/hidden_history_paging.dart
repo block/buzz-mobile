@@ -103,6 +103,12 @@ bool _historyFits(
     (!notifier.isDetachedTarget(rows.first.first.message.id) ||
         positions.any((position) => position.index == 0));
 
+bool _newestRowVisible(Iterable<ItemPosition> positions, double bottom) =>
+    positions.any(
+      (p) =>
+          p.index == 0 && p.itemLeadingEdge < 1 && p.itemTrailingEdge > bottom,
+    );
+
 /// A drag can page near the older edge. Without a drag, fill a viewport
 /// that cannot scroll or supply context for a Search hit at that edge.
 /// Both count toward the same budget, reset by a scroll gesture.
@@ -116,7 +122,11 @@ bool _historyFits(
   required int pages,
   required bool paused,
 }) {
-  final fits = _historyFits(positions, rows, notifier);
+  // Search can place the entire oldest row on screen while newer rows
+  // are offscreen. That placement uses the Search page allowance.
+  final fits =
+      _historyFits(positions, rows, notifier) &&
+      (searchAnchor == null || scrolled || _newestRowVisible(positions, 0));
   // A page can split a second in ID order while rows display by milliseconds.
   // Let a placed Search hit fill the same edge a drag would, once. A normal
   // viewport fill already spent that page. Detached hits have no nearby cursor.
@@ -126,6 +136,7 @@ bool _historyFits(
       searchAnchor != null &&
       pages == 0 &&
       nearEdge &&
+      !notifier.hasPendingSearchContext &&
       !notifier.windowRefreshDue &&
       !notifier.isDetachedTarget(rows.first.first.message.id) &&
       positions.any((p) => p.index == searchAnchor);

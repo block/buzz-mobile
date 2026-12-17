@@ -513,17 +513,10 @@ class _MessageList extends HookConsumerWidget {
       );
     }
 
-    void updateJumpToLatestVisibility(
-      Iterable<ItemPosition> positions, {
-      double? viewportDimension,
-    }) {
-      final latestIsVisible = positions.any(
-        (position) =>
-            position.index == 0 &&
-            position.itemLeadingEdge < 1 &&
-            position.itemTrailingEdge > latestAlignment(),
-      );
-      final viewportHeight = viewportDimension ?? timelineViewportHeight.value;
+    void updateJumpToLatestVisibility() {
+      final positions = itemPositionsListener.itemPositions.value;
+      final latestIsVisible = _newestRowVisible(positions, latestAlignment());
+      final viewportHeight = timelineViewportHeight.value;
       final visiblePageHeight = max(
         0.0,
         viewportHeight - headerHeight.value - timelineBottomInset(),
@@ -538,7 +531,14 @@ class _MessageList extends HookConsumerWidget {
           (hasUnseenLatestEntry.value ||
               !latestIsVisible ||
               distanceFromLatest.value > visiblePageHeight);
-      if (isJumpToLatestVisible.value != shouldShow) {
+      if (isJumpToLatestVisible.value == shouldShow) return;
+      // Placing the oldest hit can start a scroll during layout.
+      final binding = WidgetsBinding.instance;
+      if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+        binding.addPostFrameCallback((_) {
+          if (context.mounted) updateJumpToLatestVisibility();
+        });
+      } else {
         isJumpToLatestVisible.value = shouldShow;
       }
     }
@@ -572,7 +572,7 @@ class _MessageList extends HookConsumerWidget {
           final positions = itemPositionsListener.itemPositions.value;
           if (positions.isEmpty) return;
           updateStickyDateHeader(positions);
-          updateJumpToLatestVisibility(positions);
+          updateJumpToLatestVisibility();
           final nextIsAtLatest = latestIsAtBoundary();
           if (showUnreadNavigation &&
               nextIsAtLatest &&
@@ -854,7 +854,7 @@ class _MessageList extends HookConsumerWidget {
           if (latestIsAtBoundary()) {
             hasUnseenLatestEntry.value = false;
           }
-          updateJumpToLatestVisibility(positions);
+          updateJumpToLatestVisibility();
         }
       });
       return null;
@@ -930,10 +930,7 @@ class _MessageList extends HookConsumerWidget {
               notification.metrics.pixels -
                   notification.metrics.minScrollExtent,
             );
-            updateJumpToLatestVisibility(
-              itemPositionsListener.itemPositions.value,
-              viewportDimension: notification.metrics.viewportDimension,
-            );
+            updateJumpToLatestVisibility();
             if (notification is UserScrollNotification &&
                 notification.direction != ScrollDirection.idle) {
               navigatingOldest.value = false;

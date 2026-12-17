@@ -223,6 +223,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// history, as after a reconnect, to become current again.
   bool get isCatchingUp => _initInFlight && hasLoadedMessages;
 
+  /// A warm Search hit shares the context already loaded for this burst.
+  bool get hasPendingSearchContext => _searchFloor != null;
+
   /// Whether a read of the newest window is running or still to come, as
   /// while offline, before a detached chat rebuilds or behind Retry.
   bool get windowRefreshDue =>

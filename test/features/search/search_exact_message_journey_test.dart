@@ -4,6 +4,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/shared/relay/channel_event_order.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -36,6 +37,8 @@ void main() {
     (120, 'stay'),
     (120, 'latest'),
     (120, 'second hit'),
+    (120, 'oldest hit'),
+    (120, 'both oldest'),
     (120, 'join'),
     (120, 'failure'),
   ]) {
@@ -166,16 +169,21 @@ void main() {
       }
       if (burst == 120) {
         if (leave != 'stay') {
+          final rows = relay.stored.where((e) => e.createdAt == second).toList()
+            ..sort((a, b) => a.id.compareTo(b.id));
+          // Pages arrive by ID, but equal-second messages display by ms.
+          List<NostrEvent> displayed(int count) =>
+              rows.take(count).toList()
+                ..sort(compareChannelTimelineEventsChronologically);
+          final initial = leave == 'both oldest' ? displayed(8).first : hit;
           final pending = leave == 'join' ? relay.holdQuery() : null;
-          await open(id: hit.id, search: true, settle: pending == null);
+          await open(id: initial.id, search: true, settle: pending == null);
           for (var i = 0; i < 10 && reads() < 2; i++) {
             await tester.pump();
           }
           await tester.pump();
-          expect(find.text('search hit'), findsOneWidget);
+          expect(find.text(initial.content), findsOneWidget);
           expect(reads(), 2);
-          final rows = relay.stored.where((e) => e.createdAt == second).toList()
-            ..sort((a, b) => a.id.compareTo(b.id));
           final boundary = rows[7].id;
           if (pending == null) await open(closed: true);
           if (leave == 'latest') {
@@ -185,16 +193,13 @@ void main() {
             expect(noticeReads(), 1);
             expect(reads(), 2);
           } else if (pending == null) {
-            // The cached 58 burst rows display by milliseconds, not relay ID.
-            final cached = rows.take(58).toList()
-              ..sort(
-                (a, b) => int.parse(
-                  a.getTagValue('ms')!,
-                ).compareTo(int.parse(b.getTagValue('ms')!)),
-              );
-            final secondHit = cached[8];
+            final cached = displayed(58);
+            final secondHit = leave.contains('oldest')
+                ? cached.first
+                : cached[8];
             await open(id: secondHit.id, search: true);
             expect(find.text(secondHit.content), findsOneWidget);
+            expect(find.text('Load earlier messages'), findsNothing);
             expect(reads(), 2);
             expect(noticeReads(), 1);
           }
