@@ -76,8 +76,10 @@ typedef _Read = Completer<List<NostrEvent>>;
 ///
 /// Each kind of read answers what the test set for it, or waits for the
 /// test when that is null. [_EffectiveEditLookups] answers the lookup of
-/// which edit of a post is in effect.
-class _ForumRelay extends RelaySessionNotifier with _EffectiveEditLookups {
+/// which edit of a post is in effect, and [_MissedDeletionLookups] the
+/// lookup of deletions that follows a reconnect.
+class _ForumRelay extends RelaySessionNotifier
+    with _EffectiveEditLookups, _MissedDeletionLookups {
   _ForumRelay({this.offline = false, this.dropsOnAccountChange = false});
 
   /// Whether the session starts disconnected.
@@ -126,7 +128,10 @@ class _ForumRelay extends RelaySessionNotifier with _EffectiveEditLookups {
     );
   }
 
-  void connect() => state = const SessionState(status: SessionStatus.connected);
+  void connect() {
+    reconnected();
+    state = const SessionState(status: SessionStatus.connected);
+  }
 
   void disconnect() =>
       state = const SessionState(status: SessionStatus.disconnected);
@@ -180,6 +185,7 @@ class _ForumRelay extends RelaySessionNotifier with _EffectiveEditLookups {
     Duration timeout = const Duration(seconds: 8),
   }) {
     if (filter.ids != null) return Future.value(const []);
+    if (asksForDeletions(filter)) return answerDeletionLookup(filter);
     if (_holdsMessages(filter)) {
       messageRequests.add(filter);
       return _answer(history, historyReads);

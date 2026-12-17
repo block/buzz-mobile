@@ -37,6 +37,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 part 'forum_channel_retry_journeys.dart';
 part 'forum_list_journeys.dart';
 part 'forum_list_status_room_journeys.dart';
+part 'forum_missed_deletion_journeys.dart';
 part 'forum_reply_draft.dart';
 part 'forum_stored_edit_journeys.dart';
 part 'forum_test_support.dart';
@@ -203,6 +204,7 @@ void main() {
 
   _forumChannelRetryJourneys();
   _forumListJourneys();
+  _forumMissedDeletionJourneys();
   _forumStoredEditJourneys();
   _forumUnavailableTextJourneys();
   _forumThreadJourneys();

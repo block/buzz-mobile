@@ -71,6 +71,12 @@ typedef ForumChannelPosts = ({
 /// A post goes when a deletion event names it, when newer posts fill the
 /// list, when the relay refuses access to the channel, and when the account
 /// or the community changes.
+///
+/// A deletion published while the channel received no live updates is not
+/// delivered, and the channel's next read only leaves the post out. So each
+/// time live updates resume after such a gap, the relay is asked once for
+/// the deletions of the posts kept: see
+/// [ForumChannelPostsNotifier._lookUpMissedDeletions].
 final forumChannelPostsProvider =
     NotifierProvider.family<
       ForumChannelPostsNotifier,
@@ -98,6 +104,21 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   var _posts = const <ForumPost>[];
   var _history = ForumChannelHistory.pending;
 
+  /// The count of the channel's resumed live updates that has been acted
+  /// on: see [ChannelHistory]. Each change of it is acted on once.
+  var _liveResumesSeen = 0;
+
+  /// Stands for the posts kept since they were last all let go. An answer
+  /// about posts kept before that is discarded.
+  var _keptSince = Object();
+
+  /// The ids of the posts a lookup found deleted, oldest first, so that a
+  /// publish which still carries one does not show it again.
+  ///
+  /// Bound: at most [_retainedPostLimit] ids. When one more is found the
+  /// oldest id is forgotten.
+  final _deletedByLookup = <String>[];
+
   @override
   ForumChannelPosts build() {
     // The channel's messages start over when their owner changes, and so
@@ -108,11 +129,16 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       _historyOwner = channel.owner;
       _forgetPosts();
       _history = ForumChannelHistory.pending;
+      // What resumed for another owner is not a gap in this one's posts.
+      _liveResumesSeen = channel.liveResumes;
     }
+    final resumed = channel.liveResumes != _liveResumesSeen;
+    _liveResumesSeen = channel.liveResumes;
     if (channel.denied) {
       _forgetPosts();
     } else {
       _posts = _mergeAndRetain(channel.events);
+      if (resumed) unawaited(_lookUpMissedDeletions());
     }
     _history = _historyAfter(channel);
     return (posts: _posts, history: _history);
@@ -139,6 +165,8 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
 
   void _forgetPosts() {
     _kept = {};
+    _keptSince = Object();
+    _deletedByLookup.clear();
     _judgedEdits = 0;
     _posts = const [];
   }
@@ -210,7 +238,9 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     final merged = <String, _KeptPost>{};
     final candidates = <ForumPost>[];
     for (final post in posts.values) {
-      if (deleted.contains(post.id)) continue;
+      if (deleted.contains(post.id) || _deletedByLookup.contains(post.id)) {
+        continue;
+      }
       final id = post.id.toLowerCase();
       final winner = winners[id];
       final kept = _keep(
@@ -349,6 +379,66 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       otherEditSeen: edit != null,
       textUnknown: edit != null,
     );
+    ref.invalidateSelf();
+  }
+
+  /// Asks the relay for the deletions of the posts kept, and lets go of
+  /// each post that a deletion in the answer names. Called when the
+  /// channel's live updates have resumed after a gap, during which a
+  /// deletion is not delivered.
+  ///
+  /// Bound: one WebSocket request each time live updates resume, naming at
+  /// most [_retainedPostLimit] post ids, and none when no post is kept.
+  /// Nothing retries, pages or polls, and a second gap sends its own one
+  /// request.
+  ///
+  /// The request asks only for deletion events, so no reaction answers it,
+  /// and names the channel, so the relay applies the channel's visibility.
+  /// An answer names a post by its `e` tag. Its own channel tag is not
+  /// checked: the relay also answers with a deletion stored without one.
+  ///
+  /// Only a deletion in a complete answer lets a post go. An answer that is
+  /// empty, refused, failed or cut short before its end lets none go, and a
+  /// post it does not name stays. A refusal here is not the channel's: the
+  /// channel's own read reports that.
+  Future<void> _lookUpMissedDeletions() async {
+    final asked = _kept.keys.toSet();
+    if (asked.isEmpty) return;
+    final keptSince = _keptSince;
+    final List<NostrEvent> answer;
+    try {
+      answer = await ref
+          .read(relaySessionProvider.notifier)
+          .fetchHistory(
+            NostrFilters.channelAux(
+              asked.toList(),
+              channelId: channelId,
+              kinds: const [EventKind.deletion, EventKind.nip29DeleteEvent],
+            ),
+          );
+    } catch (error) {
+      debugPrint(
+        '[forumChannelPostsProvider] no deletions looked up for $channelId: '
+        '$error',
+      );
+      return;
+    }
+    // A late answer is discarded: every post was let go meanwhile, on a
+    // change of account, community or relay or on a refusal of access.
+    if (!ref.mounted || !identical(keptSince, _keptSince)) return;
+    // So is what it says of a post that newer posts have since replaced.
+    final deleted = deletionTargets(answer)
+        .where((id) => asked.contains(id) && _kept.containsKey(id))
+        .where((id) => !_deletedByLookup.contains(id))
+        .toList();
+    if (deleted.isEmpty) return;
+    _deletedByLookup.addAll(deleted);
+    if (_deletedByLookup.length > _retainedPostLimit) {
+      _deletedByLookup.removeRange(
+        0,
+        _deletedByLookup.length - _retainedPostLimit,
+      );
+    }
     ref.invalidateSelf();
   }
 
