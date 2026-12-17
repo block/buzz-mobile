@@ -3065,6 +3065,25 @@ void main() {
       final rested = tester.getTopLeft(destination);
       expect(rising.dx, rested.dx);
       expect(rising.dy, greaterThan(rested.dy));
+      // Screen readers are told a new screen opened.
+      final semantics = tester.ensureSemantics();
+      await tester.pump();
+      expect(
+        tester.getSemantics(
+          find
+              .ancestor(
+                of: destination,
+                matching: find.byWidgetPredicate(
+                  (widget) =>
+                      widget is Semantics &&
+                      widget.properties.scopesRoute == true,
+                ),
+              )
+              .first,
+        ),
+        isSemantics(scopesRoute: true),
+      );
+      semantics.dispose();
       // Settled, it hides Home, and Android's predictive Back still previews.
       expect(ModalRoute.of(tester.element(destination))!.opaque, isTrue);
       Future<void> backGesture(String method, [Object? arguments]) =>

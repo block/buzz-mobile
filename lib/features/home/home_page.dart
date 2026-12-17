@@ -304,7 +304,13 @@ class HomePage extends HookConsumerWidget {
     void openSettings() => cover(
       () => Navigator.of(context).push(
         BottomUpPageRoute<void>(
-          builder: settingsPageBuilder,
+          // As a Material page route does, so screen readers announce the
+          // new screen.
+          builder: (context) => Semantics(
+            scopesRoute: true,
+            explicitChildNodes: true,
+            child: settingsPageBuilder(context),
+          ),
           reducedMotion: reducedMotion,
           platformBackGestures: true,
         ),
