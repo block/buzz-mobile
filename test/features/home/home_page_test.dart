@@ -3052,8 +3052,19 @@ void main() {
       expect(find.text('Agents'), findsOneWidget);
       expect(find.text('Settings'), findsOneWidget);
       await tester.tap(find.text('Settings'));
+      final destination = find.text('Your profile destination');
+      for (var i = 0; i < 60 && destination.evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(milliseconds: 60));
+      // Settings rises from the bottom, like Search, rather than pushing in
+      // from the side.
+      final rising = tester.getTopLeft(destination);
       await tester.pumpAndSettle();
       expect(find.text('Your profile destination'), findsOneWidget);
+      final rested = tester.getTopLeft(destination);
+      expect(rising.dx, rested.dx);
+      expect(rising.dy, greaterThan(rested.dy));
       Navigator.of(tester.element(find.text('Your profile destination'))).pop();
       await tester.pumpAndSettle();
       expect(selected('Activity'), isTrue);

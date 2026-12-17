@@ -302,9 +302,12 @@ class HomePage extends HookConsumerWidget {
       ),
     );
     void openSettings() => cover(
-      () => Navigator.of(
-        context,
-      ).push(MaterialPageRoute<void>(builder: settingsPageBuilder)),
+      () => Navigator.of(context).push(
+        BottomUpPageRoute<void>(
+          builder: settingsPageBuilder,
+          reducedMotion: reducedMotion,
+        ),
+      ),
     );
     final community = ref.watch(activeCommunityProvider).unwrapPrevious().value;
     final communityName = community?.name.trim() ?? '';
