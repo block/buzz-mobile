@@ -7,8 +7,11 @@ import '../relay/relay_author_provider.dart';
 import 'message_edit_rules.dart';
 import 'saved_message_store.dart';
 
-/// The signed evidence [winningEdits] judges cross-signer edits with:
-/// verified owners by author, and the relay's trusted signing key.
+/// Inputs used to validate edits signed by someone other than the target
+/// event's signer. `owners` maps author keys to verified owner keys.
+/// `relayKey` is the trusted relay signing key. [watchEditAuthority] watches
+/// these inputs when the supplied edits need them. Callers that need to
+/// fetch missing profiles do that separately.
 typedef EditAuthority = ({Map<String, String> owners, String? relayKey});
 
 /// Watches through [ref] the evidence the cross-signer edits in [events]
@@ -27,12 +30,12 @@ EditAuthority watchEditAuthorityFor(
   T Function<T>(ProviderListenable<T> provider) watch,
   EditAuthorityNeeds needs,
 ) {
-  final authors = needs.owners.join(',');
+  final authors = needs.authorKeysForOwnerLookup.join(',');
   return (
     owners: authors.isEmpty
         ? const <String, String>{}
         : watch(_editOwnersProvider(authors)),
-    relayKey: needs.relayKey ? watch(editRelayKeyProvider) : null,
+    relayKey: needs.needsRelayKey ? watch(editRelayKeyProvider) : null,
   );
 }
 

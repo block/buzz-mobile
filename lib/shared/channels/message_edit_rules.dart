@@ -15,18 +15,13 @@ Set<String> deletionTargets(List<NostrEvent> events) => {
         if (tag.length >= 2 && tag[0] == 'e') tag[1],
 };
 
-/// The edit that shows for each edited message in [events], by the
-/// message's lowercase id.
-///
-/// An edit counts when neither it nor the message it names first is in
-/// [deletedIds], the message is in [events], and its signer may edit that
-/// message. A message's own signer may, and so may the author a message
-/// signed by [relayPubkey] names. So may the owner [agentOwners] gives for
-/// that author, for a message in the edit's own channel.
-///
-/// Among the edits that count for one message, the greatest
-/// (created_at, id) wins, as the relay resolves effective edits
-/// (docs/effective-message-edits.md), whatever order [events] is in.
+/// Selects the edit to display for each target event, keyed by the target's
+/// lowercase event ID. An edit targets the first valid event ID in its `e`
+/// tags. Both the target and the edit must be present and free of deletion.
+/// The target's signer can edit it. For a relay-signed target, the author it
+/// names can also edit it. A verified owner can edit supported message kinds
+/// in the same channel. When several edits qualify, the latest timestamp
+/// wins. If timestamps match, the highest event ID wins.
 Map<String, NostrEvent> winningEdits(
   List<NostrEvent> events, {
   required Set<String> deletedIds,
@@ -76,17 +71,20 @@ NostrEvent? winningEditOf(Map<String, NostrEvent> edits, NostrEvent message) =>
 );
 
 /// What the cross-signer edits in [events] need before [winningEdits] can
-/// judge them: [owners] lists the authors whose verified owner could make an
-/// edit, and [relayKey] says a target names an attributed author, which
-/// counts only if the relay's signing key signed it. Edits by a message's
-/// own signer need neither.
-typedef EditAuthorityNeeds = ({List<String> owners, bool relayKey});
+/// judge them: `authorKeysForOwnerLookup` lists the authors whose verified
+/// owner could make an edit, and `needsRelayKey` says a target names an
+/// attributed author, which counts only if the relay's signing key signed
+/// it. Edits by a message's own signer need neither.
+typedef EditAuthorityNeeds = ({
+  List<String> authorKeysForOwnerLookup,
+  bool needsRelayKey,
+});
 
 /// Computes [EditAuthorityNeeds] for the edits in [events].
 EditAuthorityNeeds editAuthorityNeeds(List<NostrEvent> events) {
   Map<String, NostrEvent>? targets;
-  final owners = <String>{};
-  var relayKey = false;
+  final authors = <String>{};
+  var needsRelayKey = false;
   for (final edit in events) {
     if (edit.kind != EventKind.streamMessageEdit) continue;
     final targetId = _firstEditTarget(edit.tags);
@@ -98,12 +96,15 @@ EditAuthorityNeeds editAuthorityNeeds(List<NostrEvent> events) {
       continue;
     }
     final attributed = _attributedAuthor(target);
-    relayKey |= attributed != null;
+    needsRelayKey |= attributed != null;
     if (!_ownerMayEdit(edit, target)) continue;
-    owners.add(target.pubkey.toLowerCase());
-    if (attributed != null) owners.add(attributed);
+    authors.add(target.pubkey.toLowerCase());
+    if (attributed != null) authors.add(attributed);
   }
-  return (owners: owners.toList()..sort(), relayKey: relayKey);
+  return (
+    authorKeysForOwnerLookup: authors.toList()..sort(),
+    needsRelayKey: needsRelayKey,
+  );
 }
 
 final _editHex = RegExp(r'^[0-9a-fA-F]{64}$');

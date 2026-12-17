@@ -21,7 +21,7 @@ import '../../shared/relay/relay.dart';
 /// asked for its key and unrelated profile changes do not reformat it.
 EditAuthority useEditAuthority(WidgetRef ref, List<NostrEvent> events) {
   final needs = useMemoized(() => editAuthorityNeeds(events), [events]);
-  final authors = needs.owners.join(',');
+  final authors = needs.authorKeysForOwnerLookup.join(',');
   final connected =
       authors.isNotEmpty &&
       ref.watch(
@@ -31,7 +31,9 @@ EditAuthority useEditAuthority(WidgetRef ref, List<NostrEvent> events) {
       );
   useEffect(() {
     if (connected) {
-      ref.read(userCacheProvider.notifier).requestLinked(needs.owners);
+      ref
+          .read(userCacheProvider.notifier)
+          .requestLinked(needs.authorKeysForOwnerLookup);
     }
     return null;
   }, [authors, connected]);
@@ -47,17 +49,19 @@ EditAuthority readEditAuthority(
   List<NostrEvent> events,
 ) {
   final needs = editAuthorityNeeds(events);
-  if (needs.owners.isNotEmpty) {
-    unawaited(read(userCacheProvider.notifier).preload(needs.owners));
+  if (needs.authorKeysForOwnerLookup.isNotEmpty) {
+    unawaited(
+      read(userCacheProvider.notifier).preload(needs.authorKeysForOwnerLookup),
+    );
   }
   final profiles = read(userCacheProvider);
   return (
     owners: {
-      for (final author in needs.owners)
+      for (final author in needs.authorKeysForOwnerLookup)
         if (profiles[author]?.ownerEvidence case final evidence?)
           author: ?verifiedEvidenceOwner(evidence, author),
     },
-    relayKey: needs.relayKey ? readHeldEditRelayKey(read) : null,
+    relayKey: needs.needsRelayKey ? readHeldEditRelayKey(read) : null,
   );
 }
 

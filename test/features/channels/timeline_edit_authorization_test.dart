@@ -268,7 +268,7 @@ void main() {
         for (final MapEntry(key: author, value: owner)
             in scenario.owners.entries) {
           if (scenario.applied && scenario.edit.pubkey == owner) {
-            expect(needs.owners, contains(author));
+            expect(needs.authorKeysForOwnerLookup, contains(author));
           }
         }
       });
@@ -368,8 +368,8 @@ void main() {
     for (final scenario in cases) {
       test(scenario.name, () {
         final needs = editAuthorityNeeds(scenario.events);
-        expect(needs.owners, scenario.owners);
-        expect(needs.relayKey, scenario.relayKey);
+        expect(needs.authorKeysForOwnerLookup, scenario.owners);
+        expect(needs.needsRelayKey, scenario.relayKey);
       });
     }
   });
