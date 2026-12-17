@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../shared/widgets/profile_action_chip.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
@@ -69,6 +70,10 @@ Future<void> showUserProfileSheet(
     TransitionRoute<dynamic>? closingRoute;
     final person = current;
     final expanded = person != null || initiallyExpanded;
+    // UIKit can reject presentation after the first frame. Keep even a
+    // completed lookup for the Flutter fallback, scoped to this person.
+    final key = (person == null ? pubkey : person.pubkey)?.toLowerCase();
+    Future<String?>? about;
     channel = await showBuzzModalBottomSheet<Channel>(
       context: context,
       isScrollControlled: true,
@@ -83,10 +88,19 @@ Future<void> showUserProfileSheet(
       nativeDuoProfile: true,
       // ProfileSheetLayout insets the scroll content and paints to every edge.
       padHorizontal: false,
-      padBottom: false,
+      padBottom: defaultTargetPlatform == TargetPlatform.android,
       initiallyExpanded: expanded,
       builder: (sheetContext) => UserProfileSheet(
-        pubkey: person == null ? pubkey : person.pubkey,
+        pubkey: key,
+        aboutLookup: key == null
+            ? null
+            : about ??= _lookupAbout(
+                ProviderScope.containerOf(
+                  sheetContext,
+                  listen: false,
+                ).read(relaySessionProvider.notifier),
+                key,
+              ),
         rosterName: person?.name,
         initialAvatarUrl: person?.avatarUrl,
         sheetControls: true,
@@ -134,8 +148,17 @@ Future<void> showUserProfileSheet(
 Future<void> _openLead(BuildContext context, ProfileLead lead) =>
     showUserProfileSheet(context, lead.pubkey, initialPerson: lead);
 
+Future<String?> _lookupAbout(RelaySessionNotifier session, String pk) => session
+    .fetchHistory(NostrFilters.profile(pk))
+    .then<String?>((events) {
+      if (events.isEmpty) return null;
+      return ProfileData.fromEvent(events.first).about ?? '';
+    })
+    .catchError((_) => null);
+
 class UserProfileSheet extends HookConsumerWidget {
   final String? pubkey;
+  final Future<String?>? aboutLookup;
   final String? rosterName;
   final bool sheetControls, initiallyExpanded;
   final VoidCallback? onEditProfile;
@@ -182,6 +205,7 @@ class UserProfileSheet extends HookConsumerWidget {
     super.key,
     required this.pubkey,
     this.rosterName,
+    this.aboutLookup,
     this.sheetControls = false,
     this.initiallyExpanded = false,
     this.onEditProfile,
@@ -226,14 +250,8 @@ class UserProfileSheet extends HookConsumerWidget {
     final aboutFuture = useMemoized(
       () => pk == null
           ? null
-          : ref
-                .read(relaySessionProvider.notifier)
-                .fetchHistory(NostrFilters.profile(pk))
-                .then<String?>((events) {
-                  if (events.isEmpty) return null;
-                  return ProfileData.fromEvent(events.first).about ?? '';
-                })
-                .catchError((_) => null),
+          : aboutLookup ??
+                _lookupAbout(ref.read(relaySessionProvider.notifier), pk),
       [pk],
     );
     final aboutSnapshot = useFuture(aboutFuture, preserveState: false);

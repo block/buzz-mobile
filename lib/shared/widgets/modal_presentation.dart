@@ -279,7 +279,10 @@ Future<T?> showBuzzModalBottomSheet<T>({
         window.shortestSide >= 600 &&
         (startsFullWidth || portraitCluster);
     return showNativeProfileSheet<T>(
-      allowRailClose: nativeDuoProfile && showRailCloseButton,
+      allowRailClose:
+          nativeDuoProfile &&
+          showRailCloseButton &&
+          (startsFullWidth || centered),
       initiallyInRail: startsFullWidth && !centered,
       context: context,
       builder: builder,

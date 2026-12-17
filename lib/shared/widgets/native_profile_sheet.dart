@@ -23,6 +23,34 @@ final _sessions =
       })
     >{};
 
+// UIKit lends the single Flutter view to a narrow form sheet. Keep the
+// covered workspace and its keyboard shortcuts at the original window size
+// until the surface has returned, including the first frame after a swipe.
+final _coveredWindow =
+    ValueNotifier<({int id, MediaQueryData media, Size size})?>(null);
+
+class ProfileWorkspace extends StatelessWidget {
+  const ProfileWorkspace({required this.child, super.key});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: _coveredWindow,
+    child: child,
+    builder: (context, window, child) => MediaQuery(
+      data: window?.media ?? MediaQuery.of(context),
+      child: OverflowBox(
+        alignment: Alignment.topLeft,
+        minWidth: window?.size.width,
+        maxWidth: window?.size.width,
+        minHeight: window?.size.height,
+        maxHeight: window?.size.height,
+        child: child,
+      ),
+    ),
+  );
+}
+
 /// External navigation must land on the full-screen app after UIKit restores it.
 Future<void>? dismissNativeProfilesForNavigation() {
   if (_sessions.isEmpty) return null;
@@ -222,6 +250,14 @@ Future<T?> showNativeProfileSheet<T>({
     }
     if (cancelled || !context.mounted || !navigator.mounted) return null;
     if (presented) {
+      if (centered) {
+        final root = navigator.context;
+        _coveredWindow.value = (
+          id: id,
+          media: MediaQuery.of(root),
+          size: root.size!,
+        );
+      }
       final closed = navigator.push(route);
       pushed = true;
       // Insert the marker in the push build so it rides the profile's first
@@ -275,6 +311,7 @@ Future<T?> showNativeProfileSheet<T>({
         }
       }
     } finally {
+      if (_coveredWindow.value?.id == id) _coveredWindow.value = null;
       _sessions.remove(id);
       restored.complete();
     }

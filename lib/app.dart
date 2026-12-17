@@ -64,6 +64,7 @@ import 'shared/widgets/buzz_loading_indicator.dart';
 import 'shared/read_state/failed_clear_notice.dart';
 import 'shared/widgets/buzz_toast_host.dart';
 import 'shared/widgets/covered_route_keyboard_insets.dart';
+import 'shared/widgets/native_profile_sheet.dart';
 
 const _starterChannelNamespace = '3ce33bea-8f09-5f1b-9c85-8a7d2659e6b0';
 
@@ -610,7 +611,7 @@ class App extends HookConsumerWidget {
       onGenerateRoute: (settings) => settings.name == Navigator.defaultRouteName
           ? RootPageRoute<void>(
               settings: settings,
-              builder: (_) => latestHome.value!,
+              builder: (_) => ProfileWorkspace(child: latestHome.value!),
             )
           : null,
     );
