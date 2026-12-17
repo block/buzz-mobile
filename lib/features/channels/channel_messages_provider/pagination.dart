@@ -231,7 +231,8 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         final pageVersion = ++_threadQuerySerial;
         // Capture before the await so a drag during the read can release it.
         if (searchContext) {
-          _searchFloorId = channelWindowFloor(_windowStore)?.eventId;
+          // Warm opens share the pending boundary, even if a preload fails.
+          _searchFloorId ??= channelWindowFloor(_windowStore)?.eventId;
         }
         final page = await _fetchWindowPage(session, cursor);
         if (!_isCurrentInit(initVersion)) return false;

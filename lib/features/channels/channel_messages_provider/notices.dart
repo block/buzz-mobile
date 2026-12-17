@@ -130,6 +130,7 @@ extension _ChannelNotices on ChannelMessagesNotifier {
             break;
           }
         }
+        final searchFloor = _searchFloorId;
         // Keep an initial read and its auxiliary requests independent of
         // timeline visibility, even if an older page lands mid-request.
         expanding = _windowStore.pages.length > 1;
@@ -177,6 +178,11 @@ extension _ChannelNotices on ChannelMessagesNotifier {
         if (page.length < NostrFilters.channelNoticePageSize) {
           // Keep the captured message cursor. A notice can be stored
           // below it after this response without reaching us live.
+          // Advance only after a successful read, and only if a drag
+          // hasn't released the pending Search boundary in the meantime.
+          if (searchFloor != null && _searchFloorId == searchFloor) {
+            _searchFloorId = floor?.eventId;
+          }
           _noticeCursor = floor;
           _noticesReachedStart = floor == null;
         } else {

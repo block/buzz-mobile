@@ -2186,6 +2186,16 @@ void main() {
                 dTag: '${_channelId.toLowerCase()}:100:${id('a100')}',
               ),
             ],
+            if (search)
+              [
+                _event(id: id('a300'), createdAt: 100),
+                _bounds(
+                  hasMore: true,
+                  cursorCreatedAt: 100,
+                  cursorId: id('a300'),
+                  dTag: '${_channelId.toLowerCase()}:100:${id('a200')}',
+                ),
+              ],
           ],
         );
         final firstRead = Completer<List<NostrEvent>>();
@@ -2206,6 +2216,9 @@ void main() {
         );
         addTearDown(notifier.registerVisibleTimeline());
         expect(await notifier.fetchOlder(searchContext: search), isTrue);
+        if (search) {
+          expect(await notifier.fetchOlder(searchContext: true), isTrue);
+        }
         await _pumpEventQueue();
         expect(relaySession.noticeFilters, hasLength(1));
 
@@ -2233,7 +2246,7 @@ void main() {
               .read(channelMessagesProvider(_channelId))
               .value!
               .map((event) => event.id),
-          [id('a200'), id('a150'), id('a100')],
+          [if (search) id('a300'), id('a200'), id('a150'), id('a100')],
         );
       },
     );

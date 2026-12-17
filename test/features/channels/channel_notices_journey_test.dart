@@ -46,6 +46,15 @@ Iterable<Map<String, dynamic>> _noticeReads(FakeRelay relay) => relay.queries
     .expand((filters) => filters)
     .where((filter) => (filter['kinds'] as List).singleOrNull == 40099);
 
+List<NostrEvent> _burst(FakeRelay relay) => [
+  for (var i = 1; i <= 120; i++)
+    NostrEvent.fromJson({
+      ..._message(relay, i).toJson(),
+      'created_at': 50,
+      'id': '${i.toRadixString(16).padLeft(2, '0')}${'0' * 62}',
+    }),
+];
+
 void main() {
   // The real notifier and session issue HTTP filters; only the network is
   // fake. The fixture applies since, the composite cursor and the limit, so
@@ -144,14 +153,7 @@ void main() {
   test('same-second message pages reveal cached notices without a gap', () {
     fakeAsync((clock) {
       final relay = FakeRelay();
-      final messages = [
-        for (var i = 1; i <= 120; i++)
-          NostrEvent.fromJson({
-            ..._message(relay, i).toJson(),
-            'created_at': 50,
-            'id': '${i.toRadixString(16).padLeft(2, '0')}${'0' * 62}',
-          }),
-      ];
+      final messages = _burst(relay);
       final notice = NostrEvent.fromJson({
         ..._notice(relay, 50, 'Between equal-second messages').toJson(),
         // Between the 50th (0x32) and 51st (0x33) message in relay order.
@@ -198,6 +200,72 @@ void main() {
       expect(_noticeReads(relay).last['since'], isNull);
     });
   });
+
+  for (final (fails, newer) in [(false, 41), (true, 41), (false, 91)]) {
+    test(
+      'warm Search opens share a notice boundary: fails=$fails newer=$newer',
+      () {
+        fakeAsync((clock) {
+          final relay = FakeRelay();
+          final burst = _burst(relay);
+          relay.seed([
+            ...burst,
+            for (var i = 51; i <= 50 + newer; i++) _message(relay, i),
+          ]);
+          final container = ProviderContainer(overrides: relay.overrides);
+          addTearDown(container.dispose);
+          final provider = channelMessagesProvider(_channelId);
+          void settle() => clock.elapse(const Duration(milliseconds: 50));
+          final notifier = container.read(provider.notifier);
+          void open({required bool preload}) {
+            final sub = container.listen(provider, (_, _) {});
+            final hide = notifier.registerVisibleTimeline();
+            settle();
+            if (preload) {
+              notifier.fetchOlder(searchContext: true);
+            } else {
+              notifier.resumeSearchNotices();
+            }
+            settle();
+            hide();
+            sub.close();
+            settle();
+          }
+
+          // With 91 newer messages, the first preload crosses seconds and
+          // must read notices before the next two same-second preloads.
+          final reads = newer == 91 ? 2 : 1;
+          if (newer == 91) open(preload: true);
+          open(preload: true);
+          expect(container.read(provider).requireValue, hasLength(newer + 59));
+          expect(_noticeReads(relay), hasLength(reads));
+          final late = NostrEvent.fromJson({
+            ..._notice(relay, 50, 'Stored after the first read').toJson(),
+            'id': '098${'0' * 61}',
+          });
+          relay.seed([late]);
+          if (fails) {
+            relay.failQuery((filter) => filter['top_level'] == true);
+          }
+          open(preload: true);
+          expect(_noticeReads(relay), hasLength(reads));
+          expect(
+            container.read(provider).requireValue,
+            hasLength(newer + (fails ? 59 : 109)),
+          );
+
+          // Return to the first hit and drag without paging messages again.
+          open(preload: false);
+          expect(_noticeReads(relay), hasLength(reads + 1));
+          expect(_noticeReads(relay).last['before_id'], burst[8].id);
+          expect(
+            container.read(provider).requireValue.map((e) => e.id),
+            contains(late.id),
+          );
+        });
+      },
+    );
+  }
 
   for (final hasMessage in [false, true]) {
     test('channel start retains earlier notices: message=$hasMessage', () {
