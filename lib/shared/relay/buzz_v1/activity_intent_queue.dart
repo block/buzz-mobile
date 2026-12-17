@@ -248,7 +248,9 @@ class ActivityIntentQueue {
   /// Returns whether it gave up on all of them.
   static bool _giveUp(_Job job, List<int> left, Map<int, int> resends) {
     for (final at in left) {
-      if (job.intents[at].type == ReadIntentType.carryUnread) continue;
+      if (job.carry || job.intents[at].type == ReadIntentType.carryUnread) {
+        continue;
+      }
       final count = resends[at] = (resends[at] ?? 0) + 1;
       if (count > _maxResends) job.finished.add(at);
     }

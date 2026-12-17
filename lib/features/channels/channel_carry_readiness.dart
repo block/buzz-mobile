@@ -10,7 +10,10 @@ extension ChannelCarryReadiness on ChannelsNotifier {
 
   // Catch-up can discard muted posts. Re-read after an unmute before
   // recording a permanent decision about which channels were unread.
+  int get carryRevision => _followRevision;
+
   bool get carryHistoryReady {
+    if (_historyFollowRevision != _followRevision) return false;
     if (!unreadCatchUpSettled) return false;
     final previous = _catchUpMutes;
     if (previous == null) return false;

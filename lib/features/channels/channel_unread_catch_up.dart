@@ -320,6 +320,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       // This history pass is synchronous. All events share the same follow
       // choices; resolving the providers per event blocks frames on large reads.
       final follows = _lifecycleRef.read(threadFollowsProvider);
+      _historyFollowRevision = _followRevision;
       final followNotifier = _lifecycleRef.read(threadFollowsProvider.notifier);
       final quiet = _lifecycleRef.read(quietAgentMessagesProvider);
       final recordedAtByChannel = <String, int>{};

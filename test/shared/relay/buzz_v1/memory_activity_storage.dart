@@ -51,7 +51,7 @@ class MemoryActivityFlagStorage implements ActivityFlagStorage {
 
   @override
   Future<bool> save(ActivityFlags value) async {
-    if (saving case final wait?) await wait;
+    if (value.mutesMoved && saving != null) await saving;
     if (failSaves?.call(value) ?? false) return false;
     flags = value;
     saves++;

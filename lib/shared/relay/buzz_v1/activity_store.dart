@@ -379,6 +379,10 @@ class ActivityStore extends ChangeNotifier {
   /// Bumped by [clear], so a read begun before it is dropped when it lands.
   int _epoch = 0;
 
+  Map<String, dynamic> get migrationJournal => _flags.journal;
+  Future<bool> checkpoint(String progress) =>
+      _saveFlags(ActivityFlags(progress: progress));
+
   bool get mutesMoved => _flags.mutesMoved;
   bool get carried => _flags.carried;
 
@@ -394,8 +398,15 @@ class ActivityStore extends ChangeNotifier {
   /// [carried], which later starts read, and once it is saved opens
   /// [send]'s marks, held until now. False when the save failed, so the
   /// carryover saves again rather than carrying again on the next start.
-  Future<bool> settleCarryover() async {
-    if (!await _saveFlags(const ActivityFlags(carried: true))) return false;
+  Future<bool> settleCarryover({bool Function()? current}) async {
+    if (_closed || !_flagsKnown) return false;
+    final next = _flags.merge(const ActivityFlags(carried: true));
+    if (!await _flagStorage.save(next) || _closed) return false;
+    if (current != null && !current()) {
+      await _flagStorage.save(_flags);
+      return false;
+    }
+    _flags = next;
     _queue.gateOpened();
     return true;
   }

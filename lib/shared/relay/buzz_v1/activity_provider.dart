@@ -635,6 +635,7 @@ class _ActivityBinding {
     _background = false;
     _resuming = true;
     _store?.unpause();
+    carryTrigger();
     _wakeForeground();
   }
 
@@ -704,6 +705,9 @@ class _DeviceCarrySource implements CarryoverSource {
 
   @override
   bool get confirmed => _channels.carryRosterReady;
+
+  @override
+  int get revision => _channels.carryRevision;
 
   @override
   bool get evidenceReady =>

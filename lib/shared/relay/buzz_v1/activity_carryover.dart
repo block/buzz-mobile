@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -52,6 +53,9 @@ class CarryInputs {
 
 /// What the carryover reads of this device.
 abstract interface class CarryoverSource {
+  /// Changes synchronously when wider follow choices require fresh history.
+  int get revision;
+
   /// Muted conversations, or null until the mute preferences are known.
   Set<String>? muted();
 
@@ -126,10 +130,6 @@ List<ReadIntent> muteIntents(
       ReadIntent.setState(row.channelId, muted: true),
 ];
 
-/// Each step's intents are sent this many times per pass, resending only
-/// those with an unknown outcome, before the carryover backs off.
-const _attempts = 3;
-
 /// Why an attempt stopped short of settling the carryover.
 enum _Stop {
   /// Waiting for a trigger: the list, NIP-RS, the mutes or the roster.
@@ -185,23 +185,28 @@ class ActivityCarryover {
   int _unready = 0;
   bool _closed = false;
 
-  /// Conversations whose `set_state muted` has a known outcome: the mute
-  /// step lists the mutes afresh each pass, as they can change here during
-  /// a backoff, and leaves these out. A mute's operands are the same each
-  /// time.
-  final _mutesKnown = <String, bool>{};
-  Set<String>? _mutesAtSave;
+  late final _journal = _store.migrationJournal;
+  late final _owned = Set<String>.from(_journal['owned'] ?? []);
+  late final _done = Set<String>.from(_journal['done'] ?? []);
+  late final _pending = Map<String, bool>.from(_journal['pending'] ?? {});
+  final _known = <String, bool>{};
+  int? _lastRevision;
+  Set<String>? _lastMutes;
 
-  /// The carries whose outcome isn't known yet: null until first listed,
-  /// then only what is left, as what NIP-RS shows is read once. The app
-  /// drops the store and its carryover together when access changes, so a
-  /// new list starts afresh.
-  List<ReadIntent>? _carriesLeft;
+  Future<bool> _checkpoint() => _store.checkpoint(
+    jsonEncode({
+      'owned': _owned.toList(),
+      'done': _done.toList(),
+      'pending': _pending,
+    }),
+  );
 
   /// The mutes, once the carryover can run; null until then, and for good
   /// while the store's flags can't be read: they may say it has run.
   Set<String>? get _readyMutes {
-    if (_closed || !_store.flagsKnown || _store.carried) return null;
+    if (_closed || _store.paused || !_store.flagsKnown || _store.carried) {
+      return null;
+    }
     if (!_store.listLoaded) return null;
     if (!_settled.value) return null;
     return _source.muted();
@@ -233,56 +238,93 @@ class ActivityCarryover {
 
   /// One pass. Null when the carryover settled.
   Future<_Stop?> _move() async {
-    var muted = _readyMutes;
-    if (muted == null) return _Stop.waiting;
-    // Only reverse a mute this migration wrote. Another device's existing
-    // relay mute is not evidence that this device should clear it.
-    var rounds = 0;
-    while (!_store.mutesMoved ||
-        (_mutesAtSave != null && !setEquals(_mutesAtSave, muted))) {
-      if (++rounds > _attempts) return _Stop.unknown;
-      final desired = Set<String>.of(muted!);
-      final mutes = [
-        for (final intent in muteIntents(desired, _store.state.rows))
-          if (_mutesKnown[intent.channelId] != true) intent,
-        for (final entry in _mutesKnown.entries)
-          if (entry.value && !desired.contains(entry.key))
-            ReadIntent.setState(entry.key, muted: false),
-      ];
-      final left = await _settle(mutes);
-      final unknown = {for (final intent in left) intent.channelId};
-      for (final intent in mutes) {
-        if (!unknown.contains(intent.channelId)) {
-          _mutesKnown[intent.channelId] = intent.muted!;
+    while (true) {
+      final current = _readyMutes;
+      if (current == null) return _Stop.waiting;
+      final muted = Set.of(current);
+      // Replay unresolved writes before reversing them. An already-muted
+      // relay row alone never gives this installation ownership.
+      if (_pending.isEmpty) {
+        for (final intent in muteIntents(muted, _store.state.rows)) {
+          final id = intent.channelId;
+          if (!_owned.contains(id) && _known[id] != true) _pending[id] = true;
+        }
+        for (final id in muted) {
+          if (_known[id] == false) _pending[id] = true;
+        }
+        for (final id in _owned.difference(muted)) {
+          if (_known[id] != false) _pending[id] = false;
         }
       }
-      if (_closed) return _Stop.waiting;
-      if (left.isNotEmpty) return _Stop.unknown;
-      final latest = _source.muted();
-      if (!setEquals(desired, latest)) {
-        muted = _readyMutes;
-        if (muted == null) return _Stop.waiting;
+      if (_pending.isNotEmpty) {
+        if (!await _checkpoint()) return _Stop.unknown;
+        if (_readyMutes == null) return _Stop.waiting;
+        final writes = [
+          for (final e in _pending.entries)
+            ReadIntent.setState(e.key, muted: e.value),
+        ];
+        final outcomes = await _store.carry(writes);
+        if (_closed) return _Stop.waiting;
+        for (var i = 0; i < writes.length; i++) {
+          if (outcomes[i] == IntentOutcome.unknown) continue;
+          final id = writes[i].channelId;
+          final target = _pending.remove(id)!;
+          _known[id] = target;
+          if (outcomes[i] != IntentOutcome.applied) continue;
+          if (target) {
+            _owned.add(id);
+          } else {
+            _owned.remove(id);
+          }
+        }
+        if (!await _checkpoint()) return _Stop.unknown;
+        if (_pending.isNotEmpty) return _Stop.waiting;
+        if (setEquals(muted, _source.muted()) &&
+            !_store.mutesMoved &&
+            !await _store.settleMutes()) {
+          return _Stop.unknown;
+        }
         continue;
       }
-      _mutesAtSave = desired;
-      if (!await _store.settleMutes()) return _Stop.unknown;
-      muted = _readyMutes;
-      if (muted == null) return _Stop.waiting;
+      if (!_store.mutesMoved) {
+        if (!await _store.settleMutes()) return _Stop.unknown;
+        continue;
+      }
+      if (!_source.confirmed) return _Stop.waiting;
+      final revision = _source.revision;
+      if (_lastRevision != revision || !setEquals(_lastMutes, muted)) {
+        if (!_evidenceReady()) return _Stop.evidence;
+        final carries = carryIntents(
+          _source.inputs(),
+          muted,
+          _store.state.rows,
+        ).where((intent) => !_done.contains(intent.channelId)).toList();
+        if (carries.isNotEmpty) {
+          final outcomes = await _store.carry(carries);
+          if (_closed) return _Stop.waiting;
+          for (var i = 0; i < carries.length; i++) {
+            if (outcomes[i] != IntentOutcome.unknown) {
+              _done.add(carries[i].channelId);
+            }
+          }
+          if (outcomes.contains(IntentOutcome.unknown)) return _Stop.waiting;
+          if (!await _checkpoint()) return _Stop.unknown;
+        }
+        _lastMutes = muted;
+        _lastRevision = revision;
+      }
+      bool currentPass() =>
+          revision == _source.revision &&
+          setEquals(muted, _readyMutes) &&
+          _source.confirmed;
+      if (!currentPass()) continue;
+      if (!await _store.settleCarryover(current: currentPass)) {
+        if (!currentPass()) continue;
+        return _Stop.unknown;
+      }
+      onCompleted?.call();
+      return null;
     }
-    if (!_source.confirmed) return _Stop.waiting;
-    if (_carriesLeft == null && !_evidenceReady()) return _Stop.evidence;
-    final carries = _carriesLeft ??= carryIntents(
-      _source.inputs(),
-      muted!,
-      _store.state.rows,
-    );
-    final left = _carriesLeft = await _settle(carries);
-    if (_closed) return _Stop.waiting;
-    if (left.isNotEmpty || !await _store.settleCarryover()) {
-      return _Stop.unknown;
-    }
-    onCompleted?.call();
-    return null;
   }
 
   /// Never commit a partial history as a completed migration.
@@ -290,22 +332,6 @@ class ActivityCarryover {
     final ready = _source.storesNothing || _source.evidenceReady;
     _unready = ready ? 0 : _unready + 1;
     return ready;
-  }
-
-  /// Sends [intents], resending only those whose outcome is unknown, until
-  /// every outcome is known or the attempts run out. Returns those still
-  /// unknown: none when all are known.
-  Future<List<ReadIntent>> _settle(List<ReadIntent> intents) async {
-    var left = intents;
-    for (var attempt = 0; attempt < _attempts && left.isNotEmpty; attempt++) {
-      final outcomes = await _store.carry(left);
-      if (_closed) return left;
-      left = [
-        for (var i = 0; i < left.length; i++)
-          if (outcomes[i] == IntentOutcome.unknown) left[i],
-      ];
-    }
-    return left;
   }
 
   void _later(Duration wait) {

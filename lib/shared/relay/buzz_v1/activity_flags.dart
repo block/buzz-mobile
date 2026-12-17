@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -6,7 +8,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// carryover again would carry stale unreads.
 @immutable
 class ActivityFlags {
-  const ActivityFlags({this.mutesMoved = false, this.carried = false});
+  const ActivityFlags({
+    this.mutesMoved = false,
+    this.carried = false,
+    this.progress,
+  });
 
   /// Mutes went to the relay as `set_state`, the carryover's first step.
   final bool mutesMoved;
@@ -14,24 +20,32 @@ class ActivityFlags {
   /// The one-time carryover from NIP-RS has settled on this installation.
   final bool carried;
 
+  /// Write-ahead record scoped to this installation, removed on completion.
+  final String? progress;
+  Map<String, dynamic> get journal =>
+      progress == null ? {} : jsonDecode(progress!) as Map<String, dynamic>;
+
   ActivityFlags merge(ActivityFlags other) => ActivityFlags(
     mutesMoved: mutesMoved || other.mutesMoved,
     carried: carried || other.carried,
+    progress: carried || other.carried ? null : other.progress ?? progress,
   );
 
   List<String> get _names => [
     if (mutesMoved) 'mutesMoved',
     if (carried) 'carried',
+    if (progress != null) 'migration.v1:$progress',
   ];
 
   @override
   bool operator ==(Object other) =>
       other is ActivityFlags &&
       other.mutesMoved == mutesMoved &&
-      other.carried == carried;
+      other.carried == carried &&
+      other.progress == progress;
 
   @override
-  int get hashCode => Object.hash(mutesMoved, carried);
+  int get hashCode => Object.hash(mutesMoved, carried, progress);
 }
 
 /// Where one saved list's [ActivityFlags] survive restarts: apart from the
@@ -68,6 +82,10 @@ class PrefsActivityFlagStorage implements ActivityFlagStorage {
       return ActivityFlags(
         mutesMoved: names.contains('mutesMoved'),
         carried: names.contains('carried'),
+        progress: names
+            .where((s) => s.startsWith('migration.v1:'))
+            .map((s) => s.substring('migration.v1:'.length))
+            .singleOrNull,
       );
     } on Object catch (error) {
       // Only the type is logged, never what the preference held.
@@ -80,7 +98,15 @@ class PrefsActivityFlagStorage implements ActivityFlagStorage {
   Future<bool> save(ActivityFlags flags) async {
     if (load() == null) return false;
     final previous = _prefs.getStringList(_key);
-    final names = {...flags._names, ...?previous}.toList();
+    final names = {
+      ...flags._names,
+      ...?previous?.where(
+        (s) =>
+            !s.startsWith('migration.v1:') &&
+            s != 'carried' &&
+            s != 'mutesMoved',
+      ),
+    }.toList();
     try {
       if (await _prefs.setStringList(_key, names)) return true;
       debugPrint('buzz_v1 activity flags failed to save');

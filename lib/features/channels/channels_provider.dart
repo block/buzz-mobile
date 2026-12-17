@@ -164,6 +164,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
   bool _hasAuthoritativeMemberships = false;
   bool _visibilityConfirmed = false;
+  int _followRevision = 0;
+  int? _historyFollowRevision;
   Set<String>? _catchUpMutes;
   _ChannelRefreshFence? _carryFence;
   Map<String, NostrEvent> _directoryMetas = const {};
