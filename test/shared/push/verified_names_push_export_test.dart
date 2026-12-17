@@ -655,6 +655,67 @@ void main() {
     }
   });
 
+  _exportTest(
+    'a share queued before a switch never lands ahead of its farewell',
+    (h) {
+      final elsewhere = Community(
+        id: 'community-2',
+        name: 'Other',
+        relayUrl: 'https://other.test',
+        nsec: relayKeysOther().nsec,
+        pushNotificationsEnabled: true,
+        addedAt: DateTime.utc(2026),
+      );
+      h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+      h.start([subjectA]);
+      h.settle(verifiedNamesPushExportDebounce);
+      expect(h.sent, hasLength(1));
+
+      // A rename is being written when A renames again, so the share for the
+      // second rename waits behind that write.
+      final held = h.shareGate = Completer<void>();
+      for (final renamed in [2100, 2200]) {
+        h.relay.deliver(
+          signedProjection(
+            profileTags(subjectA, name: 'Ada $renamed'),
+            createdAt: renamed,
+          ),
+        );
+        h.settle();
+        h.settle(verifiedNamesPushExportDebounce);
+      }
+      expect(h.writeAttempts, 2, reason: 'the second share waits');
+
+      // While it waits, the user leaves, so the farewell carrying the second
+      // rename queues behind it, and comes back, where A renames again. The
+      // waiting share must not send that newer name ahead of the farewell.
+      h.switchTo(elsewhere);
+      h.switchTo(h.community);
+      unawaited(h.relay.session.reconnect());
+      h.settle(const Duration(minutes: 5));
+      h.relay.deliver(
+        signedProjection(
+          profileTags(subjectA, name: 'Ada 2300'),
+          createdAt: 2300,
+        ),
+      );
+      h.settle();
+      h.shareGate = null;
+      held.complete();
+      h.settle(verifiedNamesPushExportDebounce * 2);
+
+      expect(
+        [
+          for (final payload in h.sent)
+            for (final head in payload['heads']! as List)
+              ((head as Map)['event'] as Map)['created_at'],
+        ],
+        [2000, 2100, 2200, 2300],
+        reason: 'the farewell lands ahead of newer names',
+      );
+    },
+  );
+
   _exportTest('a farewell goes only to a sign-in the extension still holds', (
     h,
   ) {

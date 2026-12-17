@@ -321,7 +321,9 @@ _SentName _sentName(
 /// disable. Leaving a community still delivers what its sign-in has not
 /// received, since the extension keeps showing that community's names: a
 /// signer change even with no names yet, and a confirmed signer change or
-/// disable even while discovery is unavailable. A failed farewell goes again
+/// disable even while discovery is unavailable. A share queued before a
+/// sign-in change stops before its own writes, so the farewell queued at
+/// that change lands ahead of newer names. A failed farewell goes again
 /// ahead of the next share, or ahead of a newer farewell to its community,
 /// and a newer write to that sign-in drops it. Once its community is active
 /// again, a failure drops it, so it never follows that sign-in's newer names.
@@ -524,7 +526,12 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
     );
   }
 
-  Future<void> share() async {
+  /// Sends what the bound sign-in has not received, after any failed
+  /// farewells. [scheduled] is [bindings] when this share was queued. A
+  /// sign-in change since then queued its farewell behind this share, and a
+  /// share of its own after that farewell, so this one stops before its own
+  /// writes: its newer names would otherwise land ahead of the farewell.
+  Future<void> share(int scheduled) async {
     final encode = ref.read(verifiedNamesPushEncoderProvider);
     final writer = ref.read(verifiedNamesPushWriterProvider);
     // Failed farewells go first, as a failed share goes with the next change.
@@ -534,7 +541,7 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
         await farewell(retry.leaving, retry.export, retry.state);
       }
     }
-    if (!ref.mounted) return;
+    if (!ref.mounted || bindings != scheduled) return;
     while (true) {
       final current = target();
       if (current == null) return;
@@ -573,6 +580,9 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
         debugPrint('[VerifiedNamesPushExport] share failed: $error');
         return;
       }
+      // A failed farewell still kept for this community is older than what
+      // just went out, so it is never sent after it.
+      retries.remove(id);
       // A sign-in change during the write has already reset what was sent.
       if (bindings != planned.bindings) return;
       sentAuthority[id] = next.authority;
@@ -588,7 +598,8 @@ final verifiedNamesPushExportProvider = Provider<void>((ref) {
   void schedule() {
     pending?.cancel();
     pending = Timer(verifiedNamesPushExportDebounce, () {
-      tail = tail.then((_) => share());
+      final scheduled = bindings;
+      tail = tail.then((_) => share(scheduled));
     });
   }
 
