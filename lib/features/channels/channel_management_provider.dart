@@ -16,6 +16,7 @@ import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/directory_user.dart';
 export '../../shared/profile/directory_user.dart';
+import '../../shared/relay/buzz_v1/activity_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/utils/string_utils.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';
