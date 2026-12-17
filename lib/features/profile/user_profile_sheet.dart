@@ -74,6 +74,7 @@ Future<void> showUserProfileSheet(
     // completed lookup for the Flutter fallback, scoped to this person.
     final key = (person == null ? pubkey : person.pubkey)?.toLowerCase();
     Future<String?>? about;
+    final requested = <String>{?key};
     channel = await showBuzzModalBottomSheet<Channel>(
       context: context,
       isScrollControlled: true,
@@ -93,6 +94,7 @@ Future<void> showUserProfileSheet(
       builder: (sheetContext) => UserProfileSheet(
         pubkey: key,
         loadProfile: (ref, pk) => about ??= _loadProfile(ref, pk),
+        firstMention: requested.add,
         rosterName: person?.name,
         initialAvatarUrl: person?.avatarUrl,
         sheetControls: true,
@@ -142,9 +144,7 @@ Future<void> _openLead(BuildContext context, ProfileLead lead) =>
 
 Future<String?> _loadProfile(WidgetRef ref, String pk) {
   ref.read(userStatusCacheProvider.notifier).track([pk]);
-  // Keep failed batches eligible for bounded retries and reconnect. A
-  // successful empty answer remains cached independently of the About read.
-  ref.read(userCacheProvider.notifier).requestLinked([pk]);
+  _requestProfiles(ref, [pk]);
   return ref
       .read(relaySessionProvider.notifier)
       .fetchHistory(NostrFilters.profile(pk))
@@ -155,11 +155,21 @@ Future<String?> _loadProfile(WidgetRef ref, String pk) {
       .catchError((_) => null);
 }
 
+// Linked requests retry on failure. Preload joins the same batch, restores
+// verification on cache hits and retries prior misses on a new opening.
+void _requestProfiles(WidgetRef ref, List<String> keys) {
+  if (keys.isEmpty) return;
+  final users = ref.read(userCacheProvider.notifier);
+  users.requestLinked(keys);
+  unawaited(users.preload(keys));
+}
+
 class UserProfileSheet extends HookConsumerWidget {
   final String? pubkey;
 
   /// Shared by native presentation and its fallback for one opening.
   final Future<String?> Function(WidgetRef, String)? loadProfile;
+  final bool Function(String)? firstMention;
   final String? rosterName;
   final bool sheetControls, initiallyExpanded;
   final VoidCallback? onEditProfile;
@@ -207,6 +217,7 @@ class UserProfileSheet extends HookConsumerWidget {
     required this.pubkey,
     this.rosterName,
     this.loadProfile,
+    this.firstMention,
     this.sheetControls = false,
     this.initiallyExpanded = false,
     this.onEditProfile,
@@ -251,6 +262,7 @@ class UserProfileSheet extends HookConsumerWidget {
       () => pk == null ? null : (loadProfile ?? _loadProfile)(ref, pk),
       [pk],
     );
+    final mentions = useMemoized(() => <String>{?pk}, [pk]);
     final aboutSnapshot = useFuture(aboutFuture, preserveState: false);
     final about = aboutSnapshot.data ?? profile?.about ?? '';
 
@@ -395,6 +407,7 @@ class UserProfileSheet extends HookConsumerWidget {
           : Theme(
               data: appTheme,
               child: _ThoughtBubble(
+                firstMention: firstMention ?? mentions.add,
                 text: status,
                 color: statusFill,
                 tags: userStatus!.renderTags,

@@ -3,6 +3,9 @@ import 'package:buzz/features/profile/profile_sheet_layout.dart';
 import 'package:buzz/features/profile/user_profile_sheet.dart';
 import 'package:buzz/features/profile/user_status.dart';
 import 'package:buzz/features/profile/user_status_cache_provider.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -77,6 +80,39 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('opening a warm profile restores evicted verification', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          relaySessionProvider.overrideWith(
+            () => _ProfileSession()..status.complete([]),
+          ),
+        ],
+        child: const MaterialApp(home: Scaffold(body: SizedBox())),
+      ),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold)),
+      listen: false,
+    );
+    container
+        .read(userCacheProvider.notifier)
+        .put(UserProfile(pubkey: scout, displayName: 'Scout'));
+    final directory = container.read(verifiedProfilesProvider.notifier);
+    directory.track([
+      scout,
+      for (var i = 0; i < 1100; i++) i.toRadixString(16).padLeft(64, '0'),
+    ]);
+    expect(directory.needsTracking(scout), isTrue);
+    unawaited(
+      showUserProfileSheet(tester.element(find.byType(Scaffold)), scout),
+    );
+    await tester.pumpAndSettle();
+    expect(directory.needsTracking(scout), isFalse);
+  });
 
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets(
@@ -157,6 +193,17 @@ void main() {
         expect(find.byType(UserProfileSheet), findsOneWidget);
         expect(attempted, platform == TargetPlatform.iOS);
         expect(session.requests.where((key) => key == scout), hasLength(2));
+        if (platform == TargetPlatform.iOS) {
+          Navigator.of(tester.element(find.byType(UserProfileSheet))).pop();
+          await tester.pumpAndSettle();
+          session.requests.clear();
+          await tester.tap(find.text('Open'));
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 150));
+          await tester.pumpAndSettle();
+          expect(session.requests.where((key) => key == scout), hasLength(2));
+          expect(session.requests.where((key) => key == later), hasLength(1));
+        }
         if (platform == TargetPlatform.android) {
           expect(
             tester.getBottomRight(find.byType(ProfileSheetLayout)).dy,

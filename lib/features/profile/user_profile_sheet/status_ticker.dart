@@ -1,8 +1,13 @@
 part of '../user_profile_sheet.dart';
 
 class _StatusTicker extends HookConsumerWidget {
-  const _StatusTicker({required this.text, required this.tags});
+  const _StatusTicker({
+    required this.firstMention,
+    required this.text,
+    required this.tags,
+  });
   final List<List<String>> tags;
+  final bool Function(String) firstMention;
   final String text;
 
   @override
@@ -28,12 +33,13 @@ class _StatusTicker extends HookConsumerWidget {
     final resolvedKeys = {...keys, ...names.keys}.join(',');
     useEffect(() {
       if (resolvedKeys.isNotEmpty) {
-        ref
-            .read(userCacheProvider.notifier)
-            .requestLinked(resolvedKeys.split(','));
+        _requestProfiles(
+          ref,
+          resolvedKeys.split(',').where(firstMention).toList(),
+        );
       }
       return null;
-    }, [resolvedKeys]);
+    }, [resolvedKeys, firstMention]);
     final reducedMotion = profileReduceMotion(context);
     final line = text.replaceAll(RegExp(r'\s+'), ' ').trim();
     final scroll = useScrollController();
