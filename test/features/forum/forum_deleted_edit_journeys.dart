@@ -50,10 +50,61 @@ void _forumDeletedEditJourneys() {
       await _unmount(tester);
     });
 
-    testWidgets('with the later of two edits deleted, the earlier one shows '
-        'only once the relay names it, and stops once it is deleted too', (
-      tester,
-    ) async {
+    for (final reconnects in [false, true]) {
+      final held = reconnects ? 'through a reconnect' : 'since it arrived';
+      testWidgets('with the later of two edits deleted, the earlier one, '
+          'which the channel has held $held, shows at once with no request', (
+        tester,
+      ) async {
+        final relay = _ForumRelay()..window = [_lostPost, _windowEnd()];
+        await tester.pumpWidget(_buildForumList(relay));
+        await _settle(tester);
+        final card = tester.element(_lostCard());
+        relay.emit(_earlierEdit);
+        relay.emit(_laterEdit);
+        await _elapse(tester, seconds: 1);
+        expect(_lostCardText('Later edit'), findsOneWidget);
+        if (reconnects) {
+          // The read that follows returns the post and both edits, so the
+          // channel's data holds the earlier edit throughout. The forum
+          // asks for the deletions of its posts, which says nothing of an
+          // edit.
+          await _rereadWindow(tester, relay, [
+            _lostPost,
+            _earlierEdit,
+            _laterEdit,
+          ]);
+          expect(relay.deletionRequests, hasLength(1));
+        }
+
+        relay.emit(_deletionOf(_laterEdit, createdAt: 330));
+        await _elapse(tester, seconds: 1);
+        expect(_lostCardText('Earlier edit'), findsOneWidget);
+        expect(_lostCardText(_unavailable), findsNothing);
+        expect(tester.element(_lostCard()), same(card));
+        expect(relay.lookupRequests, isEmpty);
+
+        // The channel lets everything go, and the deleted later edit is
+        // delivered again by hand. It ranks above the earlier one, and
+        // still does not show.
+        await _rereadWindow(tester, relay, const []);
+        relay.emit(_laterEdit);
+        await _elapse(tester, seconds: 1);
+        expect(_lostCardText('Earlier edit'), findsOneWidget);
+        expect(relay.lookupRequests, isEmpty);
+
+        // No edit stands behind the earlier one, so its deletion asks.
+        relay.emit(_deletionOf(_earlierEdit, createdAt: 340));
+        await _elapse(tester, seconds: 1);
+        expect(_lostCardText(_unavailable), findsOneWidget);
+        expect(relay.lookupRequests, hasLength(1));
+        await _unmount(tester);
+      });
+    }
+
+    testWidgets('with the later of two edits deleted, an earlier one that '
+        'left the channel\'s data and came back shows only once the relay '
+        'names it, and stops once it is deleted too', (tester) async {
       final relay = _ForumRelay()..window = [_lostPost, _windowEnd()];
       await tester.pumpWidget(_buildForumList(relay));
       await _settle(tester);
@@ -63,9 +114,15 @@ void _forumDeletedEditJourneys() {
       await _elapse(tester, seconds: 1);
       expect(_lostCardText('Later edit'), findsOneWidget);
 
-      // The channel holds the earlier edit. That does not establish that
+      // The channel lets both edits go, and the earlier one is delivered
+      // again by hand. That the channel holds it does not establish that
       // it is in effect: its deletion may have named it while it was not
       // held.
+      await _rereadWindow(tester, relay, const []);
+      relay.emit(_earlierEdit);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+
       relay.emit(_deletionOf(_laterEdit, createdAt: 330));
       await _elapse(tester, seconds: 1);
       expect(_lostCardText(_unavailable), findsOneWidget);
@@ -110,6 +167,39 @@ void _forumDeletedEditJourneys() {
       expect(_lostCardText(_unavailable), findsOneWidget);
       expect(tester.element(_lostCard()), same(card));
       expect(relay.lookupRequests, hasLength(2));
+      await _unmount(tester);
+    });
+
+    testWidgets('with the later of two edits deleted, an earlier one whose '
+        'deletion the forum saw does not show, though the channel holds it '
+        'again without that deletion', (tester) async {
+      final relay = _ForumRelay()..window = [_lostPost, _windowEnd()];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      relay.emit(_earlierEdit);
+      relay.emit(_laterEdit);
+      await _elapse(tester, seconds: 1);
+      relay.emit(_deletionOf(_earlierEdit, createdAt: 325));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+
+      // A read returns the post and both edits, and not the deletion: the
+      // earlier edit never left the channel's data.
+      await _rereadWindow(tester, relay, [_lostPost, _earlierEdit, _laterEdit]);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+
+      relay.emit(_deletionOf(_laterEdit, createdAt: 330));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(_lostCardText('Earlier edit'), findsNothing);
+      expect(relay.lookupRequests, hasLength(1));
+
+      // A later publish still holds the earlier edit, and changes nothing.
+      relay.emit(_desktopPost(9, 'Last post', createdAt: 9100));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(_lostCardText('Earlier edit'), findsNothing);
+      expect(relay.lookupRequests, hasLength(1));
       await _unmount(tester);
     });
 
