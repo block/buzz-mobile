@@ -275,7 +275,7 @@ Future<Map<String, String>> _resolveDmDisplayNames(
   return displayNames;
 }
 
-List<NostrEvent> _latestChannelEvents(
+Map<String, NostrEvent> _latestChannelEvents(
   Iterable<NostrEvent> events, {
   required int kind,
 }) {
@@ -292,7 +292,7 @@ List<NostrEvent> _latestChannelEvents(
       latestById[id] = event;
     }
   }
-  return latestById.values.toList();
+  return latestById;
 }
 
 /// The hidden DM ids, or null when the relay doesn't answer.
@@ -836,28 +836,36 @@ class _SavedDirectory {
 /// Lives in this part file because `channels_provider.dart` sits against the
 /// repository-wide 1200-line file ceiling enforced by `just file-size-check`.
 extension _ChannelsNotifierDirectory on ChannelsNotifier {
+  // The directory may have finished before the tap while the list failed.
+  // Its revision can win, but only the relay response can authorize the open.
+  void _seedOpenFromDirectory(String id, MembershipAuthorityStore authorities) {
+    final held = _directoryMetas[id];
+    if (held != null &&
+        _savedDirectory.scope == _refreshCoordinator.currentScope()) {
+      authorities.acceptMetadata(held, ChannelData.fromEvent(held));
+    }
+  }
+
   // A directory read includes private and unlisted channels for members.
   // Keep their manager updates even when discovery itself stays unchanged.
-  List<NostrEvent> _discoverableChannelEvents(
+  Map<String, NostrEvent> _discoverableChannelEvents(
     List<NostrEvent> metas, {
     Set<String>? joining,
   }) {
     final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
-    final visible = <NostrEvent>[];
-    for (final event in _latestChannelEvents(metas, kind: 39000)) {
+    final visible = _latestChannelEvents(metas, kind: 39000);
+    visible.removeWhere((id, event) {
       final data = ChannelData.fromEvent(event);
       // The list merge can be skipped during loading or after a failure.
       authorities.acceptMetadata(
         event,
         data,
-        joined: joining?.contains(data.id) ?? false,
+        joined: joining?.contains(id) ?? false,
       );
-      if (data.visibility != 'private' &&
-          data.channelType != 'dm' &&
-          !data.isUnlisted) {
-        visible.add(event);
-      }
-    }
+      return data.visibility == 'private' ||
+          data.channelType == 'dm' ||
+          data.isUnlisted;
+    });
     return visible;
   }
 
@@ -866,17 +874,13 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
   /// them; a [full] read replaces the directory and restarts its full-read
   /// age and check interval.
   void _installDirectory(
-    List<NostrEvent> served,
+    Map<String, NostrEvent> served,
     String scope, {
     DateTime? readStartedAt,
     bool full = false,
-    Set<String>? joining,
   }) {
     final now = _lifecycleRef.read(channelDirectoryClockProvider)();
-    final metas = _directoryMetas = _discoverableChannelEvents(
-      served,
-      joining: joining,
-    );
+    _directoryMetas = served;
     _savedDirectory.scope = scope;
     if (readStartedAt != null) {
       _savedDirectory.readAt = readStartedAt.millisecondsSinceEpoch ~/ 1000;
@@ -894,7 +898,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
         .read(openChannelDirectoryStorageProvider)
         ?.write(
           SavedOpenChannelDirectory(
-            metas: metas,
+            metas: served.values.toList(),
             fullAt: fullAt,
             readAt: readAt,
           ),
@@ -912,9 +916,8 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     String scope, {
     Set<String>? joining,
   }) => _installDirectory(
-    read.metas,
+    _discoverableChannelEvents(read.metas, joining: joining),
     scope,
-    joining: joining,
     readStartedAt: read.startedAt,
     full: true,
   );
@@ -1022,7 +1025,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
         );
     int? since;
     if (!fullReadDue) {
-      final newest = _directoryMetas.fold<int>(
+      final newest = _directoryMetas.values.fold<int>(
         0,
         (newest, event) => max(newest, event.createdAt),
       );
@@ -1054,13 +1057,15 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
         // The overlap always brings back the newest saved event; a catch-up
         // that leaves the held events as they are changed nothing, so nothing
         // is saved or rebuilt.
-        final held = {for (final event in _directoryMetas) event.id};
+        final held = _directoryMetas;
         final merged = _discoverableChannelEvents([
-          ..._directoryMetas,
+          ...held.values,
           ...read.metas,
         ]);
         if (merged.length == held.length &&
-            merged.every((event) => held.contains(event.id))) {
+            merged.entries.every(
+              (entry) => held[entry.key]?.id == entry.value.id,
+            )) {
           _savedDirectory.readAt =
               read.startedAt.millisecondsSinceEpoch ~/ 1000;
           return;
@@ -1077,15 +1082,9 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
   /// channels, as when opening it finds the relay no longer serves it.
   void _forgetDirectoryChannel(String channelId) {
     final scope = _savedDirectory.scope;
-    if (scope == null ||
-        !_directoryMetas.any((event) => event.getTagValue('d') == channelId)) {
-      return;
-    }
+    if (scope == null || !_directoryMetas.containsKey(channelId)) return;
     _refreshCoordinator.forget(channelId);
-    _installDirectory([
-      for (final event in _directoryMetas)
-        if (event.getTagValue('d') != channelId) event,
-    ], scope);
+    _installDirectory({..._directoryMetas}..remove(channelId), scope);
     _mergeDirectoryIntoList();
   }
 
@@ -1131,7 +1130,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     channels.removeWhere((channel) => !channel.isMember);
     final memberIds = {for (final channel in channels) channel.id};
     final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
-    for (final event in _latestChannelEvents(_directoryMetas, kind: 39000)) {
+    for (final event in _directoryMetas.values) {
       final data = ChannelData.fromEvent(event);
       final joined = memberIds.contains(data.id);
       authorities.acceptMetadata(event, data, joined: joined);

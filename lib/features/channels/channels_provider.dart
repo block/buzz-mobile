@@ -154,7 +154,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
   bool _hasAuthoritativeMemberships = false;
-  List<NostrEvent> _directoryMetas = const [];
+  Map<String, NostrEvent> _directoryMetas = const {};
   // The scope and read times of [_directoryMetas]; a switch resets them.
   final _savedDirectory = _SavedDirectory();
   Set<String> _hiddenDmIds = const {};
@@ -261,7 +261,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _memberSnapshotPubkey = pubkey;
       _memberSnapshotsByChannelId = const {};
       _hasAuthoritativeMemberships = false;
-      _directoryMetas = const [];
+      _directoryMetas = const {};
       _savedDirectory.reset();
       _hiddenDmIds = const {};
       _verifiedHuddleIds.clear();
@@ -472,10 +472,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // but stale revisions from before the relay's d_tag backfill can linger.
     final dedupedMetas = _latestChannelEvents([
       ...memberMetas,
-      ..._directoryMetas,
+      ..._directoryMetas.values,
     ], kind: 39000);
     final parsedMetas = {
-      for (final event in dedupedMetas) event: ChannelData.fromEvent(event),
+      for (final event in dedupedMetas.values)
+        event: ChannelData.fromEvent(event),
     };
     // Membership discovery already returned the full authoritative rosters.
     // Their owner roles validate Huddle links without downloading them again.
@@ -1084,13 +1085,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final authorities = ref.read(membershipAuthorityStoreProvider);
     final finish = authorities.beginOpen(channelId);
     try {
+      _seedOpenFromDirectory(channelId, authorities);
       final metas = await ref
           .read(relaySessionProvider.notifier)
           .fetchHistory(NostrFilters.channelMetadata([channelId]));
-      final latest = _latestChannelEvents(
-        metas,
-        kind: 39000,
-      ).where((event) => event.getTagValue('d') == channelId).firstOrNull;
+      final latest = _latestChannelEvents(metas, kind: 39000)[channelId];
       if (latest == null) return null;
       final data = ChannelData.fromEvent(latest);
       if (data.visibility == 'private' || data.channelType == 'dm') return null;

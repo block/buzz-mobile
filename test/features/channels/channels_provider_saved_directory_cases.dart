@@ -111,9 +111,13 @@ class _SavedDirectoryHarness {
 
 void _savedDirectoryCases() {
   for (final failed in [true, false]) {
-    for (final directoryFirst in [true, false]) {
+    for (final order in [
+      'directory first',
+      'search first',
+      if (failed) 'before tap',
+    ]) {
       testWidgets(
-        'quiet removal during Search (failed list: $failed, directory first: $directoryFirst)',
+        'quiet removal during Search (failed list: $failed, $order)',
         (tester) async {
           final manager = 'a' * 64;
           late _SavedDirectoryHarness app;
@@ -148,11 +152,13 @@ void _savedDirectoryCases() {
               await app.launch();
             }
 
-            // A Search hit samples 100 before the quiet refresh sees 200.
-            app.session.pauseNextMemberMetadataQuery();
-            final started = app.session.nextMemberMetadataQueryStarted;
-            final hit = app.channels.fetchOpenChannel(_channelA);
-            await started;
+            late Future<Channel?> hit;
+            if (order != 'before tap') {
+              app.session.pauseNextMemberMetadataQuery();
+              final started = app.session.nextMemberMetadataQueryStarted;
+              hit = app.channels.fetchOpenChannel(_channelA);
+              await started;
+            }
             app.session.metadata = [
               _meta(
                 id: _channelA,
@@ -169,11 +175,26 @@ void _savedDirectoryCases() {
               await app.expectSaved([if (!failed) 'other', 'renamed']);
             }
 
-            if (directoryFirst) await finishDirectory();
-            app.session.resumePausedMemberMetadataQuery();
+            if (order != 'search first') await finishDirectory();
+            if (order == 'before tap') {
+              // A held public row cannot authorize an open on its own.
+              app.session.metadata = [];
+              expect(await app.channels.fetchOpenChannel(_channelA), isNull);
+              expect(
+                app.container
+                    .read(membershipAuthorityStoreProvider)
+                    .tracks(_channelA),
+                isFalse,
+              );
+              // A lagging reader still names the former manager.
+              app.session.metadata = [old];
+              hit = app.channels.fetchOpenChannel(_channelA);
+            } else {
+              app.session.resumePausedMemberMetadataQuery();
+            }
             opened = (await hit)!;
             app.channels.rememberOpened(opened);
-            if (!directoryFirst) await finishDirectory();
+            if (order == 'search first') await finishDirectory();
             expect(app.container.read(channelsProvider).hasError, failed);
           });
 
