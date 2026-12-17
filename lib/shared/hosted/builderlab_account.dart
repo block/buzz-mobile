@@ -205,11 +205,11 @@ class BuilderlabAccountClient {
   int get relayLogin => _relayLogin;
   int _relayLogin = 0;
 
-  // A socket may reconnect after a credential refresh for the same member.
+  // A socket may reconnect after the first sign-in or a same-member refresh.
   // A sign-out breaks continuity even if that member signs back in.
-  int _firstLoginForMember = 0;
-  bool renewedSince(int login) =>
-      login >= _firstLoginForMember && login < _relayLogin && _account != null;
+  int _reconnectFrom = 0;
+  bool canReconnectSince(int login) =>
+      login >= _reconnectFrom && login < _relayLogin && _account != null;
 
   /// Runs operations one at a time in call order, so a callback exchange that
   /// arrives during startup restore waits instead of failing.
@@ -385,8 +385,8 @@ class BuilderlabAccountClient {
         _account?.needsAccountSetup != verified.needsAccountSetup;
     if (reauthenticated || (_credential != null && _credential != credential)) {
       _relayLogin++;
-      if (_account?.subject != verified.subject) {
-        _firstLoginForMember = _relayLogin;
+      if (_account != null && _account!.subject != verified.subject) {
+        _reconnectFrom = _relayLogin;
       }
     }
     _credential = credential;
@@ -626,7 +626,7 @@ class BuilderlabAccountClient {
           _credential = null;
           _unshared = null;
           _account = null;
-          _firstLoginForMember = ++_relayLogin;
+          _reconnectFrom = ++_relayLogin;
           if (!_disposed) {
             _subject.value = null;
             _sessionGeneration.value++;
@@ -683,7 +683,7 @@ class BuilderlabAccountClient {
     _credential = null;
     _unshared = null;
     _account = null;
-    _firstLoginForMember = ++_relayLogin;
+    _reconnectFrom = ++_relayLogin;
     if (!_disposed) {
       _subject.value = null;
       _sessionGeneration.value++;

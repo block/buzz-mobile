@@ -33,17 +33,102 @@ void main() {
     200,
   );
 
-  for (final stage in ['discovery', 'assertion', 'exchange', 'switch']) {
-    testWidgets('hosted socket recovery during $stage', (tester) async {
-      await const FlutterSecureStorage().write(
-        key: 'buzz_hosted_session_app_builderlab_xyz_v1',
-        value: jsonEncode({
-          'origin': BuilderlabAccountClient.origin.toString(),
-          'credential': 'secret',
-          'subject': 'member',
-          'expires_at': expiry.toIso8601String(),
+  Future<void> saveMember() async {
+    await const FlutterSecureStorage().write(
+      key: 'buzz_hosted_session_app_builderlab_xyz_v1',
+      value: jsonEncode({
+        'origin': BuilderlabAccountClient.origin.toString(),
+        'credential': 'secret',
+        'subject': 'member',
+        'expires_at': expiry.toIso8601String(),
+      }),
+    );
+  }
+
+  for (final order in [
+    'old first',
+    'active first',
+    'same relay denial',
+    'late refusal',
+  ]) {
+    test('hosted recovery during discovery: $order', () async {
+      await saveMember();
+      final client = BuilderlabAccountClient(
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/auth/me')) return me();
+          return http.Response('{}', 403);
         }),
       );
+      addTearDown(client.dispose);
+      await client.restore();
+      final old = RelayConfig(
+        baseUrl: 'https://old.communities.buzz.xyz',
+        nsec: keys.nsec,
+      );
+      final active = RelayConfig(
+        baseUrl: 'https://active.communities.buzz.xyz',
+        nsec: keys.nsec,
+      );
+      final pending = <String, Completer<bool>>{};
+      final auth = HostedRelayAuth(
+        client,
+        enabled: true,
+        discover: (origin) {
+          final gate = Completer<bool>();
+          pending[origin.host] = gate;
+          return gate.future;
+        },
+      );
+      addTearDown(auth.dispose);
+      final same = order == 'same relay denial';
+      if (same) {
+        final prime = expectLater(
+          auth.headers(active),
+          throwsA(AccountFailure.denied),
+        );
+        pending['active.communities.buzz.xyz']!.complete(true);
+        await prime;
+      }
+      final refused = order == 'late refusal';
+      final expected = refused
+          ? AccountFailure.denied
+          : AccountFailure.signedOut;
+      final calls = {
+        for (final config in [if (!same) old, active])
+          Uri.parse(config.baseUrl).host: expectLater(
+            auth.headers(config, fresh: true),
+            throwsA(expected),
+          ),
+      };
+      if (same) {
+        await expectLater(auth.headers(active), throwsA(AccountFailure.denied));
+        expect(auth.failure, AccountFailure.denied);
+      }
+      if (!refused) await client.clearLocalSession();
+      for (final host
+          in refused || order == 'active first'
+              ? calls.keys.toList().reversed
+              : calls.keys) {
+        pending[host]!.complete(true);
+        await calls[host];
+      }
+      expect(auth.failedRelay, active.baseUrl);
+      expect(auth.failure, expected);
+    }, skip: !HostedEnvironment.enabled);
+  }
+
+  for (final stage in [
+    'discovery',
+    'assertion',
+    'exchange',
+    'switch',
+    'first sign-in',
+    'failed discovery',
+  ]) {
+    testWidgets('hosted socket recovery during $stage', (tester) async {
+      final first = stage == 'first sign-in';
+      final failed = stage == 'failed discovery';
+      if (!first) await saveMember();
       final started = Completer<void>();
       final release = Completer<void>();
       Future<void> pause(String at) async {
@@ -105,11 +190,14 @@ void main() {
           );
         }),
       );
+      var discoveries = 0;
       final auth = HostedRelayAuth(
         client,
         enabled: true,
         discover: (_) async {
-          await pause('discovery');
+          discoveries++;
+          await pause(first || failed ? stage : 'discovery');
+          if (failed) throw Exception('offline');
           return true;
         },
       );
@@ -128,7 +216,7 @@ void main() {
         container.listen(relaySessionProvider, (_, _) {});
         await tester.pump();
         expect(started.isCompleted, isTrue);
-        if (stage == 'exchange') {
+        if (stage == 'exchange' || first) {
           await client.exchange(code: 'code', verifier: 'a' * 43);
         } else {
           await client.clearLocalSession();
@@ -147,7 +235,15 @@ void main() {
         }
         release.complete();
         await tester.pump();
-        if (stage == 'exchange') {
+        if (failed) {
+          expect(
+            container.read(relaySessionProvider).status,
+            SessionStatus.reconnecting,
+          );
+          expect(auth.failure, isNull);
+          expect(issued, isEmpty);
+        } else if (stage == 'exchange' || first) {
+          expect(discoveries, 1);
           expect(
             container.read(relaySessionProvider).status,
             SessionStatus.reconnecting,
