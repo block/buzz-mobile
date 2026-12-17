@@ -4,14 +4,6 @@ import 'account_identity_store.dart';
 import 'builderlab_account.dart';
 import 'self_hosted_entry.dart';
 
-/// Carries the probe's own lookup through the identity sheet, including
-/// retries, without changing the error seen by other relay callers.
-final class ProbeLookupFailure implements Exception {
-  ProbeLookupFailure(this.error, this.lookup);
-  final Object error;
-  final RefusalEvidence lookup;
-}
-
 /// The step of joining an organization's community, after its single
 /// sign-on, that failed.
 enum OrganizationJoinStep {

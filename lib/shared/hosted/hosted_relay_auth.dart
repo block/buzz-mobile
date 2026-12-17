@@ -150,13 +150,7 @@ class HostedRelayAuth extends ChangeNotifier {
   final _pending =
       <
         BuilderlabAccountClient,
-        ({
-          Future<void> operation,
-          String relay,
-          String pubkey,
-          bool background,
-          RefusalEvidence evidence,
-        })
+        ({Future<void> operation, String relay, String pubkey, bool background})
       >{};
   bool _disposed = false;
   // Orders issuance and refusals, so a stale result never replaces a newer
@@ -318,7 +312,6 @@ class HostedRelayAuth extends ChangeNotifier {
     final relay = Uri.parse(config.wsUrl).replace(path: '').toString();
     final pubkey = pubkeyFromNsec(config.nsec);
     if (pubkey == null) throw AccountFailure.denied;
-    final callerSession = client.account;
     while (!_disposed) {
       final cached = background
           ? null
@@ -335,34 +328,19 @@ class HostedRelayAuth extends ChangeNotifier {
         try {
           await pending.operation;
         } on AccountFailure {
-          // A new login can reuse the relay and key. Give it its own lookup.
           if (!pending.background &&
-              (callerSession == null ||
-                  pending.evidence.belongsTo(callerSession)) &&
               pending.relay == relay &&
               pending.pubkey == pubkey &&
               failedRelay == config.baseUrl &&
               failedPubkey == pubkey) {
-            pending.evidence.forwardToCaller(callerSession);
             rethrow;
           }
         }
         continue;
       }
-      final evidence = RefusalEvidence();
-      final operation = evidence.observe(
-        () => _acquire(
-          config,
-          client,
-          relay,
-          pubkey,
-          background,
-          () => evidence.clockHint,
-        ),
-      );
+      final operation = _issue(config, client, relay, pubkey, background);
       _pending[client] = (
         operation: operation,
-        evidence: evidence,
         relay: relay,
         pubkey: pubkey,
         background: background,
@@ -372,9 +350,6 @@ class HostedRelayAuth extends ChangeNotifier {
         if (token != null) {
           return {'Nostr-Federated-Identity': 'Bearer $token'};
         }
-      } on AccountFailure {
-        evidence.forwardToCaller(callerSession);
-        rethrow;
       } finally {
         if (identical(_pending[client]?.operation, operation)) {
           _pending.remove(client);
@@ -383,6 +358,18 @@ class HostedRelayAuth extends ChangeNotifier {
     }
     throw AccountFailure.unavailable;
   }
+
+  /// The issued token, or null when the account session changed meanwhile.
+  Future<String?> _issue(
+    RelayConfig config,
+    BuilderlabAccountClient account,
+    String relay,
+    String pubkey,
+    bool background,
+  ) => BuilderlabAccountClient.observingRefusals(
+    (clockHint) =>
+        _acquire(config, account, relay, pubkey, background, clockHint),
+  );
 
   // Only a refusal to this acquisition's own requests supplies [clockHint].
   Future<String?> _acquire(
@@ -394,7 +381,6 @@ class HostedRelayAuth extends ChangeNotifier {
     int? Function() clockHint,
   ) async {
     final started = ++_sequence;
-    BuilderlabAccount? issuingSession;
     try {
       if (account.account == null && await account.restore() == null) {
         // A push stop pending at sign-out still gets a few attempts.
@@ -404,7 +390,6 @@ class HostedRelayAuth extends ChangeNotifier {
         return _token(value, pubkey).token;
       }
       final session = account.account!;
-      issuingSession = session;
       final current = await account.currentIdentity(signer: pubkey);
       if (!identical(session, account.account)) throw AccountFailure.denied;
       final identity = current['identity'];
@@ -494,12 +479,6 @@ class HostedRelayAuth extends ChangeNotifier {
       }
       return token;
     } on AccountFailure catch (error) {
-      // A late denial must not set recovery state for the next login.
-      if (issuingSession != null &&
-          account.account != null &&
-          !identical(issuingSession, account.account)) {
-        rethrow;
-      }
       // Issuers run in parallel, so a failure that started before another
       // relay's unresolved failure was recorded must not replace it.
       final otherScope =

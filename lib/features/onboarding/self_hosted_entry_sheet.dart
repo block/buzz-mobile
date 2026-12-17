@@ -4,10 +4,8 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/auth/auth.dart';
-import '../../shared/hosted/builderlab_account.dart';
 import '../../shared/hosted/device_identity_source.dart';
 import '../../shared/hosted/hosted_relay_auth.dart';
-import '../../shared/hosted/organization_join_failure.dart';
 import '../../shared/relay/relay_provider.dart';
 import '../../shared/hosted/self_hosted_entry.dart';
 import '../../shared/identity_transfer/nsec_import_sheet.dart';
@@ -44,18 +42,10 @@ final selfHostedEntryProvider = Provider<SelfHostedEntry>((ref) {
         baseUrl: community.relayUrl,
         nsec: community.nsec,
       );
-      if (!auth.organizationProtects(config)) return probe(community, {});
-      final lookup = RefusalEvidence();
-      try {
-        final headers = await lookup.observe(() => auth.headers(config));
-        await probe(community, headers);
-      } catch (error, stackTrace) {
-        if (lookup.refusals.isEmpty) rethrow;
-        Error.throwWithStackTrace(
-          ProbeLookupFailure(error, lookup),
-          stackTrace,
-        );
-      }
+      await probe(
+        community,
+        auth.organizationProtects(config) ? await auth.headers(config) : {},
+      );
     },
   );
 });

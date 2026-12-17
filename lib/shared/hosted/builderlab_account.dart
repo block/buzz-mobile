@@ -126,6 +126,18 @@ class BuilderlabAccountClient {
     if (session != null) _assertedKeys[session] = null;
   }
 
+  /// Runs [operation], giving it the clock hint of the last refusal (403) that
+  /// its own requests to any account client received: how many minutes the
+  /// local clock looked off from the server's `Date` when its headers arrived,
+  /// when far enough to explain it. See [clockHintMinutes]. Requests made
+  /// outside [operation] never supply it.
+  static Future<T> observingRefusals<T>(
+    Future<T> Function(int? Function() clockHint) operation,
+  ) {
+    final evidence = RefusalEvidence();
+    return evidence.observe(() => operation(() => evidence.clockHint));
+  }
+
   // The local wall clock, compared with a refusal's `Date`.
   final DateTime Function() _now;
 
@@ -478,7 +490,6 @@ class BuilderlabAccountClient {
     String? signingKey,
     String? signer,
     String? expectedSubject,
-    String? assertedPubkey,
   }) {
     if (!RegExp(r'^/v1/buzz(/[a-z0-9_-]+)+$').hasMatch(path) &&
         !_beekeeperRoutes.contains(path)) {
@@ -498,25 +509,16 @@ class BuilderlabAccountClient {
       if (expectedSubject != null && _account?.subject != expectedSubject) {
         throw AccountFailure.denied;
       }
-      // Capture the session together with the credential. A rejected
-      // recheck can clear it before the caller receives the failure.
-      if (path == '/v1/buzz/nostr-identities/current') {
-        RefusalEvidence.current?._issuedFor = _account;
-      }
-      return (epoch: _sessionEpoch, credential: credential, account: _account);
+      return (epoch: _sessionEpoch, credential: credential);
     }).then((session) async {
       try {
-        final response = await _request(
+        return await _request(
           path,
           credential: session.credential,
           body: body,
           signingKey: signingKey,
           signer: signer,
         );
-        if (assertedPubkey != null && session.account != null) {
-          _assertedKeys[session.account!] = assertedPubkey;
-        }
-        return response;
       } on AccountFailure catch (failure) {
         if (failure == AccountFailure.denied &&
             _account?.needsAccountSetup == true) {
@@ -546,13 +548,17 @@ class BuilderlabAccountClient {
     required String expectedSubject,
   }) async {
     final pubkey = AccountIdentityStore.publicKeyForNsec(nsec);
-    return _post(
+    final session = account;
+    final value = await _post(
       '/v1/buzz/identity/assertions',
       {'relay_url': relay, 'nostr_pubkey': pubkey},
       signingKey: nsec,
-      assertedPubkey: pubkey,
       expectedSubject: expectedSubject,
     );
+    if (session != null && identical(session, account)) {
+      _assertedKeys[session] = pubkey;
+    }
+    return value;
   }
 
   /// A relay assertion from the session that signed out within
@@ -737,22 +743,18 @@ class BuilderlabAccountClient {
           final status = headers.statusCode;
           if (status >= 200 && status < 300) return;
           if (status == 401 || status == 403) {
-            final evidence = RefusalEvidence.current;
-            if (evidence != null) {
-              if (path == '/v1/buzz/nostr-identities/current' ||
-                  (path == '/v1/auth/me' &&
-                      evidence._refusals.singleOrNull?.status == 401)) {
-                evidence._refusals.add(
-                  IdentityRefusal(
-                    sessionCheck: path == '/v1/auth/me',
-                    status: status,
-                    cfRay: headers.headers.entries
-                        .where((entry) => entry.key.toLowerCase() == 'cf-ray')
-                        .singleOrNull
-                        ?.value,
-                  ),
-                );
-              }
+            final evidence = Zone.current[RefusalEvidence];
+            if (evidence is RefusalEvidence) {
+              evidence._refusals.add(
+                IdentityRefusal(
+                  sessionCheck: path == '/v1/auth/me',
+                  status: status,
+                  cfRay: headers.headers.entries
+                      .where((entry) => entry.key.toLowerCase() == 'cf-ray')
+                      .singleOrNull
+                      ?.value,
+                ),
+              );
               evidence._clockHint = status == 401
                   ? null
                   : clockHintMinutes(headers.headers['date'], _now());
@@ -891,30 +893,12 @@ final class IdentityRefusal {
   final String? rayId;
 }
 
-/// The clock hint covers the whole operation. Only a refused identity lookup
-/// and its own session recheck supply request IDs.
+/// What [BuilderlabAccountClient.observingRefusals] collects for one operation.
 class RefusalEvidence {
-  static RefusalEvidence? get current =>
-      Zone.current[RefusalEvidence] as RefusalEvidence?;
-
-  BuilderlabAccount? _issuedFor;
-  bool belongsTo(BuilderlabAccount? session) =>
-      session != null && identical(_issuedFor, session);
-
   final _refusals = <IdentityRefusal>[];
   List<IdentityRefusal> get refusals => List.unmodifiable(_refusals);
   int? _clockHint;
   int? get clockHint => _clockHint;
-
-  /// A probe can share a pending relay acquisition. Only the caller that
-  /// receives that acquisition's failure should inherit its evidence.
-  void forwardToCaller(BuilderlabAccount? session) {
-    final caller = current;
-    if (caller == null || _refusals.isEmpty || !belongsTo(session)) return;
-    caller._issuedFor = session;
-    caller._refusals.addAll(_refusals);
-    caller._clockHint = clockHint;
-  }
 
   Future<T> observe<T>(Future<T> Function() operation) =>
       runZoned(operation, zoneValues: {RefusalEvidence: this});

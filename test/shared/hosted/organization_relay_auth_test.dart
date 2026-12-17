@@ -90,16 +90,15 @@ void main() {
       }),
     );
 
-    Future<void> saveSession([String subject = 'member']) =>
-        const FlutterSecureStorage().write(
-          key: 'buzz_hosted_session_block_example_com_v1',
-          value: jsonEncode({
-            'origin': organization.toString(),
-            'credential': subject == 'member' ? 'org-secret' : 'other-secret',
-            'subject': subject,
-            'expires_at': expiry.toIso8601String(),
-          }),
-        );
+    Future<void> saveSession() => const FlutterSecureStorage().write(
+      key: 'buzz_hosted_session_block_example_com_v1',
+      value: jsonEncode({
+        'origin': organization.toString(),
+        'credential': 'org-secret',
+        'subject': 'member',
+        'expires_at': expiry.toIso8601String(),
+      }),
+    );
 
     HostedRelayAuth relayAuth(
       BuilderlabAccountClient organizationAccount, {
@@ -124,102 +123,6 @@ void main() {
       assertionLifetime = 120;
       tokenFor = (_) => 'org-token';
     });
-
-    for (final scenario in [
-      'same session',
-      'changed account',
-      'expired session',
-    ]) {
-      test(
-        'shared identity lookup evidence stays with its issuer: $scenario',
-        () async {
-          final started = Completer<void>();
-          final delayed = Completer<http.Response>();
-          var subject = 'member';
-          final credentials = <String?>[];
-          final account = BuilderlabAccountClient(
-            accountOrigin: organization,
-            httpClient: MockClient((request) async {
-              if (request.url.path.endsWith('/auth/me')) {
-                if (scenario == 'expired session' && started.isCompleted) {
-                  return http.Response(
-                    '{}',
-                    401,
-                    headers: {'cf-ray': '2222222222222222'},
-                  );
-                }
-                return http.Response(
-                  jsonEncode({
-                    'subject': subject,
-                    'expires_at': expiry.toIso8601String(),
-                  }),
-                  200,
-                );
-              }
-              expect(request.url.path, endsWith('/nostr-identities/current'));
-              credentials.add(request.headers['X-BB-Session-Credential']);
-              if (started.isCompleted) {
-                return http.Response(
-                  '{}',
-                  403,
-                  headers: {'cf-ray': '3333333333333333'},
-                );
-              }
-              started.complete();
-              return delayed.future;
-            }),
-          );
-          addTearDown(account.dispose);
-          final auth = relayAuth(account);
-          addTearDown(auth.dispose);
-          await saveSession();
-          await account.restore();
-          final issuer = RefusalEvidence();
-          final failures = <AccountFailure?>[];
-          auth.addListener(() => failures.add(auth.failure));
-          final first = issuer.observe(() => auth.headers(relay));
-          await started.future;
-          if (scenario == 'changed account') {
-            await account.clearLocalSession();
-            subject = 'other';
-            await saveSession(subject);
-            await account.restore();
-            expect(account.account?.subject, subject);
-          }
-          final waiter = RefusalEvidence();
-          final second = waiter.observe(() => auth.headers(relay));
-          final expired = scenario == 'expired session';
-          final results = [
-            for (final f in [first, second])
-              expectLater(
-                f,
-                expired ? completion(isEmpty) : throwsA(AccountFailure.denied),
-              ),
-          ];
-          delayed.complete(
-            http.Response(
-              '{}',
-              expired ? 401 : 403,
-              headers: {'cf-ray': '1111111111111111'},
-            ),
-          );
-          await Future.wait(results);
-          final ids = ['1111111111111111', if (expired) '2222222222222222'];
-          if (scenario == 'changed account') {
-            expect(failures, [AccountFailure.denied]);
-          }
-          expect(credentials, [
-            'org-secret',
-            if (scenario == 'changed account') 'other-secret',
-          ]);
-          expect(issuer.refusals.map((r) => r.rayId), ids);
-          expect(
-            waiter.refusals.map((r) => r.rayId),
-            scenario == 'changed account' ? ['3333333333333333'] : ids,
-          );
-        },
-      );
-    }
 
     test(
       'signed-in member gets an assertion for the exact relay and its key',

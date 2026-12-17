@@ -340,39 +340,6 @@ void main() {
     }, skip: skip);
   }
 
-  for (final status in [403, 401, null]) {
-    testWidgets(
-      'relay preparation keeps only identity refusal evidence (lookup $status)',
-      (tester) async {
-        FlutterSecureStorage.setMockInitialValues({});
-        final tenant = _Tenant()
-          ..secondStatus = status
-          ..refuseAssertion = status == null;
-        final harness = _Harness(tester, tenant);
-        await harness.open();
-        await harness.signIn();
-        final failure = harness.reports.single;
-        expect(failure.step, OrganizationJoinStep.communityPrepare);
-        expect(failure.cause, switch (status) {
-          403 => 'account.denied.http403.buzzListed',
-          401 => 'account.denied.http401.sessionCheck403',
-          _ => 'account.denied',
-        });
-        expect(
-          failure.refusals.map((r) => (r.sessionCheck, r.status, r.rayId)),
-          [
-            if (status == 403) (false, 403, '0123456789abcdef'),
-            if (status == 401) ...[
-              (false, 401, '1111222233334444'),
-              (true, 403, 'abcdef0123456789'),
-            ],
-          ],
-        );
-      },
-      skip: skip,
-    );
-  }
-
   testWidgets('missing product is attributed to the verified account', (
     tester,
   ) async {
@@ -592,8 +559,6 @@ final _otherKey = nostr.Keys.generate();
 class _Tenant {
   String? bound;
   int? identityStatus;
-  int? secondStatus;
-  bool refuseAssertion = false;
   int? sessionStatus;
   var sessionTimeout = false;
   var needsDetails = false;
@@ -642,17 +607,9 @@ class _Tenant {
           },
         );
       case '/v1/buzz/nostr-identities/current':
-        identityStatus = secondStatus;
-        if (secondStatus == 401) sessionStatus = 403;
         result = {
           'identity': bound == null ? null : {'pubkey_hex': bound},
         };
-      case '/v1/buzz/identity/assertions' when refuseAssertion:
-        return http.Response(
-          '{}',
-          401,
-          headers: {'cf-ray': 'aaaabbbbccccdddd'},
-        );
       case '/v1/buzz/identity/assertions':
         final pubkey =
             (jsonDecode(request.body) as Map)['nostr_pubkey'] as String;
