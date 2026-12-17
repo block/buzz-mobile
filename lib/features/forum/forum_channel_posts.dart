@@ -93,16 +93,16 @@ typedef ForumChannelPosts = ({
 /// have accepted it at each, and no deletion event has named it. An edit is
 /// first seen when it ranks above every edit of the post that the channel's
 /// data held before, by any signer, which the forum tracks with one place
-/// for each post.
-/// An edit that arrives at or below that place may be a copy of one seen
-/// before, and is not taken as the runner-up. An interruption of the
-/// channel's live subscription does not end this by itself: it ends only
-/// if a publish of the channel's data leaves the edit out. When a deletion
-/// names the stored edit, the runner-up shows at once in its place, with
-/// no request. It is then the stored edit, and no edit below it becomes
-/// the runner-up, since each ranks below the cutoff. If the runner-up was
-/// deleted while the phone was not listening, and the phone never receives
-/// that deletion, the card can show it when the stored edit is deleted.
+/// for each post. An edit that arrives at or below that place may be a
+/// copy of one seen before, and is not taken as the runner-up. An
+/// interruption of the channel's live subscription does not end this by
+/// itself: it ends only if a publish of the channel's data leaves the edit
+/// out. When a deletion names the stored edit, the runner-up shows at once
+/// in its place, with no request. It is then the stored edit, and no edit
+/// below it becomes the runner-up, since each ranks below the cutoff. If
+/// the runner-up was deleted while the phone was not listening, and the
+/// phone never receives that deletion, the card can show it when the
+/// stored edit is deleted.
 ///
 /// Two more limits follow. An edit that is in effect but ranks at or below
 /// the cutoff, and is not the runner-up, shows only if a lookup names it.
