@@ -53,15 +53,17 @@ class OrganizationAppEntry extends HookConsumerWidget {
       // A failed session recheck can clear the verified account.
       final session = account.account;
       final lookup = RefusalEvidence();
-      void report(String cause, [StackTrace? stackTrace]) {
+      void report(
+        String cause, [
+        StackTrace? stackTrace,
+        RefusalEvidence? evidence,
+      ]) {
         reporter.reportError(
           OrganizationJoinFailure(
             step: step,
             cause: cause,
             subject: session?.subject,
-            refusals: step == OrganizationJoinStep.identityLookup
-                ? lookup.refusals
-                : const [],
+            refusals: evidence?.refusals ?? const [],
             // A first join binds its key at the assertion.
             pubkey: bound ?? account.lastAssertedPubkey,
           ),
@@ -71,6 +73,28 @@ class OrganizationAppEntry extends HookConsumerWidget {
         // The identity sheet can retry: its next failure names its own request.
         account.lastUnavailableCause = null;
         account.lastRejectedRequest = null;
+      }
+
+      void reportFailure(Object failure, StackTrace stackTrace) {
+        final error = failure is ProbeLookupFailure ? failure.error : failure;
+        final evidence = failure is ProbeLookupFailure
+            ? failure.lookup
+            : step == OrganizationJoinStep.identityLookup
+            ? lookup
+            : null;
+        final denied =
+            error == AccountFailure.denied ||
+            error == AccountFailure.accountSetupRequired;
+        report(
+          evidence != null && denied
+              ? evidence.lookupDenial(
+                  session?.buzzEnabled,
+                  setupRequired: error == AccountFailure.accountSetupRequired,
+                )
+              : OrganizationJoinFailure.causeOf(error, account),
+          stackTrace,
+          evidence,
+        );
       }
 
       try {
@@ -133,10 +157,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
                 step = admitting
                     ? OrganizationJoinStep.admission
                     : OrganizationJoinStep.communityPrepare;
-                report(
-                  OrganizationJoinFailure.causeOf(error, account),
-                  stackTrace,
-                );
+                reportFailure(error, stackTrace);
               },
             );
             return;
@@ -158,17 +179,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
       } catch (error, stackTrace) {
         debugPrint('Organization community entry failed: $error');
         if (context.mounted) {
-          report(
-            step == OrganizationJoinStep.identityLookup &&
-                    (error == AccountFailure.denied ||
-                        error == AccountFailure.accountSetupRequired)
-                ? lookup.lookupDenial(
-                    session?.buzzEnabled,
-                    setupRequired: error == AccountFailure.accountSetupRequired,
-                  )
-                : OrganizationJoinFailure.causeOf(error, account),
-            stackTrace,
-          );
+          reportFailure(error, stackTrace);
           joinFailed.value = _JoinFailure.failed;
         }
       } finally {

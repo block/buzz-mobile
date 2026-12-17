@@ -150,7 +150,13 @@ class HostedRelayAuth extends ChangeNotifier {
   final _pending =
       <
         BuilderlabAccountClient,
-        ({Future<void> operation, String relay, String pubkey, bool background})
+        ({
+          Future<void> operation,
+          String relay,
+          String pubkey,
+          bool background,
+          RefusalEvidence evidence,
+        })
       >{};
   bool _disposed = false;
   // Orders issuance and refusals, so a stale result never replaces a newer
@@ -333,14 +339,26 @@ class HostedRelayAuth extends ChangeNotifier {
               pending.pubkey == pubkey &&
               failedRelay == config.baseUrl &&
               failedPubkey == pubkey) {
+            pending.evidence.forwardToCaller();
             rethrow;
           }
         }
         continue;
       }
-      final operation = _issue(config, client, relay, pubkey, background);
+      final evidence = RefusalEvidence();
+      final operation = evidence.observe(
+        () => _acquire(
+          config,
+          client,
+          relay,
+          pubkey,
+          background,
+          () => evidence.clockHint,
+        ),
+      );
       _pending[client] = (
         operation: operation,
+        evidence: evidence,
         relay: relay,
         pubkey: pubkey,
         background: background,
@@ -350,6 +368,9 @@ class HostedRelayAuth extends ChangeNotifier {
         if (token != null) {
           return {'Nostr-Federated-Identity': 'Bearer $token'};
         }
+      } on AccountFailure {
+        evidence.forwardToCaller();
+        rethrow;
       } finally {
         if (identical(_pending[client]?.operation, operation)) {
           _pending.remove(client);
@@ -358,18 +379,6 @@ class HostedRelayAuth extends ChangeNotifier {
     }
     throw AccountFailure.unavailable;
   }
-
-  /// The issued token, or null when the account session changed meanwhile.
-  Future<String?> _issue(
-    RelayConfig config,
-    BuilderlabAccountClient account,
-    String relay,
-    String pubkey,
-    bool background,
-  ) => BuilderlabAccountClient.observingRefusals(
-    (clockHint) =>
-        _acquire(config, account, relay, pubkey, background, clockHint),
-  );
 
   // Only a refusal to this acquisition's own requests supplies [clockHint].
   Future<String?> _acquire(

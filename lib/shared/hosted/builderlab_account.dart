@@ -120,18 +120,6 @@ class BuilderlabAccountClient {
   /// by then. Callers clear it.
   String? lastAssertedPubkey;
 
-  /// Runs [operation], giving it the clock hint of the last refusal (403) that
-  /// its own requests to any account client received: how many minutes the
-  /// local clock looked off from the server's `Date` when its headers arrived,
-  /// when far enough to explain it. See [clockHintMinutes]. Requests made
-  /// outside [operation] never supply it.
-  static Future<T> observingRefusals<T>(
-    Future<T> Function(int? Function() clockHint) operation,
-  ) {
-    final evidence = RefusalEvidence();
-    return evidence.observe(() => operation(() => evidence.clockHint));
-  }
-
   // The local wall clock, compared with a refusal's `Date`.
   final DateTime Function() _now;
 
@@ -734,18 +722,22 @@ class BuilderlabAccountClient {
           final status = headers.statusCode;
           if (status >= 200 && status < 300) return;
           if (status == 401 || status == 403) {
-            final evidence = Zone.current[RefusalEvidence];
-            if (evidence is RefusalEvidence) {
-              evidence._refusals.add(
-                IdentityRefusal(
-                  sessionCheck: path == '/v1/auth/me',
-                  status: status,
-                  cfRay: headers.headers.entries
-                      .where((entry) => entry.key.toLowerCase() == 'cf-ray')
-                      .singleOrNull
-                      ?.value,
-                ),
-              );
+            final evidence = RefusalEvidence.current;
+            if (evidence != null) {
+              if (path == '/v1/buzz/nostr-identities/current' ||
+                  (path == '/v1/auth/me' &&
+                      evidence._refusals.singleOrNull?.status == 401)) {
+                evidence._refusals.add(
+                  IdentityRefusal(
+                    sessionCheck: path == '/v1/auth/me',
+                    status: status,
+                    cfRay: headers.headers.entries
+                        .where((entry) => entry.key.toLowerCase() == 'cf-ray')
+                        .singleOrNull
+                        ?.value,
+                  ),
+                );
+              }
               evidence._clockHint = status == 401
                   ? null
                   : clockHintMinutes(headers.headers['date'], _now());
@@ -884,12 +876,25 @@ final class IdentityRefusal {
   final String? rayId;
 }
 
-/// What [BuilderlabAccountClient.observingRefusals] collects for one operation.
+/// The clock hint covers the whole operation. Only a refused identity lookup
+/// and its own session recheck supply request IDs.
 class RefusalEvidence {
+  static RefusalEvidence? get current =>
+      Zone.current[RefusalEvidence] as RefusalEvidence?;
+
   final _refusals = <IdentityRefusal>[];
   List<IdentityRefusal> get refusals => List.unmodifiable(_refusals);
   int? _clockHint;
   int? get clockHint => _clockHint;
+
+  /// A probe can share a pending relay acquisition. Only the caller that
+  /// receives that acquisition's failure should inherit its evidence.
+  void forwardToCaller() {
+    final caller = current;
+    if (caller == null || _refusals.isEmpty) return;
+    caller._refusals.addAll(_refusals);
+    caller._clockHint = clockHint;
+  }
 
   Future<T> observe<T>(Future<T> Function() operation) =>
       runZoned(operation, zoneValues: {RefusalEvidence: this});
