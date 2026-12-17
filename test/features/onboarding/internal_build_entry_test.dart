@@ -62,6 +62,10 @@ void main() {
       _Auth.dropNext = true;
       await harness.signIn();
       expect(await harness.saved(), isEmpty);
+      expect(harness.outcomes.map((e) => e.stage), [
+        SignInStage.started,
+        SignInStage.joining,
+      ]);
       final cancelled = harness.probes.single.community;
       expect(tenant.bound, cancelled.pubkey);
       await harness.signIn();
@@ -313,6 +317,16 @@ void main() {
               : tenant.bound,
         );
       }
+      expect(harness.outcomes.map((e) => e.stage), [
+        SignInStage.started,
+        SignInStage.joining,
+        row.expectedError == null ? SignInStage.succeeded : SignInStage.failed,
+      ]);
+      expect(harness.outcomes.map((e) => e.subject), [
+        null,
+        'member',
+        'member',
+      ]);
       if (row.expectedError != null) {
         expect(find.text(row.expectedError!), findsOneWidget);
         expect(harness.probes, isEmpty);
@@ -330,6 +344,71 @@ void main() {
       expect(tenant.recoveries, row.backedUp ? 1 : 0);
     }, skip: skip);
   }
+
+  testWidgets(
+    'browser failure stays anonymous and a missing product is attributed after exchange',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final tenant = _Tenant()
+        ..browserError = 'unavailable'
+        ..identityStatus = 403
+        ..products = ['BUILDERLAB_PRODUCT_BUILDERLAB'];
+      final harness = _Harness(tester, tenant);
+      await harness.open();
+      await harness.signIn();
+      expect(harness.outcomes.last, (
+        stage: SignInStage.failed,
+        subject: null,
+        step: 'sso',
+        cause: 'browser-unavailable',
+      ));
+      tenant.browserError = null;
+      await harness.signIn();
+      expect(harness.outcomes.last, (
+        stage: SignInStage.failed,
+        subject: 'member',
+        step: 'identityLookup',
+        cause: 'account.denied.http403.buzzNotListed',
+      ));
+    },
+    skip: skip,
+  );
+  testWidgets(
+    'denials followed by a successful retry stay with the same account',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final tenant = _Tenant()..identityStatus = 401;
+      final harness = _Harness(tester, tenant);
+      await harness.open();
+      await harness.signIn();
+      tenant.identityStatus = 403;
+      await harness.signIn();
+      tenant.serverDate = 'Mon, 01 Jan 2001 00:00:00 GMT';
+      await harness.signIn();
+      tenant.identityStatus = null;
+      await harness.signIn();
+      await harness.joinedCommunity();
+      expect(
+        harness.outcomes
+            .where((e) => e.stage == SignInStage.failed)
+            .map((e) => e.cause),
+        [
+          'account.denied.http401.validSession',
+          'account.denied.http403.buzzListed',
+          'account.denied.http403.clockSkewSuspected',
+        ],
+      );
+      expect(harness.outcomes.last.stage, SignInStage.succeeded);
+      expect(
+        harness.outcomes
+            .where((e) => e.stage != SignInStage.started)
+            .map((e) => e.subject),
+        everyElement('member'),
+      );
+      expect(harness.reports, isEmpty);
+    },
+    skip: skip,
+  );
 
   testWidgets('a sheet join that fails after admission keeps its message and '
       'its report', (tester) async {
@@ -413,6 +492,9 @@ final _otherKey = nostr.Keys.generate();
 class _Tenant {
   String? bound;
   int? identityStatus;
+  String? serverDate;
+  List<String>? products = ['BUILDERLAB_PRODUCT_BUZZ'];
+  String? browserError;
   final backups = <String, String>{};
   String? sealed;
   var enrollments = 0;
@@ -430,9 +512,17 @@ class _Tenant {
           'expires_at': expiry.toIso8601String(),
         };
       case '/v1/auth/me':
-        result = {'subject': 'member', 'expires_at': expiry.toIso8601String()};
+        result = {
+          'subject': 'member',
+          'expires_at': expiry.toIso8601String(),
+          'enabled_products': ?products,
+        };
       case '/v1/buzz/nostr-identities/current' when identityStatus != null:
-        return http.Response('{}', identityStatus!);
+        return http.Response(
+          '{}',
+          identityStatus!,
+          headers: {'date': ?serverDate},
+        );
       case '/v1/buzz/nostr-identities/current':
         result = {
           'identity': bound == null ? null : {'pubkey_hex': bound},
@@ -511,6 +601,7 @@ class _Harness {
   final probes = <({Community community, Map<String, String> headers})>[];
   final accounts = <BuilderlabAccountClient>[];
   final reports = <OrganizationJoinFailure>[];
+  final outcomes = <SignInEvent>[];
 
   /// Thrown by the relay check instead of admitting the member.
   Object? refusal;
@@ -571,7 +662,12 @@ class _Harness {
           organizationSignInProvider.overrideWith((ref) {
             final signIn = OrganizationSignIn(
               account: ref.watch(organizationAccountProvider)!,
-              browser: _Browser(browserUrls.add, origin: origin),
+              browser: _Browser((uri) {
+                browserUrls.add(uri);
+                if (tenant.browserError case final code?) {
+                  throw PlatformException(code: code);
+                }
+              }, origin: origin),
               reconnect: () async {},
             );
             ref.onDispose(signIn.dispose);
@@ -582,7 +678,9 @@ class _Harness {
             if (refusal case final refusal?) throw refusal;
             probes.add((community: community, headers: headers));
           }),
-          diagnosticReporterProvider.overrideWithValue(_Reports(reports)),
+          diagnosticReporterProvider.overrideWithValue(
+            _Reports(reports, outcomes),
+          ),
           authProvider.overrideWith(_Auth.new),
           communityStorageProvider.overrideWithValue(storage),
         ],
@@ -722,7 +820,11 @@ class _AuthGate extends ConsumerWidget {
 }
 
 class _Reports extends NoopDiagnosticReporter {
-  _Reports(this.reports);
+  _Reports(this.reports, this.outcomes);
+  final List<SignInEvent> outcomes;
+  @override
+  void countSignIn(SignInEvent event) => outcomes.add(event);
+
   final List<OrganizationJoinFailure> reports;
 
   @override

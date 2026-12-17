@@ -11,6 +11,7 @@ import 'shared/community/community.dart';
 import 'shared/community/community_provider.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
 import 'shared/hosted/account_identity_store.dart';
+import 'shared/hosted/builderlab_account.dart';
 import 'shared/hosted/hosted_relay_auth.dart';
 import 'shared/hosted/organization_join_failure.dart';
 import 'shared/hosted/organization_environment.dart';
@@ -32,6 +33,21 @@ class OrganizationAppEntry extends HookConsumerWidget {
     final joinRequested = useRef(false);
     final relay = 'wss://${OrganizationEnvironment.relayHosts.first}';
 
+    final reporter = ref.read(diagnosticReporterProvider);
+    void count(
+      SignInStage stage, {
+      String? subject,
+      String? step,
+      String? cause,
+    }) {
+      reporter.countSignIn((
+        stage: stage,
+        subject: subject,
+        step: step,
+        cause: cause,
+      ));
+    }
+
     Future<void> join() async {
       if (joining.value) return;
       joinRequested.value = false;
@@ -48,8 +64,23 @@ class OrganizationAppEntry extends HookConsumerWidget {
       account.lastRejectedRequest = null;
       account.lastAssertedPubkey = null;
       // Read now: the identity sheet can report after this landing unmounts.
-      final reporter = ref.read(diagnosticReporterProvider);
+      final session = account.account;
+      final subject = session?.subject;
+      count(SignInStage.joining, subject: subject);
+      void joined() => count(SignInStage.succeeded, subject: subject);
+      final lookup = RefusalEvidence();
       void report(String cause, [StackTrace? stackTrace]) {
+        count(
+          SignInStage.failed,
+          subject: subject,
+          step: step.name,
+          cause: cause,
+        );
+        // Access refusals are outcomes, not application exceptions.
+        if (step == OrganizationJoinStep.identityLookup &&
+            cause.startsWith('account.denied')) {
+          return;
+        }
         reporter.reportError(
           OrganizationJoinFailure(
             step: step,
@@ -66,7 +97,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
       }
 
       try {
-        bound = await organizationBoundPubkey(account);
+        bound = await lookup.observe(() => organizationBoundPubkey(account));
         if (!current()) return;
         Community community;
         if (bound != null) {
@@ -121,6 +152,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
               context,
               relay: relay,
               name: '',
+              onJoined: joined,
               onJoinFailed: (error, stackTrace, admitting) {
                 step = admitting
                     ? OrganizationJoinStep.admission
@@ -145,12 +177,19 @@ class OrganizationAppEntry extends HookConsumerWidget {
         if (saved.any(
           (item) => item.id == community.id && item.nsec == community.nsec,
         )) {
+          joined();
           await entry.complete(community);
         }
       } catch (error, stackTrace) {
         debugPrint('Organization community entry failed: $error');
         if (context.mounted) {
-          report(OrganizationJoinFailure.causeOf(error, account), stackTrace);
+          report(
+            step == OrganizationJoinStep.identityLookup &&
+                    error == AccountFailure.denied
+                ? lookup.lookupDenial(session?.buzzEnabled)
+                : OrganizationJoinFailure.causeOf(error, account),
+            stackTrace,
+          );
           joinFailed.value = _JoinFailure.failed;
         }
       } finally {
@@ -172,11 +211,28 @@ class OrganizationAppEntry extends HookConsumerWidget {
           if (context.mounted) unawaited(join());
         });
       }
-      if (signIn.status == OrganizationSessionStatus.signedOut) {
-        joinRequested.value = false;
-      }
       return null;
     }, [signIn.status]);
+
+    // A browser can fail or cancel between frames, leaving the same status
+    // at both builds. Observe the notification itself in that case.
+    useEffect(() {
+      void finishBrowser() {
+        if (joinRequested.value &&
+            signIn.status == OrganizationSessionStatus.signedOut) {
+          final cause = signIn.failureCode;
+          count(
+            cause == null ? SignInStage.cancelled : SignInStage.failed,
+            step: 'sso',
+            cause: cause,
+          );
+          joinRequested.value = false;
+        }
+      }
+
+      signIn.addListener(finishBrowser);
+      return () => signIn.removeListener(finishBrowser);
+    }, [signIn]);
 
     final busy =
         joining.value ||
@@ -202,6 +258,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
       accountStatus: status,
       signInBusy: busy,
       onSignIn: () {
+        count(SignInStage.started);
         if (signIn.status == OrganizationSessionStatus.signedIn) {
           unawaited(join());
           return;

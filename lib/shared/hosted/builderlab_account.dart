@@ -43,7 +43,12 @@ class BuilderlabAccount {
     required this.expiresAt,
     this.email,
     this.needsAccountSetup = false,
+    this.buzzEnabled,
   });
+
+  /// Evidence from the last session check, never an authorization decision.
+  /// Older responses may omit the list.
+  final bool? buzzEnabled;
   final bool needsAccountSetup;
   final String subject;
   final String? email;
@@ -123,11 +128,8 @@ class BuilderlabAccountClient {
   static Future<T> observingRefusals<T>(
     Future<T> Function(int? Function() clockHint) operation,
   ) {
-    final evidence = _RefusalEvidence();
-    return runZoned(
-      () => operation(() => evidence.clockHint),
-      zoneValues: {_RefusalEvidence: evidence},
-    );
+    final evidence = RefusalEvidence();
+    return evidence.observe(() => operation(() => evidence.clockHint));
   }
 
   // The local wall clock, compared with a refusal's `Date`.
@@ -423,6 +425,11 @@ class BuilderlabAccountClient {
       email: result['email'] is String ? result['email'] as String : null,
       expiresAt: parsed,
       needsAccountSetup: needsSetup,
+      buzzEnabled: switch (result['enabled_products']) {
+        final List products when products.every((item) => item is String) =>
+          products.contains('BUILDERLAB_PRODUCT_BUZZ'),
+        _ => null,
+      },
     );
   }
 
@@ -726,13 +733,13 @@ class BuilderlabAccountClient {
         onHeaders: (headers) {
           final status = headers.statusCode;
           if (status >= 200 && status < 300) return;
-          if (status == 403) {
-            final evidence = Zone.current[_RefusalEvidence];
-            if (evidence is _RefusalEvidence) {
-              evidence.clockHint = clockHintMinutes(
-                headers.headers['date'],
-                _now(),
-              );
+          if (status == 401 || status == 403) {
+            final evidence = Zone.current[RefusalEvidence];
+            if (evidence is RefusalEvidence) {
+              evidence._status = status;
+              evidence._clockHint = status == 401
+                  ? null
+                  : clockHintMinutes(headers.headers['date'], _now());
             }
           }
           if (const {401, 403, 400, 404, 409, 422}.contains(status) &&
@@ -851,6 +858,21 @@ class BuilderlabAccountClient {
 }
 
 /// What [BuilderlabAccountClient.observingRefusals] collects for one operation.
-class _RefusalEvidence {
-  int? clockHint;
+class RefusalEvidence {
+  int? _status;
+  int? _clockHint;
+  int? get clockHint => _clockHint;
+
+  Future<T> observe<T>(Future<T> Function() operation) =>
+      runZoned(operation, zoneValues: {RefusalEvidence: this});
+
+  /// A product snapshot and a clock offset are clues, not proof of cause.
+  String lookupDenial(bool? buzzEnabled) => switch (_status) {
+    401 => 'account.denied.http401.validSession',
+    403 when buzzEnabled == false => 'account.denied.http403.buzzNotListed',
+    403 when clockHint != null => 'account.denied.http403.clockSkewSuspected',
+    403 when buzzEnabled == true => 'account.denied.http403.buzzListed',
+    403 => 'account.denied.http403.unknown',
+    _ => 'account.denied',
+  };
 }

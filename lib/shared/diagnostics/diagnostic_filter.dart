@@ -294,7 +294,14 @@ abstract final class DiagnosticFilter {
 
   /// Filters a count.
   static SentryMetric filterMetric(SentryMetric metric) {
-    metric.attributes.removeWhere((key, _) => !allowsAttribute(key));
+    metric.attributes.removeWhere(
+      (key, _) =>
+          !allowsAttribute(key) &&
+          !(metric.name == 'organization.sign_in' &&
+              (key == 'account.subject' ||
+                  OrganizationJoinTags.tags.contains(key))),
+    );
+
     return metric;
   }
 }

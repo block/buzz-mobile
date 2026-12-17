@@ -2,6 +2,17 @@ import 'dart:async';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+/// Milestones of an explicit organization sign-in. Before the account
+/// exchange succeeds only the installation is known.
+enum SignInStage { started, cancelled, failed, joining, succeeded }
+
+typedef SignInEvent = ({
+  SignInStage stage,
+  String? subject,
+  String? step,
+  String? cause,
+});
+
 /// The one interface app code uses for diagnostic reporting.
 ///
 /// See `docs/mobile-diagnostic-reporting.md`. Every call returns at once and
@@ -15,6 +26,8 @@ abstract interface class DiagnosticReporter {
     StackTrace? stackTrace, {
     required DiagnosticOperation operation,
   });
+
+  void countSignIn(SignInEvent event);
 
   /// Counts one networking event, with how long it took when known.
   void countNetworkEvent(NetworkEvent event);
@@ -229,6 +242,9 @@ class NoopDiagnosticReporter implements DiagnosticReporter {
   }
 
   @override
+  void countSignIn(SignInEvent event) {}
+
+  @override
   void countNetworkEvent(NetworkEvent event) {}
 
   @override
@@ -277,6 +293,11 @@ class SignerDiagnosticReporter implements DiagnosticReporter {
     if (_current) {
       reporter.reportError(error, stackTrace, operation: operation);
     }
+  }
+
+  @override
+  void countSignIn(SignInEvent event) {
+    if (_current) reporter.countSignIn(event);
   }
 
   @override

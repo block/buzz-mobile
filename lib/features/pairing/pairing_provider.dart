@@ -92,6 +92,17 @@ class PairingNotifier extends Notifier<PairingState> {
     }
 
     final trimmed = rawInput.trim();
+    // Organization builds only export an existing identity to desktop.
+    // A legacy link with a recovery query must never import an identity.
+    if (OrganizationEnvironment.enabled &&
+        (!trimmed.startsWith('nostrpair://') ||
+            Uri.tryParse(trimmed)?.queryParameters['mode'] != 'recover')) {
+      state = const PairingState(
+        status: PairingStatus.error,
+        errorMessage: 'Scan a desktop recovery code.',
+      );
+      return;
+    }
     if (trimmed.startsWith('nostrpair://')) {
       return _pairNipAb(trimmed);
     }

@@ -150,6 +150,7 @@ void main() {
         () async => (await metric({
           'backend': SentryAttribute.string('relay.example.org'),
           'user.id': SentryAttribute.string('ab'),
+          'account.subject': SentryAttribute.string('member'),
           'path': SentryAttribute.string('/channels/secret'),
         })).keys.toSet(),
         {'backend', 'user.id'},
@@ -684,6 +685,29 @@ void main() {
     );
   });
 
+  test(
+    'only organization sign-in counts carry account subjects and join tags',
+    () {
+      final metrics = _SignInMetrics();
+      final reporter = SentryDiagnosticReporter(metrics: metrics);
+      for (final subject in ['member', 'private@example.org', null]) {
+        reporter.countSignIn((
+          stage: SignInStage.failed,
+          subject: subject,
+          step: 'identityLookup',
+          cause: 'account.denied.http403.unknown',
+        ));
+        expect(metrics.sent['outcome'], 'failed');
+        expect(metrics.sent['join.step'], 'identityLookup');
+        expect(metrics.sent['join.cause'], 'account.denied.http403.unknown');
+        expect(
+          metrics.sent['account.subject'],
+          subject == 'member' ? subject : null,
+        );
+      }
+    },
+  );
+
   test('a reporting call that fails does not reach the caller', () async {
     for (final reporter in [
       SentryDiagnosticReporter(hub: _FailingHub(), metrics: _FailingMetrics()),
@@ -774,6 +798,30 @@ class _FailingHub extends Fake implements Hub {
 
   @override
   Future<void> configureScope(ScopeCallback callback) => _fail();
+}
+
+class _SignInMetrics extends Fake implements SentryMetrics {
+  late Map<String, Object?> sent;
+
+  @override
+  void count(
+    String name,
+    int value, {
+    Map<String, SentryAttribute>? attributes,
+  }) {
+    final metric = DiagnosticFilter.filterMetric(
+      SentryCounterMetric(
+        timestamp: DateTime(2026),
+        name: name,
+        value: value,
+        traceId: SentryId.newId(),
+        attributes: attributes!,
+      ),
+    );
+    sent = metric.attributes.map(
+      (key, attribute) => MapEntry(key, attribute.value),
+    );
+  }
 }
 
 class _FailingMetrics extends Fake implements SentryMetrics {
