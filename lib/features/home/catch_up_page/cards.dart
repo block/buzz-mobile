@@ -48,7 +48,12 @@ class _ExpandableHomeCard extends HookWidget {
   @override
   Widget build(BuildContext context) {
     final expanded = useState(initiallyExpanded);
-    final overflows = useState(false);
+    final overflows = useRef(false);
+    final body = useFocusNode(
+      canRequestFocus: false,
+      skipTraversal: true,
+      descendantsAreFocusable: expanded.value || !overflows.value,
+    );
     // Keeps the layout, and the focus inside it, when reduced motion turns on
     // or off and the AnimatedSize around it comes or goes.
     final layoutKey = useMemoized(GlobalKey.new);
@@ -81,13 +86,16 @@ class _ExpandableHomeCard extends HookWidget {
         labelStyle: labelStyle,
         textScaler: MediaQuery.textScalerOf(context),
         onOverflowChanged: (value) {
-          if (context.mounted) overflows.value = value;
+          if (!context.mounted) return;
+          overflows.value = value;
+          body.descendantsAreFocusable = expanded.value || !value;
         },
         // The clip hides controls from sight but not from focus traversal, so a
         // collapsed preview takes its message out of traversal and its button
         // is the way in. Collapsing also moves focus off a control it hides.
-        body: ExcludeFocus(
-          excluding: overflows.value && !expanded.value,
+        body: Focus.withExternalFocusNode(
+          focusNode: body,
+          includeSemantics: false,
           child: child,
         ),
         // Built during layout, and only once the body is known to overflow.
@@ -649,9 +657,11 @@ class _ReactionBubble extends HookConsumerWidget {
     );
     final reduced = MediaQuery.disableAnimationsOf(context);
     final reducePreviewMotion = _usePreviewReducedMotion(context);
-    // Keeps the bubble, and the expanded card in it, when the footer's size
-    // animation comes or goes with a motion setting.
+    // Keep the bubble, with the expanded card in it, and the reactions, with
+    // any sheet they opened, when the footer's size animation comes or goes
+    // with a motion setting.
     final bubbleKey = useMemoized(GlobalKey.new);
+    final reactionsKey = useMemoized(GlobalKey.new);
     final ready =
         !selected &&
         reactions.any(
@@ -699,45 +709,48 @@ class _ReactionBubble extends HookConsumerWidget {
       footerEndPadding: own ? avatarGutter + Grid.xxs : 0,
       animateSize: entrance == null && !reducePreviewMotion,
       overlap: Grid.xs * space,
-      footer: reactions.isEmpty
-          ? const SizedBox.shrink()
-          : Align(
-              heightFactor: space,
-              alignment: own ? Alignment.topRight : Alignment.topLeft,
-              widthFactor: 1,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: own ? 0 : avatarGutter + Grid.xxs,
-                  right: own ? avatarGutter + Grid.xxs : 0,
-                ),
-                child: ReactionRow(
-                  combined: true,
-                  combinedBottomSpacing: trailing != null ? 0 : Grid.xxs,
-                  enteringEmoji: entrance?.emoji,
-                  strokeColor: strokeColor,
-                  enteringCapsule: entrance?.previous.isEmpty ?? false,
-                  entranceProgress: progress,
-                  messageId: message.id,
-                  channelId: channelId,
-                  reactions: reactions,
-                  showAddButton: true,
-                  onAddReaction: onReact,
-                  onToggle: (emoji) => toggleReaction(
-                    context,
-                    container,
-                    channelId,
-                    TimelineMessage(
-                      id: message.id,
-                      pubkey: message.pubkey,
-                      createdAt: message.createdAt,
-                      content: message.content,
-                      reactions: reactions,
+      footer: KeyedSubtree(
+        key: reactionsKey,
+        child: reactions.isEmpty
+            ? const SizedBox.shrink()
+            : Align(
+                heightFactor: space,
+                alignment: own ? Alignment.topRight : Alignment.topLeft,
+                widthFactor: 1,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: own ? 0 : avatarGutter + Grid.xxs,
+                    right: own ? avatarGutter + Grid.xxs : 0,
+                  ),
+                  child: ReactionRow(
+                    combined: true,
+                    combinedBottomSpacing: trailing != null ? 0 : Grid.xxs,
+                    enteringEmoji: entrance?.emoji,
+                    strokeColor: strokeColor,
+                    enteringCapsule: entrance?.previous.isEmpty ?? false,
+                    entranceProgress: progress,
+                    messageId: message.id,
+                    channelId: channelId,
+                    reactions: reactions,
+                    showAddButton: true,
+                    onAddReaction: onReact,
+                    onToggle: (emoji) => toggleReaction(
+                      context,
+                      container,
+                      channelId,
+                      TimelineMessage(
+                        id: message.id,
+                        pubkey: message.pubkey,
+                        createdAt: message.createdAt,
+                        content: message.content,
+                        reactions: reactions,
+                      ),
+                      emoji,
                     ),
-                    emoji,
                   ),
                 ),
               ),
-            ),
+      ),
       child: KeyedSubtree(
         key: bubbleKey,
         child: wrapMessage?.call(bubble) ?? bubble,

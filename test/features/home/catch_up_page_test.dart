@@ -1481,6 +1481,13 @@ void main() {
         lines: 90,
       ),
     ],
+    // The first frame that shows a clipped card, before any later frame
+    // could rebuild it.
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) ...[
+      row('keys on the first frame', platform, 'mount'),
+      row('keys on the first frame after a remount', platform, 'remount'),
+      row('keys on the first frame of an edit', platform, 'edit', size: tablet),
+    ],
     // Its padding doesn't scale, so three code lines fit the clip at large
     // text and overflow it at the default size.
     row(
@@ -1543,8 +1550,51 @@ void main() {
       addTearDown(
         () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
       );
-      await _openHome(tester, viewer: author, mentionBody: r.body.join('\n'));
-      final card = find.byKey(const ValueKey('mention'));
+      final text = r.body.join('\n');
+      final live = ValueNotifier(inboxRows(text));
+      addTearDown(live.dispose);
+      final edited = 'c' * 64;
+      final relay = _SummaryRelay(1);
+      await _openHome(
+        tester,
+        viewer: r.path == 'edit' ? 'observer' : author,
+        mentionBody: text,
+        settle: r.path != 'mount',
+        liveInbox: r.path == 'remount' ? live : null,
+        relay: r.path == 'edit' ? relay : null,
+        inbox: r.path == 'edit'
+            ? buildInboxItems([
+                FeedItem(
+                  id: edited,
+                  kind: 9,
+                  pubkey: author,
+                  createdAt: 99,
+                  channelId: 'mobile',
+                  channelName: 'mobile',
+                  content: 'Original',
+                  tags: [
+                    ['h', 'mobile'],
+                  ],
+                  category: 'mention',
+                ),
+              ])
+            : null,
+        history: [
+          if (r.path == 'motion')
+            NostrEvent(
+              id: 'reaction-mention',
+              pubkey: author,
+              createdAt: 110,
+              kind: EventKind.reaction,
+              tags: [
+                ['e', 'mention'],
+              ],
+              content: '🌱',
+              sig: '',
+            ),
+        ],
+      );
+      final card = find.byKey(ValueKey(r.path == 'edit' ? edited : 'mention'));
       final copy = find.descendant(
         of: card,
         matching: find.byTooltip('Copy code'),
@@ -1557,7 +1607,7 @@ void main() {
           matching: find.byType(TextButton),
         ),
       );
-      final position = tester
+      late final position = tester
           .state<ScrollableState>(
             find.ancestor(of: card, matching: find.byType(Scrollable)).first,
           )
@@ -1572,6 +1622,18 @@ void main() {
           return !found;
         });
         return found;
+      }
+
+      String? tooltipFocused() => FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<Tooltip>()
+          ?.message;
+
+      Future<void> firstFrame() async {
+        for (var frame = 0; copy.evaluate().isEmpty; frame++) {
+          expect(frame, lessThan(20), reason: 'the card never showed');
+          await tester.pump();
+        }
+        expect(more, findsOneWidget);
       }
 
       bool buttonFocused(String label) {
@@ -1649,19 +1711,84 @@ void main() {
           await tester.pump();
           expect(more, findsOneWidget);
           expect(copyFocused(), isFalse);
+        case 'mount' || 'remount':
+          // Keys pressed before another frame never reach the clipped Copy.
+          if (r.path == 'remount') {
+            live.value = [
+              for (final row in inboxRows(text))
+                if (row.id != 'mention') row,
+            ];
+            await tester.pumpAndSettle();
+            expect(copy, findsNothing);
+            live.value = inboxRows(text);
+          }
+          await firstFrame();
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.idle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+          await tester.idle();
+          expect(copyFocused(), isFalse);
+        case 'edit':
+          for (var step = 0; tooltipFocused() != 'React with emoji'; step++) {
+            expect(step, lessThan(20), reason: 'Tab never reached React');
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pumpAndSettle();
+          }
+          relay.deliver(
+            'mobile',
+            NostrEvent(
+              id: 'e' * 64,
+              pubkey: author,
+              createdAt: 111,
+              kind: EventKind.streamMessageEdit,
+              tags: [
+                ['h', 'mobile'],
+                ['e', edited],
+              ],
+              content: text,
+              sig: '',
+            ),
+          );
+          await firstFrame();
+          expect(tooltipFocused(), 'React with emoji');
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+          await tester.idle();
+          expect(copyFocused(), isFalse);
+          expect(tooltipFocused(), 'React with emoji');
         case 'motion':
-          // The card stays expanded, and the list stays put, when its size
-          // animation comes or goes.
-          await tester.tap(more);
+          // The card stays expanded, keeps focus on its button, and the list
+          // stays put when its size animation comes or goes. The reactions
+          // under it stay too, with any sheet they opened.
+          for (var step = 0; !buttonFocused('See more'); step++) {
+            expect(step, lessThan(100), reason: 'Tab never reached See more');
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump();
+          }
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
           await tester.pumpAndSettle();
           final offset = position.pixels;
+          final reactions = tester.element(
+            find.descendant(of: card, matching: find.byType(ReactionRow)),
+          );
           tester.platformDispatcher.accessibilityFeaturesTestValue =
               r.turnedTo!;
           await tester.pumpAndSettle();
           expect(less, findsOneWidget);
+          expect(buttonFocused('Show less'), isTrue);
           expect(position.pixels, offset);
+          expect(
+            tester.element(
+              find.descendant(of: card, matching: find.byType(ReactionRow)),
+            ),
+            same(reactions),
+          );
       }
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      if (r.path == 'edit') {
+        // Enter on React opened the emoji picker.
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      }
       await tester.pumpAndSettle();
       expect(copies, isEmpty);
       expect(tester.takeException(), isNull);
