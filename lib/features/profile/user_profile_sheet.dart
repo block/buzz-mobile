@@ -155,14 +155,15 @@ Future<String?> _loadProfile(WidgetRef ref, String pk) {
       .catchError((_) => null);
 }
 
-// Share only the current status across presentations. A returning mention
-// should refresh, but the person whose profile is open already has a loader.
+// Fallback repeats the same ordered keys. Any change can expose a new
+// profile for a retained mention, so retry every miss except the subject.
 List<String> Function(Set<String>) _mentionChanges(String? subject) {
-  var previous = <String>{};
+  var previous = <String>[];
   return (current) {
-    final added = current.difference(previous)..remove(subject);
-    previous = current;
-    return added.toList();
+    final ordered = current.toList();
+    if (listEquals(previous, ordered)) return const [];
+    previous = ordered;
+    return ordered.where((key) => key != subject).toList();
   };
 }
 

@@ -168,7 +168,7 @@ void main() {
           tester.element(find.text('Open')),
           listen: false,
         ).read(userStatusCacheProvider.notifier);
-        void mention(String key) => statuses.updateStatus(
+        void mention(String key, [String? second]) => statuses.updateStatus(
           scout,
           UserStatus(
             text: 'Working with a teammate',
@@ -176,6 +176,7 @@ void main() {
             updatedAt: 1,
             renderTags: [
               ['p', key],
+              if (second != null) ['p', second],
             ],
           ),
         );
@@ -231,6 +232,20 @@ void main() {
             session.requests.where((key) => key == mentioned),
             hasLength(3),
           );
+          // A previous miss should not hide a new profile when editing
+          // the list, even for someone who stays in the status.
+          for (final (first, second, expected) in [
+            (mentioned, later, [mentioned, later]),
+            (later, mentioned, [later, mentioned]),
+            (later, mentioned, <String>[]),
+            (mentioned, null, [mentioned]),
+          ]) {
+            final start = session.requests.length;
+            mention(first, second);
+            await tester.pumpAndSettle();
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(session.requests.skip(start), unorderedEquals(expected));
+          }
           mention(scout);
           await tester.pumpAndSettle();
           await tester.pump(const Duration(milliseconds: 100));
