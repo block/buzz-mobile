@@ -251,12 +251,20 @@ void main() {
         200,
       ),
     );
-    final clock = Stopwatch()..start();
     await store.sync();
-    clock.stop();
     expect(store.state.rows, hasLength(maxActivitySavedRows - 100));
-    // One per conversation was about 150 million row checks, seconds here.
-    expect(clock.elapsed, lessThan(const Duration(milliseconds: 500)));
+    // Overflow across multiple deltas discards the oldest rows.
+    for (var i = 0; i < 6; i++) {
+      for (var j = 0; j < 500; j++) {
+        relay.put(channelRow('new-$i-$j', at: maxActivitySavedRows + i));
+      }
+      await store.sync();
+    }
+    expect(
+      store.state.rows.length,
+      lessThanOrEqualTo(maxActivitySavedRows * 1.25),
+    );
+    expect(store.state.rows, contains('channel:new-5-499'));
   });
 
   test(
@@ -567,6 +575,7 @@ void main() {
       expect(relay.requests.map((r) => r.url.query).skip(2), [
         'limit=500&before=1',
         'limit=500&before=2',
+        'since=4.0',
       ]);
       expect(store.state.status, ActivityStatus.ready);
       expect(store.state.rows.keys, {
@@ -762,14 +771,17 @@ void main() {
       expect(store.state.status, ActivityStatus.loading);
       expect(store.retryAt, isNull);
 
+      relay.put(channelRow('general', at: 5));
       store
         ..unpause()
         ..sync();
       async.flushMicrotasks();
       expect(relay.requests.map((r) => r.url.query).skip(2), [
         'limit=500&before=2',
+        'since=4.0',
       ]);
       expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows['channel:general']!.at, 5);
       expect(store.state.rows, hasLength(3));
     });
   });

@@ -101,6 +101,18 @@ class _ActivityList {
       rows[row.key] = row;
     }
     _dropThreads(page, removed);
+    // Match the saved list's order and amortize eviction across deltas.
+    if (rows.length > maxActivitySavedRows + maxActivitySavedRows ~/ 4) {
+      final ordered = rows.values.toList()
+        ..sort((a, b) {
+          final time = b.at.compareTo(a.at);
+          return time != 0 ? time : a.key.compareTo(b.key);
+        });
+      for (final row in ordered.skip(maxActivitySavedRows)) {
+        rows.remove(row.key);
+        removed.add(row.key);
+      }
+    }
     if (!keepMeta) {
       totals = page.totals ?? totals;
       marker = page.marker ?? marker;
@@ -238,7 +250,10 @@ class ActivityStore extends ChangeNotifier {
   bool _paused = false;
 
   /// [pause]d and not yet [unpause]d.
-  bool get paused => _paused;
+  bool get paused => _paused || _closed;
+
+  int _readsStarted = 0;
+  int get readsStarted => _readsStarted;
 
   /// When this run last saved the list; null before its first save.
   DateTime? _savedAt;
@@ -314,6 +329,7 @@ class ActivityStore extends ChangeNotifier {
   Future<ActivityPage> _request({String? since, String? before}) async {
     if (_paused) throw const _Paused();
     try {
+      if (before == null) _readsStarted++;
       return await _read(since: since, before: before);
     } on HostedRequestExpired {
       throw const _Paused();
@@ -328,10 +344,12 @@ class ActivityStore extends ChangeNotifier {
   Future<_ActivityList> _fill(bool Function() dropped) async {
     final stopped = _resume;
     _resume = null;
-    final resume =
-        stopped != null && clock.now().difference(stopped.at) < _resumeMaxAge
+    final now = clock.now();
+    final age = stopped == null ? null : now.difference(stopped.at);
+    final resume = age != null && !age.isNegative && age < _resumeMaxAge
         ? stopped
         : null;
+    final started = resume?.at ?? now;
     final _ActivityList list;
     String? next;
     int pages;
@@ -352,7 +370,7 @@ class ActivityStore extends ChangeNotifier {
       } on Object catch (error) {
         if (dropped()) rethrow;
         if (_transient(error)) {
-          _resume = (list: list, cursor: next, pages: pages, at: clock.now());
+          _resume = (list: list, cursor: next, pages: pages, at: started);
         } else if (resume != null && _refusedCursor(error)) {
           // The relay no longer takes the cursor: start over now.
           return _fill(dropped);
@@ -362,6 +380,13 @@ class ActivityStore extends ChangeNotifier {
       list.apply(page, keepMeta: true);
       next = page.next;
       pages++;
+    }
+    // Page one predates the interruption. Refresh its marker before the
+    // resumed read settles, including removals during the pause.
+    if (resume != null && !dropped()) {
+      final delta = await _request(since: list.marker);
+      if (delta.reset) return _fill(dropped);
+      list.apply(delta);
     }
     return list;
   }

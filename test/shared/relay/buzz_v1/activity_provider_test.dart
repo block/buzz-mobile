@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
+import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/http/app_http_client.dart';
@@ -11,6 +13,7 @@ import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -58,6 +61,8 @@ void main() {
     addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
   });
 
+  late _Members members;
+  final other = nostr.Keys.generate();
   ProviderContainer start({bool enabled = true}) {
     BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
     final container = ProviderContainer(
@@ -70,6 +75,9 @@ void main() {
         ageRestrictedNotificationPurgerProvider.overrideWithValue(() async {}),
         buzzV1ActivityStorageProvider.overrideWithValue(
           (key) => _SharedStorage(saved, key),
+        ),
+        communityListProvider.overrideWith(
+          () => members = _Members(other.nsec),
         ),
         relayConfigProvider.overrideWith(() => config),
         appLifecycleProvider.overrideWith(() => lifecycle),
@@ -107,6 +115,19 @@ void main() {
   }
 
   List<String> queries() => [for (final r in relay.requests) r.url.query];
+
+  test(
+    'committed leave blocks dispatch while the active config is stale',
+    () async {
+      final container = start();
+      await pumpEventQueue();
+      final allowed = lastCanSend!;
+      expect(allowed(), isTrue);
+      members.leave();
+      expect(allowed(), isFalse);
+      expect(container.read(buzzV1ActivityProvider), isNull);
+    },
+  );
 
   test('built without the switch it sends nothing, ever', () async {
     final container = start(enabled: false);
@@ -180,6 +201,18 @@ void main() {
       containsAll(['channel:general', 'channel:random']),
     );
     expect(discovered, hasLength(1));
+  });
+
+  test('a request retried during reconnect covers the jittered read', () {
+    fakeAsync((async) {
+      relay.queued.add(http.Response('', 503));
+      start();
+      async.flushMicrotasks();
+      session.set(SessionStatus.reconnecting);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 11));
+      expect(queries(), ['limit=500', 'limit=500']);
+    });
   });
 
   test('a reconnect reads since after a random wait of up to 10 s', () {
@@ -347,7 +380,7 @@ void main() {
     expect(saved[first], isNotNull);
 
     // Another account on the first relay never sees the first one's list.
-    final other = nostr.Keys.generate();
+
     config.switchTo('https://relay.example.org', nsec: other.nsec);
     container.read(buzzV1ActivityProvider);
     await pumpEventQueue();
@@ -723,4 +756,20 @@ class _TopRandom implements math.Random {
 
   @override
   int nextInt(int max) => max - 1;
+}
+
+class _Members extends CommunityListNotifier {
+  _Members(this.other);
+  final String other;
+  @override
+  Future<List<Community>> build() => SynchronousFuture([
+    for (final host in ['relay', 'other'])
+      for (final key in [_keys.nsec, other])
+        Community.create(
+          name: host,
+          relayUrl: 'https://$host.example.org',
+          nsec: key,
+        ),
+  ]);
+  void leave() => state = const AsyncData([]);
 }
