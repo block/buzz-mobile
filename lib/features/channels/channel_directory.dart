@@ -397,6 +397,7 @@ class _ChannelRefreshCoordinator {
 
   /// The device clock, which dates when each directory read starts.
   final DateTime Function() clock;
+  final MembershipAuthorityStore Function() authorities;
 
   int _generation = 0;
 
@@ -433,6 +434,7 @@ class _ChannelRefreshCoordinator {
     required this.currentScope,
     required this.loadStatus,
     required this.clock,
+    required this.authorities,
   });
 
   /// Binds the fence to a notifier's [Ref] so the provider needs one line.
@@ -448,6 +450,7 @@ class _ChannelRefreshCoordinator {
         ),
         loadStatus: () => ref.read(channelDirectoryLoadStatusProvider.notifier),
         clock: () => ref.read(channelDirectoryClockProvider)(),
+        authorities: () => ref.read(membershipAuthorityStoreProvider),
       );
 
   /// Retires any in-flight request without starting a new one.
@@ -555,14 +558,21 @@ class _ChannelRefreshCoordinator {
     }
     fence.ensureCurrent();
     if (directoryGeneration != _directoryGeneration) return null;
+    // Forget suppresses discovery, but a completed page can still carry a
+    // newer manager removal for a conversation opened during this read.
+    if (forgotten.isNotEmpty) {
+      final store = authorities();
+      metas.removeWhere((event) {
+        final id = event.getTagValue('d');
+        if (!forgotten.contains(id)) return false;
+        if (id != null && store.tracks(id)) {
+          store.acceptMetadata(event, ChannelData.fromEvent(event));
+        }
+        return true;
+      });
+    }
     loadStatus().markLoaded(fence.scope);
-    return (
-      metas: [
-        for (final event in metas)
-          if (!forgotten.contains(event.getTagValue('d'))) event,
-      ],
-      startedAt: startedAt,
-    );
+    return (metas: metas, startedAt: startedAt);
   }
 }
 
@@ -840,13 +850,9 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
           data.channelType != 'dm' &&
           !data.isUnlisted) {
         visible.add(event);
-      } else if ((authorities.tracks(data.id) ||
-              (joining?.contains(data.id) ?? false)) &&
-          keepsMembershipAuthority(data.channelType, data.labels)) {
-        authorities.accept(data.id, (
-          authority: data.membershipAuthority,
-          revision: (createdAt: event.createdAt, id: event.id),
-        ));
+      } else if (authorities.tracks(data.id) ||
+          (joining?.contains(data.id) ?? false)) {
+        authorities.acceptMetadata(event, data);
       }
     }
     return visible;
@@ -1125,19 +1131,19 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     for (final event in _latestChannelEvents(_directoryMetas, kind: 39000)) {
       final data = ChannelData.fromEvent(event);
       final joined = memberIds.contains(data.id);
-      if ((joined || authorities.tracks(data.id)) &&
-          keepsMembershipAuthority(data.channelType, data.labels)) {
-        final copy = (
-          authority: data.membershipAuthority,
-          revision: (createdAt: event.createdAt, id: event.id),
-        );
-        authorities.accept(data.id, copy);
+      if (joined || authorities.tracks(data.id)) {
+        authorities.acceptMetadata(event, data);
       }
       if (joined) continue;
       if (data.visibility == 'private' || data.channelType == 'dm') {
         continue;
       }
-      final channel = _channelFromMeta(event, data, isMember: false);
+      final channel = _channelFromMeta(
+        event,
+        data,
+        authorities,
+        isMember: false,
+      );
       final lastMessageAt = previous[data.id]?.lastMessageAt;
       channels.add(
         lastMessageAt == null

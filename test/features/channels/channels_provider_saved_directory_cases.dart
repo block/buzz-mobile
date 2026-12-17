@@ -343,23 +343,46 @@ void _savedDirectoryCases() {
   test(
     'a full read in flight does not bring back a channel dropped on open',
     () async {
-      final app = await _SavedDirectoryHarness.create(
-        _FakeRelaySession(
-          memberships: const [],
-          metadata: [
-            _meta(id: _channelA, name: 'general', createdAt: 100),
-            _meta(id: _channelB, name: 'fresh', createdAt: 100),
-          ],
+      final first = [
+        _meta(
+          id: _channelA,
+          name: 'general',
+          createdAt: 100,
+          membershipAuthority: 'a' * 64,
         ),
+        _meta(id: _channelB, name: 'fresh', createdAt: 100),
+      ];
+      final received = Completer<void>();
+      late final _FakeRelaySession session;
+      session = _FakeRelaySession(
+        memberships: const [],
+        metadata: first,
+        metadataPageBuilder: (page) {
+          if (page == 0) return first;
+          if (page == 2) {
+            session.pauseNextDirectoryQuery();
+            received.complete();
+            return [
+              _meta(id: _channelA, name: 'general', createdAt: 200),
+              first.last,
+            ];
+          }
+          return const [];
+        },
       );
+      final app = await _SavedDirectoryHarness.create(session);
       await app.launch();
       await app.open();
       expect(app.unjoined(), ['fresh', 'general']);
 
-      // A full read starts, then opening a channel finds it gone.
-      app.session.pauseNextDirectoryQuery();
+      // The removal arrived on page one. Open the old result while the
+      // relay is serving page two, then let details forget the result.
       final retry = app.channels.retryDirectory(directoryOnly: true);
+      await received.future;
       await app.session.nextDirectoryQueryStarted;
+      final store = app.container.read(membershipAuthorityStoreProvider);
+      store.acceptChannel(app.channels.channelById(_channelA)!);
+      expect(store[_channelA]?.authority, 'a' * 64);
       app.session.metadata = [app.session.metadata.last];
       await expectLater(
         app.container.read(channelDetailsProvider(_channelA).future),
@@ -374,6 +397,8 @@ void _savedDirectoryCases() {
       await _settle();
       expect(app.unjoined(), ['fresh']);
       await app.expectSaved(['fresh']);
+      expect(store[_channelA]?.revision?.createdAt, 200);
+      expect(store[_channelA]?.authority, isNull);
     },
   );
 }

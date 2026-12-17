@@ -561,11 +561,17 @@ Widget _buildTestable({
       ),
       channelMutesProvider.overrideWith(_FakeChannelMutesNotifier.new),
       if (!useRealChannelProviders)
-        channelDetailsProvider(_channelId).overrideWith(
-          (ref) async =>
+        channelDetailsProvider(_channelId).overrideWith((ref) async {
+          final store = ref.read(membershipAuthorityStoreProvider);
+          final details =
               await channelDetails?.call() ??
-              ChannelDetails.fromChannel(resolvedChannel),
-        ),
+              ChannelDetails.fromChannel(resolvedChannel);
+          store.accept(_channelId, (
+            authority: details.membershipAuthority,
+            revision: details.metadataRevision,
+          ));
+          return details;
+        }),
       channelCanvasProvider(_channelId).overrideWith(
         (ref) async => ChannelCanvas(
           content: canvasContent,
@@ -29609,9 +29615,23 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   get observedUnreadEventsByChannel => _observedUnread;
 
   @override
-  Future<List<Channel>> build() => SynchronousFuture(_channels);
+  Future<List<Channel>> build() {
+    _publishRevisions(_channels);
+    return SynchronousFuture(_channels);
+  }
+
+  void _publishRevisions(List<Channel> channels) {
+    for (final channel in channels) {
+      if (channel.metadataRevision == null) continue;
+      ref.read(membershipAuthorityStoreProvider).accept(channel.id, (
+        authority: channel.membershipAuthority,
+        revision: channel.metadataRevision,
+      ));
+    }
+  }
 
   void setChannels(List<Channel> channels) {
+    _publishRevisions(channels);
     _channels = channels;
     state = AsyncData(channels);
   }

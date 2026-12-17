@@ -265,33 +265,24 @@ class ChannelDetailsPage extends HookConsumerWidget {
       resolvedChannel.id,
       previewMembers.map((member) => member.pubkey),
     );
-    // NIP-MA: the key the relay says signs this channel's member list. Take
-    // it from whichever kind:39000 is newest: the channel list's copy, which
-    // a refresh or a handoff while settings is open updates; the one the
-    // conversation passed in, which may be newer than a directory entry or
-    // a remembered link; or the newest the app has accepted from the list
-    // or a metadata read (the conversation's, which can land after settings
-    // opens), which the list can since have lost by falling back to an older
-    // directory entry or dropping the channel. A newer removal wins too.
-    // Settings reads no metadata itself, and only a change of the winning
-    // key rebuilds it, once it is visible again if it is covered.
-    final opened = (
-      authority: resolvedChannel.membershipAuthority,
-      revision: resolvedChannel.metadataRevision,
-    );
+    // Only the scoped store can supply signed revisions. A route can have
+    // merged cached details or retained a listing from another community.
     final authorities = ref.watch(membershipAuthorityStoreProvider);
     final original = useRef(openingAuthorities ?? authorities);
     final showManager =
         regularChannel && identical(original.value, authorities);
-    String? newestAuthority(Channel? listed) => newestMembershipAuthority([
-      opened,
-      if (listed != null)
-        (
-          authority: listed.membershipAuthority,
-          revision: listed.metadataRevision,
-        ),
-      ?authorities[resolvedChannel.id],
-    ], listedWinsTies: listed != null);
+    String? newestAuthority(Channel? listed) {
+      final signed = authorities[resolvedChannel.id];
+      if (signed != null) return signed.authority;
+      final snapshot = listed ?? resolvedChannel;
+      if (snapshot.metadataRevision != null ||
+          (snapshot.authorityScope != null &&
+              !identical(snapshot.authorityScope, authorities.scope))) {
+        return null;
+      }
+      return snapshot.membershipAuthority;
+    }
+
     final authority = showManager
         ? ref.watch(
             channelByIdProvider(resolvedChannel.id).select(newestAuthority),
@@ -311,7 +302,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
       var active = true;
       final id = resolvedChannel.id;
       void onAccepted() {
-        if (!active) return;
+        if (!active || !visible.value.enabled) return;
         if (SchedulerBinding.instance.schedulerPhase ==
             SchedulerPhase.persistentCallbacks) {
           // A conversation route opening this channel accepts its copy while
@@ -321,7 +312,6 @@ class ChannelDetailsPage extends HookConsumerWidget {
           });
           return;
         }
-        if (!visible.value.enabled) return;
         final next = newestAuthority(ref.read(channelByIdProvider(id)));
         if (next != shownAuthority.value ||
             (next != null && next != requestedAuthority.value)) {
@@ -336,7 +326,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
         stop();
         visible.removeListener(onAccepted);
       };
-    }, [authorities, visible, showManager, resolvedChannel.id, opened]);
+    }, [authorities, visible, showManager, resolvedChannel]);
     if (visible.value.enabled) {
       if (authority != null) requestLinkedProfiles(ref, {authority});
       requestedAuthority.value = authority;
@@ -1147,20 +1137,4 @@ class ChannelDetailsPage extends HookConsumerWidget {
       body: content,
     );
   }
-}
-
-/// The membership authority from the newest of [copies] of a channel's
-/// kind:39000 (see [isNewerMetadataRevision]). A copy without a revision
-/// (restored from disk) loses to one with. With [listedWinsTies] the channel
-/// list's copy (the second) wins when neither is newer.
-@visibleForTesting
-String? newestMembershipAuthority(
-  List<MembershipAuthorityCopy> copies, {
-  bool listedWinsTies = false,
-}) {
-  var best = listedWinsTies && copies.length > 1 ? copies[1] : copies.first;
-  for (final copy in copies) {
-    if (isNewerMetadataRevision(copy.revision, best.revision)) best = copy;
-  }
-  return best.authority;
 }

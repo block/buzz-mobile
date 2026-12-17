@@ -358,6 +358,9 @@ final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
   channelId,
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
+  // The session notifier can survive a community or identity switch.
+  ref.watch(relayConfigProvider.select((config) => config.baseUrl));
+  ref.watch(myPubkeyProvider);
   // Taken before the read, so an answer for a previous relay or identity
   // never lands in the current one's store.
   final authorities = ref.read(membershipAuthorityStoreProvider);
@@ -370,6 +373,10 @@ final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
       limit: 1,
     ),
   );
+  if (!ref.mounted ||
+      !identical(authorities, ref.read(membershipAuthorityStoreProvider))) {
+    throw const StaleChannelRefresh();
+  }
   if (events.isEmpty) {
     // A channel that turned private or was deleted stays in the saved
     // directory until its next full read. Opening it is how we learn early.

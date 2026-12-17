@@ -164,6 +164,7 @@ class ChannelActions {
           .firstOrNull;
     }
 
+    final scope = _ref.read(membershipAuthorityStoreProvider).scope;
     final metadataRequest = latest(39000);
     final rosterRequest = latest(39002);
     // Future.wait rethrows the first failure unchanged.
@@ -191,6 +192,7 @@ class ChannelActions {
       archivedAt: details.archivedAt,
       ttlSeconds: details.ttlSeconds,
       ttlDeadline: details.ttlDeadline,
+      authorityScope: scope,
       membershipAuthority: details.membershipAuthority,
       metadataRevision: details.metadataRevision,
     );

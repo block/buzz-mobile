@@ -45,6 +45,17 @@ bool keepsMembershipAuthority(String channelType, List<String> labels) =>
 /// copy. So it holds one small record per joined or opened channel, in
 /// memory only, for one relay and signing identity, and never evicts.
 class MembershipAuthorityStore {
+  // Rows carry just this token so they cannot retain the whole store.
+  final scope = Object();
+
+  void acceptMetadata(NostrEvent event, ChannelData data) {
+    if (!keepsMembershipAuthority(data.channelType, data.labels)) return;
+    accept(data.id, (
+      authority: data.membershipAuthority,
+      revision: (createdAt: event.createdAt, id: event.id),
+    ));
+  }
+
   // A null entry tracks an opened snapshot until its first signed revision.
   final _copies = <String, MembershipAuthorityCopy?>{};
   bool tracks(String id) => _copies.containsKey(id);
@@ -71,6 +82,7 @@ class MembershipAuthorityStore {
   /// With [onlyTracked], skip unvisited directory rows before allocating a copy.
   void acceptChannel(Channel channel, {bool onlyTracked = false}) {
     if (onlyTracked && !tracks(channel.id)) return;
+    if (!identical(channel.authorityScope, scope)) return;
     if (channel.isDm || channel.isSolo) return;
     if (channel.metadataRevision == null) {
       _copies.putIfAbsent(channel.id, () => null);

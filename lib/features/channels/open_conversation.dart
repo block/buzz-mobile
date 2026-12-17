@@ -96,7 +96,8 @@ Future<void> openConversation(
   authorities.acceptChannel(channel);
   if (firstOpen &&
       authorities.tracks(channel.id) &&
-      container.exists(channelsProvider)) {
+      container.exists(channelsProvider) &&
+      container.read(channelsProvider).asData != null) {
     final listed = container
         .read(channelsProvider.notifier)
         .channelById(channel.id);

@@ -14,6 +14,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -4458,6 +4459,56 @@ void main() {
     await notifier.refresh();
     expect(notifier.channelById(_channelA), isNull);
   });
+
+  for (final changeSigner in [false, true]) {
+    test(
+      'unlisted channel metadata stays with its ${changeSigner ? "signer" : "relay"}',
+      () async {
+        final session = _FakeRelaySession(
+          memberships: const [],
+          metadata: [
+            _meta(
+              id: _channelA,
+              name: 'old',
+              createdAt: 300,
+              unlisted: true,
+              membershipAuthority: 'a' * 64,
+            ),
+          ],
+        );
+        final container = _buildContainer(session: session);
+        addTearDown(container.dispose);
+        await container.read(channelsProvider.future);
+        final details = channelDetailsProvider(_channelA);
+        final old = await container
+            .read(channelsProvider.notifier)
+            .fetchOpenChannel(_channelA);
+        expect(
+          (await container.read(details.future)).membershipAuthority,
+          'a' * 64,
+        );
+
+        session.metadata = [
+          _meta(id: _channelA, name: 'new', createdAt: 200, unlisted: true),
+        ];
+        if (changeSigner) {
+          container.read(_testPubkeyProvider.notifier).set('other');
+        } else {
+          container
+              .read(relayConfigProvider.notifier)
+              .update(baseUrl: 'https://community-b.example');
+        }
+        await container.read(channelsProvider.future);
+        final store = container.read(membershipAuthorityStoreProvider);
+        store.acceptChannel(old!.copyWith(isMember: false));
+        expect(store.tracks(_channelA), isFalse);
+        final fresh = await container.read(details.future);
+        expect(fresh.name, 'new');
+        expect(fresh.membershipAuthority, isNull);
+        expect(store[_channelA]?.revision?.createdAt, 200);
+      },
+    );
+  }
 
   test('a DM opened ahead of the list stays in its community', () async {
     final session = _FakeRelaySession(

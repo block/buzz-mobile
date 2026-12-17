@@ -562,13 +562,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       final channel = _channelFromMeta(
         entry.key,
         entry.value,
+        authorities,
         isMember: isMember,
         displayNames: displayNames,
       );
-      // A joined channel can drop out of a later read (membership ends) or
-      // keep an older copy (a directory-only merge skips it), so keep its
-      // newest membership authority. An unjoined row only updates a channel
-      // already opened; the directory itself keeps the rest.
+      // Preserve the newest manager across membership loss or a directory drop.
       authorities.acceptChannel(channel, onlyTracked: !isMember);
       // Ephemeral (TTL) channels are surfaced in the list with an
       // `_EphemeralBadge` rendered in `channels_page.dart` — they shouldn't be
@@ -841,7 +839,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// can render real names instead of the relay-canonical "DM" name.
   Channel _channelFromMeta(
     NostrEvent event,
-    ChannelData data, {
+    ChannelData data,
+    MembershipAuthorityStore authorities, {
     required bool isMember,
     Map<String, String> displayNames = const {},
   }) {
@@ -880,6 +879,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ttlDeadline: data.ttlDeadline,
       isUnlisted: data.isUnlisted,
       joinsAsGuest: data.joinsAsGuest,
+      authorityScope: authorities.scope,
       membershipAuthority: data.membershipAuthority,
       metadataRevision: (createdAt: event.createdAt, id: event.id),
     );
@@ -1095,7 +1095,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (latest == null) return null;
     final data = ChannelData.fromEvent(latest);
     if (data.visibility == 'private' || data.channelType == 'dm') return null;
-    final channel = _channelFromMeta(latest, data, isMember: false);
+    final channel = _channelFromMeta(
+      latest,
+      data,
+      authorities,
+      isMember: false,
+    );
     authorities.acceptChannel(channel);
     return channel;
   }

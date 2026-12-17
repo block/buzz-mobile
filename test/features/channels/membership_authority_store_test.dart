@@ -45,6 +45,7 @@ void main() {
       List<String>? labels,
     }) => Channel(
       id: id,
+      authorityScope: store.scope,
       name: id,
       channelType: type,
       labels: labels ?? const [],
@@ -66,7 +67,12 @@ void main() {
       expect(store.tracks(id), isFalse, reason: id);
     }
 
-    store.acceptChannel(Channel.fromJson(channel('restored').toJson()));
+    store.acceptChannel(
+      Channel.fromJson(
+        channel('restored').toJson(),
+        authorityScope: store.scope,
+      ),
+    );
     expect(store['restored'], isNull);
     store.acceptChannel(channel('restored', removed: true), onlyTracked: true);
     expect(store['restored'], copy(null, 200, '1' * 64));

@@ -47,6 +47,10 @@ class Channel {
   /// tie. Kept in memory only: not saved by [toJson].
   final ({int createdAt, String id})? metadataRevision;
 
+  /// In-memory identity of the relay and signer that supplied this row.
+  /// A retained row must never seed another scope's manager store.
+  final Object? authorityScope;
+
   /// Metadata watched by the detail page. Stream activity belongs to the
   /// sidebar. Keep this record in sync with the fields above.
   Record get detailPageMetadata => (
@@ -96,9 +100,14 @@ class Channel {
     this.joinsAsGuest = false,
     this.membershipAuthority,
     this.metadataRevision,
+    this.authorityScope,
   });
 
-  factory Channel.fromJson(Map<String, dynamic> json) => Channel(
+  factory Channel.fromJson(
+    Map<String, dynamic> json, {
+    Object? authorityScope,
+  }) => Channel(
+    authorityScope: authorityScope,
     id: json['id'] as String,
     name: json['name'] as String,
     channelType: json['channel_type'] as String,
@@ -280,6 +289,7 @@ class Channel {
     joinsAsGuest: joinsAsGuest ?? this.joinsAsGuest,
     membershipAuthority: membershipAuthority,
     metadataRevision: metadataRevision,
+    authorityScope: authorityScope,
   );
 }
 
