@@ -245,7 +245,9 @@ abstract final class DiagnosticFilter {
       if (failure.subject case final subject?
           when subject.isNotEmpty &&
               !subject.contains('@') &&
-              !subject.contains(_mayHoldUrl)) {
+              !subject.contains('://') &&
+              !subject.contains('?') &&
+              !subject.contains('#')) {
         event.tags = {...?event.tags, 'account.subject': subject};
       }
       for (final refusal in failure.refusals) {

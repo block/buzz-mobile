@@ -130,6 +130,8 @@ void main() {
         'https://example.org/id?token=private#fragment',
         'private@example.org',
         'id#fragment',
+        'id?',
+        'id#',
       ]) {
         await hub.captureException(
           OrganizationJoinFailure(
