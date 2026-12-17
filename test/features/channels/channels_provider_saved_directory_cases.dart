@@ -10,6 +10,9 @@ class _SavedDirectoryHarness {
   final File file;
   _FakeRelaySession session;
   final sessions = <_FakeRelaySession>[];
+
+  /// Every save the app has started, in order.
+  final writes = <Future<bool>>[];
   var now = DateTime.utc(2026, 1, 1);
   late ProviderContainer container;
 
@@ -42,7 +45,7 @@ class _SavedDirectoryHarness {
       session: session,
       overrides: [
         openChannelDirectoryStorageProvider.overrideWithValue(
-          storage ?? OpenChannelDirectoryStorage(Future.value(file)),
+          storage ?? _RecordingDirectoryStorage(Future.value(file), writes),
         ),
         channelDirectoryClockProvider.overrideWithValue(() => now),
       ],
@@ -86,10 +89,15 @@ class _SavedDirectoryHarness {
     ]..sort();
   }
 
-  /// Saving runs behind the list update, on real file I/O.
+  /// Saving runs behind the list update, on real file I/O: waits for every
+  /// save started so far to finish, however long the disk takes, rather than
+  /// for a fixed time.
   Future<void> expectSaved(List<String> expected) async {
-    for (var i = 0; i < 200 && !listEquals(saved(), expected); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+    await _settle();
+    for (var seen = -1; seen != writes.length;) {
+      seen = writes.length;
+      await Future.wait(writes);
+      await _settle();
     }
     expect(saved(), expected);
   }
@@ -305,7 +313,9 @@ void _savedDirectoryCases() {
       metadata: [_meta(id: _channelB, name: 'fresh', createdAt: 50)],
     );
     final file = Completer<File?>();
-    await app.launch(storage: OpenChannelDirectoryStorage(file.future));
+    await app.launch(
+      storage: _RecordingDirectoryStorage(file.future, app.writes),
+    );
     final opened = app.channels.ensureDirectoryLoaded();
     await _settle();
     app.session.pauseNextDirectoryQuery();
@@ -366,4 +376,18 @@ void _savedDirectoryCases() {
       await app.expectSaved(['fresh']);
     },
   );
+}
+
+/// The real file store, recording each save so a test can wait for it.
+class _RecordingDirectoryStorage extends OpenChannelDirectoryStorage {
+  _RecordingDirectoryStorage(super.file, this._writes);
+
+  final List<Future<bool>> _writes;
+
+  @override
+  Future<bool> write(SavedOpenChannelDirectory directory) {
+    final result = super.write(directory);
+    _writes.add(result.catchError((Object _) => false));
+    return result;
+  }
 }
