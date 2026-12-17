@@ -2158,9 +2158,13 @@ void main() {
     });
   }
 
-  for (final fails in [false, true]) {
+  for (final (fails, search) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
     test(
-      'a page that loads during a notice read gets its notices: fails=$fails',
+      'older page loads during initial notice read: fails=$fails search=$search',
       () async {
         const id = _paddedId;
         final relaySession = _RecordingRelaySessionNotifier(
@@ -2174,15 +2178,20 @@ void main() {
               ),
             ],
             [
-              _event(id: id('a10'), createdAt: 10),
-              _bounds(dTag: '${_channelId.toLowerCase()}:100:${id('a100')}'),
+              _event(id: id('a200'), createdAt: search ? 100 : 10),
+              _bounds(
+                hasMore: search,
+                cursorCreatedAt: search ? 100 : null,
+                cursorId: search ? id('a200') : null,
+                dTag: '${_channelId.toLowerCase()}:100:${id('a100')}',
+              ),
             ],
           ],
         );
         final firstRead = Completer<List<NostrEvent>>();
         relaySession.noticeResults.addAll([
           firstRead.future,
-          [_joinNotice(id('n50'), 50)],
+          [_joinNotice(id('a150'), search ? 100 : 50)],
         ]);
         final container = _buildContainer(relaySession);
         addTearDown(container.dispose);
@@ -2196,7 +2205,7 @@ void main() {
           channelMessagesProvider(_channelId).notifier,
         );
         addTearDown(notifier.registerVisibleTimeline());
-        expect(await notifier.fetchOlder(), isTrue);
+        expect(await notifier.fetchOlder(searchContext: search), isTrue);
         await _pumpEventQueue();
         expect(relaySession.noticeFilters, hasLength(1));
 
@@ -2206,16 +2215,25 @@ void main() {
           firstRead.complete([]);
         }
         await _pumpEventQueue();
+        if (search) {
+          expect(relaySession.noticeFilters, hasLength(1));
+          notifier.resumeSearchNotices();
+          await _pumpEventQueue();
+        }
         expect(relaySession.noticeFilters, hasLength(2));
         expect(relaySession.noticeFilters.first.since, 100);
-        expect(relaySession.noticeFilters.last.since, isNull);
-        expect(relaySession.noticeFilters.last.until, fails ? null : 99);
+        expect(relaySession.noticeFilters.last.since, search ? 100 : null);
+        expect(relaySession.noticeFilters.last.until, fails ? null : 100);
+        expect(
+          relaySession.noticeFilters.last.extensions['before_id'],
+          fails ? null : id('a100'),
+        );
         expect(
           container
               .read(channelMessagesProvider(_channelId))
               .value!
               .map((event) => event.id),
-          [id('a10'), id('n50'), id('a100')],
+          [id('a200'), id('a150'), id('a100')],
         );
       },
     );

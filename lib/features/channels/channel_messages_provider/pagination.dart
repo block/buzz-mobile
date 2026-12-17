@@ -208,7 +208,15 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         isOlderThanChannelCursor(event, floor);
   }
 
-  Future<bool> _fetchOlder() async {
+  List<NostrEvent> _withDeepLinkEvents(List<NostrEvent> events) {
+    final ids = events.map((event) => event.id).toSet();
+    return [
+      ...events,
+      ..._deepLinkEvents.values.where((event) => ids.add(event.id)),
+    ]..sort(compareChannelTimelineEventsChronologically);
+  }
+
+  Future<bool> _fetchOlder(bool searchContext) async {
     if (_reachedOldest || _initInFlight || _accessDenial != null) return false;
     final initVersion = _initVersion;
 
@@ -221,6 +229,10 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
       }
       try {
         final pageVersion = ++_threadQuerySerial;
+        // Capture before the await so a drag during the read can release it.
+        if (searchContext) {
+          _searchFloorId = channelWindowFloor(_windowStore)?.eventId;
+        }
         final page = await _fetchWindowPage(session, cursor);
         if (!_isCurrentInit(initVersion)) return false;
         _updateWindowStore((store) => appendOlderChannelWindow(store, page));

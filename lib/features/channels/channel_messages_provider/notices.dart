@@ -40,6 +40,17 @@ typedef _QueryEvents = Future<List<NostrEvent>> Function(List<NostrFilter>);
 class _RetiredWindow implements Exception {}
 
 extension ChannelNoticeVisibility on ChannelMessagesNotifier {
+  /// An older drag can enter the page Search already fetched without
+  /// reaching the threshold for another message page.
+  void resumeSearchNotices() {
+    final deferred = _searchFloorId;
+    if (deferred == null) return;
+    _searchFloorId = null;
+    if (_noticeFillVersion == null && _noticeCursor?.eventId == deferred) {
+      unawaited(_fillNotices());
+    }
+  }
+
   /// A thread can watch this channel while covering its timeline.
   VoidCallback registerVisibleTimeline() {
     _visibleTimelines++;
@@ -106,16 +117,18 @@ extension _ChannelNotices on ChannelMessagesNotifier {
 
     try {
       while (_isCurrentInit(initVersion) &&
-          _noticeCoveredSince != 0 &&
+          !_noticesReachedStart &&
           _notices.length < _maxNotices) {
         final cursor = _noticeCursor;
-        final covered = _noticeCoveredSince;
         final floor = channelWindowFloor(_windowStore);
-        // Notices below the oldest loaded row wait for the next page.
-        if (floor != null &&
-            ((covered != null && floor.createdAt >= covered) ||
-                (cursor != null && !isChannelCursorOlder(floor, cursor)))) {
-          break;
+        if (floor != null && cursor != null) {
+          if (!isChannelCursorOlder(floor, cursor)) break;
+          // Only the extra Search page may defer a short read's overlap.
+          // A full response ends at a notice ID, never this message ID.
+          if (cursor.eventId == _searchFloorId &&
+              floor.createdAt == cursor.createdAt) {
+            break;
+          }
         }
         // Keep an initial read and its auxiliary requests independent of
         // timeline visibility, even if an older page lands mid-request.
@@ -124,7 +137,7 @@ extension _ChannelNotices on ChannelMessagesNotifier {
           NostrFilters.channelNotices(
             channelId,
             since: floor?.createdAt,
-            until: covered == null ? cursor?.createdAt : covered - 1,
+            until: cursor?.createdAt,
             beforeId: cursor?.eventId,
           ),
         ]);
@@ -162,12 +175,11 @@ extension _ChannelNotices on ChannelMessagesNotifier {
         if (!_isCurrentInit(initVersion)) return;
         _reservedNotices = 0;
         if (page.length < NostrFilters.channelNoticePageSize) {
-          // The inclusive since filter covered even notices below the
-          // captured message ID. They become visible as the window grows.
-          _noticeCoveredSince = floor?.createdAt ?? 0;
-          _noticeCursor = null;
+          // Keep the captured message cursor. A notice can be stored
+          // below it after this response without reaching us live.
+          _noticeCursor = floor;
+          _noticesReachedStart = floor == null;
         } else {
-          _noticeCoveredSince = null;
           _noticeCursor = _nextCursor(page, cursor, 'System notices');
         }
         for (final event in events) {

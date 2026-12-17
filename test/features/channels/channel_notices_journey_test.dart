@@ -88,6 +88,7 @@ void main() {
         final notifier = container.read(
           channelMessagesProvider(_channelId).notifier,
         );
+        addTearDown(notifier.registerVisibleTimeline());
         void older() {
           var completed = false;
           notifier.fetchOlder().then((loaded) {
@@ -114,18 +115,23 @@ void main() {
 
         // A short OR empty bounded response must not finish all history.
         // The previous boundary's hidden same-second notices now show too.
+        final stored = NostrEvent.fromJson({
+          ..._notice(relay, 102, 'Stored after the initial response').toJson(),
+          'id': 'f' * 64,
+        });
+        relay.seed([stored]);
         older();
-        checkIds([...messages.skip(51), ...burst, ...boundary, middle]);
+        checkIds([...messages.skip(51), ...burst, ...boundary, stored, middle]);
         expect(_noticeReads(relay).last['since'], 52);
 
         // This range has no notices. It still advances, without rereading
         // the newest range or abandoning the notices before message history.
         older();
-        checkIds([...messages.skip(1), ...burst, ...boundary, middle]);
+        checkIds([...messages.skip(1), ...burst, ...boundary, stored, middle]);
         expect(_noticeReads(relay).last['since'], 2);
         older();
         expect(_noticeReads(relay).last['since'], isNull);
-        checkIds([...messages, ...burst, ...boundary, middle, oldest]);
+        checkIds([...messages, ...burst, ...boundary, stored, middle, oldest]);
         expect(notifier.reachedOldest, isTrue);
         final reads = relay.queries.length;
         notifier.fetchOlder().then((loaded) => expect(loaded, isFalse));
@@ -171,15 +177,23 @@ void main() {
       final notifier = container.read(
         channelMessagesProvider(_channelId).notifier,
       );
+      addTearDown(notifier.registerVisibleTimeline());
+      // Stored after the snapshot, with no live delivery.
+      final late = NostrEvent.fromJson({
+        ..._notice(relay, 50, 'Late notice').toJson(),
+        'id': '329${'0' * 61}',
+      });
+      relay.seed([late]);
       notifier.fetchOlder().then((loaded) => expect(loaded, isTrue));
       settle();
-      expect(ids(), hasLength(101));
+      expect(ids(), contains(late.id));
+      expect(ids(), hasLength(102));
       expect(ids().where((id) => id == notice.id), hasLength(1));
       expect(_noticeReads(relay), hasLength(2));
       expect(_noticeReads(relay).last['since'], 50);
       notifier.fetchOlder().then((loaded) => expect(loaded, isTrue));
       settle();
-      expect(ids(), hasLength(122));
+      expect(ids(), hasLength(123));
       expect(ids(), contains(beforeMessages.id));
       expect(_noticeReads(relay).last['since'], isNull);
     });

@@ -182,6 +182,10 @@ void main() {
         expect(find.text('search hit'), findsOneWidget);
         expect(reads(), 3);
         expect(noticeReads(), 1);
+        await tester.drag(find.text('search hit'), const Offset(0, 80));
+        await tester.pumpAndSettle();
+        expect(noticeReads(), 2);
+        expect(reads(), 3);
         return;
       }
       expect(find.text('row 13'), findsOneWidget);

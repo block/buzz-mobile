@@ -585,7 +585,7 @@ class _MessageList extends HookConsumerWidget {
             isAtLatest.value = false;
           }
           if (!relayHistoryReady) return;
-          final (:fetch, :offerLoadEarlier) = _viewportFill(
+          final (:fetch, :offerLoadEarlier, :searchContext) = _viewportFill(
             positions: positions,
             rows: displayEntries,
             notifier: notifier,
@@ -607,6 +607,7 @@ class _MessageList extends HookConsumerWidget {
             notifier,
             isLoadingOlder,
             olderFetchPaused,
+            searchContext: searchContext,
             // Re-check: a page of hidden notices adds no entry to re-run this.
             onDone: () => WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!disposed && context.mounted) onPositionsChanged();
@@ -945,6 +946,7 @@ class _MessageList extends HookConsumerWidget {
               followsLatest.value = false;
               // A drag at a clamped older edge moves no positions.
               if (notification.direction == ScrollDirection.reverse) {
+                notifier.resumeSearchNotices();
                 checkOlderPages.value?.call();
               }
               if (showUnreadNavigation) {

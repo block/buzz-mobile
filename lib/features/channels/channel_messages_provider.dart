@@ -80,9 +80,10 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// Reactions to [_notices] and deletions of those reactions.
   final Map<String, NostrEvent> _noticeAux = {};
 
-  /// Full pages continue by ID. Short pages cover every ID since a second.
+  /// A full read ends at a notice ID. A short read ends at a message ID.
   ChannelPageCursor? _noticeCursor;
-  int? _noticeCoveredSince;
+  bool _noticesReachedStart = false;
+  String? _searchFloorId;
   Completer<void>? _noticeWait;
   int _visibleTimelines = 0;
   int _reservedNotices = 0;
@@ -355,7 +356,8 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _liveFloorIds.clear();
     _noticeAux.clear();
     _noticeCursor = null;
-    _noticeCoveredSince = null;
+    _noticesReachedStart = false;
+    _searchFloorId = null;
     _reservedNotices = 0;
     _noticeFillAgain = false;
     // A reconnect window can lag a confirmed thread query and contains only
@@ -1173,21 +1175,16 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   void releaseDeepLinkEvents(Iterable<String> eventIds) =>
       _releaseDeepLinkHolds(eventIds);
 
-  List<NostrEvent> _withDeepLinkEvents(List<NostrEvent> events) {
-    final ids = events.map((event) => event.id).toSet();
-    return [
-      ...events,
-      ..._deepLinkEvents.values.where((event) => ids.add(event.id)),
-    ]..sort(compareChannelTimelineEventsChronologically);
-  }
-
   AsyncValue<List<NostrEvent>> get _historyState => state;
   set _historyState(AsyncValue<List<NostrEvent>> value) => state = value;
 
   /// Concurrent callers share one in-flight page; pages continue one cursor.
-  Future<bool> fetchOlder() => _olderInFlight ??= _fetchOlder().whenComplete(
-    () => _olderInFlight = null,
-  );
+  Future<bool> fetchOlder({bool searchContext = false}) {
+    if (!searchContext) _searchFloorId = null;
+    return _olderInFlight ??= _fetchOlder(
+      searchContext,
+    ).whenComplete(() => _olderInFlight = null);
+  }
 }
 
 int _currentUnixSeconds() => DateTime.now().millisecondsSinceEpoch ~/ 1000;

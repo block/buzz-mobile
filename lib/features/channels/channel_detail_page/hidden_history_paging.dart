@@ -106,7 +106,7 @@ bool _historyFits(
 /// A drag can page near the older edge. Without a drag, fill a viewport
 /// that cannot scroll or supply context for a Search hit at that edge.
 /// Both count toward the same budget, reset by a scroll gesture.
-({bool fetch, bool offerLoadEarlier}) _viewportFill({
+({bool fetch, bool offerLoadEarlier, bool searchContext}) _viewportFill({
   required Iterable<ItemPosition> positions,
   required List<List<MainTimelineEntry>> rows,
   required ChannelMessagesNotifier notifier,
@@ -136,6 +136,7 @@ bool _historyFits(
         !notifier.reachedOldest &&
         !stopped &&
         (scrolled || (!busy && (fits || search))),
+    searchContext: search && !fits && !scrolled,
     offerLoadEarlier: fits && !notifier.reachedOldest && !busy && stopped,
   );
 }
@@ -147,12 +148,13 @@ void _fetchOlderPage(
   ChannelMessagesNotifier notifier,
   ValueNotifier<bool> isLoadingOlder,
   ObjectRef<bool> olderFetchPaused, {
+  bool searchContext = false,
   VoidCallback? onDone,
 }) {
   olderFetchPaused.value = false;
   isLoadingOlder.value = true;
   notifier
-      .fetchOlder()
+      .fetchOlder(searchContext: searchContext)
       .then(
         (loaded) => olderFetchPaused.value = !loaded && !notifier.reachedOldest,
         onError: (Object _) => olderFetchPaused.value = true,
