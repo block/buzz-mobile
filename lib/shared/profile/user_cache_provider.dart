@@ -298,10 +298,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (keys.isEmpty) return;
     _linkedUnanswered.addAll(keys);
     // Bounded like the absent answers: the oldest unanswered key goes first.
-    if (_linkedUnanswered.length > _maxAbsent) {
-      while (_linkedUnanswered.length > _maxAbsent) {
-        _linkedUnanswered.remove(_linkedUnanswered.first);
-      }
+    final overflow = _linkedUnanswered.length - _maxAbsent;
+    if (overflow > 0) {
+      // Snapshot the oldest keys once instead of rescanning deleted slots.
+      _linkedUnanswered.removeAll(_linkedUnanswered.take(overflow).toList());
       _background.retainAll(_linkedUnanswered);
     }
     if (background) {

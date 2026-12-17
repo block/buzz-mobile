@@ -15,7 +15,9 @@ class _StatusTicker extends HookConsumerWidget {
     final keys = tags
         .where(
           (tag) =>
-              tag.length >= 2 && (tag.first == 'p' || tag.first == 'mention'),
+              tag.length >= 2 &&
+              (tag.first == 'p' || tag.first == 'mention') &&
+              isHexPubkey(tag[1]),
         )
         .map((tag) => tag[1].toLowerCase())
         .toSet();
@@ -25,7 +27,7 @@ class _StatusTicker extends HookConsumerWidget {
     if (keys.isEmpty) {
       for (final handle in statusHandles(text)) {
         final match = ref.watch(statusMentionProvider(handle));
-        if (match == null) continue;
+        if (match == null || !isHexPubkey(match.pubkey)) continue;
         names[match.pubkey] = handle;
         if (match.isAgent) agents.add(match.pubkey);
       }

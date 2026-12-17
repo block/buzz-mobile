@@ -210,10 +210,32 @@ void main() {
           await tester.pumpAndSettle();
           expect(session.requests.where((key) => key == scout), hasLength(2));
           expect(session.requests.where((key) => key == later), hasLength(1));
+          // A large malformed status must not evict the pending retry for
+          // the profile owner. Valid mentions still refresh in the same edit.
+          final start = session.requests.length;
+          statuses.updateStatus(
+            scout,
+            UserStatus(
+              text: 'Working with teammates',
+              emoji: '',
+              updatedAt: 2,
+              renderTags: [
+                for (var i = 0; i < 2000; i++)
+                  [i.isEven ? 'p' : 'mention', 'invalid-$i'],
+                ['p', 'z' * 64],
+                ['mention', mentioned.toUpperCase()],
+                ['p', later],
+              ],
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 100));
+          final refreshed = session.requests.skip(start).toList();
           session.connectForTest();
           await tester.pumpAndSettle();
           await tester.pump(const Duration(milliseconds: 100));
           expect(session.requests.where((key) => key == scout), hasLength(3));
+          expect(refreshed, unorderedEquals([mentioned, later]));
         }
         if (platform == TargetPlatform.android) {
           mention(mentioned);
