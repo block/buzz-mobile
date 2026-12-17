@@ -53,20 +53,23 @@ typedef ForumChannelPosts = ({
 /// events total, including replies. Use [ForumChannelPostsNotifier.retry]
 /// after a failed or refused channel read.
 ///
-/// A post shows as the channel timeline would show it: with the edit
-/// [winningEdits] accepts for it applied, and left out when a deletion
-/// event names it. A post stays once loaded, with the one edit that wins
-/// for it, when a later read of the channel leaves it out. That edit is
-/// judged again on every publish, so it stops showing once the evidence
-/// its authority rests on no longer supports it. Once a deletion event
-/// names that edit, its text does not show again, whatever a later read of
-/// the channel holds.
+/// A post shows with the edit [winningEdits] accepts for it applied, and
+/// is left out when a deletion event names it. A post stays once loaded
+/// when a later read of the channel leaves it out, with one edit stored for
+/// it: the edit that last won. The stored edit is judged again on every
+/// publish, so it stops showing once the evidence its authority rests on
+/// no longer supports it. The forum retains the ids of the last
+/// [_rememberedDeletedEdits] stored edits of a post that a deletion event
+/// named, and does not show those edits again.
 ///
-/// When a deletion takes the kept edit of a post that has had another edit,
-/// and the channel no longer holds one that qualifies, the forum cannot
-/// tell which text applies. The post then has [ForumPost.textUnavailable]
-/// set, and the relay is asked once which edit is in effect: see
-/// [ForumChannelPostsNotifier._lookUp].
+/// When a deletion names the stored edit of a post, and the channel holds
+/// no other edit that qualifies, the forum cannot establish which text
+/// applies: an earlier edit may be in effect that the channel no longer
+/// holds, whether or not the forum ever saw it. The card then shows "Text
+/// unavailable" ([ForumPost.textUnavailable]), and the relay is asked once
+/// which edit is in effect: see [ForumChannelPostsNotifier._lookUp]. The
+/// post's own text shows only when a verified answer says no edit is in
+/// effect.
 ///
 /// A post goes when a deletion event names it, when newer posts fill the
 /// list, when the relay refuses access to the channel, and when the account
@@ -187,10 +190,9 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// the result, each with the edit that wins for it. Returns those posts.
   ///
   /// Work per publish: one pass over [events] for its posts and edits and
-  /// one for its deletions, then the edit rules over those and the kept
-  /// events, which are at most 100. The rules run a second time while a
-  /// post has an edit and no second one has been seen for it. A kept post
-  /// contributes one edit, however many edits of it there have been.
+  /// one for its deletions, then the edit rules once over those and the
+  /// kept events, which are at most 100. A kept post contributes one edit,
+  /// however many edits of it there have been.
   List<ForumPost> _mergeAndRetain(List<NostrEvent> events) {
     // Only the posts, with what can change or remove one, are judged: the
     // list shows no replies, reactions or notices.
@@ -217,23 +219,12 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     final deletedEdits = remembered.isEmpty
         ? deleted
         : {...deleted, ...remembered};
-    Map<String, NostrEvent> winnersWithout(Set<String> ids) => winningEdits(
+    final winners = winningEdits(
       judged,
-      deletedIds: ids,
+      deletedIds: deletedEdits,
       agentOwners: authority.owners,
       relayPubkey: authority.relayKey,
     );
-    final winners = winnersWithout(deletedEdits);
-    // The edit that would win for a post without its winner: a second edit
-    // that qualifies. It is noted while the channel holds both, because it
-    // decides what a later deletion of the winner means.
-    final seconds =
-        winners.keys.every((id) => _kept[id]?.otherEditSeen ?? false)
-        ? const <String, NostrEvent>{}
-        : winnersWithout({
-            ...deletedEdits,
-            for (final winner in winners.values) winner.id,
-          });
 
     final merged = <String, _KeptPost>{};
     final candidates = <ForumPost>[];
@@ -246,7 +237,6 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       final kept = _keep(
         post,
         winner: winner,
-        hasSecond: seconds.containsKey(id),
         earlier: _kept[post.id],
         deleted: deleted,
       );
@@ -268,13 +258,11 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   }
 
   /// What is kept for [post] after a publish in which [winner] is the edit
-  /// that wins for it, [hasSecond] says another edit of it qualifies too,
-  /// [earlier] is what was kept for it before, and the channel's deletion
-  /// events name [deleted].
+  /// that wins for it, [earlier] is what was kept for it before, and the
+  /// channel's deletion events name [deleted].
   _KeptPost _keep(
     NostrEvent post, {
     required NostrEvent? winner,
-    required bool hasSecond,
     required _KeptPost? earlier,
     required Set<String> deleted,
   }) {
@@ -282,8 +270,8 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     final taken = keptEdit != null && deleted.contains(keptEdit.id);
     final remembered = earlier?.deletedEdits ?? const <String>[];
     // A deletion names the kept edit. Its id is remembered from this
-    // publish on, so no later publish that carries the edit without the
-    // deletion shows its text again.
+    // publish on, so a later publish that carries the edit without the
+    // deletion does not show its text while the id is remembered.
     final deletedEdits = !taken
         ? remembered
         : [
@@ -292,44 +280,29 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
                 : remembered.skip(1),
             keptEdit.id,
           ];
-    final otherEditSeen =
-        (earlier?.otherEditSeen ?? false) ||
-        hasSecond ||
-        (winner != null &&
-            keptEdit != null &&
-            !taken &&
-            winner.id != keptEdit.id);
     if (winner != null) {
       // An edit that qualifies establishes the text, with no request. An
       // answer still on its way for this post is discarded.
-      return _KeptPost(
-        post,
-        edit: winner,
-        deletedEdits: deletedEdits,
-        otherEditSeen: otherEditSeen,
-      );
+      return _KeptPost(post, edit: winner, deletedEdits: deletedEdits);
     }
     if (!taken) {
       return _KeptPost(
         post,
         edit: keptEdit,
         deletedEdits: deletedEdits,
-        otherEditSeen: otherEditSeen,
         textUnknown: earlier?.textUnknown ?? false,
         lookup: earlier?.lookup,
       );
     }
-    // A deletion took the kept edit, and the channel holds no other that
-    // qualifies. A post that has had no other edit shows its own text, as
-    // the channel timeline does. One that has had another may have an
-    // earlier edit in effect that is not held here, so its text is unknown
-    // and the relay is asked.
+    // A deletion names the kept edit, and the channel holds no other that
+    // qualifies. An earlier edit may be in effect that is not held here,
+    // whether or not the forum ever saw one, so the text is unknown and
+    // the relay is asked, once for this deletion.
     return _KeptPost(
       post,
       deletedEdits: deletedEdits,
-      otherEditSeen: otherEditSeen,
-      textUnknown: otherEditSeen,
-      lookup: otherEditSeen ? Object() : null,
+      textUnknown: true,
+      lookup: Object(),
     );
   }
 
@@ -337,11 +310,12 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// request that [lookup] stands for, and keeps what a verified answer
   /// establishes.
   ///
-  /// Bound: one request for each time a deletion takes a kept post's edit
-  /// and leaves its text unknown, so at most [_retainedPostLimit] at once.
-  /// Nothing retries or polls. A request that fails, or an answer that
-  /// does not verify, leaves the text unavailable until the channel
-  /// delivers an edit that qualifies.
+  /// Sends one request each time a deletion names a kept post's stored
+  /// edit and the channel holds no other edit that qualifies. Tracks at
+  /// most one current lookup for each retained post. A superseded response
+  /// is discarded. The forum sends no automatic retries. If the lookup
+  /// cannot establish the text, the card stays unavailable until the
+  /// channel supplies an edit that qualifies.
   Future<void> _lookUp(String postId, Object lookup) async {
     final answer = await lookUpEffectiveEdit(
       ref.read(relaySessionProvider.notifier),
@@ -349,22 +323,21 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       eventId: postId,
     );
     if (!ref.mounted) return;
-    // A late answer is discarded: the post was let go, with every other
-    // post on a change of account or community or on a refusal of access,
-    // or by newer posts; or an edit that qualifies arrived meanwhile.
+    // A superseded answer is discarded: the post was let go, with every
+    // other post on a change of account or community or on a refusal of
+    // access, or by newer posts; or an edit that qualifies arrived
+    // meanwhile.
     final kept = _kept[postId];
     if (kept == null || !identical(kept.lookup, lookup)) return;
     final edit = answer?.edit;
     if (answer == null ||
         (edit != null && kept.deletedEdits.contains(edit.id))) {
-      // Nothing is established. That includes a 404, which the relay
-      // answers both for a post that is gone and for one this reader may
-      // not see: the card is not removed on it, and its text stays
+      // Nothing is established. That includes a 404, whose cause is
+      // unknown: the card is not removed on it, and its text stays
       // unavailable.
       _kept[postId] = _KeptPost(
         kept.post,
         deletedEdits: kept.deletedEdits,
-        otherEditSeen: kept.otherEditSeen,
         textUnknown: true,
       );
       return;
@@ -376,7 +349,6 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       kept.post,
       edit: edit,
       deletedEdits: kept.deletedEdits,
-      otherEditSeen: edit != null,
       textUnknown: edit != null,
     );
     ref.invalidateSelf();
@@ -476,7 +448,6 @@ class _KeptPost {
     this.post, {
     this.edit,
     this.deletedEdits = const [],
-    this.otherEditSeen = false,
     this.textUnknown = false,
     this.lookup,
   });
@@ -494,11 +465,6 @@ class _KeptPost {
   /// deleted the oldest id is forgotten, and only then could a publish
   /// that carries that oldest edit without its deletion show it again.
   final List<String> deletedEdits;
-
-  /// Whether an edit of [post] other than [edit] has qualified while the
-  /// post was kept. If a deletion then takes [edit], an earlier edit that
-  /// is not held may be the one in effect.
-  final bool otherEditSeen;
 
   /// Whether the text that applies to [post] is not known: a deletion took
   /// its kept edit, and no edit that qualifies is held.

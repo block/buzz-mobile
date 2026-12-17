@@ -101,6 +101,29 @@ Finder _lostCard() => find.descendant(
 Finder _lostCardText(String text) =>
     find.descendant(of: _lostCard(), matching: find.text(text));
 
+/// Opens a forum on a phone that has only ever seen the later of a post's
+/// two edits, and then deletes that edit. The earlier edit left the
+/// channel's data before the phone read it, so one edit seen does not mean
+/// one edit exists.
+///
+/// The lookup answers [lookup], or waits for the test when that is null.
+Future<_ForumRelay> _deleteOnlyEditSeen(
+  WidgetTester tester, {
+  Object? lookup,
+}) async {
+  final relay = _ForumRelay()
+    ..window = [_lostPost, _laterEdit, _windowEnd()]
+    ..lookup = lookup;
+  await tester.pumpWidget(_buildForumList(relay));
+  await _settle(tester);
+  expect(_lostCardText('Later edit'), findsOneWidget);
+  expect(relay.lookupRequests, isEmpty);
+
+  relay.emit(_deletionOf(_laterEdit, createdAt: 330));
+  await _elapse(tester, seconds: 1);
+  return relay;
+}
+
 /// Opens a forum whose post has two edits, lets the channel read a window
 /// that returns none of the three, and then deletes the later edit. The
 /// forum kept the later edit alone, so it cannot tell which text applies.
@@ -122,12 +145,18 @@ Future<_ForumRelay> _deleteLaterEdit(
   expect(_lostCardText('Later edit'), findsOneWidget);
   expect(relay.lookupRequests, isEmpty);
 
-  relay.emit(
-    _signedEvent(EventKind.deletion, '', createdAt: 330, names: _laterEdit.id),
-  );
+  relay.emit(_deletionOf(_laterEdit, createdAt: 330));
   await _elapse(tester, seconds: 1);
   return relay;
 }
+
+/// A deletion that names an event the forum has never held.
+NostrEvent _deletionOfUnknown(int n) => _signedEvent(
+  EventKind.deletion,
+  '',
+  createdAt: 500 + n,
+  names: _id(7000 + n),
+);
 
 /// A later publish of the channel, four turns of the forum's timer and a
 /// pull to refresh.
@@ -145,15 +174,14 @@ Future<void> _publishPollAndRefresh(
   await tester.pumpAndSettle();
 }
 
-/// A kept post whose edit a deletion took while no earlier edit was held:
-/// what its card shows, and the one lookup that can restore its text.
+/// A kept post whose stored edit a deletion took: what its card shows, and
+/// the one lookup that can restore its text.
 void _forumUnavailableTextJourneys() {
   group('forum list text a deletion left unknown', () {
-    testWidgets('the card says its text is unavailable in its place, asks '
-        'the relay once, and shows the earlier edit the relay names', (
-      tester,
-    ) async {
-      final relay = await _deleteLaterEdit(tester);
+    testWidgets('on a phone that saw only the deleted edit, the card says '
+        'its text is unavailable in its place, asks the relay once, and '
+        'shows the earlier edit the relay names', (tester) async {
+      final relay = await _deleteOnlyEditSeen(tester);
       final card = tester.element(_lostCard());
       final place = tester.getTopLeft(_lostCard());
 
@@ -161,7 +189,7 @@ void _forumUnavailableTextJourneys() {
       expect(_lostCardText(_unavailable), findsOneWidget);
       expect(_lostCardText('Later edit'), findsNothing);
       expect(_lostCardText('Original text'), findsNothing);
-      expect(_shownPosts(tester), ['Live post', '']);
+      expect(_shownPosts(tester), ['']);
       await tester.longPress(_lostCard());
       await tester.pumpAndSettle();
       expect(find.text('Copy text'), findsNothing);
@@ -190,12 +218,14 @@ void _forumUnavailableTextJourneys() {
       await _unmount(tester);
     });
 
-    testWidgets('shows the post\'s own text when the relay says no edit '
-        'applies', (tester) async {
-      final relay = await _deleteLaterEdit(
-        tester,
-        lookup: _effectiveEdit(null),
-      );
+    testWidgets('shows the post\'s own text only once the relay says no '
+        'edit applies', (tester) async {
+      final relay = await _deleteOnlyEditSeen(tester);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(_lostCardText('Original text'), findsNothing);
+
+      relay.lookupReads.single.complete(_lookupBody(_effectiveEdit(null)));
+      await _settle(tester);
       expect(_lostCardText('Original text'), findsOneWidget);
       expect(relay.lookupRequests, hasLength(1));
       await _unmount(tester);
@@ -220,19 +250,24 @@ void _forumUnavailableTextJourneys() {
               by: _stranger,
             ),
           ),
-      'the edit the relay names is one a deletion took': _effectiveEdit(
+      'the edit the relay names is the one the deletion took': _effectiveEdit(
         _laterEdit,
       ),
     };
     for (final MapEntry(key: name, value: lookup) in unanswered.entries) {
       testWidgets('keeps the card, with its text unavailable, when $name, '
           'and does not ask again', (tester) async {
-        final relay = await _deleteLaterEdit(tester, lookup: lookup);
+        final relay = await _deleteOnlyEditSeen(tester, lookup: lookup);
         final card = tester.element(_lostCard());
         expect(_lostCardText(_unavailable), findsOneWidget);
         expect(relay.lookupRequests, hasLength(1));
 
         await _publishPollAndRefresh(tester, relay);
+        // Neither a deletion of an event the forum does not hold nor a
+        // second deletion of the same edit asks again.
+        relay.emit(_deletionOfUnknown(1));
+        relay.emit(_deletionOf(_laterEdit, createdAt: 331));
+        await _elapse(tester, seconds: 1);
         expect(_lostCardText(_unavailable), findsOneWidget);
         expect(tester.element(_lostCard()), same(card));
         expect(relay.lookupRequests, hasLength(1));
@@ -247,14 +282,7 @@ void _forumUnavailableTextJourneys() {
       final place = tester.getTopLeft(_lostCard());
       expect(_lostCardText(_unavailable), findsOneWidget);
 
-      relay.emit(
-        _signedEvent(
-          EventKind.streamMessageEdit,
-          'Newest edit',
-          createdAt: 340,
-          names: _lostPost.id,
-        ),
-      );
+      relay.emit(_lostPostEdit('Newest edit', createdAt: 340));
       await _elapse(tester, seconds: 1);
       expect(_lostCardText('Newest edit'), findsOneWidget);
       expect(tester.element(_lostCard()), same(card));

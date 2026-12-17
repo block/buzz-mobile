@@ -148,37 +148,6 @@ void _forumStoredEditJourneys() {
   });
 
   group('forum list deleted edits', () {
-    testWidgets('the text of a deleted edit does not return when the '
-        'channel reads again, without the post or with the edit alone', (
-      tester,
-    ) async {
-      final post = _desktopPost(1, 'Original text', createdAt: 300);
-      final edit = _edit(2, 'Edited text', names: 1, createdAt: 310);
-      final relay = _ForumRelay()..window = [post, _windowEnd()];
-      await tester.pumpWidget(_buildForumList(relay));
-      await _settle(tester);
-      final card = _card(tester, 1);
-
-      relay.emit(edit);
-      await _elapse(tester, seconds: 1);
-      expect(_shownPosts(tester), ['Edited text']);
-      relay.emit(_deletion(3, names: 2, createdAt: 320));
-      await _elapse(tester, seconds: 1);
-      expect(_shownPosts(tester), ['Original text']);
-
-      // The channel's window no longer returns the post.
-      await _rereadWindow(tester, relay, const []);
-      expect(_shownPosts(tester), ['Live post', 'Original text']);
-
-      // A read returns the post and the edit, and not the deletion.
-      await _rereadWindow(tester, relay, [post, edit]);
-      expect(_shownPosts(tester), ['Live post', 'Original text']);
-      expect(_card(tester, 1), same(card));
-      // The post never had another edit, so the relay was not asked.
-      expect(relay.lookupRequests, isEmpty);
-      await _unmount(tester);
-    });
-
     testWidgets('with the later of two edits deleted, the earlier one '
         'shows, and still does once the channel lets the post go', (
       tester,

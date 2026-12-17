@@ -35,6 +35,7 @@ import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 part 'forum_channel_retry_journeys.dart';
+part 'forum_deleted_edit_journeys.dart';
 part 'forum_list_journeys.dart';
 part 'forum_list_status_room_journeys.dart';
 part 'forum_missed_deletion_journeys.dart';
@@ -206,6 +207,7 @@ void main() {
   _forumListJourneys();
   _forumMissedDeletionJourneys();
   _forumStoredEditJourneys();
+  _forumDeletedEditJourneys();
   _forumUnavailableTextJourneys();
   _forumThreadJourneys();
 
