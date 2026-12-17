@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../features/age_gate/age_signal_provider.dart';
+import '../../community/community.dart';
+import '../../community/community_provider.dart';
 import '../../hosted/builderlab_account.dart' show AccountFailure;
 import '../../hosted/hosted_relay_auth.dart'
     show hostedHttpClientFactoryProvider;
@@ -106,6 +108,18 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     final web =
         base != null && (base.isScheme('https') || base.isScheme('http'));
     if (!web || base.host.isEmpty) return null;
+    // Active ID resolution can still expose the old config after leave.
+    bool member(AsyncValue<List<Community>> list) =>
+        list.value?.any(
+          (c) =>
+              !c.accountSyncRemoved &&
+              config.isSameCommunity(
+                RelayConfig(baseUrl: c.relayUrl, nsec: c.nsec),
+              ),
+        ) ==
+        true;
+    if (!ref.watch(communityListProvider.select(member))) return null;
+    bool retained() => ref.mounted && member(ref.read(communityListProvider));
     final origin = Uri.parse(base.origin);
 
     final random = ref.read(buzzV1RandomProvider);
@@ -120,7 +134,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       // A discovery waiting on sign-in when the app leaves isn't sent.
       discover: () => ref.read(buzzV1DiscoveryProvider)(
         origin,
-        canSend: () => binding.sending,
+        canSend: () => binding.sending && retained(),
       ),
       connect: (onRefused) {
         late final ActivityStore store;
@@ -132,11 +146,11 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
             // A request waiting on sign-in when the app leaves, or when the
             // relay asks for a wait, isn't sent.
             client: ref.read(hostedHttpClientFactoryProvider)(
-              canSend: () => store.sending,
+              canSend: () => store.sending && retained(),
               // A provider notification can still be pending when headers arrive.
               canPost: () =>
                   store.sending &&
-                  ref.mounted &&
+                  retained() &&
                   ref.read(nipRsSettledProvider) &&
                   store.canPost,
             ),
@@ -545,10 +559,10 @@ class _ActivityBinding {
       unawaited(sync());
       return;
     }
-    _jitter = Timer(
-      Duration(milliseconds: random.nextInt(10001)),
-      () => unawaited(sync()),
-    );
+    final started = _store?.readsStarted;
+    _jitter = Timer(Duration(milliseconds: random.nextInt(10001)), () {
+      if (_store?.readsStarted == started) unawaited(sync());
+    });
   }
 
   /// Back in the foreground: one read, by [resumedConnected] or the next

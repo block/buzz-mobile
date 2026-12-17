@@ -420,14 +420,14 @@ void main() {
   ]) {
     test('NIP-RS is settled only once its snapshot $name', () async {
       final notifier = await pumpNotifier();
-      expect(state().nipRsSettled, isTrue);
+      expect(container.read(nipRsSettledProvider), isTrue);
 
       session.snapshotError = error;
       container.invalidate(readStateProvider);
-      expect(state().nipRsSettled, isFalse);
+      expect(container.read(nipRsSettledProvider), isFalse);
       await settle();
       await flushMicrotasks();
-      expect(state().nipRsSettled, settled);
+      expect(container.read(nipRsSettledProvider), settled);
 
       session.snapshotError = null;
       session.failPublishes = true;
@@ -438,7 +438,7 @@ void main() {
       await flushMicrotasks();
       if (error == null) {
         expect(state().syncError, isNotNull);
-        expect(state().nipRsSettled, isTrue);
+        expect(container.read(nipRsSettledProvider), isTrue);
       }
     });
   }
@@ -446,24 +446,24 @@ void main() {
   test('a snapshot that fails after a good one unsettles NIP-RS until it '
       'reads again', () async {
     final notifier = await pumpNotifier();
-    expect(state().nipRsSettled, isTrue);
+    expect(container.read(nipRsSettledProvider), isTrue);
 
     session.setStatus(SessionStatus.connected);
     await flushMicrotasks();
-    expect(state().nipRsSettled, isTrue);
+    expect(container.read(nipRsSettledProvider), isTrue);
     session.setStatus(SessionStatus.disconnected);
-    expect(state().nipRsSettled, isFalse);
+    expect(container.read(nipRsSettledProvider), isFalse);
     session.snapshotError = TimeoutException('offline');
     session.setStatus(SessionStatus.connected);
-    expect(state().nipRsSettled, isFalse);
+    expect(container.read(nipRsSettledProvider), isFalse);
     await flushMicrotasks();
     expect(state().syncError, isNotNull);
-    expect(state().nipRsSettled, isFalse);
+    expect(container.read(nipRsSettledProvider), isFalse);
 
     session.snapshotError = null;
     await notifier.retrySync();
     await flushMicrotasks();
-    expect(state().nipRsSettled, isTrue);
+    expect(container.read(nipRsSettledProvider), isTrue);
   });
 
   test('a snapshot a changed connection throws away unmerged leaves NIP-RS '
@@ -472,7 +472,7 @@ void main() {
     session.snapshotError = TimeoutException('offline');
     session.setStatus(SessionStatus.connected);
     await flushMicrotasks();
-    expect(state().nipRsSettled, isFalse);
+    expect(container.read(nipRsSettledProvider), isFalse);
 
     // A flush's own snapshot reads, but the socket changed while it was out.
     session
@@ -481,12 +481,12 @@ void main() {
     notifier.markContextRead(channelId, now);
     await notifier.flush().catchError((Object _) {});
     await flushMicrotasks();
-    expect(state().nipRsSettled, isFalse);
+    expect(container.read(nipRsSettledProvider), isFalse);
 
     session.connectionChanges = false;
     await notifier.retrySync();
     await flushMicrotasks();
-    expect(state().nipRsSettled, isTrue);
+    expect(container.read(nipRsSettledProvider), isTrue);
   });
 
   test('a snapshot with an own record that does not decrypt leaves NIP-RS '
@@ -521,15 +521,15 @@ void main() {
     // Another account's record says nothing about this one's state.
     session.retained['read-state:theirs'] = garbled('theirs', pubkey: 'b' * 64);
     await reread();
-    expect(state().nipRsSettled, isTrue);
+    expect(container.read(nipRsSettledProvider), isTrue);
 
     session.retained['read-state:peer'] = garbled('peer');
     await reread();
-    expect(state().nipRsSettled, isFalse);
+    expect(container.read(nipRsSettledProvider), isFalse);
 
     session.retained.remove('read-state:peer');
     await reread();
-    expect(state().nipRsSettled, isTrue);
+    expect(container.read(nipRsSettledProvider), isTrue);
   });
 
   test('a legacy channel catch-up ends only a force it covers', () async {

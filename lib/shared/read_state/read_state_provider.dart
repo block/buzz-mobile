@@ -33,10 +33,6 @@ class ReadStateState {
   /// only be unknown. First-landing baselines wait for it.
   final bool loadPending;
 
-  /// Whether the newest NIP-RS snapshot read succeeded and every one of the
-  /// account's own records in it decrypted and decoded.
-  final bool snapshotRead;
-
   /// Forced-unread contexts, each mapped to the channel it belongs to so
   /// channel tiles and badges can surface message-level forces: channels
   /// with a live synced manual unread (keyed by the channel id), and this
@@ -70,7 +66,6 @@ class ReadStateState {
     this.syncFailed = false,
     this.syncUnsupported = false,
     this.loadPending = false,
-    this.snapshotRead = false,
   });
 
   const ReadStateState.inert()
@@ -82,16 +77,11 @@ class ReadStateState {
       syncFailed = false,
       syncUnsupported = false,
       loadPending = false,
-      snapshotRead = false,
       forcedUnreadContexts = const {},
       threadFollows = const {},
       threadFollowsIncomplete = true,
       syncError = null,
       failedClears = const {};
-
-  /// A missing descriptor cannot authorize a write after a relay upgrade.
-  /// Wait for a complete snapshot before closing carryover.
-  bool get nipRsSettled => isReady && snapshotRead && !loadPending;
 
   /// Channels that should surface as unread because of a forced-unread flag —
   /// either forced directly, or containing a forced message.
@@ -136,12 +126,12 @@ class ReadStateState {
       syncFailed: syncFailed,
       syncUnsupported: syncUnsupported,
       loadPending: loadPending,
-      snapshotRead: snapshotRead,
     );
   }
 }
 
 class ReadStateNotifier extends Notifier<ReadStateState> {
+  final _snapshotRevision = ValueNotifier(0);
   ReadStateManager? _manager;
   bool _isInitialized = false;
   // Device-local `msg:` forces: their channel, their thread root, and the
@@ -199,6 +189,9 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       signedEventRelay: signedRelay,
       remoteEnabled: true,
       onChanged: () => _emitManagerState(manager),
+      onSnapshotChanged: () {
+        if (_manager == manager) _snapshotRevision.value++;
+      },
       isConnected: () =>
           ref.read(relaySessionProvider).status == SessionStatus.connected,
     );
@@ -511,7 +504,6 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       a.syncUnsupported == b.syncUnsupported &&
       a.syncFailed == b.syncFailed &&
       a.loadPending == b.loadPending &&
-      a.snapshotRead == b.snapshotRead &&
       setEquals(a.failedClears, b.failedClears);
 
   ReadStateState _stateFromManager(
@@ -538,7 +530,6 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       syncFailed: manager.syncError != null,
       syncUnsupported: manager.remoteUnsupported,
       loadPending: manager.loadPending,
-      snapshotRead: manager.snapshotRead,
       failedClears: manager.failedClears,
     );
   }
@@ -548,11 +539,19 @@ final readStateProvider = NotifierProvider<ReadStateNotifier, ReadStateState>(
   ReadStateNotifier.new,
 );
 
-/// [ReadStateState.nipRsSettled], watched alone so a read-state change
-/// elsewhere does not rebuild what waits on it.
-final nipRsSettledProvider = Provider<bool>(
-  (ref) => ref.watch(readStateProvider.select((state) => state.nipRsSettled)),
-);
+/// Queue and HTTP dispatch both check this live verdict. Losing a snapshot
+/// invalidates only this provider, without rebuilding the channel list.
+final nipRsSettledProvider = Provider<bool>((ref) {
+  final state = ref.watch(readStateProvider);
+  final notifier = ref.read(readStateProvider.notifier);
+  final signal = notifier._snapshotRevision;
+  void changed() => ref.invalidateSelf();
+  signal.addListener(changed);
+  ref.onDispose(() => signal.removeListener(changed));
+  return state.isReady &&
+      !state.loadPending &&
+      notifier._manager?.snapshotRead == true;
+});
 
 /// The channels the reader marked unread themselves. Read state publishes a
 /// new value on every read-marker advance; this one notifies only when the

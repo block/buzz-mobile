@@ -37,6 +37,7 @@ class ReadStateManager {
   final SignedEventRelay? _signedEventRelay;
   final bool _remoteEnabled;
   final VoidCallback _onChanged;
+  final VoidCallback? onSnapshotChanged;
   // Whether the relay session is connected. A reconnect re-syncs on its own,
   // so retries wait for one while disconnected.
   final bool Function() _isConnected;
@@ -183,6 +184,7 @@ class ReadStateManager {
     required SignedEventRelay? signedEventRelay,
     required bool remoteEnabled,
     required VoidCallback onChanged,
+    this.onSnapshotChanged,
     int Function()? now,
     bool Function()? isConnected,
     required this.relayUrl,
@@ -288,7 +290,7 @@ class ReadStateManager {
   void _invalidateSnapshot(int through) {
     final wasCurrent = snapshotRead;
     _staleThrough = through;
-    if (wasCurrent && !snapshotRead && !_disposed) _onChanged();
+    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
   }
 
   /// The merged stored frontier synced overrides use, 0 if absent: the
@@ -461,7 +463,7 @@ class ReadStateManager {
       final complete = _mergeEvents(events, decrypt: decrypt);
       if (newest) {
         _snapshotComplete = complete;
-        if (!complete) _onChanged();
+        if (!complete) onSnapshotChanged?.call();
         _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
       }
       _followsLoaded = true;
@@ -782,6 +784,7 @@ class ReadStateManager {
         final complete = _mergeEvents(events, decrypt: decrypt);
         if (newest) {
           _snapshotComplete = complete;
+          if (!complete) onSnapshotChanged?.call();
           _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
         }
         _followsLoaded = recovered = true;
