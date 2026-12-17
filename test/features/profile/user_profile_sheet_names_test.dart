@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/profile/profile_details.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
@@ -784,6 +785,45 @@ void main() {
     expect(find.byType(UserProfileSheet), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  testWidgets('photo Back stays inside the left rail safe area', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(678, 466);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      left: 76,
+    );
+    addTearDown(tester.view.reset);
+    var tapped = false;
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: ProfileSheetLayout(
+              hero: const Text('Scout'),
+              body: const SizedBox(),
+              initiallyExpanded: true,
+              photoOpen: true,
+              enlargedPhoto: const SizedBox.expand(),
+              onPhotoBack: () => tapped = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final back = find.byWidgetPredicate(
+      (w) =>
+          w is IosGlassNavigationButton &&
+          w.icon == IosGlassNavigationIcon.back,
+    );
+    expect(tester.getTopLeft(back).dx, greaterThanOrEqualTo(76));
+    tester.widget<IosGlassNavigationButton>(back).onPressed!();
+    await tester.pumpAndSettle();
+    expect(tapped, true);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('folded Duo profile fills the bottom inset behind its content', (
     tester,
   ) async {
@@ -839,8 +879,30 @@ void main() {
     expect(find.byType(NativeProfileSheet), findsOneWidget);
     final close = find.byKey(const ValueKey('buzz-sheet-ios-glass-close'));
     expect(close, findsNothing);
-    final anchor = request['railClose'] as List;
-    expect(anchor.first, inInclusiveRange(390, 466));
+    expect(request['allowRailClose'], true);
+    Future<void> moveClose(bool rail) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('railOwnership', {'id': request['id'], 'inRail': rail}),
+        ),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      top: 82,
+    );
+    await moveClose(false);
+    expect(close, findsOneWidget);
+    tester.view.physicalSize = const Size(678, 466);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      left: 76,
+    );
+    await moveClose(true);
+    expect(close, findsNothing);
     await messenger.handlePlatformMessage(
       channel.name,
       const StandardMethodCodec().encodeMethodCall(

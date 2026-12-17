@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'package:buzz/shared/widgets/duo_toolbar.dart';
-import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -15,13 +13,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  for (final open in [false, true]) {
-    testWidgets('Duo uses native profiles in both postures (unfolded: $open)', (
-      tester,
-    ) async {
+  for (final (size, padding, open) in [
+    (const Size(466, 678), const FakeViewPadding(right: 76), false),
+    (const Size(951, 669), const FakeViewPadding(left: 76), true),
+    (const Size(669, 951), const FakeViewPadding(top: 82, bottom: 34), true),
+    (const Size(768, 1024), const FakeViewPadding(top: 24), false),
+  ]) {
+    testWidgets('native profile placement at $size', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = Size(open ? 900 : 390, 700);
+      tester.view.physicalSize = size;
+      tester.view.padding = tester.view.viewPadding = padding;
       const channel = MethodChannel('buzz/profile_sheet');
       final messenger = tester.binding.defaultBinaryMessenger;
       Map? request;
@@ -31,34 +33,23 @@ void main() {
       });
       addTearDown(() {
         messenger.setMockMethodCallHandler(channel, null);
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
+        tester.view.reset();
         debugDefaultTargetPlatformOverride = null;
       });
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
             theme: ThemeData(platform: TargetPlatform.iOS),
-            home: DuoToolbarScope(
-              active: true,
-              strip: const FoldStrip(
-                side: FoldStripSide.left,
-                rect: Rect.fromLTWH(0, 0, 60, 700),
-                topClearance: 0,
-                bottomClearance: 0,
-                isClearanceEstimated: true,
-              ),
-              child: Builder(
-                builder: (context) => TextButton(
-                  onPressed: () => showBuzzModalBottomSheet<void>(
-                    context: context,
-                    detentCorners: true,
-                    nativeDuoProfile: true,
-                    showCloseButton: false,
-                    builder: (_) => const Text('Profile'),
-                  ),
-                  child: const Text('Show'),
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showBuzzModalBottomSheet<void>(
+                  context: context,
+                  detentCorners: true,
+                  nativeDuoProfile: true,
+                  showCloseButton: false,
+                  builder: (_) => const Text('Profile'),
                 ),
+                child: const Text('Show'),
               ),
             ),
           ),

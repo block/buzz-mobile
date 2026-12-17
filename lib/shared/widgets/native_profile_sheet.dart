@@ -15,6 +15,7 @@ final _sessions =
       ({
         void Function({bool interactive}) dismiss,
         VoidCallback closeFromRail,
+        ValueNotifier<bool> inRail,
         Future<void> closed,
         ValueNotifier<bool> expanded,
         ValueNotifier<double> compactVisibility,
@@ -122,7 +123,8 @@ Future<T?> showNativeProfileSheet<T>({
   required BuildContext context,
   bool initiallyExpanded = false,
   bool centered = false,
-  Offset? railClose,
+  bool allowRailClose = false,
+  bool initiallyInRail = false,
   required WidgetBuilder builder,
   required Future<T?> Function() fallback,
 }) async {
@@ -130,6 +132,7 @@ Future<T?> showNativeProfileSheet<T>({
   final id = ++_nextId;
   final rosterKey = GlobalKey();
   final offset = ValueNotifier(0.0);
+  final inRail = ValueNotifier(allowRailClose && initiallyInRail);
   final expanded = ValueNotifier(initiallyExpanded);
   final compactVisibility = ValueNotifier(initiallyExpanded ? 0.0 : 1.0);
   final route = _ProfileRoute<T>(
@@ -149,8 +152,10 @@ Future<T?> showNativeProfileSheet<T>({
           child: child,
         ),
       ),
-      child: DuoSheetCloseScope(
-        inRail: railClose != null,
+      child: ValueListenableBuilder<bool>(
+        valueListenable: inRail,
+        builder: (_, rail, child) =>
+            DuoSheetCloseScope(inRail: rail, child: child!),
         child: Builder(builder: builder),
       ),
     ),
@@ -165,6 +170,9 @@ Future<T?> showNativeProfileSheet<T>({
       return;
     }
     final session = _sessions[args['id']];
+    if (call.method == 'railOwnership') {
+      session?.inRail.value = args['inRail'] == true;
+    }
     if (call.method == 'railClose') session?.closeFromRail();
     if (call.method == 'dismissed') session?.dismiss(interactive: true);
     if (call.method == 'compactVisibility') {
@@ -182,6 +190,7 @@ Future<T?> showNativeProfileSheet<T>({
   final restored = Completer<void>();
   _sessions[id] = (
     closed: restored.future,
+    inRail: inRail,
     closeFromRail: () {
       if (route.isCurrent) navigator.pop();
     },
@@ -204,7 +213,7 @@ Future<T?> showNativeProfileSheet<T>({
         'id': id,
         'expanded': initiallyExpanded,
         if (centered) 'centered': true,
-        if (railClose != null) 'railClose': [railClose.dx, railClose.dy],
+        if (allowRailClose) 'allowRailClose': true,
       });
       if (response is String) marker = response;
       presented = marker != null || response == true;
@@ -270,6 +279,7 @@ Future<T?> showNativeProfileSheet<T>({
       restored.complete();
     }
     compactVisibility.dispose();
+    inRail.dispose();
     expanded.dispose();
     offset.dispose();
   }

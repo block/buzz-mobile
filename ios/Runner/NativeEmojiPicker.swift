@@ -332,7 +332,9 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       // The center of the fixed profile header is decorative. Make UIKit see
       // the profile scroll view here, rather than the navigation effect's
       // embedded scroll view. Keep both navigation action areas tappable.
-      if point.x >= 60 && point.x < bounds.width - 60 { return scroll }
+      if point.x >= safeAreaInsets.left + 68 && point.x < bounds.width - safeAreaInsets.right - 68 {
+        return scroll
+      }
       return hit
     }
   }
@@ -352,6 +354,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     let onScroll: (CGFloat) -> Void
     weak var root: BuzzRootController?
     var reportHeight: ((CGFloat) -> Void)?
+    var layoutRail: ((UIWindow) -> Void)?
     var fitsVisibleSheet = false
     var documentHeight: CGFloat = 340
     override var shouldAutomaticallyForwardAppearanceMethods: Bool { false }
@@ -401,6 +404,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
       let size = scroll.bounds.size
       if view.window != nil { reportHeight?(size.height) }
       guard surface.parent === self, let window = view.window else { return }
+      layoutRail?(window)
       // A minimized call pins its controls below the navigator. Give that shell
       // the visible height so those controls stay inside the compact detent.
       let height = (fitsVisibleSheet || modalPresentationStyle == .formSheet) ? size.height : max(window.bounds.height - window.safeAreaInsets.top, size.height)
@@ -419,6 +423,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     let surface: FlutterViewController
     let host: ProfileHost
     var railClose: UIView?
+    var inRail: Bool?
     var ordinaryDetents: [UISheetPresentationController.Detent] = []
     var maximumHeight: CGFloat = 0
     var lastVisibility: CGFloat?
@@ -473,7 +478,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
           session.lastVisibility = visibility
           self?.channel.invokeMethod("compactVisibility", arguments: ["id": id, "value": visibility])
         }
-        if let anchor = args["railClose"] as? [CGFloat], anchor.count == 2 {
+        if args["allowRailClose"] as? Bool == true {
           // The compact sheet starts below the rail slot. Keep the control
           // in the presentation container as the sheet changes detents.
           let (glass, stack) = NavigationControlCapsule.make(
@@ -486,9 +491,28 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
             self?.channel.invokeMethod("railClose", arguments: ["id": id])
           }, for: .touchUpInside)
           stack.addArrangedSubview(button)
-          glass.frame = CGRect(x: anchor[0] - 24, y: anchor[1], width: 48, height: 48)
-          glass.autoresizingMask = anchor[0] > window.bounds.midX ? .flexibleLeftMargin : .flexibleRightMargin
           session.railClose = glass
+          host.layoutRail = { [weak session, weak self] window in
+            guard let session, let close = session.railClose else { return }
+            var anchor: CGPoint?
+            #if canImport(UIKit, _version: 9127.0.85)
+            if #available(iOS 27.1, *), min(window.bounds.width, window.bounds.height) < 600,
+               let rail = window.buzzRailGeometry {
+              anchor = CGPoint(x: rail.center, y: rail.top.map { $0 + 12 } ?? 170)
+            }
+            #endif
+            if let anchor {
+              let origin = close.superview?.convert(anchor, from: window) ?? anchor
+              close.frame = CGRect(x: origin.x - 24, y: origin.y, width: 48, height: 48)
+            }
+            let inRail = anchor != nil
+            close.isHidden = !inRail || !session.host.scroll.isScrollEnabled
+            if session.inRail != inRail {
+              session.inRail = inRail
+              self?.channel.invokeMethod("railOwnership", arguments: ["id": id, "inRail": inRail])
+            }
+          }
+          host.layoutRail?(window)
         }
         self.sessions.append(session)
         if let sheet = host.sheetPresentationController {
@@ -512,6 +536,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
         s.source.present(s.host, animated: !UIAccessibility.isReduceMotionEnabled) {
           if let close = s.railClose, !s.host.isBeingDismissed {
             s.host.presentationController?.containerView?.addSubview(close)
+            if let window = close.window { s.host.layoutRail?(window) }
           }
         }
         result(s.host.presentingViewController != nil)
@@ -553,7 +578,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
             s.host.fitsVisibleSheet = args["fitsVisibleSheet"] as? Bool == true
             s.host.documentHeight = document
             let active = args["active"] as? Bool ?? true
-            s.railClose?.isHidden = !active
+            s.railClose?.isHidden = !active || s.inRail != true
             if s.host.scroll.isScrollEnabled != active { s.host.scroll.isScrollEnabled = active }
             s.host.view.setNeedsLayout()
           }

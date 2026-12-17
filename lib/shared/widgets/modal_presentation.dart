@@ -268,17 +268,19 @@ Future<T?> showBuzzModalBottomSheet<T>({
   }
 
   if (isIos && detentCorners && (!startsFullWidth || nativeDuoProfile)) {
-    final centered = startsFullWidth && !isCompactDuoWindow(context);
     final view = View.of(context);
-    final rail = !centered && showRailCloseButton && initialStrip != null
-        ? duoRailAnchor(
-            view.physicalSize / view.devicePixelRatio,
-            initialStrip,
-            IosNavigationMetrics.of(context),
-          )
-        : null;
+    final window = view.physicalSize / view.devicePixelRatio;
+    // In portrait the inner display's status cluster moves above the sheet.
+    final portraitCluster =
+        window.height > window.width &&
+        view.viewPadding.top / view.devicePixelRatio > 50;
+    final centered =
+        nativeDuoProfile &&
+        window.shortestSide >= 600 &&
+        (startsFullWidth || portraitCluster);
     return showNativeProfileSheet<T>(
-      railClose: rail,
+      allowRailClose: nativeDuoProfile && showRailCloseButton,
+      initiallyInRail: startsFullWidth && !centered,
       context: context,
       builder: builder,
       centered: centered,
