@@ -66,6 +66,7 @@ final hostedRelayAuthProvider = Provider<HostedRelayAuth>((ref) {
   final auth = HostedRelayAuth(
     ref.watch(builderlabAccountProvider),
     organization: ref.watch(organizationAccountProvider),
+    activeConfig: () => ref.read(relayConfigProvider),
     organizationBackup: ref.watch(organizationKeyBackupProvider),
   );
   ref.onDispose(auth.dispose);
@@ -90,6 +91,7 @@ class HostedRelayAuth extends ChangeNotifier {
   HostedRelayAuth(
     this.account, {
     this.organization,
+    this.activeConfig,
     this.organizationBackup,
     this.organizationRelay = OrganizationEnvironment.protects,
     this.enabled = configured,
@@ -104,7 +106,19 @@ class HostedRelayAuth extends ChangeNotifier {
            (now == null
                ? _monotonic
                : () => Duration(microseconds: now().microsecondsSinceEpoch)),
-       _discover = discover ?? _fetchRequirement;
+       _discover = discover ?? _fetchRequirement {
+    organization?.subjectChanges.addListener(_organizationChanged);
+  }
+
+  final RelayConfig Function()? activeConfig;
+
+  void _organizationChanged() {
+    if (failure == AccountFailure.denied &&
+        identical(_hintAccount, organization) &&
+        _hintSession?.subject != organization?.account?.subject) {
+      _clearFailure();
+    }
+  }
 
   static final _stopwatch = Stopwatch()..start();
   static Duration _monotonic() => _stopwatch.elapsed;
@@ -145,8 +159,8 @@ class HostedRelayAuth extends ChangeNotifier {
         ({String token, CachedReceipt receipt, BuilderlabAccount account})
       >{};
   // Per account client, so a stalled issuer never delays an unrelated one.
-  // Waiters share account restoration, but only a recorded issuance for their
-  // own relay and key can fail on their behalf.
+  // A foreground refusal belongs to its login, relay and key even when
+  // another community owns the recovery prompt.
   final _pending =
       <
         BuilderlabAccountClient,
@@ -159,10 +173,6 @@ class HostedRelayAuth extends ChangeNotifier {
         })
       >{};
   bool _disposed = false;
-  // Orders issuance and refusals, so a stale result never replaces a newer
-  // failure for another relay or key.
-  int _sequence = 0;
-  int _failureSequence = 0;
   String? failedRelay;
   String? failedPubkey;
   AccountFailure? failure;
@@ -268,7 +278,6 @@ class HostedRelayAuth extends ChangeNotifier {
     final client = _accountFor(config);
     if (client == null) return const {};
     final login = client.relayLogin;
-    final started = ++_sequence;
     try {
       if (_hostedOrigin(config, client) case final origin?
           when !await _requires(origin, fresh)) {
@@ -280,7 +289,7 @@ class HostedRelayAuth extends ChangeNotifier {
       rethrow;
     }
     try {
-      return await _headers(config, client, background, login, started);
+      return await _headers(config, client, background, login);
     } on AccountFailure catch (failure) {
       // Cleanup still reaches a relay that does not enforce assertions; an
       // enforcing relay refuses, and the caller's durable retry tries again.
@@ -296,7 +305,6 @@ class HostedRelayAuth extends ChangeNotifier {
             config.baseUrl,
             pubkeyFromNsec(config.nsec),
             AccountFailure.signedOut,
-            started,
           );
           throw AccountFailure.signedOut;
         }
@@ -340,7 +348,6 @@ class HostedRelayAuth extends ChangeNotifier {
     BuilderlabAccountClient client,
     bool background,
     int login,
-    int started,
   ) async {
     final relay = Uri.parse(config.wsUrl).replace(path: '').toString();
     final pubkey = pubkeyFromNsec(config.nsec);
@@ -368,22 +375,13 @@ class HostedRelayAuth extends ChangeNotifier {
           if (!pending.background &&
               pending.login == login &&
               pending.relay == relay &&
-              pending.pubkey == pubkey &&
-              failedRelay == config.baseUrl &&
-              failedPubkey == pubkey) {
+              pending.pubkey == pubkey) {
             rethrow;
           }
         }
         continue;
       }
-      final operation = _issue(
-        config,
-        client,
-        relay,
-        pubkey,
-        background,
-        started,
-      );
+      final operation = _issue(config, client, relay, pubkey, background);
       _pending[client] = (
         operation: operation,
         login: login,
@@ -409,17 +407,9 @@ class HostedRelayAuth extends ChangeNotifier {
     String relay,
     String pubkey,
     bool background,
-    int started,
   ) => BuilderlabAccountClient.observingRefusals(
-    (clockHint) => _acquire(
-      config,
-      account,
-      relay,
-      pubkey,
-      background,
-      started,
-      clockHint,
-    ),
+    (clockHint) =>
+        _acquire(config, account, relay, pubkey, background, clockHint),
   );
 
   // Only a refusal to this acquisition's own requests supplies [clockHint].
@@ -429,7 +419,6 @@ class HostedRelayAuth extends ChangeNotifier {
     String relay,
     String pubkey,
     bool background,
-    int started,
     int? Function() clockHint,
   ) async {
     final issuingLogin = account.relayLogin;
@@ -551,7 +540,6 @@ class HostedRelayAuth extends ChangeNotifier {
           config.baseUrl,
           pubkey,
           error,
-          started,
           clockHint: error == AccountFailure.denied ? clockHint() : null,
           account: account,
         );
@@ -601,6 +589,15 @@ class HostedRelayAuth extends ChangeNotifier {
     if (_disposed || (failedRelay != null && failedRelay != config.baseUrl)) {
       return;
     }
+    if (failedPubkey != null && failedPubkey != pubkeyFromNsec(config.nsec)) {
+      return;
+    }
+    _clearFailure();
+  }
+
+  void _clearFailure() {
+    _hintAccount = null;
+    _hintSession = null;
     failure = null;
     failedRelay = null;
     failedPubkey = null;
@@ -620,7 +617,7 @@ class HostedRelayAuth extends ChangeNotifier {
         config.baseUrl,
         pubkeyFromNsec(config.nsec),
         AccountFailure.denied,
-        ++_sequence,
+        account: _accountFor(config),
       );
     }
   }
@@ -628,21 +625,20 @@ class HostedRelayAuth extends ChangeNotifier {
   void _record(
     String relay,
     String? pubkey,
-    AccountFailure error,
-    int sequence, {
+    AccountFailure error, {
     int? clockHint,
     BuilderlabAccountClient? account,
   }) {
-    // Discovery and issuance can finish out of order. Keep the newest
-    // community's recovery, but let sign-out supersede its own refusal.
-    if (failure != null && _failureSequence > sequence) {
-      if (failedRelay != relay || failedPubkey != pubkey) return;
-      sequence = _failureSequence;
+    // An admission probe must fail for its caller without taking over the
+    // active socket's recovery prompt.
+    final active = activeConfig?.call();
+    if (active != null &&
+        (active.baseUrl != relay || pubkeyFromNsec(active.nsec) != pubkey)) {
+      return;
     }
     failedRelay = relay;
     failedPubkey = pubkey;
     failure = error;
-    _failureSequence = sequence;
     _clockHint = clockHint;
     _hintAccount = account;
     _hintSession = account?.account;
@@ -652,6 +648,7 @@ class HostedRelayAuth extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    organization?.subjectChanges.removeListener(_organizationChanged);
     _cached.clear();
     _discovering.clear();
     _required.clear();

@@ -50,12 +50,15 @@ void main() {
     'active first',
     'same relay denial',
     'late refusal',
+    'candidate last',
   ]) {
     test('hosted recovery during discovery: $order', () async {
       await saveMember();
+      var lookups = 0;
       final client = BuilderlabAccountClient(
         httpClient: MockClient((request) async {
           if (request.url.path.endsWith('/auth/me')) return me();
+          lookups++;
           return http.Response('{}', 403);
         }),
       );
@@ -73,6 +76,7 @@ void main() {
       final auth = HostedRelayAuth(
         client,
         enabled: true,
+        activeConfig: () => active,
         discover: (origin) {
           final gate = Completer<bool>();
           pending[origin.host] = gate;
@@ -90,11 +94,22 @@ void main() {
         await prime;
       }
       final refused = order == 'late refusal';
-      final expected = refused
+      final candidate = order == 'candidate last';
+      final expected = refused || candidate
           ? AccountFailure.denied
           : AccountFailure.signedOut;
+      final waiter = refused
+          ? expectLater(
+              auth.headers(old, fresh: true),
+              throwsA(AccountFailure.denied),
+            )
+          : null;
       final calls = {
-        for (final config in [if (!same) old, active])
+        for (final config in [
+          if (!same && !candidate) old,
+          active,
+          if (candidate) old,
+        ])
           Uri.parse(config.baseUrl).host: expectLater(
             auth.headers(config, fresh: true),
             throwsA(expected),
@@ -104,14 +119,16 @@ void main() {
         await expectLater(auth.headers(active), throwsA(AccountFailure.denied));
         expect(auth.failure, AccountFailure.denied);
       }
-      if (!refused) await client.clearLocalSession();
+      if (!refused && !candidate) await client.clearLocalSession();
       for (final host
-          in refused || order == 'active first'
+          in refused || candidate || order == 'active first'
               ? calls.keys.toList().reversed
               : calls.keys) {
         pending[host]!.complete(true);
         await calls[host];
       }
+      await waiter;
+      if (refused) expect(lookups, 2);
       expect(auth.failedRelay, active.baseUrl);
       expect(auth.failure, expected);
     }, skip: !HostedEnvironment.enabled);
@@ -253,6 +270,7 @@ void main() {
             container.read(relaySessionProvider).status,
             SessionStatus.connected,
           );
+          expect(discoveries, 2);
           expect(issued, ['renewed']);
         } else {
           expect(
@@ -388,6 +406,7 @@ void main() {
           );
       final auth = HostedRelayAuth(
         client(stall: false),
+        activeConfig: () => hostedRelay,
         organization: client(stall: true),
         organizationRelay: (relay) =>
             BuilderlabBuild.matchesRelay(relay, [relayHost]),

@@ -270,6 +270,10 @@ void main() {
           addTearDown(auth.dispose);
           await saveSession();
           if (!cold) await client.restore();
+          if (inBrowser) {
+            auth.rejected(relay, 'Bearer refused', terminal: true);
+            expect(auth.failure, AccountFailure.denied);
+          }
           final first = auth.headers(relay);
           if (!cold) await started.future;
           final waiting = auth.headers(relay);
