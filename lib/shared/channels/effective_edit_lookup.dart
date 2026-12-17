@@ -36,8 +36,8 @@ Future<T> Function<T>(T Function() decode) debugRunEffectiveEditDecode =
 ///
 /// Returns null when the answer establishes nothing:
 /// - the request fails, or the device is offline;
-/// - the relay answers an error. A 404 means the message is gone or this
-///   reader may not see it, and the relay does not say which;
+/// - The relay returns an error. A 404 leaves the cause unknown, so callers
+///   must keep the card and leave its text unavailable.
 /// - the relay does not support the lookup. An older relay ignores the
 ///   extension and answers with an ordinary event array, which says nothing
 ///   about edits;
