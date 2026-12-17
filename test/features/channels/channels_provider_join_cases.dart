@@ -224,6 +224,7 @@ void _confirmedJoinCases() {
               ({
                 HttpTraffic traffic = HttpTraffic.api,
                 bool Function()? canSend,
+                bool Function()? canPost,
               }) => unreads.client,
             ),
           ],
