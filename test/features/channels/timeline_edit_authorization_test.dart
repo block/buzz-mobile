@@ -1,4 +1,5 @@
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/shared/channels/message_edit_rules.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 
