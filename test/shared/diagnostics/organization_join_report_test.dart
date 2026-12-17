@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/shared/diagnostics/diagnostic_startup.dart';
+import 'package:buzz/shared/diagnostics/sentry_diagnostic_reporter.dart';
 import 'package:buzz/shared/hosted/account_identity_store.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/organization_join_failure.dart';
@@ -114,6 +115,54 @@ void main() {
       expect(OrganizationJoinFailure.causeOf(row.error, account), row.cause);
     });
   }
+
+  test(
+    'lookup and recheck keep only their own status and validated Ray ID',
+    () async {
+      final reporter = SentryDiagnosticReporter(hub: hub);
+      for (final header in [
+        '0123456789ABCDEF-SFO',
+        '0123456789abcdef-SFO?secret',
+        '0123456789abcdef,private',
+        null,
+      ]) {
+        reporter.countSignIn(
+          (
+            stage: SignInStage.failed,
+            subject: 'member',
+            step: 'identityLookup',
+            cause: 'account.denied.http401.sessionCheck403',
+          ),
+          refusals: [
+            IdentityRefusal(sessionCheck: false, status: 401, cfRay: header),
+            IdentityRefusal(
+              sessionCheck: true,
+              status: 403,
+              cfRay: 'abcdef0123456789',
+            ),
+          ],
+        );
+        await pumpEventQueue();
+        final sent = transport.events.single;
+        expect(sent['level'], 'info');
+        expect(sent['contexts']['identity_lookup'], {
+          'http_status': 401,
+          if (header == '0123456789ABCDEF-SFO') 'cf_ray': '0123456789abcdef',
+        });
+        expect(sent['contexts']['session_check'], {
+          'http_status': 403,
+          'cf_ray': 'abcdef0123456789',
+        });
+        sent['contexts'].remove('session_check');
+        sent['contexts'].remove('identity_lookup');
+        final remaining = jsonEncode(sent);
+        expect(remaining, isNot(contains('abcdef0123456789')));
+        expect(remaining, isNot(contains('0123456789abcdef')));
+        if (header != null) expect(remaining, isNot(contains(header)));
+        transport.events.clear();
+      }
+    },
+  );
 
   test('a report is tagged with its step and cause, is about the bound key, '
       'and is grouped by step and cause', () async {

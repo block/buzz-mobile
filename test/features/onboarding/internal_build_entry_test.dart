@@ -427,6 +427,18 @@ void main() {
           'account.denied.http403.clockSkewSuspected',
         ],
       );
+      expect(
+        harness.refusals.map(
+          (requests) =>
+              requests.map((r) => (r.sessionCheck, r.status, r.rayId)),
+        ),
+        [
+          [(false, 401, '1111222233334444')],
+          [(false, 401, '1111222233334444'), (true, 403, 'abcdef0123456789')],
+          [(false, 403, '0123456789abcdef')],
+          [(false, 403, '0123456789abcdef')],
+        ],
+      );
       expect(harness.outcomes.last.stage, SignInStage.succeeded);
       expect(
         harness.outcomes
@@ -557,7 +569,11 @@ class _Tenant {
           'expires_at': expiry.toIso8601String(),
         };
       case '/v1/auth/me' when refuseSessionCheck:
-        return http.Response('{}', 403);
+        return http.Response(
+          '{}',
+          403,
+          headers: {'CF-Ray': 'abcdef0123456789-LAX'},
+        );
       case '/v1/auth/me':
         result = {
           'subject': 'member',
@@ -569,7 +585,12 @@ class _Tenant {
         return http.Response(
           '{}',
           identityStatus!,
-          headers: {'date': ?serverDate},
+          headers: {
+            'date': ?serverDate,
+            'cf-ray': identityStatus == 401
+                ? '1111222233334444-SFO'
+                : '0123456789abcdef',
+          },
         );
       case '/v1/buzz/nostr-identities/current':
         result = {
@@ -649,6 +670,7 @@ class _Harness {
   final probes = <({Community community, Map<String, String> headers})>[];
   final accounts = <BuilderlabAccountClient>[];
   final reports = <OrganizationJoinFailure>[];
+  final refusals = <List<IdentityRefusal>>[];
   final outcomes = <SignInEvent>[];
 
   /// Thrown by the relay check instead of admitting the member.
@@ -730,7 +752,7 @@ class _Harness {
             await holdProbe?.future;
           }),
           diagnosticReporterProvider.overrideWithValue(
-            _Reports(reports, outcomes),
+            _Reports(reports, outcomes, refusals),
           ),
           communityStorageProvider.overrideWithValue(storage),
         ],
@@ -835,10 +857,17 @@ class _AuthGate extends ConsumerWidget {
 }
 
 class _Reports extends NoopDiagnosticReporter {
-  _Reports(this.reports, this.outcomes);
+  _Reports(this.reports, this.outcomes, this.requests);
+  final List<List<IdentityRefusal>> requests;
   final List<SignInEvent> outcomes;
   @override
-  void countSignIn(SignInEvent event) => outcomes.add(event);
+  void countSignIn(
+    SignInEvent event, {
+    List<IdentityRefusal> refusals = const [],
+  }) {
+    outcomes.add(event);
+    if (refusals.isNotEmpty) requests.add(refusals);
+  }
 
   final List<OrganizationJoinFailure> reports;
 

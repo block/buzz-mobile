@@ -6,6 +6,24 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 /// exchange succeeds only the installation is known.
 enum SignInStage { started, cancelled, failed, joining, succeeded }
 
+/// One refused request during identity lookup. Only the hexadecimal Ray ID
+/// is useful for correlation. Discard the optional data center and all
+/// malformed values, including lists of multiple headers.
+final class IdentityRefusal {
+  IdentityRefusal({
+    required this.sessionCheck,
+    required this.status,
+    String? cfRay,
+  }) : rayId = cfRay == null
+           ? null
+           : _ray.firstMatch(cfRay)?.group(1)?.toLowerCase();
+
+  static final _ray = RegExp(r'^([0-9a-fA-F]{16})(?:-[A-Z]{3})?$');
+  final bool sessionCheck;
+  final int status;
+  final String? rayId;
+}
+
 typedef SignInEvent = ({
   SignInStage stage,
   String? subject,
@@ -27,7 +45,10 @@ abstract interface class DiagnosticReporter {
     required DiagnosticOperation operation,
   });
 
-  void countSignIn(SignInEvent event);
+  void countSignIn(
+    SignInEvent event, {
+    List<IdentityRefusal> refusals = const [],
+  });
 
   /// Counts one networking event, with how long it took when known.
   void countNetworkEvent(NetworkEvent event);
@@ -242,7 +263,10 @@ class NoopDiagnosticReporter implements DiagnosticReporter {
   }
 
   @override
-  void countSignIn(SignInEvent event) {}
+  void countSignIn(
+    SignInEvent event, {
+    List<IdentityRefusal> refusals = const [],
+  }) {}
 
   @override
   void countNetworkEvent(NetworkEvent event) {}
@@ -296,8 +320,11 @@ class SignerDiagnosticReporter implements DiagnosticReporter {
   }
 
   @override
-  void countSignIn(SignInEvent event) {
-    if (_current) reporter.countSignIn(event);
+  void countSignIn(
+    SignInEvent event, {
+    List<IdentityRefusal> refusals = const [],
+  }) {
+    if (_current) reporter.countSignIn(event, refusals: refusals);
   }
 
   @override

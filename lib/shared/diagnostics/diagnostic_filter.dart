@@ -213,8 +213,10 @@ abstract final class DiagnosticFilter {
       key.startsWith('event.') ||
       allowsAttribute(key);
 
+  static const refusalHint = 'organization.identityRefusals';
+
   /// Filters an error report.
-  static SentryEvent filterEvent(SentryEvent event) {
+  static SentryEvent filterEvent(SentryEvent event, [Hint? hint]) {
     event.request = null;
     // Kept by name, like tags: the SDK adds contexts such as the widget and
     // error description, accessibility settings and locale.
@@ -223,6 +225,16 @@ abstract final class DiagnosticFilter {
     // more, such as the device's locale and timezone, which the Dart SDK keeps
     // and writes back out.
     final contexts = event.contexts;
+    // Rebuild from typed, event-local evidence after removing SDK contexts.
+    if (hint?.get(refusalHint) case final List<IdentityRefusal> refusals) {
+      for (final refusal in refusals) {
+        if (refusal.status != 401 && refusal.status != 403) continue;
+        contexts[refusal.sessionCheck ? 'session_check' : 'identity_lookup'] = {
+          'http_status': refusal.status,
+          'cf_ray': ?refusal.rayId,
+        };
+      }
+    }
     if (contexts.device case final device?) {
       contexts.device = SentryDevice.fromJson(_only(device.toJson(), _device));
     }

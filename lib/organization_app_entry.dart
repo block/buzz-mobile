@@ -39,13 +39,14 @@ class OrganizationAppEntry extends HookConsumerWidget {
       String? subject,
       String? step,
       String? cause,
+      List<IdentityRefusal> refusals = const [],
     }) {
       reporter.countSignIn((
         stage: stage,
         subject: subject,
         step: step,
         cause: cause,
-      ));
+      ), refusals: refusals);
     }
 
     Future<void> join() async {
@@ -81,6 +82,9 @@ class OrganizationAppEntry extends HookConsumerWidget {
             subject: subject,
             step: step.name,
             cause: cause,
+            refusals: step == OrganizationJoinStep.identityLookup
+                ? lookup.refusals
+                : const [],
           );
         }
         // Access refusals are outcomes, not application exceptions.
