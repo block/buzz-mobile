@@ -1,6 +1,20 @@
 part of '../home_page.dart';
 
 extension _HomeControls on HomePage {
+  /// Settings rises from the bottom like Search, on an opaque page that keeps
+  /// the platform's Back gestures.
+  Route<void> _settingsRoute(bool reducedMotion) => BottomUpPageRoute<void>(
+    // As a Material page route does, so screen readers announce the new
+    // screen.
+    builder: (context) => Semantics(
+      scopesRoute: true,
+      explicitChildNodes: true,
+      child: settingsPageBuilder(context),
+    ),
+    reducedMotion: reducedMotion,
+    platformBackGestures: true,
+  );
+
   ({
     Widget Function() profileButton,
     Widget Function(bool, ConversationPaneController?) inboxOptions,

@@ -301,21 +301,8 @@ class HomePage extends HookConsumerWidget {
         ),
       ),
     );
-    void openSettings() => cover(
-      () => Navigator.of(context).push(
-        BottomUpPageRoute<void>(
-          // As a Material page route does, so screen readers announce the
-          // new screen.
-          builder: (context) => Semantics(
-            scopesRoute: true,
-            explicitChildNodes: true,
-            child: settingsPageBuilder(context),
-          ),
-          reducedMotion: reducedMotion,
-          platformBackGestures: true,
-        ),
-      ),
-    );
+    void openSettings() =>
+        cover(() => Navigator.of(context).push(_settingsRoute(reducedMotion)));
     final community = ref.watch(activeCommunityProvider).unwrapPrevious().value;
     final communityName = community?.name.trim() ?? '';
     final communityIcon = community == null
