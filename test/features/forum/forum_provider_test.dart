@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_provider.dart';
+import 'package:buzz/main.dart' show channelHistoryBinding;
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -101,6 +102,7 @@ ProviderContainer _container(_FakeRelaySession session) {
     // A failed read stays failed, so a test can read the error.
     retry: (_, _) => null,
     overrides: [
+      ...channelHistoryBinding,
       relaySessionProvider.overrideWith(() => session),
       relayConfigProvider.overrideWithBuild(
         (_, _) => RelayConfig(

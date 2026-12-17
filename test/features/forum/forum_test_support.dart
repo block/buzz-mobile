@@ -87,6 +87,7 @@ Widget _buildPostsView({
   final ch = channel ?? _forumChannel;
   return ProviderScope(
     overrides: [
+      ...channelHistoryBinding,
       userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(users)),
       profileProvider.overrideWith(() => _FakeProfileNotifier()),
       savedPrefsProvider.overrideWithValue(_testPrefs),
@@ -235,6 +236,7 @@ Widget _buildLiveForum(
   retry: retry,
   overrides: [
     ...overrides,
+    ...channelHistoryBinding,
     relaySessionProvider.overrideWith(() => session),
     userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(const {})),
     knownAgentPubkeysProvider.overrideWithValue(const {}),

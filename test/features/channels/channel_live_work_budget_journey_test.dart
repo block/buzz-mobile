@@ -16,6 +16,7 @@ import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
 import 'package:buzz/features/forum/forum_provider.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/main.dart' show channelHistoryBinding;
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';

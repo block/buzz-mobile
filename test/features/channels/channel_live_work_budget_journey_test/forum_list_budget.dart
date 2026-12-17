@@ -68,6 +68,7 @@ void _forumListBudget() {
       ProviderScope(
         overrides: [
           ...relay.overrides,
+          ...channelHistoryBinding,
           savedPrefsProvider.overrideWithValue(prefs),
           appLifecycleProvider.overrideWith(_Resumed.new),
         ],

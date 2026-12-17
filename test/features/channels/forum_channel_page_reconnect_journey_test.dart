@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
+import 'package:buzz/main.dart' show channelHistoryBinding;
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
@@ -98,6 +99,7 @@ Future<void> _openForum(WidgetTester tester, FakeRelay relay) async {
       retry: relayProviderRetry,
       overrides: [
         ...relay.overrides,
+        ...channelHistoryBinding,
         savedPrefsProvider.overrideWithValue(prefs),
         appLifecycleProvider.overrideWith(_Resumed.new),
       ],

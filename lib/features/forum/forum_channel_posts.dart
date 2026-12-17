@@ -1,9 +1,9 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/channels/channel_history_source.dart';
 import '../../shared/channels/edit_authority_evidence.dart';
 import '../../shared/channels/message_edit_rules.dart';
 import '../../shared/relay/relay.dart';
-import '../channels/channel_messages_provider.dart';
 import 'forum_models.dart';
 
 /// The most desktop and agent posts kept for one forum.
@@ -36,14 +36,15 @@ typedef ForumChannelPosts = ({
 /// The desktop (kind:9) and agent (kind:40002) posts of forum [channelId],
 /// newest first.
 ///
-/// Uses [channelMessagesProvider] for channel history and live updates.
-/// Watching this provider can start the channel's history request or restart
-/// it when the channel provider resumes after its live subscription closed
-/// or was refused. Polling and pull-to-refresh add no separate history
-/// request for desktop or agent posts. The channel normally requests up to
-/// 50 top-level events across event kinds. When it falls back to legacy
-/// history, it requests up to 200 events total, including replies. Use
-/// [ForumChannelPostsNotifier.retry] after a failed or refused channel read.
+/// Uses the channel's own history and live updates, through
+/// [watchChannelHistoryProvider]. Watching this provider can start the
+/// channel's history request or restart it when the channel's read resumes
+/// after its live subscription closed or was refused. Polling and
+/// pull-to-refresh add no separate history request for desktop or agent
+/// posts. The channel normally requests up to 50 top-level events across
+/// event kinds. When it falls back to legacy history, it requests up to 200
+/// events total, including replies. Use [ForumChannelPostsNotifier.retry]
+/// after a failed or refused channel read.
 ///
 /// A post shows as the channel timeline would show it: with the edit
 /// [winningEdits] accepts for it applied, and left out when a deletion
@@ -63,8 +64,8 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
 
   final String channelId;
 
-  /// What [channelMessagesProvider] keeps its history for: one object per
-  /// account and community.
+  /// What the channel keeps its history for: one object per account and
+  /// community.
   Object? _historyOwner;
 
   /// The posts shown and the edits that name them, by event id.
@@ -74,23 +75,21 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
 
   @override
   ForumChannelPosts build() {
-    // The channel's messages start over when this changes, and so does what
-    // is kept here: no post or failure of one account shows to another.
-    final historyOwner = ref.watch(channelTimelineSnapshotProvider(channelId));
-    if (!identical(historyOwner, _historyOwner)) {
-      _historyOwner = historyOwner;
+    // The channel's messages start over when their owner changes, and so
+    // does what is kept here: no post or failure of one account shows to
+    // another.
+    final channel = ref.watch(watchChannelHistoryProvider)(ref, channelId);
+    if (!identical(channel.owner, _historyOwner)) {
+      _historyOwner = channel.owner;
       _forgetPosts();
       _history = ForumChannelHistory.pending;
     }
-    final provider = channelMessagesProvider(channelId);
-    final messages = ref.watch(provider);
-    final channel = ref.read(provider.notifier);
-    if (channel.isAccessDenied) {
+    if (channel.denied) {
       _forgetPosts();
     } else {
-      _posts = _mergeAndRetain(messages.value ?? const []);
+      _posts = _mergeAndRetain(channel.events);
     }
-    _history = _historyAfter(messages, channel);
+    _history = _historyAfter(channel);
     return (posts: _posts, history: _history);
   }
 
@@ -98,12 +97,9 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// the channel page's own Retry does. Does nothing while a request for it
   /// is running.
   void retry() {
-    final provider = channelMessagesProvider(channelId);
-    final channel = ref.read(provider.notifier);
-    if (ref.read(provider).isLoading || channel.isCatchingUp) return;
-    ref.invalidate(provider);
+    if (!ref.read(retryChannelHistoryProvider)(ref, channelId)) return;
     // A refusal stands until a read succeeds.
-    if (channel.isAccessDenied) return;
+    if (_history == ForumChannelHistory.denied) return;
     _history = ForumChannelHistory.pending;
     state = (posts: _posts, history: _history);
   }
@@ -113,17 +109,13 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     _posts = const [];
   }
 
-  ForumChannelHistory _historyAfter(
-    AsyncValue<List<NostrEvent>> messages,
-    ChannelMessagesNotifier channel,
-  ) {
-    if (channel.isAccessDenied) return ForumChannelHistory.denied;
-    if (messages.hasError || channel.historyRefreshFailed) {
-      return ForumChannelHistory.failed;
+  ForumChannelHistory _historyAfter(ChannelHistory channel) {
+    if (channel.denied) return ForumChannelHistory.denied;
+    if (channel.failed) return ForumChannelHistory.failed;
+    if (channel.reading && _history != ForumChannelHistory.denied) {
+      return _history;
     }
-    final reading = messages.isLoading || channel.isCatchingUp;
-    if (reading && _history != ForumChannelHistory.denied) return _history;
-    return channel.hasLoadedHistory
+    return channel.loaded
         ? ForumChannelHistory.ready
         : ForumChannelHistory.pending;
   }
