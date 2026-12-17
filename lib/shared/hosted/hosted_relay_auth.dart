@@ -335,7 +335,10 @@ class HostedRelayAuth extends ChangeNotifier {
         try {
           await pending.operation;
         } on AccountFailure {
+          // A new login can reuse the relay and key. Give it its own lookup.
           if (!pending.background &&
+              (callerSession == null ||
+                  pending.evidence.belongsTo(callerSession)) &&
               pending.relay == relay &&
               pending.pubkey == pubkey &&
               failedRelay == config.baseUrl &&
@@ -391,6 +394,7 @@ class HostedRelayAuth extends ChangeNotifier {
     int? Function() clockHint,
   ) async {
     final started = ++_sequence;
+    BuilderlabAccount? issuingSession;
     try {
       if (account.account == null && await account.restore() == null) {
         // A push stop pending at sign-out still gets a few attempts.
@@ -400,6 +404,7 @@ class HostedRelayAuth extends ChangeNotifier {
         return _token(value, pubkey).token;
       }
       final session = account.account!;
+      issuingSession = session;
       final current = await account.currentIdentity(signer: pubkey);
       if (!identical(session, account.account)) throw AccountFailure.denied;
       final identity = current['identity'];
@@ -489,6 +494,12 @@ class HostedRelayAuth extends ChangeNotifier {
       }
       return token;
     } on AccountFailure catch (error) {
+      // A late denial must not set recovery state for the next login.
+      if (issuingSession != null &&
+          account.account != null &&
+          !identical(issuingSession, account.account)) {
+        rethrow;
+      }
       // Issuers run in parallel, so a failure that started before another
       // relay's unresolved failure was recorded must not replace it.
       final otherScope =

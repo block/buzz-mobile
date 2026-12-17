@@ -95,7 +95,7 @@ void main() {
           key: 'buzz_hosted_session_block_example_com_v1',
           value: jsonEncode({
             'origin': organization.toString(),
-            'credential': 'org-secret',
+            'credential': subject == 'member' ? 'org-secret' : 'other-secret',
             'subject': subject,
             'expires_at': expiry.toIso8601String(),
           }),
@@ -136,6 +136,7 @@ void main() {
           final started = Completer<void>();
           final delayed = Completer<http.Response>();
           var subject = 'member';
+          final credentials = <String?>[];
           final account = BuilderlabAccountClient(
             accountOrigin: organization,
             httpClient: MockClient((request) async {
@@ -156,6 +157,14 @@ void main() {
                 );
               }
               expect(request.url.path, endsWith('/nostr-identities/current'));
+              credentials.add(request.headers['X-BB-Session-Credential']);
+              if (started.isCompleted) {
+                return http.Response(
+                  '{}',
+                  403,
+                  headers: {'cf-ray': '3333333333333333'},
+                );
+              }
               started.complete();
               return delayed.future;
             }),
@@ -166,6 +175,8 @@ void main() {
           await saveSession();
           await account.restore();
           final issuer = RefusalEvidence();
+          final failures = <AccountFailure?>[];
+          auth.addListener(() => failures.add(auth.failure));
           final first = issuer.observe(() => auth.headers(relay));
           await started.future;
           if (scenario == 'changed account') {
@@ -194,10 +205,17 @@ void main() {
           );
           await Future.wait(results);
           final ids = ['1111111111111111', if (expired) '2222222222222222'];
+          if (scenario == 'changed account') {
+            expect(failures, [AccountFailure.denied]);
+          }
+          expect(credentials, [
+            'org-secret',
+            if (scenario == 'changed account') 'other-secret',
+          ]);
           expect(issuer.refusals.map((r) => r.rayId), ids);
           expect(
             waiter.refusals.map((r) => r.rayId),
-            scenario == 'changed account' ? isEmpty : ids,
+            scenario == 'changed account' ? ['3333333333333333'] : ids,
           );
         },
       );
