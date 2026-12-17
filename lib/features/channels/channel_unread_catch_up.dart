@@ -231,9 +231,9 @@ extension _UnreadCatchUp on ChannelsNotifier {
     // A catch-up that misses channels is retried, as a list read.
     var incomplete = false;
     _settledUnreadGeneration = null;
-    _catchUpMutes = null;
     var catchUpChannelIds = const <String>{};
     try {
+      _catchUpMutes = null;
       // Before any read that can throw, so a failed setup marks them unknown.
       final activeChannels = [
         for (final channel in channels)
