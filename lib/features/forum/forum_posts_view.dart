@@ -1,6 +1,7 @@
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -26,6 +27,19 @@ part 'forum_posts_view/status_views.dart';
 /// The width the New post button takes at the end of the list's bottom edge:
 /// the button, its margin and a gap.
 const _newPostButtonExtent = kFloatingActionButtonMargin + 56.0 + Grid.xxs;
+
+/// Whether the New post button shows: to a member of a forum that is not
+/// archived, while the composer is closed.
+bool _showsNewPost({
+  required bool isMember,
+  required bool isArchived,
+  required bool composing,
+}) => isMember && !isArchived && !composing;
+
+/// What [_ListStatus] keeps clear at the right of the list's bottom edge: the
+/// New post button when it shows, the list's gutter when it does not.
+double _statusRightInset({required bool showsNewPost}) =>
+    showsNewPost ? _newPostButtonExtent : Grid.gutter;
 
 /// The body of a forum channel: its posts, newest first, with the state of
 /// the reads they come from.
@@ -118,6 +132,7 @@ class ForumPostsView extends HookConsumerWidget {
         isArchived: channel.isArchived,
         currentPubkey: currentPubkey,
         topInset: topInset,
+        composing: isComposing,
       ),
       [
         posts,
@@ -126,10 +141,14 @@ class ForumPostsView extends HookConsumerWidget {
         channel.isArchived,
         currentPubkey,
         topInset,
+        isComposing,
       ],
     );
-    final canPost = channel.isMember && !channel.isArchived;
-    final showsNewPost = canPost && !isComposing.value;
+    final showsNewPost = _showsNewPost(
+      isMember: channel.isMember,
+      isArchived: channel.isArchived,
+      composing: isComposing.value,
+    );
 
     return Column(
       children: [
@@ -171,9 +190,7 @@ class ForumPostsView extends HookConsumerWidget {
                       // goes without moving a post.
                       Positioned(
                         left: Grid.gutter,
-                        right: showsNewPost
-                            ? _newPostButtonExtent
-                            : Grid.gutter,
+                        right: _statusRightInset(showsNewPost: showsNewPost),
                         bottom:
                             MediaQuery.viewPaddingOf(context).bottom + Grid.xs,
                         child: _ListStatus(channelId: channel.id),

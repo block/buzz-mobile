@@ -28,6 +28,7 @@ import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 part 'forum_list_journeys.dart';
+part 'forum_list_status_room_journeys.dart';
 part 'forum_reply_draft.dart';
 part 'forum_test_support.dart';
 part 'forum_thread_journeys.dart';
@@ -1073,4 +1074,6 @@ void main() {
       expect(find.byTooltip('Post actions'), findsNothing);
     });
   });
+
+  _forumListStatusRoomJourneys();
 }
