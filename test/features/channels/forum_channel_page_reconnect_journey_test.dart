@@ -15,10 +15,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
 
-// The channel page over a forum while the connection is in progress for
-// longer than the two seconds the page waits before its skeleton. The page,
-// the forum's providers and the channel's messages provider are the app's
-// own; only the relay is faked.
+// Exercises the channel page after a connection has been in progress for more
+// than two seconds, on the iOS layout. The test runs the app's forum and
+// channel message providers with a fake relay, mock preferences and a fixed
+// resumed app lifecycle.
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _baseTime = 1700000000;
@@ -145,7 +145,8 @@ bool _titleRefreshing(WidgetTester tester) => tester
     .widget<IosNavigationBar>(find.byType(IosNavigationBar))
     .titleRefreshing;
 
-/// Lets the session connect and the page settle, so no read is left out.
+/// Releases the relay's authentication hold and pumps the widget through the
+/// reconnect.
 Future<void> _connect(
   WidgetTester tester,
   Completer<void> authenticated,
