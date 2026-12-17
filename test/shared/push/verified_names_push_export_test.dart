@@ -716,6 +716,89 @@ void main() {
     },
   );
 
+  _exportTest('a kept farewell never replays after a share to its sign-in', (
+    h,
+  ) {
+    // A rejoin is another community on the same relay and key, with a
+    // sign-in of its own.
+    final rejoined = Community(
+      id: 'community-3',
+      name: 'Rejoined',
+      relayUrl: 'https://relay.test',
+      nsec: h.relay.keys.nsec,
+      pushNotificationsEnabled: true,
+      addedAt: DateTime.utc(2026),
+    );
+    final elsewhere = Community(
+      id: 'community-2',
+      name: 'Other',
+      relayUrl: 'https://other.test',
+      nsec: relayKeysOther().nsec,
+      pushNotificationsEnabled: true,
+      addedAt: DateTime.utc(2026),
+    );
+    h.relay.seed([signedProjection(profileTags(subjectA), createdAt: 2000)]);
+    h.start([subjectA]);
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.sent, hasLength(1));
+
+    // A renames, and the farewell telling this sign-in fails. A new
+    // connection confirms A's names for the rejoined sign-in at once, and
+    // its farewell fails too, before any share, so both are kept.
+    h.relay.deliver(
+      signedProjection(
+        profileTags(subjectA, name: 'Ada 2100'),
+        createdAt: 2100,
+      ),
+    );
+    h.settle();
+    h.failures = 1;
+    h.switchTo(rejoined);
+    unawaited(h.relay.session.reconnect());
+    h.settle();
+    h.failures = 1;
+    h.switchTo(elsewhere);
+    expect(h.sent, hasLength(1), reason: 'both farewells failed');
+    expect(h.writeAttempts, 3);
+
+    // The next share sends both again. This sign-in's fails once more, and
+    // the user comes back to it while the rejoined one is still being
+    // written. This sign-in's newer names then go out, and its kept farewell
+    // must never land after them.
+    final first = h.shareGate = Completer<void>();
+    h.failures = 1;
+    h.settle(verifiedNamesPushExportDebounce);
+    expect(h.writeAttempts, 4, reason: 'the first kept farewell waits');
+    final second = h.shareGate = Completer<void>();
+    first.complete();
+    h.settle();
+    expect(h.writeAttempts, 5, reason: 'the second kept farewell waits');
+    h.switchTo(h.community);
+    unawaited(h.relay.session.reconnect());
+    h.settle(const Duration(minutes: 5));
+    h.relay.deliver(
+      signedProjection(
+        profileTags(subjectA, name: 'Ada 2300'),
+        createdAt: 2300,
+      ),
+    );
+    h.settle();
+    h.shareGate = null;
+    second.complete();
+    h.settle(verifiedNamesPushExportDebounce * 2);
+
+    final heads = [
+      for (final payload in h.sent)
+        if (payload['notificationSessionId'] == 'session-1')
+          for (final head in payload['heads']! as List)
+            ((head as Map)['event'] as Map)['created_at'],
+    ];
+    final after = heads.skipWhile((createdAt) => createdAt != 2300).toList();
+    expect(after, [
+      2300,
+    ], reason: 'the kept farewell never lands after the newer names');
+  }, sessions: const {'community-1': 'session-1', 'community-3': 'session-3'});
+
   _exportTest('a farewell goes only to a sign-in the extension still holds', (
     h,
   ) {
