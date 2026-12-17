@@ -52,8 +52,24 @@ Map<String, NostrEvent> winningEdits(
 }
 
 bool _isLaterEdit(NostrEvent edit, NostrEvent other) =>
-    edit.createdAt > other.createdAt ||
-    (edit.createdAt == other.createdAt && edit.id.compareTo(other.id) > 0);
+    _isLater(edit.createdAt, edit.id, other.createdAt, other.id);
+
+bool _isLater(int createdAt, String id, int otherCreatedAt, String otherId) =>
+    createdAt > otherCreatedAt ||
+    (createdAt == otherCreatedAt && id.compareTo(otherId) > 0);
+
+/// The place of an edit in the order [winningEdits] chooses by: its
+/// timestamp, then its event ID.
+typedef EditRank = ({int createdAt, String id});
+
+/// The [EditRank] of [edit].
+EditRank editRankOf(NostrEvent edit) =>
+    (createdAt: edit.createdAt, id: edit.id);
+
+/// Whether [rank] comes after [other] in the order [winningEdits] chooses
+/// by, so that an edit at [rank] would win over one at [other].
+bool isLaterEditRank(EditRank rank, EditRank other) =>
+    _isLater(rank.createdAt, rank.id, other.createdAt, other.id);
 
 /// The lowercase ID of the event [edit] targets: the first valid event ID
 /// in its `e` tags. Null when it has none.

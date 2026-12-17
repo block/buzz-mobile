@@ -13,9 +13,6 @@ import 'forum_models.dart';
 /// The most desktop and agent posts kept for one forum.
 const _retainedPostLimit = 50;
 
-/// How many deleted edits are remembered for one kept post.
-const _rememberedDeletedEdits = 8;
-
 /// How far the channel's own read of its history has come, as the forum
 /// list reports it.
 enum ForumChannelHistory {
@@ -58,18 +55,30 @@ typedef ForumChannelPosts = ({
 /// when a later read of the channel leaves it out, with one edit stored for
 /// it: the edit that last won. The stored edit is judged again on every
 /// publish, so it stops showing once the evidence its authority rests on
-/// no longer supports it. The forum retains the ids of the last
-/// [_rememberedDeletedEdits] stored edits of a post that a deletion event
-/// named, and does not show those edits again.
+/// no longer supports it.
 ///
-/// When a deletion names the stored edit of a post, and the channel holds
-/// no other edit that qualifies, the forum cannot establish which text
-/// applies: an earlier edit may be in effect that the channel no longer
-/// holds, whether or not the forum ever saw it. The card then shows "Text
-/// unavailable" ([ForumPost.textUnavailable]), and the relay is asked once
-/// which edit is in effect: see [ForumChannelPostsNotifier._lookUp]. The
-/// post's own text shows only when a verified answer says no edit is in
-/// effect.
+/// For each post the forum also retains one cutoff: the place, in the
+/// order [winningEdits] chooses by, of the latest edit of the post that a
+/// deletion event has been seen to name. A deletion counts when it names
+/// the stored edit, or an edit the channel holds at that publish. A
+/// deletion of the stored edit applies at once, and any other from the
+/// next publish on: an edit from the channel then shows only if it ranks
+/// above the cutoff, so the text of the edits the cutoff covers does not
+/// show again from the channel's data. The cutoff stands in for the ids of
+/// those edits, which are not retained. Two limits follow. An edit that is
+/// in effect but ranks at or below the cutoff shows only if a lookup names
+/// it. A deletion that names an edit neither stored nor held by the
+/// channel cannot be matched to a post, and is not recorded. What is
+/// retained for a post goes with the post.
+///
+/// When a deletion names the stored edit of a post, and no edit above the
+/// cutoff qualifies, the forum cannot establish which text applies. The
+/// card then shows "Text unavailable" ([ForumPost.textUnavailable]), and
+/// the relay is asked once which edit is in effect: see
+/// [ForumChannelPostsNotifier._lookUp]. An edit that a verified answer
+/// names is stored, and the cutoff does not apply to it. The post's own
+/// text shows only when a verified answer says no edit is in effect. In
+/// every other case the card keeps showing "Text unavailable".
 ///
 /// A post goes when a deletion event names it, when newer posts fill the
 /// list, when the relay refuses access to the channel, and when the account
@@ -98,10 +107,11 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
 
   /// The posts shown, by event id, each with at most one edit of it.
   ///
-  /// Bound: at most [_retainedPostLimit] posts, each with its original
-  /// event and one edit, so at most 100 events, and the ids of at most
-  /// [_rememberedDeletedEdits] of its edits that a deletion took, so at
-  /// most 400 ids. An edit that lost to another is not kept.
+  /// Bound: at most [_retainedPostLimit] posts. Each has its original
+  /// event, at most one edit and at most one cutoff, which is a timestamp
+  /// and an event id: at most 100 events and 50 cutoffs. While a lookup is
+  /// pending for a post, it also has the id of the edit whose deletion
+  /// started the lookup. An edit that lost to another is not kept.
   var _kept = <String, _KeptPost>{};
   var _judgedEdits = 0;
   var _posts = const <ForumPost>[];
@@ -189,39 +199,63 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// kept from earlier, and keeps the newest [_retainedPostLimit] posts of
   /// the result, each with the edit that wins for it. Returns those posts.
   ///
-  /// Work per publish: one pass over [events] for its posts and edits and
-  /// one for its deletions, then the edit rules once over those and the
-  /// kept events, which are at most 100. A kept post contributes one edit,
-  /// however many edits of it there have been.
+  /// Work per publish: one pass over [events] for its deletions and one for
+  /// its posts and edits, then the edit rules once over those posts and
+  /// edits and the kept ones, which are at most 100. A kept post
+  /// contributes one edit, however many edits of it there have been.
   List<ForumPost> _mergeAndRetain(List<NostrEvent> events) {
+    final deleted = deletionTargets(events);
     // Only the posts, with what can change or remove one, are judged: the
     // list shows no replies, reactions or notices.
     final posts = <String, NostrEvent>{};
     final edits = <String, NostrEvent>{};
+    // Each kept post's cutoff, by lowercase post id: as it applies to this
+    // publish's edits, and as it stands after this publish's deletions.
+    final applied = <String, EditRank>{};
+    final cutoffs = <String, EditRank>{};
     for (final kept in _kept.values) {
       posts[kept.post.id] = kept.post;
-      if (kept.edit case final edit?) edits[edit.id] = edit;
+      var cutoff = kept.cutoff;
+      if (kept.edit case final edit?) {
+        if (deleted.contains(edit.id)) {
+          // A deletion of the stored edit applies at once: the forum can
+          // no longer tell a lower edit that is in effect from a stale one.
+          cutoff = _laterRank(cutoff, editRankOf(edit));
+        } else {
+          edits[edit.id] = edit;
+        }
+      }
+      if (cutoff != null) applied[kept.post.id.toLowerCase()] = cutoff;
     }
+    cutoffs.addAll(applied);
     for (final event in events) {
       if (_isPost(event)) {
         posts.putIfAbsent(event.id, () => event);
-      } else if (event.kind == EventKind.streamMessageEdit) {
-        edits.putIfAbsent(event.id, () => event);
+        continue;
       }
+      if (event.kind != EventKind.streamMessageEdit) continue;
+      if (deleted.contains(event.id)) {
+        // A deletion of any edit the channel holds raises the cutoff of
+        // the post it edits, for the publishes that follow.
+        if (editTargetOf(event) case final target?) {
+          cutoffs[target] = _laterRank(cutoffs[target], editRankOf(event));
+        }
+        continue;
+      }
+      if (applied.isNotEmpty) {
+        final cutoff = applied[editTargetOf(event)];
+        if (cutoff != null && !isLaterEditRank(editRankOf(event), cutoff)) {
+          continue;
+        }
+      }
+      edits.putIfAbsent(event.id, () => event);
     }
     _judgedEdits = edits.length;
     final judged = [...posts.values, ...edits.values];
     final authority = watchEditAuthority(ref, judged);
-    final deleted = deletionTargets(events);
-    // A deletion that took a kept edit still counts once the channel no
-    // longer holds the deletion event.
-    final remembered = [for (final kept in _kept.values) ...kept.deletedEdits];
-    final deletedEdits = remembered.isEmpty
-        ? deleted
-        : {...deleted, ...remembered};
     final winners = winningEdits(
       judged,
-      deletedIds: deletedEdits,
+      deletedIds: deleted,
       agentOwners: authority.owners,
       relayPubkey: authority.relayKey,
     );
@@ -238,6 +272,7 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
         post,
         winner: winner,
         earlier: _kept[post.id],
+        cutoff: cutoffs[id],
         deleted: deleted,
       );
       merged[post.id] = kept;
@@ -258,65 +293,55 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   }
 
   /// What is kept for [post] after a publish in which [winner] is the edit
-  /// that wins for it, [earlier] is what was kept for it before, and the
-  /// channel's deletion events name [deleted].
+  /// that wins for it, [earlier] is what was kept for it before, [cutoff]
+  /// is its cutoff after the publish, and the channel's deletion events
+  /// name [deleted].
   _KeptPost _keep(
     NostrEvent post, {
     required NostrEvent? winner,
     required _KeptPost? earlier,
+    required EditRank? cutoff,
     required Set<String> deleted,
   }) {
-    final keptEdit = earlier?.edit;
-    final taken = keptEdit != null && deleted.contains(keptEdit.id);
-    final remembered = earlier?.deletedEdits ?? const <String>[];
-    // A deletion names the kept edit. Its id is remembered from this
-    // publish on, so a later publish that carries the edit without the
-    // deletion does not show its text while the id is remembered.
-    final deletedEdits = !taken
-        ? remembered
-        : [
-            ...remembered.length < _rememberedDeletedEdits
-                ? remembered
-                : remembered.skip(1),
-            keptEdit.id,
-          ];
     if (winner != null) {
       // An edit that qualifies establishes the text, with no request. An
       // answer still on its way for this post is discarded.
-      return _KeptPost(post, edit: winner, deletedEdits: deletedEdits);
+      return _KeptPost(post, edit: winner, cutoff: cutoff);
     }
-    if (!taken) {
+    final stored = earlier?.edit;
+    if (stored != null && deleted.contains(stored.id)) {
+      // A deletion names the stored edit, and no edit above the cutoff
+      // qualifies. An earlier edit may be in effect, held here or not, so
+      // the text is unknown and the relay is asked, once for this
+      // deletion: the stored edit is gone, so no later deletion and no
+      // repeat of this one starts another request.
       return _KeptPost(
         post,
-        edit: keptEdit,
-        deletedEdits: deletedEdits,
-        textUnknown: earlier?.textUnknown ?? false,
-        lookup: earlier?.lookup,
+        cutoff: cutoff,
+        textUnknown: true,
+        lookup: _EditLookup(stored.id),
       );
     }
-    // A deletion names the kept edit, and the channel holds no other that
-    // qualifies. An earlier edit may be in effect that is not held here,
-    // whether or not the forum ever saw one, so the text is unknown and
-    // the relay is asked, once for this deletion.
     return _KeptPost(
       post,
-      deletedEdits: deletedEdits,
-      textUnknown: true,
-      lookup: Object(),
+      edit: stored,
+      cutoff: cutoff,
+      textUnknown: earlier?.textUnknown ?? false,
+      lookup: earlier?.lookup,
     );
   }
 
-  /// Asks the relay which edit of post [postId] is in effect, for the
-  /// request that [lookup] stands for, and keeps what a verified answer
-  /// establishes.
+  /// Asks the relay which edit of post [postId] is in effect, for
+  /// [lookup], and keeps what a verified answer establishes.
   ///
   /// Sends one request each time a deletion names a kept post's stored
-  /// edit and the channel holds no other edit that qualifies. Tracks at
-  /// most one current lookup for each retained post. A superseded response
-  /// is discarded. The forum sends no automatic retries. If the lookup
-  /// cannot establish the text, the card stays unavailable until the
-  /// channel supplies an edit that qualifies.
-  Future<void> _lookUp(String postId, Object lookup) async {
+  /// edit and no edit above the cutoff qualifies. Tracks at most one
+  /// current lookup for each retained post. A superseded response is
+  /// discarded. The forum sends no automatic retries. If the lookup cannot
+  /// establish the text, the card stays unavailable until the channel
+  /// supplies an edit that qualifies. That edit must rank above the post's
+  /// cutoff.
+  Future<void> _lookUp(String postId, _EditLookup lookup) async {
     final answer = await lookUpEffectiveEdit(
       ref.read(relaySessionProvider.notifier),
       channelId: channelId,
@@ -330,25 +355,26 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     final kept = _kept[postId];
     if (kept == null || !identical(kept.lookup, lookup)) return;
     final edit = answer?.edit;
-    if (answer == null ||
-        (edit != null && kept.deletedEdits.contains(edit.id))) {
+    if (answer == null || edit?.id == lookup.deletedEditId) {
       // Nothing is established. That includes a 404, whose cause is
       // unknown: the card is not removed on it, and its text stays
       // unavailable.
       _kept[postId] = _KeptPost(
         kept.post,
-        deletedEdits: kept.deletedEdits,
+        cutoff: kept.cutoff,
         textUnknown: true,
       );
       return;
     }
-    // With no edit in effect the post shows its own text. An edit is kept
-    // for the next publish to judge with the shared rules: the relay does
-    // not check who may edit, so the text stays unknown until it qualifies.
+    // With no edit in effect the post shows its own text. An edit is
+    // stored, where the cutoff does not apply to it, for the next publish
+    // to judge with the shared rules: the relay does not check who may
+    // edit, so the text stays unknown until the edit qualifies. The cutoff
+    // stays as it is in both cases.
     _kept[postId] = _KeptPost(
       kept.post,
       edit: edit,
-      deletedEdits: kept.deletedEdits,
+      cutoff: kept.cutoff,
       textUnknown: edit != null,
     );
     ref.invalidateSelf();
@@ -442,34 +468,50 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       previous != next;
 }
 
+/// The later of [cutoff] and [rank] in the order the edit rules choose by.
+EditRank _laterRank(EditRank? cutoff, EditRank rank) =>
+    cutoff == null || isLaterEditRank(rank, cutoff) ? rank : cutoff;
+
 /// A post the forum keeps, with at most one edit of it.
 class _KeptPost {
   const _KeptPost(
     this.post, {
     this.edit,
-    this.deletedEdits = const [],
+    this.cutoff,
     this.textUnknown = false,
     this.lookup,
   });
 
   final NostrEvent post;
 
-  /// The edit the shared rules last chose for [post], or the one the relay
-  /// last answered a lookup with. It is judged again on every publish, and
-  /// stays while no other edit wins, so it shows once the evidence for its
-  /// authority supports it.
+  /// The stored edit: the one the shared rules last chose for [post], or
+  /// the one a verified lookup last named. It is judged again on every
+  /// publish, so it shows once the evidence for its authority supports it.
+  /// It stays until another edit wins or a deletion names it, and [cutoff]
+  /// does not apply to it: a deletion that names it is always recognised.
   final NostrEvent? edit;
 
-  /// The ids of the edits kept for [post] that a deletion event named,
-  /// oldest first: at most [_rememberedDeletedEdits]. When one more is
-  /// deleted the oldest id is forgotten, and only then could a publish
-  /// that carries that oldest edit without its deletion show it again.
-  final List<String> deletedEdits;
+  /// The place of the latest edit of [post] that a deletion is known to
+  /// have named: the stored edit, or an edit the channel held with its
+  /// deletion. An edit from the channel is judged only if it ranks above
+  /// this. It stands for every such edit, so no ids are kept, and it
+  /// never goes down while the post is kept.
+  final EditRank? cutoff;
 
-  /// Whether the text that applies to [post] is not known: a deletion took
-  /// its kept edit, and no edit that qualifies is held.
+  /// Whether the text that applies to [post] cannot be established: a
+  /// deletion named its stored edit, and no edit that qualifies is held.
   final bool textUnknown;
 
-  /// Stands for the one lookup in flight for [post]. Null when none is.
-  final Object? lookup;
+  /// The one lookup pending for [post]. Null when none is.
+  final _EditLookup? lookup;
+}
+
+/// One lookup of which edit of a post is in effect, from the deletion that
+/// starts it until its answer is used or discarded.
+class _EditLookup {
+  _EditLookup(this.deletedEditId);
+
+  /// The id of the stored edit whose deletion started the lookup. An
+  /// answer that names this edit is discarded.
+  final String deletedEditId;
 }

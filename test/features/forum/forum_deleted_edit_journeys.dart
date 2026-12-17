@@ -13,7 +13,9 @@ NostrEvent _deletionOf(NostrEvent event, {required int createdAt}) =>
     _signedEvent(EventKind.deletion, '', createdAt: createdAt, names: event.id);
 
 /// A deleted edit of a kept post, when the channel later carries that edit
-/// without its deletion.
+/// without its deletion. No relay sends a deleted event again: each journey
+/// delivers the stale copy by hand, through the fake relay's live
+/// subscription.
 void _forumDeletedEditJourneys() {
   group('forum list edits a deletion took', () {
     testWidgets('the text of the one edit seen does not return when the '
@@ -47,5 +49,195 @@ void _forumDeletedEditJourneys() {
       expect(relay.lookupRequests, hasLength(1));
       await _unmount(tester);
     });
+
+    testWidgets('with the later of two edits deleted, the earlier one shows '
+        'only once the relay names it, and stops once it is deleted too', (
+      tester,
+    ) async {
+      final relay = _ForumRelay()..window = [_lostPost, _windowEnd()];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      final card = tester.element(_lostCard());
+      relay.emit(_earlierEdit);
+      relay.emit(_laterEdit);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Later edit'), findsOneWidget);
+
+      // The channel holds the earlier edit. That does not establish that
+      // it is in effect: its deletion may have named it while it was not
+      // held.
+      relay.emit(_deletionOf(_laterEdit, createdAt: 330));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(_lostCardText('Earlier edit'), findsNothing);
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+
+      // The channel lets everything go, and the deleted later edit is
+      // delivered again by hand. It ranks above the earlier one, and still
+      // does not show.
+      await _rereadWindow(tester, relay, const []);
+      relay.emit(_laterEdit);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+
+      // A deletion of the earlier edit asks once more. The channel lets
+      // that deletion go, and the earlier edit is delivered again by hand.
+      relay.emit(_deletionOf(_earlierEdit, createdAt: 340));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(2));
+      await _rereadWindow(tester, relay, const []);
+      relay.emit(_earlierEdit);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+
+      // Nor does it show when the second answer names it, and the later
+      // edit, delivered once more, still does not show either.
+      relay.lookupReads.last.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(_lostCardText('Earlier edit'), findsNothing);
+      await _rereadWindow(tester, relay, const []);
+      relay.emit(_laterEdit);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(tester.element(_lostCard()), same(card));
+      expect(relay.lookupRequests, hasLength(2));
+      await _unmount(tester);
+    });
+
+    testWidgets('an edit deleted before it ever showed does not show when '
+        'the channel carries it again', (tester) async {
+      final relay = _ForumRelay()
+        ..window = [
+          _desktopPost(1, 'Original text', createdAt: 300),
+          _windowEnd(),
+        ];
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+      final edit = _edit(2, 'Edit A', names: 1, createdAt: 310);
+
+      // The edit and its deletion reach the forum in one publish, so the
+      // edit is never the one stored.
+      relay.emit(edit);
+      relay.emit(_deletion(3, names: 2, createdAt: 320));
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), ['Original text']);
+
+      await _rereadWindow(tester, relay, const []);
+      relay.emit(edit);
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), ['Live post', 'Original text']);
+      // The card never showed an edit, so no deletion left its text unknown.
+      expect(relay.lookupRequests, isEmpty);
+      await _unmount(tester);
+    });
+
+    testWidgets('the first of nine edits deleted in turn does not show when '
+        'the channel carries it again', (tester) async {
+      final edits = [
+        for (var i = 0; i < 9; i++)
+          _lostPostEdit('Edit $i', createdAt: 310 + i),
+      ];
+      final relay = _ForumRelay()
+        ..window = [_lostPost, _windowEnd()]
+        ..lookup = _effectiveEdit(null)
+        ..lookupLimit = edits.length;
+      await tester.pumpWidget(_buildForumList(relay));
+      await _settle(tester);
+
+      for (final (i, edit) in edits.indexed) {
+        relay.emit(edit);
+        await _elapse(tester, seconds: 1);
+        expect(_lostCardText('Edit $i'), findsOneWidget);
+        relay.emit(_deletionOf(edit, createdAt: 400 + i));
+        await _elapse(tester, seconds: 1);
+        expect(_lostCardText('Original text'), findsOneWidget);
+      }
+
+      // The channel lets go of the post, its edits and their deletions.
+      await _rereadWindow(tester, relay, const []);
+      relay.emit(edits.first);
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Edit 0'), findsNothing);
+      expect(_lostCardText('Original text'), findsOneWidget);
+      // One lookup for each deletion, and none for the stale edit.
+      expect(relay.lookupRequests, hasLength(edits.length));
+      await _unmount(tester);
+    });
+
+    for (final heldWhenDeleted in [true, false]) {
+      final when = heldWhenDeleted
+          ? 'while the channel held it'
+          : 'after the channel let it go';
+      testWidgets('an earlier edit deleted $when, under a later edit that '
+          'showed, does not show once the later edit is deleted too', (
+        tester,
+      ) async {
+        final relay = _ForumRelay()
+          ..window = [
+            _desktopPost(1, 'Original text', createdAt: 300),
+            _windowEnd(),
+          ];
+        await tester.pumpWidget(_buildForumList(relay));
+        await _settle(tester);
+        String editedPost() => tester
+            .widget<ForumPostCard>(
+              find.descendant(
+                of: find.byKey(ValueKey(_id(1))),
+                matching: find.byType(ForumPostCard),
+              ),
+            )
+            .post
+            .content;
+        final editA = _edit(2, 'Edit A', names: 1, createdAt: 310);
+        final deletionOfA = _deletion(4, names: 2, createdAt: 330);
+        relay.emit(editA);
+        relay.emit(_edit(3, 'Edit B', names: 1, createdAt: 320));
+        await _elapse(tester, seconds: 1);
+        expect(editedPost(), 'Edit B');
+
+        if (heldWhenDeleted) {
+          relay.emit(deletionOfA);
+          await _elapse(tester, seconds: 1);
+        }
+        // The post leaves the channel's window, with its edits.
+        await _rereadWindow(tester, relay, const []);
+        if (!heldWhenDeleted) {
+          // The deletion names an edit the channel no longer holds, and
+          // the channel then lets the deletion go as well.
+          relay.emit(deletionOfA);
+          await _elapse(tester, seconds: 1);
+          await _rereadWindow(tester, relay, const []);
+        }
+        expect(editedPost(), 'Edit B');
+
+        // The stale copy of edit A, delivered by hand.
+        relay.emit(editA);
+        await _elapse(tester, seconds: 1);
+        expect(editedPost(), 'Edit B');
+
+        relay.emit(_deletion(8, names: 3, createdAt: 510));
+        await _elapse(tester, seconds: 1);
+        expect(editedPost(), isEmpty);
+        expect(find.text(_unavailable), findsOneWidget);
+        expect(relay.lookupRequests, hasLength(1));
+
+        // A later publish still holds the stale edit, and changes nothing.
+        relay.emit(_desktopPost(9, 'Last post', createdAt: 9100));
+        await _elapse(tester, seconds: 1);
+        expect(editedPost(), isEmpty);
+        expect(find.text(_unavailable), findsOneWidget);
+        expect(relay.lookupRequests, hasLength(1));
+        await _unmount(tester);
+      });
+    }
   });
 }

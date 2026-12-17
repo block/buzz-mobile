@@ -146,35 +146,4 @@ void _forumStoredEditJourneys() {
       await _unmount(tester);
     });
   });
-
-  group('forum list deleted edits', () {
-    testWidgets('with the later of two edits deleted, the earlier one '
-        'shows, and still does once the channel lets the post go', (
-      tester,
-    ) async {
-      final post = _desktopPost(1, 'Original text', createdAt: 300);
-      final later = _edit(3, 'Later edit', names: 1, createdAt: 320);
-      final relay = _ForumRelay()..window = [post, _windowEnd()];
-      await tester.pumpWidget(_buildForumList(relay));
-      await _settle(tester);
-      final card = _card(tester, 1);
-
-      relay.emit(_edit(2, 'Earlier edit', names: 1, createdAt: 310));
-      relay.emit(later);
-      await _elapse(tester, seconds: 1);
-      expect(_shownPosts(tester), ['Later edit']);
-      relay.emit(_deletion(4, names: 3, createdAt: 330));
-      await _elapse(tester, seconds: 1);
-      expect(_shownPosts(tester), ['Earlier edit']);
-
-      await _rereadWindow(tester, relay, const []);
-      expect(_shownPosts(tester), ['Live post', 'Earlier edit']);
-      await _rereadWindow(tester, relay, [post, later]);
-      expect(_shownPosts(tester), ['Live post', 'Earlier edit']);
-      expect(_card(tester, 1), same(card));
-      // The channel held the earlier edit, so the relay was not asked.
-      expect(relay.lookupRequests, isEmpty);
-      await _unmount(tester);
-    });
-  });
 }

@@ -12,6 +12,9 @@ mixin _EffectiveEditLookups on RelaySessionNotifier {
   final lookupRequests = <Map<String, Object?>>[];
   final lookupReads = <Completer<RelayQueryBody>>[];
 
+  /// The most lookups a journey may send. One more fails the test.
+  var lookupLimit = 8;
+
   @override
   Future<RelayQueryBody> queryRelayBody(
     List<Map<String, Object?>> filters, {
@@ -21,7 +24,9 @@ mixin _EffectiveEditLookups on RelaySessionNotifier {
     lookupRequests.add(filters.single);
     // A forum that asks again for every answer fails its test here, where
     // it would otherwise never settle.
-    if (lookupRequests.length > 8) throw StateError('lookup asked 9 times');
+    if (lookupRequests.length > lookupLimit) {
+      throw StateError('lookup asked more than $lookupLimit times');
+    }
     final read = Completer<RelayQueryBody>();
     lookupReads.add(read);
     switch (lookup) {
