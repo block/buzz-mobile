@@ -201,9 +201,9 @@ void main() {
     });
   });
 
-  for (final (fails, newer) in [(false, 41), (true, 41), (false, 91)]) {
+  for (final newer in [41, 91]) {
     test(
-      'warm Search opens share a notice boundary: fails=$fails newer=$newer',
+      'warm Search opens share one context page until an older drag: newer=$newer',
       () {
         fakeAsync((clock) {
           final relay = FakeRelay();
@@ -233,7 +233,7 @@ void main() {
           }
 
           // With 91 newer messages, the first preload crosses seconds and
-          // must read notices before the next two same-second preloads.
+          // must read notices before the first same-second preload.
           final reads = newer == 91 ? 2 : 1;
           if (newer == 91) open(preload: true);
           open(preload: true);
@@ -244,15 +244,9 @@ void main() {
             'id': '098${'0' * 61}',
           });
           relay.seed([late]);
-          if (fails) {
-            relay.failQuery((filter) => filter['top_level'] == true);
-          }
           open(preload: true);
+          expect(container.read(provider).requireValue, hasLength(newer + 59));
           expect(_noticeReads(relay), hasLength(reads));
-          expect(
-            container.read(provider).requireValue,
-            hasLength(newer + (fails ? 59 : 109)),
-          );
 
           // Return to the first hit and drag without paging messages again.
           open(preload: false);
@@ -262,6 +256,10 @@ void main() {
             container.read(provider).requireValue.map((e) => e.id),
             contains(late.id),
           );
+          // After entering the preloaded range, another hit can add context.
+          open(preload: true);
+          expect(container.read(provider).requireValue, hasLength(newer + 110));
+          expect(_noticeReads(relay), hasLength(reads + 1));
         });
       },
     );

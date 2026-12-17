@@ -35,7 +35,7 @@ void main() {
     (17, 'thread'),
     (120, 'stay'),
     (120, 'latest'),
-    (120, 'retry'),
+    (120, 'second hit'),
     (120, 'join'),
     (120, 'failure'),
   ]) {
@@ -166,20 +166,25 @@ void main() {
       }
       if (burst == 120) {
         if (leave != 'stay') {
-          await open(id: hit.id, search: true);
+          final pending = leave == 'join' ? relay.holdQuery() : null;
+          await open(id: hit.id, search: true, settle: pending == null);
+          for (var i = 0; i < 10 && reads() < 2; i++) {
+            await tester.pump();
+          }
+          await tester.pump();
+          expect(find.text('search hit'), findsOneWidget);
           expect(reads(), 2);
           final rows = relay.stored.where((e) => e.createdAt == second).toList()
             ..sort((a, b) => a.id.compareTo(b.id));
           final boundary = rows[7].id;
-          Completer<void>? pending;
-          await open(closed: true);
+          if (pending == null) await open(closed: true);
           if (leave == 'latest') {
             await open();
             await tester.dragFrom(const Offset(190, 230), const Offset(0, 70));
             await tester.pumpAndSettle();
             expect(noticeReads(), 1);
             expect(reads(), 2);
-          } else {
+          } else if (pending == null) {
             // The cached 58 burst rows display by milliseconds, not relay ID.
             final cached = rows.take(58).toList()
               ..sort(
@@ -187,17 +192,11 @@ void main() {
                   a.getTagValue('ms')!,
                 ).compareTo(int.parse(b.getTagValue('ms')!)),
               );
-            if (leave == 'join') {
-              pending = relay.holdQuery();
-            } else {
-              relay.failQuery((f) => f['top_level'] == true);
-            }
-            await open(id: cached[8].id, search: true, settle: pending == null);
-            for (var i = 0; i < 10 && reads() < 3; i++) {
-              await tester.pump();
-            }
-            await tester.pump();
-            expect(reads(), 3);
+            final secondHit = cached[8];
+            await open(id: secondHit.id, search: true);
+            expect(find.text(secondHit.content), findsOneWidget);
+            expect(reads(), 2);
+            expect(noticeReads(), 1);
           }
           final removal = relay.sign(
             kind: EventKind.systemMessage,
@@ -236,11 +235,11 @@ void main() {
             final retry = pending ?? relay.holdQuery();
             await tester.dragFrom(const Offset(190, 200), const Offset(0, 80));
             await tester.pump();
-            expect(reads(), pending == null ? 4 : 3);
+            expect(reads(), pending == null ? 3 : 2);
             expect(noticeReads(), 1);
             retry.complete();
             await tester.pumpAndSettle();
-            expect(reads(), pending == null ? 4 : 3);
+            expect(reads(), pending == null ? 3 : 2);
           }
           expect(noticeReads(), 2);
           expect(

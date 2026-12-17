@@ -43,9 +43,10 @@ extension ChannelNoticeVisibility on ChannelMessagesNotifier {
   /// An older drag can enter the page Search already fetched without
   /// reaching the threshold for another message page.
   void resumeSearchNotices({Iterable<TimelineMessage>? visible}) {
+    if (_resumeAfterPage) return;
     final deferred = _searchFloor;
-    if (deferred == null || _resumeAfterPage) return;
     if (visible != null) {
+      if (deferred == null) return;
       final floor = channelWindowFloor(_windowStore);
       // Display order can interleave pages by millisecond. Only a message
       // inside the preloaded relay interval calls for the deferred read.
@@ -61,10 +62,12 @@ extension ChannelNoticeVisibility on ChannelMessagesNotifier {
         return;
       }
     }
+    // A clamped drag can join the first preload before it sets its floor.
     if (_olderInFlight != null) {
       _resumeAfterPage = true;
       return;
     }
+    if (deferred == null) return;
     _searchFloor = null;
     if (_noticeFillVersion == null &&
         _noticeCursor?.eventId == deferred.eventId) {
@@ -151,7 +154,6 @@ extension _ChannelNotices on ChannelMessagesNotifier {
             break;
           }
         }
-        final searchFloor = _searchFloor;
         // Keep an initial read and its auxiliary requests independent of
         // timeline visibility, even if an older page lands mid-request.
         expanding = _windowStore.pages.length > 1;
@@ -199,11 +201,6 @@ extension _ChannelNotices on ChannelMessagesNotifier {
         if (page.length < NostrFilters.channelNoticePageSize) {
           // Keep the captured message cursor. A notice can be stored
           // below it after this response without reaching us live.
-          // Advance only after a successful read, and only if a drag
-          // hasn't released the pending Search boundary in the meantime.
-          if (searchFloor != null && _searchFloor == searchFloor) {
-            _searchFloor = floor;
-          }
           _noticeCursor = floor;
           _noticesReachedStart = floor == null;
         } else {

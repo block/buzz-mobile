@@ -219,7 +219,7 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
   Future<bool> _requestOlder(bool searchContext) {
     // Ordinary paging can join a Search preload. Release the deferred
     // notices once, at the new floor or the retained one on failure.
-    if (!searchContext && _searchFloor != null) _resumeAfterPage = true;
+    if (!searchContext) _resumeAfterPage = true;
     return _olderInFlight ??= _fetchOlder(searchContext).whenComplete(() {
       _olderInFlight = null;
       if (_resumeAfterPage) {
@@ -240,16 +240,18 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         _reachedOldest = true;
         return false;
       }
+      // Warm hits share one automatic page until the reader enters it.
+      if (searchContext && _searchFloor != null) return false;
       try {
         final pageVersion = ++_threadQuerySerial;
-        // Capture before the await so a drag during the read can release it.
-        if (searchContext) {
-          // Warm opens share the pending boundary, even if a preload fails.
-          _searchFloor ??= channelWindowFloor(_windowStore);
-        }
+        final before = searchContext ? channelWindowFloor(_windowStore) : null;
         final page = await _fetchWindowPage(session, cursor);
         if (!_isCurrentInit(initVersion)) return false;
         _updateWindowStore((store) => appendOlderChannelWindow(store, page));
+        if (before != null &&
+            channelWindowFloor(_windowStore)?.createdAt == before.createdAt) {
+          _searchFloor = before;
+        }
         _reconcilePageSummaries(page, pageVersion);
         _reachedOldest = !channelWindowHasMore(_windowStore);
         final flattened = _withDeepLinkEvents(_windowEvents());
