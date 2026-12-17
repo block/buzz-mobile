@@ -74,7 +74,7 @@ Future<void> showUserProfileSheet(
     // completed lookup for the Flutter fallback, scoped to this person.
     final key = (person == null ? pubkey : person.pubkey)?.toLowerCase();
     Future<String?>? about;
-    final requested = <String>{?key};
+    final newMentions = _mentionChanges(key);
     channel = await showBuzzModalBottomSheet<Channel>(
       context: context,
       isScrollControlled: true,
@@ -94,7 +94,7 @@ Future<void> showUserProfileSheet(
       builder: (sheetContext) => UserProfileSheet(
         pubkey: key,
         loadProfile: (ref, pk) => about ??= _loadProfile(ref, pk),
-        firstMention: requested.add,
+        newMentions: newMentions,
         rosterName: person?.name,
         initialAvatarUrl: person?.avatarUrl,
         sheetControls: true,
@@ -155,13 +155,20 @@ Future<String?> _loadProfile(WidgetRef ref, String pk) {
       .catchError((_) => null);
 }
 
-// Linked requests retry on failure. Preload joins the same batch, restores
-// verification on cache hits and retries prior misses on a new opening.
+// Share only the current status across presentations. A returning mention
+// should refresh, but the person whose profile is open already has a loader.
+List<String> Function(Set<String>) _mentionChanges(String? subject) {
+  var previous = <String>{};
+  return (current) {
+    final added = current.difference(previous)..remove(subject);
+    previous = current;
+    return added.toList();
+  };
+}
+
 void _requestProfiles(WidgetRef ref, List<String> keys) {
   if (keys.isEmpty) return;
-  final users = ref.read(userCacheProvider.notifier);
-  users.requestLinked(keys);
-  unawaited(users.preload(keys));
+  unawaited(ref.read(userCacheProvider.notifier).refreshMissingProfiles(keys));
 }
 
 class UserProfileSheet extends HookConsumerWidget {
@@ -169,7 +176,7 @@ class UserProfileSheet extends HookConsumerWidget {
 
   /// Shared by native presentation and its fallback for one opening.
   final Future<String?> Function(WidgetRef, String)? loadProfile;
-  final bool Function(String)? firstMention;
+  final List<String> Function(Set<String>)? newMentions;
   final String? rosterName;
   final bool sheetControls, initiallyExpanded;
   final VoidCallback? onEditProfile;
@@ -217,7 +224,7 @@ class UserProfileSheet extends HookConsumerWidget {
     required this.pubkey,
     this.rosterName,
     this.loadProfile,
-    this.firstMention,
+    this.newMentions,
     this.sheetControls = false,
     this.initiallyExpanded = false,
     this.onEditProfile,
@@ -262,7 +269,10 @@ class UserProfileSheet extends HookConsumerWidget {
       () => pk == null ? null : (loadProfile ?? _loadProfile)(ref, pk),
       [pk],
     );
-    final mentions = useMemoized(() => <String>{?pk}, [pk]);
+    final mentions = useMemoized(() => newMentions ?? _mentionChanges(pk), [
+      pk,
+      newMentions,
+    ]);
     final aboutSnapshot = useFuture(aboutFuture, preserveState: false);
     final about = aboutSnapshot.data ?? profile?.about ?? '';
 
@@ -374,6 +384,7 @@ class UserProfileSheet extends HookConsumerWidget {
       if (userStatus != null) userStatus.emoji,
       if (userStatus != null) userStatus.text,
     ].where((part) => part.trim().isNotEmpty).join(' ');
+    if (status.isEmpty) mentions(const {});
     final appTheme = Theme.of(context);
     final statusFill = appTheme.brightness == Brightness.light
         ? Colors.white
@@ -407,7 +418,7 @@ class UserProfileSheet extends HookConsumerWidget {
           : Theme(
               data: appTheme,
               child: _ThoughtBubble(
-                firstMention: firstMention ?? mentions.add,
+                newMentions: mentions,
                 text: status,
                 color: statusFill,
                 tags: userStatus!.renderTags,

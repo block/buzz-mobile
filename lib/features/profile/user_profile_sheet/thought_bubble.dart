@@ -2,14 +2,14 @@ part of '../user_profile_sheet.dart';
 
 class _ThoughtBubble extends StatelessWidget {
   const _ThoughtBubble({
-    required this.firstMention,
+    required this.newMentions,
     required this.text,
     required this.color,
     required this.tags,
   });
   final Color color;
   final List<List<String>> tags;
-  final bool Function(String) firstMention;
+  final List<String> Function(Set<String>) newMentions;
   final String text;
 
   @override
@@ -35,7 +35,7 @@ class _ThoughtBubble extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               child: _StatusTicker(
-                firstMention: firstMention,
+                newMentions: newMentions,
                 text: text,
                 tags: tags,
               ),

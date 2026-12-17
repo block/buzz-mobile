@@ -14,7 +14,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 class _ProfileSession extends RelaySessionNotifier {
   final requests = <String>[];
-  bool failBatch = false;
+  String? failSecondLookup;
   void connectForTest() =>
       state = const SessionState(status: SessionStatus.connected);
   int statusLookups = 0;
@@ -45,7 +45,12 @@ class _ProfileSession extends RelaySessionNotifier {
   }) async {
     if (filter.kinds.contains(0)) {
       requests.addAll(filter.authors!);
-      if (failBatch && requests.length == 2) throw StateError('offline');
+      final target = failSecondLookup;
+      if (target != null &&
+          filter.authors!.contains(target) &&
+          requests.where((key) => key == target).length == 2) {
+        throw StateError('offline');
+      }
     }
     if (filter.kinds.contains(EventKind.userStatus)) {
       statusLookups++;
@@ -60,7 +65,7 @@ void main() {
   testWidgets(
     'failed profile batch retries on reconnect without another mount',
     (tester) async {
-      final session = _ProfileSession()..failBatch = true;
+      final session = _ProfileSession()..failSecondLookup = scout;
       await tester.pumpWidget(
         ProviderScope(
           overrides: [relaySessionProvider.overrideWith(() => session)],
@@ -117,8 +122,8 @@ void main() {
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets(
       platform == TargetPlatform.iOS
-          ? 'failed native presentation reuses completed profile lookup'
-          : 'compact profile clears Android three-button navigation',
+          ? 'fallback shares lookups and a failed refresh retries on reconnect'
+          : 'compact profile clears Android navigation and refreshes returning mentions',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(390, 640);
@@ -197,14 +202,39 @@ void main() {
           Navigator.of(tester.element(find.byType(UserProfileSheet))).pop();
           await tester.pumpAndSettle();
           session.requests.clear();
+          session.failSecondLookup = scout;
           await tester.tap(find.text('Open'));
           await tester.pumpAndSettle();
           await tester.pump(const Duration(milliseconds: 150));
           await tester.pumpAndSettle();
           expect(session.requests.where((key) => key == scout), hasLength(2));
           expect(session.requests.where((key) => key == later), hasLength(1));
+          session.connectForTest();
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(session.requests.where((key) => key == scout), hasLength(3));
         }
         if (platform == TargetPlatform.android) {
+          mention(mentioned);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(
+            session.requests.where((key) => key == mentioned),
+            hasLength(2),
+          );
+          statuses.updateStatus(scout, null);
+          await tester.pumpAndSettle();
+          mention(mentioned);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(
+            session.requests.where((key) => key == mentioned),
+            hasLength(3),
+          );
+          mention(scout);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(session.requests.where((key) => key == scout), hasLength(2));
           expect(
             tester.getBottomRight(find.byType(ProfileSheetLayout)).dy,
             lessThanOrEqualTo(592),
