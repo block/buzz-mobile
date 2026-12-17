@@ -210,6 +210,16 @@ class HostedRelayAuth extends ChangeNotifier {
     return null;
   }
 
+  // Use the assertion's relay scope for recovery too. A saved URL and an
+  // admission link can differ by a trailing slash while sharing one request.
+  String _relayScope(RelayConfig config) =>
+      Uri.parse(config.wsUrl).replace(path: '').toString();
+
+  bool _matchesFailure(RelayConfig config, String? pubkey) =>
+      failedRelay != null &&
+      failedPubkey == pubkey &&
+      _relayScope(RelayConfig(baseUrl: failedRelay!)) == _relayScope(config);
+
   /// Headers for optional reads, without starting account work or changing
   /// recovery state. Null means protected metadata must wait for active auth.
   Map<String, String>? cachedHeaders(RelayConfig config) {
@@ -222,11 +232,7 @@ class HostedRelayAuth extends ChangeNotifier {
     }
     final pubkey = pubkeyFromNsec(config.nsec);
     if (pubkey == null) return null;
-    final cached =
-        _cached[(
-          relay: Uri.parse(config.wsUrl).replace(path: '').toString(),
-          pubkey: pubkey,
-        )];
+    final cached = _cached[(relay: _relayScope(config), pubkey: pubkey)];
     if (cached == null ||
         !identical(cached.account, client.account) ||
         !cached.receipt.usable(_elapsed(), _now())) {
@@ -302,7 +308,7 @@ class HostedRelayAuth extends ChangeNotifier {
         if (client.canReconnectSince(login)) throw AccountFailure.unavailable;
         if (client.account == null) {
           _record(
-            config.baseUrl,
+            config,
             pubkeyFromNsec(config.nsec),
             AccountFailure.signedOut,
           );
@@ -349,7 +355,7 @@ class HostedRelayAuth extends ChangeNotifier {
     bool background,
     int login,
   ) async {
-    final relay = Uri.parse(config.wsUrl).replace(path: '').toString();
+    final relay = _relayScope(config);
     final pubkey = pubkeyFromNsec(config.nsec);
     if (pubkey == null) throw AccountFailure.denied;
     while (!_disposed) {
@@ -513,9 +519,7 @@ class HostedRelayAuth extends ChangeNotifier {
         receipt: CachedReceipt(receipt, wall, refreshAt - receipt),
         account: account.account!,
       );
-      if (_clockHint != null &&
-          failedRelay == config.baseUrl &&
-          failedPubkey == pubkey) {
+      if (_clockHint != null && _matchesFailure(config, pubkey)) {
         _clockHint = null;
         notifyListeners();
       }
@@ -537,7 +541,7 @@ class HostedRelayAuth extends ChangeNotifier {
       }
       if (!background && !_disposed) {
         _record(
-          config.baseUrl,
+          config,
           pubkey,
           error,
           clockHint: error == AccountFailure.denied ? clockHint() : null,
@@ -586,10 +590,9 @@ class HostedRelayAuth extends ChangeNotifier {
 
   /// Clear a scoped failure only after this community actually reconnects.
   void connected(RelayConfig config) {
-    if (_disposed || (failedRelay != null && failedRelay != config.baseUrl)) {
-      return;
-    }
-    if (failedPubkey != null && failedPubkey != pubkeyFromNsec(config.nsec)) {
+    if (_disposed ||
+        (failedRelay != null &&
+            !_matchesFailure(config, pubkeyFromNsec(config.nsec)))) {
       return;
     }
     _clearFailure();
@@ -614,7 +617,7 @@ class HostedRelayAuth extends ChangeNotifier {
     _cached.removeWhere((_, entry) => 'Bearer ${entry.token}' == usedToken);
     if (terminal && !_disposed) {
       _record(
-        config.baseUrl,
+        config,
         pubkeyFromNsec(config.nsec),
         AccountFailure.denied,
         account: _accountFor(config),
@@ -623,7 +626,7 @@ class HostedRelayAuth extends ChangeNotifier {
   }
 
   void _record(
-    String relay,
+    RelayConfig config,
     String? pubkey,
     AccountFailure error, {
     int? clockHint,
@@ -633,10 +636,11 @@ class HostedRelayAuth extends ChangeNotifier {
     // active socket's recovery prompt.
     final active = activeConfig?.call();
     if (active != null &&
-        (active.baseUrl != relay || pubkeyFromNsec(active.nsec) != pubkey)) {
+        (_relayScope(active) != _relayScope(config) ||
+            pubkeyFromNsec(active.nsec) != pubkey)) {
       return;
     }
-    failedRelay = relay;
+    failedRelay = (active ?? config).baseUrl;
     failedPubkey = pubkey;
     failure = error;
     _clockHint = clockHint;

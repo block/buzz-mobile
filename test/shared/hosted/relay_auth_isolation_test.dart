@@ -45,6 +45,53 @@ void main() {
     );
   }
 
+  for (final probeFirst in [true, false]) {
+    test(
+      'slashless admission shares active denial, probe first: $probeFirst',
+      () async {
+        await saveMember();
+        var lookups = 0;
+        final client = BuilderlabAccountClient(
+          httpClient: MockClient((request) async {
+            if (request.url.path.endsWith('/auth/me')) return me();
+            lookups++;
+            return http.Response('{}', 403);
+          }),
+        );
+        addTearDown(client.dispose);
+        await client.restore();
+        const origin = 'https://active.communities.buzz.xyz';
+        final active = RelayConfig(baseUrl: '$origin/', nsec: keys.nsec);
+        final probe = RelayConfig(baseUrl: origin, nsec: keys.nsec);
+        final discovery = Completer<bool>();
+        final auth = HostedRelayAuth(
+          client,
+          enabled: true,
+          activeConfig: () => active,
+          discover: (_) => discovery.future,
+        );
+        addTearDown(auth.dispose);
+        final calls = [
+          for (final config in probeFirst ? [probe, active] : [active, probe])
+            expectLater(
+              auth.headers(config, fresh: true),
+              throwsA(AccountFailure.denied),
+            ),
+        ];
+        discovery.complete(true);
+        await Future.wait(calls);
+        expect(lookups, 1);
+        expect(auth.failedRelay, active.baseUrl);
+        expect(auth.failedPubkey, keys.public);
+        auth.connected(const RelayConfig(baseUrl: origin));
+        expect(auth.failure, AccountFailure.denied);
+        auth.connected(probe);
+        expect(auth.failure, isNull);
+      },
+      skip: !HostedEnvironment.enabled,
+    );
+  }
+
   for (final order in [
     'old first',
     'active first',
