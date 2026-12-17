@@ -405,13 +405,23 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     return () => _unsubscribe(subId);
   }
 
-  /// Capture a fence for work whose authority must not cross a reconnect.
-  /// Invoke it after awaited work and immediately before publication.
-  void Function() captureConnectionFence() {
+  /// Capture a check that the session is still on the connection it has
+  /// now. The check answers false once the session has reconnected, its
+  /// context has changed or it is disposed.
+  bool Function() captureConnectionCheck() {
     final generation = _connectionGeneration;
     final context = _contextGeneration;
+    return () =>
+        _isActiveConnection(generation) && context == _contextGeneration;
+  }
+
+  /// Capture a fence for work whose authority must not cross a reconnect.
+  /// Invoke it after awaited work and immediately before publication. It
+  /// throws once [captureConnectionCheck] answers false.
+  void Function() captureConnectionFence() {
+    final unchanged = captureConnectionCheck();
     return () {
-      if (!_isActiveConnection(generation) || context != _contextGeneration) {
+      if (!unchanged()) {
         throw StateError('Relay connection changed; fresh snapshot required');
       }
     };

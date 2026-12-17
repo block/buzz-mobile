@@ -2,7 +2,7 @@ part of 'forum_widgets_test.dart';
 
 /// The relay's answer to the forum's lookup of deletions it may have missed:
 /// one WebSocket request, sent when the channel's live updates resume after
-/// a gap. The session reports a reconnect through its connection fence.
+/// a gap. The session reports a reconnect through its connection check.
 mixin _MissedDeletionLookups on RelaySessionNotifier {
   /// What a lookup answers: its events, or the error it fails with. Null
   /// leaves the request in [deletionReads] for the test to answer.
@@ -17,11 +17,9 @@ mixin _MissedDeletionLookups on RelaySessionNotifier {
   void reconnected() => _connection++;
 
   @override
-  void Function() captureConnectionFence() {
+  bool Function() captureConnectionCheck() {
     final connection = _connection;
-    return () {
-      if (connection != _connection) throw StateError('Connection changed');
-    };
+    return () => connection == _connection;
   }
 
   bool asksForDeletions(NostrFilter filter) =>

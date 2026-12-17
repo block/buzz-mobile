@@ -26,9 +26,9 @@ mixin _LiveResumes {
   /// leaves this as it is.
   bool _liveClosedSinceEstablished = false;
 
-  /// Throws once the session has left the connection that the live
+  /// Answers false once the session has left the connection that the live
   /// subscription was last established on.
-  void Function()? _liveConnectionFence;
+  bool Function()? _liveConnectionUnchanged;
 
   /// How many times this channel's live updates have resumed after a gap,
   /// for the account, community and relay in use.
@@ -59,24 +59,13 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
     final replaces = _liveEstablished && identical(owner, _liveOwner);
     if (replaces &&
         _accessDenial == null &&
-        (_liveClosedSinceEstablished || _liveConnectionReplaced())) {
+        (_liveClosedSinceEstablished || !_liveConnectionUnchanged!())) {
       _liveResumes++;
     }
     _liveEstablished = true;
     _liveOwner = owner;
     _liveClosedSinceEstablished = false;
-    _liveConnectionFence = session.captureConnectionFence();
-  }
-
-  /// Whether the session has reconnected since the live subscription was
-  /// last established. The session reports that only by a fence that throws.
-  bool _liveConnectionReplaced() {
-    try {
-      _liveConnectionFence?.call();
-      return false;
-    } on StateError {
-      return true;
-    }
+    _liveConnectionUnchanged = session.captureConnectionCheck();
   }
 
   /// Enqueues a live relay event to be merged and published once in the
