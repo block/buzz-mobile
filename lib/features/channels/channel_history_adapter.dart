@@ -28,20 +28,20 @@ ChannelHistory watchChannelMessagesHistory(Ref ref, String channelId) {
 ///
 /// - [ChannelHistoryRetry.alreadyReading]: a history request is in progress,
 ///   so no reload is scheduled.
-/// - [ChannelHistoryRetry.startedWhileRefused]: a reload is scheduled, and
+/// - [ChannelHistoryRetry.scheduledWhileRefused]: a reload is scheduled, and
 ///   the channel was refused access at the call. The caller keeps showing
 ///   the refusal until a read succeeds.
-/// - [ChannelHistoryRetry.started]: a reload is scheduled.
+/// - [ChannelHistoryRetry.scheduled]: a reload is scheduled.
 ChannelHistoryRetry retryChannelMessagesHistory(Ref ref, String channelId) {
   final provider = channelMessagesProvider(channelId);
   final channel = ref.read(provider.notifier);
   if (ref.read(provider).isLoading || channel.isCatchingUp) {
     return ChannelHistoryRetry.alreadyReading;
   }
-  // Read before the reload, which starts the channel's state over.
+  // Capture the current refusal for the caller before scheduling the reload.
   final refused = channel.isAccessDenied;
   ref.invalidate(provider);
   return refused
-      ? ChannelHistoryRetry.startedWhileRefused
-      : ChannelHistoryRetry.started;
+      ? ChannelHistoryRetry.scheduledWhileRefused
+      : ChannelHistoryRetry.scheduled;
 }

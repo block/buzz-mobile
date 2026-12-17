@@ -49,15 +49,15 @@ enum ChannelHistoryRetry {
 
   /// A reload was scheduled while the relay's refusal of access stood. The
   /// caller keeps showing the refusal until a read succeeds.
-  startedWhileRefused,
+  scheduledWhileRefused,
 
   /// A reload was scheduled, with no refusal standing.
-  started,
+  scheduled,
 }
 
-/// Asks for the history of [channelId] to be loaded again and returns what
-/// that did: see [ChannelHistoryRetry]. The refusal reported is the
-/// channel's state at the call, before the reload clears it.
+/// Schedules a history reload for [channelId] if a request is not already
+/// in progress. The outcome reports whether a reload was scheduled and
+/// whether access was denied when the call began.
 typedef RetryChannelHistory =
     ChannelHistoryRetry Function(Ref ref, String channelId);
 

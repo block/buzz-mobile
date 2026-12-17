@@ -149,7 +149,7 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// is running. A refusal keeps showing until a read succeeds.
   void retry() {
     final outcome = ref.read(retryChannelHistoryProvider)(ref, channelId);
-    if (outcome != ChannelHistoryRetry.started) return;
+    if (outcome != ChannelHistoryRetry.scheduled) return;
     _history = ForumChannelHistory.pending;
     state = (posts: _posts, history: _history);
   }
