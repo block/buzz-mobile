@@ -24,6 +24,7 @@ import 'channel.dart';
 import 'channel_metadata_updates.dart';
 import 'channel_sections/channel_sections_provider.dart';
 import 'channels_provider.dart';
+import 'membership_authority_store.dart';
 import 'saved_channel_page.dart';
 
 export 'channel_metadata_updates.dart';
@@ -350,12 +351,16 @@ ChannelDetails channelDetailsFromEvent(NostrEvent event) {
   );
 }
 
-/// Single channel's metadata via kind:39000.
+/// Single channel's metadata via kind:39000. Its membership authority goes to
+/// [membershipAuthorityStoreProvider] if it is the newest seen.
 final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
   ref,
   channelId,
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
+  // Taken before the read, so an answer for a previous relay or identity
+  // never lands in the current one's store.
+  final authorities = ref.read(membershipAuthorityStoreProvider);
   final events = await session.fetchHistory(
     NostrFilter(
       kinds: [39000],
@@ -371,7 +376,12 @@ final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
     ref.read(channelsProvider.notifier).forgetDirectoryChannel(channelId);
     throw Exception('Channel not found: $channelId');
   }
-  return channelDetailsFromEvent(events.first);
+  final details = channelDetailsFromEvent(events.first);
+  authorities.accept(channelId, (
+    authority: details.membershipAuthority,
+    revision: details.metadataRevision,
+  ));
+  return details;
 });
 
 /// Channel members from kind:39002 NIP-29 members event.

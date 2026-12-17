@@ -102,7 +102,6 @@ import 'typing_motion_preview.dart';
 import 'huddle_agents_provider.dart';
 import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
-import 'membership_authority_observer.dart';
 import 'unread_badge/observed_unread_event.dart';
 import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
@@ -332,14 +331,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final baseChannel = listedChannel ?? channel;
     final resolvedChannel =
         detailsAsync.whenData(baseChannel.mergeDetails).value ?? baseChannel;
-    // Remembers the newest manager seen while the conversation is open, for
-    // settings to compare against. It never rebuilds this page.
-    final observedAuthority = useMembershipAuthorityObserver(
-      context,
-      ref,
-      channel.id,
-      enabled: !personalChat && !channel.isSolo && !channel.isDm,
-    );
     final stableStreamChrome = isOrdinaryStream && resolvedChannel.isStream;
     final participantCount = resolvedChannel.participantPubkeys
         .map((pubkey) => pubkey.trim().toLowerCase())
@@ -710,7 +701,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
             .store
             .assignments[resolvedChannel.id],
         personalChat: personalChat,
-        observedAuthority: observedAuthority,
         soloSettings: personalChat
             ? (renameRow) => StatefulBuilder(
                 builder: (context, rebuild) => chatSettings(() {

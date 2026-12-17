@@ -24,6 +24,7 @@ import 'channel_management_provider.dart'
     show ChannelMember, channelDetailsProvider;
 import 'channel_mutes/channel_mutes_provider.dart';
 import 'huddle_channel_filter.dart';
+import 'membership_authority_store.dart';
 import 'saved_channel_page.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
@@ -823,7 +824,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     return events;
   }
 
-  /// Build a [Channel] from a kind:39000 metadata event.
+  /// Build a [Channel] from a kind:39000 metadata event, and keep its
+  /// membership authority if it is the newest seen (see
+  /// [MembershipAuthorityStore]).
   ///
   /// [displayNames] maps lowercase participant pubkey → resolved label and is
   /// used to populate [Channel.participants] for DMs so [Channel.displayLabel]
@@ -840,6 +843,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
               displayNames[pk.toLowerCase()] ?? shortPubkey(pk),
           ]
         : const <String>[];
+    final revision = (createdAt: event.createdAt, id: event.id);
+    ref.read(membershipAuthorityStoreProvider).accept(data.id, (
+      authority: data.membershipAuthority,
+      revision: revision,
+    ));
     return Channel(
       id: data.id,
       name: data.name,
@@ -870,7 +878,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       isUnlisted: data.isUnlisted,
       joinsAsGuest: data.joinsAsGuest,
       membershipAuthority: data.membershipAuthority,
-      metadataRevision: (createdAt: event.createdAt, id: event.id),
+      metadataRevision: revision,
     );
   }
 

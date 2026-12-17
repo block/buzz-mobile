@@ -14,7 +14,6 @@ Future<bool?> showChannelDetailsPage({
   String? sectionId,
   Widget Function(Widget)? soloSettings,
   bool personalChat = false,
-  ValueListenable<ObservedMembershipAuthority?>? observedAuthority,
 }) => Navigator.of(context).push<bool>(
   MaterialPageRoute<bool>(
     builder: (_) => CoveredRouteKeyboardInsets(
@@ -25,7 +24,6 @@ Future<bool?> showChannelDetailsPage({
         sectionId: sectionId,
         personalChat: personalChat,
         soloSettings: soloSettings,
-        observedAuthority: observedAuthority,
       ),
     ),
   ),
@@ -82,7 +80,6 @@ class ChannelDetailsPage extends HookConsumerWidget {
     this.inSheet = false,
     this.isUnread = false,
     this.nativePresentation = false,
-    this.observedAuthority,
   });
 
   final Channel channel;
@@ -103,11 +100,6 @@ class ChannelDetailsPage extends HookConsumerWidget {
   final Widget Function(Widget, Widget Function(MeChatSettings))?
   sheetSoloSettings;
   final bool nativePresentation;
-
-  /// The membership authority the open conversation has seen, so settings
-  /// keeps a newer manager or removal the list has since lost. Without it
-  /// (the channel list's sheets) settings follows the list from here on.
-  final ValueListenable<ObservedMembershipAuthority?>? observedAuthority;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -256,47 +248,54 @@ class ChannelDetailsPage extends HookConsumerWidget {
       previewMembers.map((member) => member.pubkey),
     );
     // NIP-MA: the key the relay says signs this channel's member list. Take
-    // it from the newest kind:39000 seen: the copy the conversation passed
-    // in, or what the conversation has seen since from the channel list and
-    // from its own metadata read (which can still be in flight when settings
-    // opens). A newer removal wins too, and an older copy (the list falling
-    // back to a directory entry or dropping the channel) never brings back
-    // a replaced manager. Settings starts no metadata read and subscribes to
-    // none, and only a change of the winning key rebuilds it.
-    final ownObserver = useMembershipAuthorityObserver(
-      context,
-      ref,
-      resolvedChannel.id,
-      enabled: regularChannel && observedAuthority == null,
-    );
-    final observer = observedAuthority ?? ownObserver;
+    // it from whichever kind:39000 is newest: the channel list's copy, which
+    // a refresh or a handoff while settings is open updates; the one the
+    // conversation passed in, which may be newer than a directory entry or
+    // a remembered link; or the newest the app has accepted from the list
+    // or a metadata read (the conversation's, which can land after settings
+    // opens), which the list can since have lost by falling back to an older
+    // directory entry or dropping the channel. A newer removal wins too.
+    // Settings reads no metadata itself, and only a change of the winning
+    // key rebuilds it, once it is visible again if it is covered.
     final opened = (
       authority: resolvedChannel.membershipAuthority,
       revision: resolvedChannel.metadataRevision,
     );
-    String? winningAuthority() {
-      final seen = observer.value;
-      return newestMembershipAuthority([
-        opened,
-        ?seen?.copy,
-      ], listedWinsTies: seen?.listed ?? false);
-    }
-
-    final authority = regularChannel ? winningAuthority() : null;
+    final authorities = ref.watch(membershipAuthorityStoreProvider);
+    String? newestAuthority(Channel? listed) => newestMembershipAuthority([
+      opened,
+      if (listed != null)
+        (
+          authority: listed.membershipAuthority,
+          revision: listed.metadataRevision,
+        ),
+      ?authorities[resolvedChannel.id],
+    ], listedWinsTies: listed != null);
+    final authority = regularChannel
+        ? ref.watch(
+            channelByIdProvider(resolvedChannel.id).select(newestAuthority),
+          )
+        : null;
     final shownAuthority = useRef(authority);
     shownAuthority.value = authority;
     final authorityChanges = useState(0);
+    final visible = TickerMode.getValuesNotifier(context);
     useEffect(() {
       if (!regularChannel) return null;
-      void onObserved() {
-        if (winningAuthority() != shownAuthority.value) {
-          authorityChanges.value++;
-        }
+      final id = resolvedChannel.id;
+      void onAccepted() {
+        if (!visible.value.enabled) return;
+        final next = newestAuthority(ref.read(channelByIdProvider(id)));
+        if (next != shownAuthority.value) authorityChanges.value++;
       }
 
-      observer.addListener(onObserved);
-      return () => observer.removeListener(onObserved);
-    }, [observer, regularChannel, opened]);
+      final stop = authorities.listen(id, onAccepted);
+      visible.addListener(onAccepted);
+      return () {
+        stop();
+        visible.removeListener(onAccepted);
+      };
+    }, [authorities, visible, regularChannel, resolvedChannel.id, opened]);
     if (authority != null) requestLinkedProfiles(ref, {authority});
     final authorityLabel = authority == null
         ? null
