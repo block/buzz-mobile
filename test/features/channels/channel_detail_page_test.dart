@@ -7411,147 +7411,181 @@ void main() {
     // remembered link can still name the old manager after the conversation
     // read a newer kind:39000. Settings must take the newer event, starting
     // no read and no profile lookup for the retired manager.
+    //
+    // With [inFlight], the conversation's read is still out when settings
+    // opens and only answers after the tap, with the list unchanged: the open
+    // row must still follow it.
     for (final source in ['directory entry', 'remembered link']) {
       for (final handoff in [true, false]) {
-        testWidgets('a stale $source loses to the conversation\'s newer '
-            '${handoff ? 'handoff' : 'removal'}', (tester) async {
-          final relay = FakeRelay();
-          final a = 'a' * 64;
-          final b = 'b' * 64;
-          final owner = 'c' * 64;
-          // Both events carry the same NIP-CL creation tag, so only the
-          // events' own times tell them apart.
-          NostrEvent meta(int at, String? authority) => NostrEvent(
-            kind: 39000,
-            pubkey: '2' * 64,
-            id: '$at'.padLeft(64, '0'),
-            createdAt: at,
-            tags: [
-              ['d', _channelId],
-              ['name', 'general'],
-              ['created_at', '10'],
-              ['public'],
-              ['t', 'stream'],
-              ['P', owner],
-              if (authority != null) ['membership_authority', authority],
-            ],
-            content: '',
-            sig: '0' * 128,
-          );
-          relay.seed([
-            meta(100, a),
-            NostrEvent(
-              kind: 39002,
+        for (final inFlight in [false, true]) {
+          testWidgets('a stale $source loses to the conversation\'s newer '
+              '${handoff ? 'handoff' : 'removal'}'
+              '${inFlight ? ', read after settings opens' : ''}', (
+            tester,
+          ) async {
+            Completer<void>? held;
+            final relay = FakeRelay();
+            final a = 'a' * 64;
+            final b = 'b' * 64;
+            final owner = 'c' * 64;
+            // Both events carry the same NIP-CL creation tag, so only the
+            // events' own times tell them apart.
+            NostrEvent meta(int at, String? authority) => NostrEvent(
+              kind: 39000,
               pubkey: '2' * 64,
-              id: '4' * 64,
-              createdAt: 100,
+              id: '$at'.padLeft(64, '0'),
+              createdAt: at,
               tags: [
                 ['d', _channelId],
-                ['p', owner, 'owner'],
+                ['name', 'general'],
+                ['created_at', '10'],
+                ['public'],
+                ['t', 'stream'],
+                ['P', owner],
+                if (authority != null) ['membership_authority', authority],
               ],
               content: '',
               sig: '0' * 128,
-            ),
-          ]);
-          await tester.pumpWidget(
-            _buildTestable(
-              messages: const [],
-              useRealChannelProviders: true,
-              watchChannelMembershipUpdates: true,
-              extraOverrides: relay.overrides,
-              signingPubkey: relay.pubkey,
-              providerRetry: relayProviderRetry,
-              userCacheNotifier: UserCacheNotifier(),
-              home: Consumer(
-                builder: (context, ref, _) {
-                  ref.watch(channelsProvider);
-                  return Scaffold(
-                    body: TextButton(
-                      onPressed: () async {
-                        if (source == 'directory entry') {
-                          await ref
-                              .read(channelsProvider.notifier)
-                              .ensureDirectoryLoaded();
-                        }
-                        final channel = await resolveChannelToOpen(
-                          context,
-                          ref,
-                          _channelId,
-                        );
-                        expect(channel!.membershipAuthority, a);
-                        // The manager changes before the conversation
-                        // reads the channel's metadata.
-                        relay.stored.removeWhere((e) => e.kind == 39000);
-                        relay.seed([meta(200, handoff ? b : null)]);
-                        if (context.mounted) {
-                          unawaited(
-                            openConversation(
-                              context,
-                              ConversationTarget(channel: channel),
-                            ),
-                          );
-                        }
-                      },
-                      child: const Text('open target'),
-                    ),
-                  );
-                },
-              ),
-            ),
-          );
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('open target'));
-          await tester.pumpAndSettle();
-          final entry = find.byKey(
-            const ValueKey('channel-header-settings-trigger'),
-          );
-          final container = ProviderScope.containerOf(
-            tester.element(entry),
-            listen: false,
-          );
-          expect(
-            container
-                .read(channelByIdProvider(_channelId))!
-                .membershipAuthority,
-            a,
-          );
-          await tester.pump(const Duration(milliseconds: 400));
-          await tester.pumpAndSettle();
-
-          final reqsBefore = relay.reqs.length;
-          await tester.tap(entry);
-          await tester.pumpAndSettle();
-          await tester.pump(const Duration(milliseconds: 400));
-          await tester.pumpAndSettle();
-          final profileReadsForA = relay.reqs
-              .skip(reqsBefore)
-              .expand((req) => req.skip(2).cast<Map>())
-              .where(
-                (filter) =>
-                    (filter['kinds'] as List?)?.contains(0) == true &&
-                    (filter['authors'] as List?)?.contains(a) == true,
-              );
-          expect(profileReadsForA, isEmpty);
-
-          final row = find.byKey(
-            const ValueKey('channel-details-membership-authority-row'),
-          );
-          if (!handoff) {
-            expect(row, findsNothing);
-          } else {
-            await _scrollDetailsTo(tester, row);
-            await tester.tap(row);
-            await tester.pumpAndSettle();
-            expect(
-              tester
-                  .widget<UserProfileSheet>(find.byType(UserProfileSheet))
-                  .pubkey,
-              b,
             );
-          }
-          await tester.pumpWidget(const SizedBox.shrink());
-          await tester.pumpAndSettle();
-        });
+            relay.seed([
+              meta(100, a),
+              NostrEvent(
+                kind: 39002,
+                pubkey: '2' * 64,
+                id: '4' * 64,
+                createdAt: 100,
+                tags: [
+                  ['d', _channelId],
+                  ['p', owner, 'owner'],
+                ],
+                content: '',
+                sig: '0' * 128,
+              ),
+            ]);
+            await tester.pumpWidget(
+              _buildTestable(
+                messages: const [],
+                useRealChannelProviders: true,
+                watchChannelMembershipUpdates: true,
+                extraOverrides: relay.overrides,
+                signingPubkey: relay.pubkey,
+                providerRetry: relayProviderRetry,
+                userCacheNotifier: UserCacheNotifier(),
+                home: Consumer(
+                  builder: (context, ref, _) {
+                    ref.watch(channelsProvider);
+                    return Scaffold(
+                      body: TextButton(
+                        onPressed: () async {
+                          if (source == 'directory entry') {
+                            await ref
+                                .read(channelsProvider.notifier)
+                                .ensureDirectoryLoaded();
+                          }
+                          final channel = await resolveChannelToOpen(
+                            context,
+                            ref,
+                            _channelId,
+                          );
+                          expect(channel!.membershipAuthority, a);
+                          // The manager changes before the conversation
+                          // reads the channel's metadata.
+                          relay.stored.removeWhere((e) => e.kind == 39000);
+                          relay.seed([meta(200, handoff ? b : null)]);
+                          if (inFlight) held = relay.holdReq();
+                          if (context.mounted) {
+                            unawaited(
+                              openConversation(
+                                context,
+                                ConversationTarget(channel: channel),
+                              ),
+                            );
+                          }
+                        },
+                        child: const Text('open target'),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('open target'));
+            // A held read must answer within its deadline: step, don't settle.
+            Future<void> settle() async {
+              if (!inFlight || (held?.isCompleted ?? false)) {
+                await tester.pumpAndSettle();
+                return;
+              }
+              for (var i = 0; i < 6; i++) {
+                await tester.pump(const Duration(milliseconds: 100));
+              }
+            }
+
+            await settle();
+            final entry = find.byKey(
+              const ValueKey('channel-header-settings-trigger'),
+            );
+            final container = ProviderScope.containerOf(
+              tester.element(entry),
+              listen: false,
+            );
+            expect(
+              container
+                  .read(channelByIdProvider(_channelId))!
+                  .membershipAuthority,
+              a,
+            );
+            await tester.pump(const Duration(milliseconds: 400));
+            await settle();
+
+            final reqsBefore = relay.reqs.length;
+            await tester.tap(entry);
+            await settle();
+            await tester.pump(const Duration(milliseconds: 400));
+            await settle();
+            if (inFlight) {
+              // The conversation's read answers now; the list is unchanged.
+              held!.complete();
+              await tester.pumpAndSettle();
+              expect(
+                container
+                    .read(channelByIdProvider(_channelId))!
+                    .membershipAuthority,
+                a,
+              );
+            } else {
+              final profileReadsForA = relay.reqs
+                  .skip(reqsBefore)
+                  .expand((req) => req.skip(2).cast<Map>())
+                  .where(
+                    (filter) =>
+                        (filter['kinds'] as List?)?.contains(0) == true &&
+                        (filter['authors'] as List?)?.contains(a) == true,
+                  );
+              expect(profileReadsForA, isEmpty);
+            }
+
+            final row = find.byKey(
+              const ValueKey('channel-details-membership-authority-row'),
+            );
+            if (!handoff) {
+              expect(row, findsNothing);
+            } else {
+              await _scrollDetailsTo(tester, row);
+              await tester.tap(row);
+              await tester.pumpAndSettle();
+              expect(
+                tester
+                    .widget<UserProfileSheet>(find.byType(UserProfileSheet))
+                    .pubkey,
+                b,
+              );
+            }
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pumpAndSettle();
+          });
+        }
       }
     }
 
