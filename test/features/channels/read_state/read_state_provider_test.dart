@@ -448,8 +448,14 @@ void main() {
     final notifier = await pumpNotifier();
     expect(state().nipRsSettled, isTrue);
 
+    session.setStatus(SessionStatus.connected);
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isTrue);
+    session.setStatus(SessionStatus.disconnected);
+    expect(state().nipRsSettled, isFalse);
     session.snapshotError = TimeoutException('offline');
     session.setStatus(SessionStatus.connected);
+    expect(state().nipRsSettled, isFalse);
     await flushMicrotasks();
     expect(state().syncError, isNotNull);
     expect(state().nipRsSettled, isFalse);

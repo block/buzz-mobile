@@ -37,7 +37,10 @@ extension ReadStateRetry on ReadStateManager {
   /// own read-state and unread records in it decrypted and decoded. Unlike
   /// [syncError], which publish and capacity failures set too, only a
   /// snapshot moves it.
-  bool get snapshotRead => _lastSnapshotSucceeded && _snapshotComplete;
+  bool get snapshotRead =>
+      _lastSnapshotSucceeded &&
+      _snapshotComplete &&
+      _newestSettledSnapshot > _staleThrough;
 
   /// Retry now after a failed sync: the remote snapshot again if the last one
   /// failed, else any unpublished state. Does nothing while in sync.
