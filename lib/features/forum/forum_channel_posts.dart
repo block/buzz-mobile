@@ -121,10 +121,13 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
 
   /// The ids the channel's deletion events named at the last publish. A
   /// later publish that names another id shows that a deletion arrived.
-  /// Held only while a lookup is pending.
+  /// Held only while a lookup is pending, and replaced on every publish.
   ///
-  /// Bound: one id for each deletion event the channel holds, replaced on
-  /// every publish.
+  /// Size: the number of distinct target ids that the deletion events in
+  /// that snapshot of the channel's data name. One deletion event can name
+  /// several targets, so this is not the number of deletion events. It is
+  /// separate from the [_lookupDeletionLimit] ids recorded for each pending
+  /// lookup.
   Set<String>? _deletedAtLastPublish;
 
   var _judgedEdits = 0;
