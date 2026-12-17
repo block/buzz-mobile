@@ -30,6 +30,11 @@ bool keepsMembershipAuthority(String channelType, List<String> labels) =>
     channelType != 'dm' &&
     !(channelType == 'stream' && labels.contains('buzz.solo'));
 
+class _PendingOpen {
+  int readers = 0;
+  MembershipAuthorityCopy? newest;
+}
+
 /// The newest membership authority accepted for the channels the user has
 /// joined or opened: from joined channels in list reads, the directory's copy
 /// of a joined channel, each channel's own metadata read, and the copy a
@@ -48,12 +53,33 @@ class MembershipAuthorityStore {
   // Rows carry just this token so they cannot retain the whole store.
   final scope = Object();
 
-  void acceptMetadata(NostrEvent event, ChannelData data) {
+  // A lookup can still fail or return a private channel. Until an open
+  // or join succeeds, hold directory updates only for its pending readers.
+  final _pending = <String, _PendingOpen>{};
+
+  VoidCallback beginOpen(String id) {
+    if (tracks(id)) return () {};
+    final pending = _pending.putIfAbsent(id, _PendingOpen.new);
+    pending.readers++;
+    return () {
+      if (--pending.readers == 0) _pending.remove(id);
+    };
+  }
+
+  bool wantsMetadata(String id) =>
+      tracks(id) || (_pending.isNotEmpty && _pending.containsKey(id));
+
+  void acceptMetadata(
+    NostrEvent event,
+    ChannelData data, {
+    bool joined = false,
+  }) {
+    if (!joined && !wantsMetadata(data.id)) return;
     if (!keepsMembershipAuthority(data.channelType, data.labels)) return;
     accept(data.id, (
       authority: data.membershipAuthority,
       revision: (createdAt: event.createdAt, id: event.id),
-    ));
+    ), onlyTracked: !joined);
   }
 
   // A null entry tracks an opened snapshot until its first signed revision.
@@ -66,7 +92,21 @@ class MembershipAuthorityStore {
 
   /// Keeps [copy] for [channelId] if its revision is newer than the one held.
   /// Tells [channelId]'s listeners only when the copy held changes.
-  void accept(String channelId, MembershipAuthorityCopy copy) {
+  void accept(
+    String channelId,
+    MembershipAuthorityCopy copy, {
+    bool onlyTracked = false,
+  }) {
+    final pending = _pending[channelId];
+    if (pending != null) {
+      if (isNewerMetadataRevision(copy.revision, pending.newest?.revision)) {
+        pending.newest = copy;
+      }
+      if (onlyTracked) return;
+      // Promote the winner once. Later releases cannot discard a real open.
+      _pending.remove(channelId);
+      copy = pending.newest ?? copy;
+    }
     if (copy.revision == null ||
         !isNewerMetadataRevision(copy.revision, _copies[channelId]?.revision)) {
       return;
@@ -81,18 +121,17 @@ class MembershipAuthorityStore {
 
   /// With [onlyTracked], skip unvisited directory rows before allocating a copy.
   void acceptChannel(Channel channel, {bool onlyTracked = false}) {
-    if (onlyTracked && !tracks(channel.id)) return;
+    if (onlyTracked && !wantsMetadata(channel.id)) return;
     if (!identical(channel.authorityScope, scope)) return;
     if (channel.isDm || channel.isSolo) return;
-    if (channel.metadataRevision == null) {
+    if (channel.metadataRevision == null && !onlyTracked) {
       _copies.putIfAbsent(channel.id, () => null);
-      return;
     }
     final copy = (
       authority: channel.membershipAuthority,
       revision: channel.metadataRevision,
     );
-    accept(channel.id, copy);
+    accept(channel.id, copy, onlyTracked: onlyTracked);
   }
 
   /// Calls [listener] after each newer copy for [channelId]. Returns a

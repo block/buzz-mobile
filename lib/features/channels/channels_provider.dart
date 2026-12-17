@@ -1081,28 +1081,30 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// connected session. Like directory discovery, a private channel or DM
   /// opens only from the member list. Returns null when no channel qualifies.
   Future<Channel?> fetchOpenChannel(String channelId) async {
-    // Taken before the read, so the answer lands in this relay's and
-    // identity's store: cached details or a later, older list row must not
-    // bring back a manager it replaced.
     final authorities = ref.read(membershipAuthorityStoreProvider);
-    final metas = await ref
-        .read(relaySessionProvider.notifier)
-        .fetchHistory(NostrFilters.channelMetadata([channelId]));
-    final latest = _latestChannelEvents(
-      metas,
-      kind: 39000,
-    ).where((event) => event.getTagValue('d') == channelId).firstOrNull;
-    if (latest == null) return null;
-    final data = ChannelData.fromEvent(latest);
-    if (data.visibility == 'private' || data.channelType == 'dm') return null;
-    final channel = _channelFromMeta(
-      latest,
-      data,
-      authorities,
-      isMember: false,
-    );
-    authorities.acceptChannel(channel);
-    return channel;
+    final finish = authorities.beginOpen(channelId);
+    try {
+      final metas = await ref
+          .read(relaySessionProvider.notifier)
+          .fetchHistory(NostrFilters.channelMetadata([channelId]));
+      final latest = _latestChannelEvents(
+        metas,
+        kind: 39000,
+      ).where((event) => event.getTagValue('d') == channelId).firstOrNull;
+      if (latest == null) return null;
+      final data = ChannelData.fromEvent(latest);
+      if (data.visibility == 'private' || data.channelType == 'dm') return null;
+      final channel = _channelFromMeta(
+        latest,
+        data,
+        authorities,
+        isMember: false,
+      );
+      authorities.acceptChannel(channel);
+      return channel;
+    } finally {
+      finish();
+    }
   }
 
   /// Makes the directory available to a reader that just opened: restores

@@ -14,6 +14,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
@@ -4508,6 +4509,66 @@ void main() {
     expect(opened.last, same(opened.first));
     expect(session.historyFilters, hasLength(before));
   });
+
+  for (final result in ['success', 'error', 'independent details']) {
+    test('overlapping opens retain only accepted metadata ($result)', () async {
+      final session = _FakeRelaySession(
+        memberships: const [],
+        metadata: [
+          _meta(
+            id: _channelA,
+            name: 'general',
+            createdAt: 100,
+            membershipAuthority: 'a' * 64,
+          ),
+        ],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      final channels = container.read(channelsProvider.notifier);
+      final store = container.read(membershipAuthorityStoreProvider);
+
+      session.pauseNextMemberMetadataQuery();
+      final started = session.nextMemberMetadataQueryStarted;
+      final first = channels.fetchOpenChannel(_channelA);
+      await started;
+      session.metadata = [
+        _meta(id: _channelA, name: 'general', createdAt: 200),
+      ];
+      await channels.ensureDirectoryLoaded();
+      session.metadata = [];
+      expect(await channels.fetchOpenChannel(_channelA), isNull);
+      expect(store.wantsMetadata(_channelA), isTrue);
+      expect(store[_channelA], isNull);
+
+      if (result == 'independent details') {
+        session.metadata = [
+          _meta(
+            id: _channelA,
+            name: 'general',
+            createdAt: 300,
+            membershipAuthority: 'b' * 64,
+          ),
+        ];
+        await container.read(_detailsFor(container).future);
+      }
+      session.failClaimedMemberMetadataQuery = result != 'success';
+      session.resumePausedMemberMetadataQuery();
+      if (result == 'success') {
+        expect((await first)?.metadataRevision?.createdAt, 100);
+        expect(store[_channelA]?.revision?.createdAt, 200);
+        expect(store[_channelA]?.authority, isNull);
+      } else {
+        await expectLater(first, throwsException);
+        if (result == 'error') {
+          expect(store.wantsMetadata(_channelA), isFalse);
+        } else {
+          expect(store[_channelA]?.authority, 'b' * 64);
+        }
+      }
+    });
+  }
 
   test('interrupted details resume only in the opening scope', () async {
     final session = _FakeRelaySession(

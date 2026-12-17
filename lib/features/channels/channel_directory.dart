@@ -565,7 +565,7 @@ class _ChannelRefreshCoordinator {
       metas.removeWhere((event) {
         final id = event.getTagValue('d');
         if (!forgotten.contains(id)) return false;
-        if (id != null && store.tracks(id)) {
+        if (id != null && store.wantsMetadata(id)) {
           store.acceptMetadata(event, ChannelData.fromEvent(event));
         }
         return true;
@@ -847,10 +847,11 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     for (final event in _latestChannelEvents(metas, kind: 39000)) {
       final data = ChannelData.fromEvent(event);
       // The list merge can be skipped during loading or after a failure.
-      if (authorities.tracks(data.id) ||
-          (joining?.contains(data.id) ?? false)) {
-        authorities.acceptMetadata(event, data);
-      }
+      authorities.acceptMetadata(
+        event,
+        data,
+        joined: joining?.contains(data.id) ?? false,
+      );
       if (data.visibility != 'private' &&
           data.channelType != 'dm' &&
           !data.isUnlisted) {
@@ -1133,9 +1134,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     for (final event in _latestChannelEvents(_directoryMetas, kind: 39000)) {
       final data = ChannelData.fromEvent(event);
       final joined = memberIds.contains(data.id);
-      if (joined || authorities.tracks(data.id)) {
-        authorities.acceptMetadata(event, data);
-      }
+      authorities.acceptMetadata(event, data, joined: joined);
       if (joined) continue;
       if (data.visibility == 'private' || data.channelType == 'dm') {
         continue;

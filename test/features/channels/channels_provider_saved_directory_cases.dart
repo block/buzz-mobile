@@ -110,50 +110,121 @@ class _SavedDirectoryHarness {
 }
 
 void _savedDirectoryCases() {
-  test('a quiet removal after a Search hit survives a failed list', () async {
-    final old = _meta(
-      id: _channelA,
-      name: 'general',
-      createdAt: 100,
-      membershipAuthority: 'a' * 64,
-    );
-    final app = await _SavedDirectoryHarness.create(
-      _FakeRelaySession(memberships: const [], metadata: [old]),
-    );
-    await app.launch();
-    await app.open();
-    await app.expectSaved(['general']);
-    app.container.dispose();
-    app.now = app.now.add(const Duration(minutes: 5));
-    app.session = _FakeRelaySession(
-      memberships: const [],
-      membershipFailures: 1,
-      metadata: [old],
-    );
-    await expectLater(app.launch(), throwsException);
+  for (final failed in [true, false]) {
+    for (final directoryFirst in [true, false]) {
+      testWidgets(
+        'quiet removal during Search (failed list: $failed, directory first: $directoryFirst)',
+        (tester) async {
+          final manager = 'a' * 64;
+          late _SavedDirectoryHarness app;
+          late Channel opened;
+          await tester.runAsync(() async {
+            final old = _meta(
+              id: _channelA,
+              name: 'general',
+              createdAt: 100,
+              membershipAuthority: manager,
+            );
+            final other = _meta(id: _channelB, name: 'other');
+            app = await _SavedDirectoryHarness.create(
+              _FakeRelaySession(
+                memberships: const [],
+                metadata: [failed ? old : other],
+              ),
+            );
+            await app.launch();
+            await app.open();
+            await app.expectSaved([failed ? 'general' : 'other']);
+            app.container.dispose();
+            app.now = app.now.add(const Duration(minutes: 5));
+            app.session = _FakeRelaySession(
+              memberships: const [],
+              membershipFailures: failed ? 1 : 0,
+              metadata: [old],
+            );
+            if (failed) {
+              await expectLater(app.launch(), throwsException);
+            } else {
+              await app.launch();
+            }
 
-    // Search starts resolving the public hit at 100. The quiet refresh
-    // receives 200, but finishes after the hit has opened.
-    app.session.pauseNextMemberMetadataQuery();
-    final started = app.session.nextMemberMetadataQueryStarted;
-    final hit = app.channels.fetchOpenChannel(_channelA);
-    await started;
-    app.session.metadata = [
-      _meta(id: _channelA, name: 'renamed', createdAt: 200, eventId: 'new'),
-    ];
-    app.session.pauseNextDirectoryQuery();
-    await app.channels.ensureDirectoryLoaded();
-    await app.session.nextDirectoryQueryStarted;
-    app.session.resumePausedMemberMetadataQuery();
-    app.channels.rememberOpened((await hit)!);
-    final store = app.container.read(membershipAuthorityStoreProvider);
-    expect(store[_channelA]?.authority, 'a' * 64);
-    app.session.resumePausedDirectoryQuery();
-    await app.expectSaved(['renamed']);
-    expect(app.container.read(channelsProvider).hasError, isTrue);
-    expect(store[_channelA]?.revision?.createdAt, 200);
-    expect(store[_channelA]?.authority, isNull);
-  });
+            // A Search hit samples 100 before the quiet refresh sees 200.
+            app.session.pauseNextMemberMetadataQuery();
+            final started = app.session.nextMemberMetadataQueryStarted;
+            final hit = app.channels.fetchOpenChannel(_channelA);
+            await started;
+            app.session.metadata = [
+              _meta(
+                id: _channelA,
+                name: 'renamed',
+                createdAt: 200,
+                eventId: 'new',
+              ),
+            ];
+            app.session.pauseNextDirectoryQuery();
+            await app.channels.ensureDirectoryLoaded();
+            await app.session.nextDirectoryQueryStarted;
+            Future<void> finishDirectory() async {
+              app.session.resumePausedDirectoryQuery();
+              await app.expectSaved([if (!failed) 'other', 'renamed']);
+            }
+
+            if (directoryFirst) await finishDirectory();
+            app.session.resumePausedMemberMetadataQuery();
+            opened = (await hit)!;
+            app.channels.rememberOpened(opened);
+            if (!directoryFirst) await finishDirectory();
+            expect(app.container.read(channelsProvider).hasError, failed);
+          });
+
+          // Settings opens from the older answer before conversation details
+          // can repair it. Let the profile cache flush its 50 ms batch.
+          expect(
+            app.container
+                .read(userCacheProvider.notifier)
+                .needsLinkedLookup(manager),
+            isTrue,
+          );
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: app.container,
+              child: MaterialApp(
+                theme: AppTheme.light(),
+                home: ChannelDetailsPage(
+                  channel: opened,
+                  currentPubkey: 'me',
+                  onMemberTap: (_, _) {},
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(
+            app.session.historyFilters.where(
+              (f) =>
+                  f.kinds.contains(0) &&
+                  (f.authors?.contains(manager) ?? false),
+            ),
+            isEmpty,
+          );
+          expect(
+            find.byKey(
+              const ValueKey('channel-details-membership-authority-row'),
+            ),
+            findsNothing,
+          );
+          final winner = app.container.read(
+            membershipAuthorityStoreProvider,
+          )[_channelA];
+          expect(winner?.revision?.createdAt, 200);
+          expect(winner?.authority, isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+          app.container.dispose();
+        },
+      );
+    }
+  }
 
   test('the saved directory holds only discoverable channels', () async {
     final app = await _SavedDirectoryHarness.create(
