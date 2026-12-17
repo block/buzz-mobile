@@ -13,7 +13,6 @@ import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:buzz/shared/widgets/unread_count_badge.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
-import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_provider.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_manager.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_store.dart';
@@ -1694,26 +1693,7 @@ void main() {
       await manager.refresh();
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.unreads);
-      // The list reads every row's activity from one provider, however many
-      // rows it has, and holds no reconnect interest for a default view.
-      final container = ProviderScope.containerOf(
-        tester.element(find.byType(ChannelsPage)),
-      );
-      void expectNoProviderPerRow() {
-        expect(container.exists(channelFilterActivitiesProvider), isTrue);
-        for (final channel in channels) {
-          expect(
-            container.exists(cachedChannelFilterActivityProvider(channel.id)),
-            isFalse,
-          );
-          expect(
-            container.exists(channelFilterActivityProvider(channel.id)),
-            isFalse,
-          );
-        }
-      }
-
-      expectNoProviderPerRow();
+      // The list holds no reconnect interest for a default view.
       expect(notifier.activityInterest, isEmpty);
       await tester.ensureVisible(find.text('See all'));
       await tester.tap(find.text('See all'));
@@ -1750,25 +1730,22 @@ void main() {
       expect(manager.store.windowFor('channels'), 7 * 86400);
       // A chosen Active view holds each of its rows' reconnect interest once,
       // drops a row's when the row leaves, and drops the rest with the list.
-      expectNoProviderPerRow();
       expect(notifier.activityInterest, {
         for (final channel in channels) channel.id: 1,
       });
-      // All chats reads no row's activity: the list stops watching the shared
-      // provider and lets go of the rows' interest. Active brings both back.
+      // All chats reads no row's activity and lets go of the rows' interest.
+      // Active brings it back.
       await openOptions();
       await _chooseSectionOption(tester, 'View', 'All chats');
       await tester.tap(find.byTooltip('Apply changes'));
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.all);
-      expect(container.exists(channelFilterActivitiesProvider), isFalse);
       expect(notifier.activityInterest, isEmpty);
       await openOptions();
       await _chooseSectionOption(tester, 'View', 'Active');
       await tester.tap(find.byTooltip('Apply changes'));
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.active);
-      expectNoProviderPerRow();
       expect(notifier.activityInterest, {
         for (final channel in channels) channel.id: 1,
       });
@@ -1785,6 +1762,116 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
       expect(notifier.activityInterest, isEmpty);
+      manager.dispose();
+    },
+  );
+
+  testWidgets(
+    'Messages reads activity only for its Active rows, once per frame',
+    (tester) async {
+      // Team chats and Solo keep the inherited Active view; DMs are saved as
+      // All, so only the team chats and Solo chats read activity.
+      final keys = nostr.Keys.generate();
+      final crypto = ChannelSortCrypto(keys.nsec, keys.public);
+      final remote = NostrEvent.fromJson(
+        nostr.Event.from(
+          kind: EventKind.readState,
+          tags: [
+            ['d', 'channel-filter'],
+          ],
+          content: crypto.encrypt(
+            jsonEncode(
+              ChannelFilterStore.empty()
+                  .edit('dms', ChannelFilterMode.all)
+                  .toJson(),
+            ),
+          ),
+          secretKey: nostr.Nip19.decode(payload: keys.nsec).data,
+          createdAt: 10,
+          verify: false,
+        ).toMap(),
+      );
+      final manager = _filterTestManager(
+        fetch: () async => [remote],
+        testKeys: keys,
+      );
+      Channel channel(String id, {bool dm = false, bool solo = false}) =>
+          Channel(
+            id: id,
+            name: dm ? 'DM $id' : (solo ? 'Solo $id' : 'Team $id'),
+            description: '',
+            memberCount: solo ? 1 : 2,
+            channelType: dm ? 'dm' : 'stream',
+            visibility: dm || solo ? 'private' : 'open',
+            labels: solo ? const ['buzz.solo'] : const [],
+            createdBy: 'abc',
+            createdAt: DateTime(2025),
+            isMember: true,
+          );
+      const solo = ['solo-0', 'solo-1', 'solo-2'];
+      final channels = [
+        channel('recent'),
+        channel('quiet'),
+        for (final id in solo) channel(id, solo: true),
+        for (var i = 0; i < 40; i++) channel('dm-$i', dm: true),
+      ];
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      // The notifier also knows the activity of 400 channels the user has
+      // since left. Nothing in the list asks about them.
+      final activity = <String, int?>{
+        'recent': now - 60,
+        'quiet': now - 30 * 86400,
+        for (final id in solo) id: now - 60,
+        for (var i = 0; i < 40; i++) 'dm-$i': now - 60,
+        for (var i = 0; i < 400; i++) 'left-$i': now - 60,
+      };
+      final notifier = _FakeNotifier(channels, activity: activity);
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          soloSliver: const MePage(sliver: true),
+          overrides: [
+            channelFilterProvider.overrideWithValue(manager),
+            channelsProvider.overrideWith(() => notifier),
+            meGroupsProvider.overrideWith(
+              (_) => Stream.value(const MeGroups()),
+            ),
+          ],
+        ),
+      );
+      await manager.refresh();
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('dms'), ChannelFilterMode.all);
+      // The inherited Active view hides the team chat quiet for a month.
+      expect(find.text('Team recent'), findsOneWidget);
+      expect(find.text('Team quiet'), findsNothing);
+
+      expect(find.text('Solo solo-0'), findsOneWidget);
+      // Each frame in which the channel list published costs one lookup per
+      // Active row, plus one per chat in the Solo section, however many
+      // publishes it held, however many rows are on All and however many
+      // channels the notifier knows.
+      for (final publishes in [1, 1, 6]) {
+        notifier.activityReads.clear();
+        for (var i = 0; i < publishes; i++) {
+          notifier.replaceChannels([...channels]);
+        }
+        await tester.pump();
+        expect(
+          notifier.activityReads,
+          unorderedEquals(['recent', 'quiet', ...solo, ...solo]),
+        );
+      }
+
+      // Activity alone brings a row into Active: the publish that carries it
+      // rebuilds the list, which reads it.
+      activity['quiet'] = now - 60;
+      notifier.replaceChannels([...channels]);
+      await tester.pumpAndSettle();
+      expect(find.text('Team quiet'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
       manager.dispose();
     },
   );
@@ -6562,6 +6649,7 @@ class _FakeNotifier extends ChannelsNotifier {
     this._channels, {
     this.load,
     this.unreadCatchUp,
+    this.activity,
     Map<String, List<ObservedUnreadEvent>> observedEventsByChannel = const {},
   }) : _observedEventsByChannel = {
          for (final entry in observedEventsByChannel.entries)
@@ -6576,6 +6664,21 @@ class _FakeNotifier extends ChannelsNotifier {
   Future<void> waitForUnreadCatchUp() async => await unreadCatchUp;
 
   void replaceChannels(List<Channel> channels) => state = AsyncData(channels);
+
+  /// When set, the activity [activityFor] reports: known for each channel in
+  /// it, unknown for the rest.
+  final Map<String, int?>? activity;
+
+  /// Every channel [activityFor] was asked about, in order.
+  final activityReads = <String>[];
+
+  @override
+  ({bool known, int? at}) activityFor(String channelId) {
+    activityReads.add(channelId);
+    final activity = this.activity;
+    if (activity == null) return super.activityFor(channelId);
+    return (known: activity.containsKey(channelId), at: activity[channelId]);
+  }
 
   /// How many holders [watchActivity] has for each channel it is held for.
   final activityInterest = <String, int>{};
