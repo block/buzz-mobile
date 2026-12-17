@@ -77,7 +77,8 @@ typedef _Read = Completer<List<NostrEvent>>;
 /// Each kind of read answers what the test set for it, or waits for the
 /// test when that is null. [_EffectiveEditLookups] answers the lookup of
 /// which edit of a post is in effect, and [_MissedDeletionLookups] the
-/// lookup of deletions that follows a reconnect.
+/// lookup of deletions that follows the re-establishment of an interrupted
+/// channel subscription.
 class _ForumRelay extends RelaySessionNotifier
     with _EffectiveEditLookups, _MissedDeletionLookups {
   _ForumRelay({this.offline = false, this.dropsOnAccountChange = false});

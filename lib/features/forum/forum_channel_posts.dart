@@ -89,11 +89,11 @@ typedef ForumChannelPosts = ({
 /// list, when the relay refuses access to the channel, and when the account
 /// or the community changes.
 ///
-/// A deletion published while the channel received no live updates is not
-/// delivered, and the channel's next read only leaves the post out. So each
-/// time live updates resume after such a gap, the relay is asked once for
-/// the deletions of the posts kept: see
-/// [ForumChannelPostsNotifier._lookUpMissedDeletions].
+/// A deletion published while the channel's live subscription was
+/// interrupted is not delivered, and the channel's next read only leaves
+/// the post out. So on each re-establishment of an interrupted channel
+/// subscription, the relay is asked once for the deletions of the posts
+/// kept: see [ForumChannelPostsNotifier._lookUpMissedDeletions].
 final forumChannelPostsProvider =
     NotifierProvider.family<
       ForumChannelPostsNotifier,
@@ -131,8 +131,9 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   var _posts = const <ForumPost>[];
   var _history = ForumChannelHistory.pending;
 
-  /// The count of the channel's resumed live updates that has been acted
-  /// on: see [ChannelHistory]. Each change of it is acted on once.
+  /// The count of re-establishments of the channel's interrupted live
+  /// subscription that has been acted on: see [ChannelHistory]. Each change
+  /// of it is acted on once.
   var _liveResumesSeen = 0;
 
   /// Stands for the posts kept since they were last all let go. An answer
@@ -161,7 +162,8 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       _historyOwner = channel.owner;
       _forgetPosts();
       _history = ForumChannelHistory.pending;
-      // What resumed for another owner is not a gap in this one's posts.
+      // A subscription re-established for another owner interrupted
+      // nothing of this one's.
       _liveResumesSeen = channel.liveResumes;
     }
     final resumed = channel.liveResumes != _liveResumesSeen;
@@ -438,14 +440,13 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   }
 
   /// Asks the relay for the deletions of the posts kept, and lets go of
-  /// each post that a deletion in the answer names. Called when the
-  /// channel's live updates have resumed after a gap, during which a
-  /// deletion is not delivered.
+  /// each post that a deletion in the answer names. Called on the
+  /// re-establishment of an interrupted channel subscription: a deletion
+  /// published during the interruption is not delivered.
   ///
-  /// Bound: one WebSocket request each time live updates resume, naming at
+  /// Bound: one WebSocket request for each re-establishment, naming at
   /// most [_retainedPostLimit] post ids, and none when no post is kept.
-  /// Nothing retries, pages or polls, and a second gap sends its own one
-  /// request.
+  /// Nothing retries, pages or polls.
   ///
   /// The request asks only for deletion events, so no reaction answers it,
   /// and names the channel, so the relay applies the channel's visibility.

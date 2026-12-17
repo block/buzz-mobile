@@ -15,10 +15,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
 
-// A post deleted while the forum received no live updates. The channel's
-// next read leaves the post out and sends no deletion event, so the forum
-// asks the relay once, when live updates resume, for the deletions of the
-// posts it keeps.
+// A post deleted while the channel's live subscription was interrupted.
+// The channel's next read leaves the post out and sends no deletion event,
+// so the forum asks the relay once, on the re-establishment of the
+// interrupted channel subscription, for the deletions of the posts it keeps.
 //
 // The tests mount the channel page for a forum over the app's own session,
 // channel and forum providers. Only the relay is a fake.
@@ -266,7 +266,7 @@ void main() {
       );
       await _openForum(tester, relay);
       expect(_shownPosts(tester), ['Deleted in the gap', 'Still there']);
-      // Opening the forum is no gap.
+      // Opening the forum interrupts no subscription.
       expect(_lookups(relay), isEmpty);
 
       await _reconnect(
@@ -296,9 +296,8 @@ void main() {
   }
 
   testWidgets('a kept post older than the channel\'s page stays when the '
-      'lookup does not name it, and a second gap sends its own lookup', (
-    tester,
-  ) async {
+      'lookup does not name it, and a second interruption sends its own '
+      'lookup', (tester) async {
     late final NostrEvent old;
     late final NostrEvent first;
     late final NostrEvent second;
@@ -337,7 +336,8 @@ void main() {
     ]);
     expect(_lookups(relay), hasLength(1));
 
-    // Each gap sends one lookup, for the posts kept when it ends.
+    // Each re-establishment of the interrupted subscription sends one
+    // lookup, for the posts kept then.
     await _reconnect(
       tester,
       relay,
@@ -416,8 +416,9 @@ void main() {
   });
 
   testWidgets('opening, the timer and pull to refresh send no lookup, a '
-      'reconnect under a covering route sends none until the route is gone, '
-      'and the one lookup names the fifty posts kept', (tester) async {
+      'reconnect once the covered forum has stopped listening sends none '
+      'until the route is gone, and the one lookup names the fifty posts '
+      'kept', (tester) async {
     late final List<NostrEvent> posts;
     final relay = _relayWithForum(
       (relay) => posts = [
@@ -476,7 +477,7 @@ void main() {
     await _close(tester);
   });
 
-  group('under a route that covers the forum,', () {
+  group('once the forum under a covering route has stopped listening,', () {
     Future<void> invalidate(WidgetTester tester, FakeRelay relay) async =>
         ProviderScope.containerOf(
           tester.element(find.byType(ChannelDetailPage, skipOffstage: false)),
@@ -549,8 +550,8 @@ void main() {
 
         final navigator = await _cover(tester);
         await _elapse(tester, seconds: gap.before);
-        // The forum reads the count of resumes through the channel's
-        // history, and that keeps no live subscription open.
+        // The forum reads the count of re-establishments through the
+        // channel's history, and that keeps no live subscription open.
         expect(_channelIsLive(relay), !gap.closesLive);
         if (gap.lookups > 0) _deleteUnseen(relay, deleted);
         await gap.then(tester, relay);

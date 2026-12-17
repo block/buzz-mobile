@@ -30,15 +30,15 @@ mixin _LiveResumes {
   /// subscription was last established on.
   bool Function()? _liveConnectionUnchanged;
 
-  /// How many times this channel's live updates have resumed after a gap,
-  /// for the account, community and relay in use.
+  /// How many times this channel's interrupted live subscription has been
+  /// re-established, for the account, community and relay in use.
   ///
-  /// A gap is a time the channel received no live updates after it had been
-  /// receiving them: the connection was lost, the channel closed its live
-  /// subscription after nothing had shown it for a while, or the relay
-  /// closed it. The count goes up by one when the subscription that
-  /// replaces the interrupted one is established, however many causes the
-  /// gap had.
+  /// The subscription is interrupted when the connection is lost, when the
+  /// channel closes it after nothing has shown the channel for a while, or
+  /// when the relay closes it. The channel receives no live updates from
+  /// then on. The count goes up by one when the subscription that replaces
+  /// the interrupted one is established, however many causes the
+  /// interruption had.
   ///
   /// The first subscription of an account, community and relay does not
   /// count. Neither does one established while the relay refuses access to
@@ -52,7 +52,7 @@ mixin _LiveResumes {
 
 extension _ChannelLiveDelivery on ChannelMessagesNotifier {
   /// Records that a live subscription is established on [session], and
-  /// counts it when it replaces one that a gap interrupted: see
+  /// counts it when it replaces one that was interrupted: see
   /// [_LiveResumes.liveResumes].
   void _noteLiveEstablished(RelaySessionNotifier session) {
     final owner = _previewSnapshot;

@@ -1,8 +1,9 @@
 part of 'forum_widgets_test.dart';
 
 /// The relay's answer to the forum's lookup of deletions it may have missed:
-/// one WebSocket request, sent when the channel's live updates resume after
-/// a gap. The session reports a reconnect through its connection check.
+/// one WebSocket request, sent on the re-establishment of an interrupted
+/// channel subscription. The session reports a reconnect through its
+/// connection check.
 mixin _MissedDeletionLookups on RelaySessionNotifier {
   /// What a lookup answers: its events, or the error it fails with. Null
   /// leaves the request in [deletionReads] for the test to answer.
@@ -155,7 +156,8 @@ void _forumMissedDeletionJourneys() {
       relay.deletionReads.first.complete([deletion]);
       await _elapse(tester, seconds: 1);
       expect(_shownPosts(tester), [kept]);
-      // Neither the refusal nor the read after it is a gap to look up.
+      // Neither the refusal nor the read after it re-establishes an
+      // interrupted subscription, so neither sends a lookup.
       expect(relay.deletionRequests, hasLength(1));
       await _unmount(tester);
     });
