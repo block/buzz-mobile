@@ -248,29 +248,50 @@ class ChannelDetailsPage extends HookConsumerWidget {
       previewMembers.map((member) => member.pubkey),
     );
     // NIP-MA: the key the relay says signs this channel's member list. Take
-    // it from whichever kind:39000 is newer: the channel list's copy, which
-    // a refresh or a handoff while settings is open updates, or the one the
+    // it from whichever kind:39000 is newest: the channel list's copy, which
+    // a refresh or a handoff while settings is open updates; the one the
     // conversation passed in, which may be newer than a directory entry or
-    // a remembered link. A newer removal wins too. Settings starts no
-    // metadata read of its own, and only the winning key rebuilds the row.
-    final authority = regularChannel
-        ? ref.watch(
-            channelByIdProvider(resolvedChannel.id).select((listed) {
-              if (listed == null) return resolvedChannel.membershipAuthority;
-              final opened = resolvedChannel.metadataRevision;
-              final fromList = listed.metadataRevision;
-              final openedIsNewer =
-                  opened != null &&
-                  (fromList == null ||
-                      opened.createdAt > fromList.createdAt ||
-                      (opened.createdAt == fromList.createdAt &&
-                          opened.id.compareTo(fromList.id) < 0));
-              return openedIsNewer
-                  ? resolvedChannel.membershipAuthority
-                  : listed.membershipAuthority;
-            }),
-          )
-        : null;
+    // a remembered link; or the conversation's own metadata read, which can
+    // still be in flight when settings opens. A newer removal wins too.
+    // Settings starts no metadata read of its own (it reads the
+    // conversation's only if that one exists), and only the winning key
+    // rebuilds the row.
+    String? authority;
+    if (regularChannel) {
+      final id = resolvedChannel.id;
+      final details = channelDetailsProvider(id);
+      // Subscribed only while the conversation's read is in flight, so its
+      // answer rebuilds the row. Once answered it is read, not listened to:
+      // invalidating it later starts no read on settings' behalf.
+      final pending = ref.exists(details) && ref.read(details).isLoading;
+      final answered = pending
+          ? ref.watch(details.select((value) => value.value))
+          : (ref.exists(details) ? ref.read(details).value : null);
+      final read = answered == null
+          ? null
+          : (
+              authority: answered.membershipAuthority,
+              revision: answered.metadataRevision,
+            );
+      final opened = (
+        authority: resolvedChannel.membershipAuthority,
+        revision: resolvedChannel.metadataRevision,
+      );
+      // Only the winning key rebuilds the row, not a newer revision alone.
+      authority = ref.watch(
+        channelByIdProvider(id).select(
+          (listed) => newestMembershipAuthority([
+            opened,
+            if (listed != null)
+              (
+                authority: listed.membershipAuthority,
+                revision: listed.metadataRevision,
+              ),
+            ?read,
+          ], listedWinsTies: listed != null),
+        ),
+      );
+    }
     if (authority != null) requestLinkedProfiles(ref, {authority});
     final authorityLabel = authority == null
         ? null
@@ -1078,4 +1099,29 @@ class ChannelDetailsPage extends HookConsumerWidget {
       body: content,
     );
   }
+}
+
+/// The membership authority from the newest of [copies] of a channel's
+/// kind:39000: the highest `created_at`, then the lower id, as NIP-01 picks a
+/// replaceable event. A copy without a revision (restored from disk) loses to
+/// one with. With [listedWinsTies] the channel list's copy (the second) wins
+/// when no copy has a revision.
+@visibleForTesting
+String? newestMembershipAuthority(
+  List<({String? authority, ({int createdAt, String id})? revision})> copies, {
+  bool listedWinsTies = false,
+}) {
+  bool newer(
+    ({int createdAt, String id})? a,
+    ({int createdAt, String id})? b,
+  ) =>
+      a != null &&
+      (b == null ||
+          a.createdAt > b.createdAt ||
+          (a.createdAt == b.createdAt && a.id.compareTo(b.id) < 0));
+  var best = listedWinsTies && copies.length > 1 ? copies[1] : copies.first;
+  for (final copy in copies) {
+    if (newer(copy.revision, best.revision)) best = copy;
+  }
+  return best.authority;
 }
