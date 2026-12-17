@@ -452,10 +452,14 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// An answer names a post by its `e` tag. Its own channel tag is not
   /// checked: the relay also answers with a deletion stored without one.
   ///
-  /// Only a deletion in a complete answer lets a post go. An answer that is
-  /// empty, refused, failed or cut short before its end lets none go, and a
-  /// post it does not name stays. A refusal here is not the channel's: the
-  /// channel's own read reports that.
+  /// An answer is complete when the relay sends end-of-stored-events for
+  /// this request. Every deletion in a complete answer that names a post
+  /// asked about is applied, and a post it does not name stays. A complete
+  /// answer is not exhaustive: the filter's limit is 1,000 events, and an
+  /// answer that ends there is used as it stands, with no second request.
+  /// An answer that is refused, fails or times out before its end is
+  /// discarded whole. A refusal here is not the channel's: the channel's
+  /// own read reports that.
   ///
   /// A deletion is applied to a post asked about even when newer posts
   /// have replaced it since: see [_deletedByLookup]. A late answer is

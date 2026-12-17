@@ -93,6 +93,36 @@ void _forumMissedDeletionJourneys() {
       await _unmount(tester);
     });
 
+    testWidgets('that ends at the filter\'s limit of 1,000 events is used '
+        'as it stands, with no second request', (tester) async {
+      const other = 'Not named';
+      final relay = await forumWithLookupOut(
+        tester,
+        posts: [
+          _desktopPost(2, other, createdAt: 310),
+          _desktopPost(1, kept, createdAt: 300),
+          _windowEnd(),
+        ],
+      );
+      expect(relay.deletionRequests.single.limit, 1000);
+
+      relay.deletionReads.single.complete([
+        for (var n = 0; n < 999; n++)
+          _listEvent(
+            5000 + n,
+            '',
+            kind: EventKind.deletion,
+            createdAt: 320,
+            names: 9000 + n,
+          ),
+        deletion,
+      ]);
+      await _elapse(tester, seconds: 20);
+      expect(_shownPosts(tester), [other]);
+      expect(relay.deletionRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
     testWidgets('that arrives late is discarded after another account signs '
         'in', (tester) async {
       final relay = await forumWithLookupOut(tester);
