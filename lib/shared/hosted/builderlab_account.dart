@@ -486,12 +486,21 @@ class BuilderlabAccountClient {
         'not an allowed Builderlab route',
       );
     }
+    // A restore or sign-in ahead of this request may replace the credential.
+    final relayLogin =
+        path == '/v1/buzz/nostr-identities/current' ||
+            path == '/v1/buzz/identity/assertions'
+        ? _sessionGeneration.value
+        : null;
     // Only the session snapshot waits in the queue. The request itself runs
     // outside it, so a slow call (an agent listing) never delays a relay's
     // sign-in assertion queued behind it.
     return _serial(() async {
       final credential = _credential;
       if (credential == null) throw AccountFailure.signedOut;
+      if (relayLogin != null && relayLogin != _sessionGeneration.value) {
+        throw AccountFailure.denied;
+      }
       _share();
       if (expectedSubject != null && _account?.subject != expectedSubject) {
         throw AccountFailure.denied;

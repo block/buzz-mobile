@@ -30,6 +30,58 @@ void main() {
     200,
   );
 
+  test('hosted denial survives a queued same-credential restore', () async {
+    await const FlutterSecureStorage().write(
+      key: 'buzz_hosted_session_app_builderlab_xyz_v1',
+      value: jsonEncode({
+        'origin': BuilderlabAccountClient.origin.toString(),
+        'credential': 'secret',
+        'subject': 'member',
+        'expires_at': expiry.toIso8601String(),
+      }),
+    );
+    final started = Completer<void>();
+    final delayed = Completer<http.Response>();
+    var restoring = false;
+    final client = BuilderlabAccountClient(
+      httpClient: MockClient((request) async {
+        if (request.url.path.endsWith('/auth/me')) {
+          if (!restoring) return me();
+          started.complete();
+          return delayed.future;
+        }
+        expect(request.url.path, endsWith('/nostr-identities/current'));
+        return http.Response('{}', 403);
+      }),
+    );
+    addTearDown(client.dispose);
+    final auth = HostedRelayAuth(
+      client,
+      enabled: true,
+      discover: (_) async => true,
+    );
+    addTearDown(auth.dispose);
+    final relay = RelayConfig(
+      baseUrl: 'https://team.communities.buzz.xyz',
+      nsec: keys.nsec,
+    );
+    await client.restore();
+    restoring = true;
+    final restore = client.restore();
+    await started.future;
+    final denied = expectLater(
+      auth.headers(relay),
+      throwsA(AccountFailure.denied),
+    );
+    await pumpEventQueue();
+    delayed.complete(me());
+    await restore;
+    await denied;
+    expect(auth.failure, AccountFailure.denied);
+    expect(auth.failedRelay, relay.baseUrl);
+    expect(auth.failedPubkey, keys.public);
+  }, skip: !HostedEnvironment.enabled);
+
   test(
     'a stalled organization issuer never delays a hosted relay',
     () async {

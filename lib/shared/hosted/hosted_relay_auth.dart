@@ -150,7 +150,13 @@ class HostedRelayAuth extends ChangeNotifier {
   final _pending =
       <
         BuilderlabAccountClient,
-        ({Future<void> operation, String relay, String pubkey, bool background})
+        ({
+          Future<void> operation,
+          String relay,
+          String pubkey,
+          bool background,
+          int? login,
+        })
       >{};
   bool _disposed = false;
   // Orders issuance and refusals, so a stale result never replaces a newer
@@ -261,12 +267,13 @@ class HostedRelayAuth extends ChangeNotifier {
   }) async {
     final client = _accountFor(config);
     if (client == null) return const {};
+    final login = client.account == null ? null : client.sessionChanges.value;
     try {
       if (_hostedOrigin(config, client) case final origin?
           when !await _requires(origin, fresh)) {
         return const {};
       }
-      return await _headers(config, client, background);
+      return await _headers(config, client, background, login);
     } on AccountFailure catch (failure) {
       // Cleanup still reaches a relay that does not enforce assertions; an
       // enforcing relay refuses, and the caller's durable retry tries again.
@@ -308,11 +315,16 @@ class HostedRelayAuth extends ChangeNotifier {
     RelayConfig config,
     BuilderlabAccountClient client,
     bool background,
+    int? login,
   ) async {
     final relay = Uri.parse(config.wsUrl).replace(path: '').toString();
     final pubkey = pubkeyFromNsec(config.nsec);
     if (pubkey == null) throw AccountFailure.denied;
     while (!_disposed) {
+      // Never retry a previous login's key or take a new login's cached token.
+      if (login != null && login != client.sessionChanges.value) {
+        throw AccountFailure.denied;
+      }
       final cached = background
           ? null
           : _cached[(relay: relay, pubkey: pubkey)];
@@ -329,6 +341,7 @@ class HostedRelayAuth extends ChangeNotifier {
           await pending.operation;
         } on AccountFailure {
           if (!pending.background &&
+              pending.login == login &&
               pending.relay == relay &&
               pending.pubkey == pubkey &&
               failedRelay == config.baseUrl &&
@@ -341,15 +354,14 @@ class HostedRelayAuth extends ChangeNotifier {
       final operation = _issue(config, client, relay, pubkey, background);
       _pending[client] = (
         operation: operation,
+        login: login,
         relay: relay,
         pubkey: pubkey,
         background: background,
       );
       try {
         final token = await operation;
-        if (token != null) {
-          return {'Nostr-Federated-Identity': 'Bearer $token'};
-        }
+        return {'Nostr-Federated-Identity': 'Bearer $token'};
       } finally {
         if (identical(_pending[client]?.operation, operation)) {
           _pending.remove(client);
@@ -359,8 +371,7 @@ class HostedRelayAuth extends ChangeNotifier {
     throw AccountFailure.unavailable;
   }
 
-  /// The issued token, or null when the account session changed meanwhile.
-  Future<String?> _issue(
+  Future<String> _issue(
     RelayConfig config,
     BuilderlabAccountClient account,
     String relay,
@@ -372,7 +383,7 @@ class HostedRelayAuth extends ChangeNotifier {
   );
 
   // Only a refusal to this acquisition's own requests supplies [clockHint].
-  Future<String?> _acquire(
+  Future<String> _acquire(
     RelayConfig config,
     BuilderlabAccountClient account,
     String relay,
@@ -381,6 +392,7 @@ class HostedRelayAuth extends ChangeNotifier {
     int? Function() clockHint,
   ) async {
     final started = ++_sequence;
+    int? issuingLogin;
     try {
       if (account.account == null && await account.restore() == null) {
         // A push stop pending at sign-out still gets a few attempts.
@@ -390,8 +402,11 @@ class HostedRelayAuth extends ChangeNotifier {
         return _token(value, pubkey).token;
       }
       final session = account.account!;
+      issuingLogin = account.sessionChanges.value;
       final current = await account.currentIdentity(signer: pubkey);
-      if (!identical(session, account.account)) throw AccountFailure.denied;
+      if (issuingLogin != account.sessionChanges.value) {
+        throw AccountFailure.denied;
+      }
       final identity = current['identity'];
       if (current['error'] != null) throw AccountFailure.invalidResponse;
       if (identity == null && background) {
@@ -427,6 +442,9 @@ class HostedRelayAuth extends ChangeNotifier {
       late Duration deadline;
       for (var attempt = 0; token == null; attempt++) {
         if (attempt == _acquireAttempts) throw AccountFailure.unavailable;
+        if (issuingLogin != account.sessionChanges.value) {
+          throw AccountFailure.denied;
+        }
         // Sampled before the request, so time in flight counts against the
         // token's life.
         final requestStart = _elapsed();
@@ -451,8 +469,8 @@ class HostedRelayAuth extends ChangeNotifier {
         if (_disposed) throw AccountFailure.unavailable;
       }
       final remaining = (deadline - receipt).inSeconds;
-      if (!identical(session, account.account)) {
-        return null;
+      if (issuingLogin != account.sessionChanges.value) {
+        throw AccountFailure.denied;
       }
       // A background caller may be removing this community: it must not clear
       // recovery, back up a discarded key or seed the shared cache.
@@ -464,7 +482,7 @@ class HostedRelayAuth extends ChangeNotifier {
       _cached[(relay: relay, pubkey: pubkey)] = (
         token: token,
         receipt: CachedReceipt(receipt, wall, refreshAt - receipt),
-        account: session,
+        account: account.account!,
       );
       if (_clockHint != null &&
           failedRelay == config.baseUrl &&
@@ -479,6 +497,13 @@ class HostedRelayAuth extends ChangeNotifier {
       }
       return token;
     } on AccountFailure catch (error) {
+      // A late refusal must not put a different login into recovery. A
+      // recheck that expired this login still needs signed-out handling.
+      if (issuingLogin != null &&
+          account.account != null &&
+          issuingLogin != account.sessionChanges.value) {
+        throw AccountFailure.denied;
+      }
       // Issuers run in parallel, so a failure that started before another
       // relay's unresolved failure was recorded must not replace it.
       final otherScope =
