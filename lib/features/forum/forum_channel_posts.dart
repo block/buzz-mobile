@@ -139,12 +139,17 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// about posts kept before that is discarded.
   var _keptSince = Object();
 
-  /// The ids of the posts a lookup found deleted, oldest first, so that a
-  /// publish which still carries one does not show it again.
+  /// The ids of the posts a lookup found deleted, so that a publish which
+  /// still carries one does not show it again. An id stays while its post
+  /// is in the channel's snapshot or kept here, however many there are, and
+  /// is forgotten at the first publish that finds the post in neither. All
+  /// are forgotten with the kept posts.
   ///
-  /// Bound: at most [_retainedPostLimit] ids. When one more is found the
-  /// oldest id is forgotten.
-  final _deletedByLookup = <String>[];
+  /// Bound: after a publish, at most one id for each post the channel's
+  /// snapshot holds and each of the [_retainedPostLimit] posts kept before
+  /// it. Until the publish it causes, an answer adds at most the
+  /// [_retainedPostLimit] ids its request named.
+  final _deletedByLookup = <String>{};
 
   @override
   ForumChannelPosts build() {
@@ -190,6 +195,11 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     judgedEdits: _judgedEdits,
   );
 
+  /// How many ids of posts a lookup found deleted are remembered, for
+  /// tests that bound them.
+  @visibleForTesting
+  int get debugDeletedByLookup => _deletedByLookup.length;
+
   void _forgetPosts() {
     _kept = {};
     _deletedAtLastPublish = null;
@@ -218,7 +228,8 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// its posts and edits, then the edit rules once over those posts and
   /// edits and the kept ones, which are at most 100. While a lookup is
   /// pending, one more pass over the ids the deletions name. A kept post
-  /// contributes one edit, however many edits of it there have been.
+  /// contributes one edit, however many edits of it there have been. Each
+  /// id in [_deletedByLookup] is looked up once among those posts.
   List<ForumPost> _mergeAndRetain(List<NostrEvent> events) {
     final deleted = deletionTargets(events);
     final deletedBefore = _deletedAtLastPublish;
@@ -270,6 +281,9 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
       }
       edits.putIfAbsent(event.id, () => event);
     }
+    // A post found deleted that is neither kept nor in the channel's
+    // snapshot cannot show again, so its id is forgotten.
+    _deletedByLookup.retainWhere(posts.containsKey);
     _judgedEdits = edits.length;
     final judged = [...posts.values, ...edits.values];
     final authority = watchEditAuthority(ref, judged);
@@ -442,6 +456,11 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// empty, refused, failed or cut short before its end lets none go, and a
   /// post it does not name stays. A refusal here is not the channel's: the
   /// channel's own read reports that.
+  ///
+  /// A deletion is applied to a post asked about even when newer posts
+  /// have replaced it since: see [_deletedByLookup]. A late answer is
+  /// discarded whole once every post was let go, on a change of account,
+  /// community or relay or on a refusal of access.
   Future<void> _lookUpMissedDeletions() async {
     final asked = _kept.keys.toSet();
     if (asked.isEmpty) return;
@@ -467,20 +486,12 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     // A late answer is discarded: every post was let go meanwhile, on a
     // change of account, community or relay or on a refusal of access.
     if (!ref.mounted || !identical(keptSince, _keptSince)) return;
-    // So is what it says of a post that newer posts have since replaced.
-    final deleted = deletionTargets(answer)
-        .where((id) => asked.contains(id) && _kept.containsKey(id))
-        .where((id) => !_deletedByLookup.contains(id))
-        .toList();
-    if (deleted.isEmpty) return;
-    _deletedByLookup.addAll(deleted);
-    if (_deletedByLookup.length > _retainedPostLimit) {
-      _deletedByLookup.removeRange(
-        0,
-        _deletedByLookup.length - _retainedPostLimit,
-      );
-    }
-    ref.invalidateSelf();
+    // What it says of a post that newer posts have since replaced is kept:
+    // the channel may still hold that post, which would show again once
+    // there was room for it.
+    final remembered = _deletedByLookup.length;
+    _deletedByLookup.addAll(deletionTargets(answer).where(asked.contains));
+    if (_deletedByLookup.length != remembered) ref.invalidateSelf();
   }
 
   /// [event] as the list shows it: with [edit], the edit that wins for it,

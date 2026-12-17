@@ -48,11 +48,12 @@ mixin _MissedDeletionLookups on RelaySessionNotifier {
   }
 }
 
-/// A lookup's answer that reaches the forum after what it asked about has
-/// changed. The session ends a request of its own when the account changes,
-/// so these journeys hold the answer back where the forum decides.
+/// What the forum does with a lookup's answer, and with one that reaches it
+/// after what it asked about has changed. The session ends a request of its
+/// own when the account changes, so these journeys hold the answer back
+/// where the forum decides.
 void _forumMissedDeletionJourneys() {
-  group('a late answer to the lookup of missed deletions is discarded', () {
+  group('an answer to the lookup of missed deletions', () {
     const kept = 'Kept post';
     final window = [_desktopPost(1, kept, createdAt: 300), _windowEnd()];
     final deletion = _listEvent(
@@ -81,7 +82,7 @@ void _forumMissedDeletionJourneys() {
       return relay;
     }
 
-    testWidgets('once it names the post, the card goes', (tester) async {
+    testWidgets('takes the card of a post it names', (tester) async {
       final relay = await forumWithLookupOut(tester);
       expect(relay.deletionRequests.single.tags['#e'], [_id(1)]);
       expect(_shownPosts(tester), [kept]);
@@ -92,7 +93,8 @@ void _forumMissedDeletionJourneys() {
       await _unmount(tester);
     });
 
-    testWidgets('after another account signs in', (tester) async {
+    testWidgets('that arrives late is discarded after another account signs '
+        'in', (tester) async {
       final relay = await forumWithLookupOut(tester);
 
       // The second account reads the same post.
@@ -107,8 +109,8 @@ void _forumMissedDeletionJourneys() {
       await _unmount(tester);
     });
 
-    testWidgets('after the relay refuses the channel and Retry reads it '
-        'again', (tester) async {
+    testWidgets('that arrives late is discarded after the relay refuses '
+        'the channel and Retry reads it again', (tester) async {
       final relay = await forumWithLookupOut(tester);
 
       relay.window = _notAMember;
@@ -128,7 +130,8 @@ void _forumMissedDeletionJourneys() {
       await _unmount(tester);
     });
 
-    testWidgets('for a post that a newer one has since replaced', (
+    testWidgets('that arrives late is kept for a post that a newer one '
+        'replaced meanwhile, and for more posts than the forum keeps', (
       tester,
     ) async {
       final relay = await forumWithLookupOut(
@@ -147,30 +150,60 @@ void _forumMissedDeletionJourneys() {
         ).read(forumPostListProvider(_channelId)))
           post.content,
       ];
+      NostrEvent deletionOf(int n) => _listEvent(
+        1000 + n,
+        '',
+        kind: EventKind.deletion,
+        createdAt: 2000,
+        names: n,
+      );
       expect(listed(), contains('Oldest post'));
 
-      // A newer post takes the oldest one's place among the fifty kept.
+      // A newer post takes the oldest one's place among the fifty kept,
+      // and the answer then names all fifty posts asked about.
       relay.emit(_desktopPost(60, 'Newer post', createdAt: 1000));
       await _elapse(tester, seconds: 1);
       expect(listed(), isNot(contains('Oldest post')));
-      relay.deletionReads.single.complete([deletion]);
+      relay.deletionReads.single.complete([
+        for (var n = 1; n <= 50; n++) deletionOf(n),
+      ]);
       await _elapse(tester, seconds: 1);
+      expect(listed(), ['Newer post']);
 
-      // The answer is not kept for later. The channel still holds the
-      // oldest post, so it shows again once there is room for it, as a
-      // post the channel holds does.
-      relay.emit(
-        _listEvent(
-          61,
-          '',
-          kind: EventKind.deletion,
-          createdAt: 1010,
-          names: 60,
-        ),
-      );
+      // The channel still holds the oldest post, and room opens for it.
+      relay.emit(deletionOf(60));
       await _elapse(tester, seconds: 1);
-      expect(listed(), isNot(contains('Newer post')));
-      expect(listed(), contains('Oldest post'));
+      expect(listed(), isEmpty);
+      expect(relay.deletionRequests, hasLength(1));
+
+      // A second lookup finds one more: fifty-one, all still in the
+      // channel's data, and none of them shows again.
+      relay.emit(_desktopPost(70, 'Latest post', createdAt: 1100));
+      await _elapse(tester, seconds: 1);
+      expect(listed(), ['Latest post']);
+      relay.dropAndReturn();
+      await _settle(tester);
+      expect(relay.deletionRequests.last.tags['#e'], [_id(70)]);
+      relay.deletionReads.last.complete([deletionOf(70)]);
+      await _elapse(tester, seconds: 1);
+      expect(listed(), isEmpty);
+      expect(relay.deletionRequests, hasLength(2));
+      int remembered() =>
+          ProviderScope.containerOf(tester.element(find.byType(ForumPostsView)))
+              .read(forumChannelPostsProvider(_channelId).notifier)
+              .debugDeletedByLookup;
+      expect(remembered(), 51);
+
+      // The relay's next read leaves the posts out, and the channel lets
+      // go of them with the next live post. Their ids are then forgotten.
+      relay.window = [_windowEnd()];
+      relay.dropAndReturn();
+      await _elapse(tester, seconds: 2);
+      relay.emit(_desktopPost(80, 'Last post', createdAt: 1200));
+      await _elapse(tester, seconds: 2);
+      expect(listed(), ['Last post']);
+      expect(remembered(), 0);
+      expect(relay.deletionRequests, hasLength(2));
       await _unmount(tester);
     });
   });
