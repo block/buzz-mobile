@@ -113,6 +113,103 @@ void _forumDeletedEditJourneys() {
       await _unmount(tester);
     });
 
+    testWidgets('a deleted edit by a signer who may not edit, dated ahead, '
+        'keeps no later edit from showing, and does not show when its '
+        'signer is found to have authority and the channel carries it '
+        'again', (tester) async {
+      final relayKey = 'e' * 64;
+      final author = 'a' * 64;
+      // Signed by the relay for the author it names.
+      NostrEvent relayPost(int n, String content) => NostrEvent(
+        id: _id(n),
+        pubkey: relayKey,
+        createdAt: 300 + n,
+        kind: EventKind.streamMessage,
+        tags: [
+          ['h', _channelId],
+          ['actor', author],
+        ],
+        content: content,
+        sig: '',
+      );
+      final keyReads = <Completer<String?>>[];
+      final relay = _ForumRelay()
+        ..window = [
+          relayPost(2, 'Second post'),
+          relayPost(1, 'First post'),
+          _windowEnd(),
+        ];
+      await tester.pumpWidget(
+        _buildForumList(
+          relay,
+          overrides: [
+            relayAuthorProvider.overrideWith(
+              (ref, url) => (keyReads..add(Completer())).last.future,
+            ),
+            savedRelayAuthorProvider.overrideWith((ref) async => null),
+          ],
+        ),
+      );
+      await _settle(tester);
+
+      // Three people with no right to edit the first post, and the author
+      // it names, who has none until the relay's key is known to be the
+      // post's signer. Each edits it, dated ahead, and deletes the edit.
+      final byAuthor = _edit(
+        40,
+        'Deleted edit',
+        names: 1,
+        createdAt: 440,
+        pubkey: author,
+      );
+      final dated = [
+        for (final (n, signer) in ['b' * 64, 'c' * 64, 'd' * 64].indexed)
+          _edit(
+            10 + n,
+            'Edit $n',
+            names: 1,
+            createdAt: 410 + n,
+            pubkey: signer,
+          ),
+        byAuthor,
+      ];
+      for (final edit in dated) {
+        relay.emit(edit);
+        await _elapse(tester, seconds: 1);
+        expect(_shownPosts(tester), ['Second post', 'First post']);
+        relay.emit(_deletionOf(edit, createdAt: 450));
+        await _elapse(tester, seconds: 1);
+      }
+
+      // An edit by the post's signer, dated before all four, shows.
+      relay.emit(
+        _edit(50, 'Signer edit', names: 1, createdAt: 320, pubkey: relayKey),
+      );
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), ['Second post', 'Signer edit']);
+
+      // The channel lets go of the edits and their deletions. The relay's
+      // key then becomes known, so the author's edit of the second post
+      // shows.
+      await _rereadWindow(tester, relay, const []);
+      relay.emit(
+        _edit(60, 'Author edit', names: 2, createdAt: 330, pubkey: author),
+      );
+      await _elapse(tester, seconds: 1);
+      keyReads.last.complete(relayKey);
+      await _settle(tester);
+      expect(_shownPosts(tester), ['Live post', 'Author edit', 'Signer edit']);
+
+      // The author's deleted edit, delivered again by hand without its
+      // deletion. The author may now edit the first post, and the edit is
+      // dated after the one that shows.
+      relay.emit(byAuthor);
+      await _elapse(tester, seconds: 1);
+      expect(_shownPosts(tester), ['Live post', 'Author edit', 'Signer edit']);
+      expect(relay.lookupRequests, isEmpty);
+      await _unmount(tester);
+    });
+
     testWidgets('an edit deleted before it ever showed does not show when '
         'the channel carries it again', (tester) async {
       final relay = _ForumRelay()

@@ -311,6 +311,36 @@ void _forumUnavailableTextJourneys() {
       await _unmount(tester);
     });
 
+    testWidgets('a deleted edit that the relay named, signed by someone who '
+        'may not edit and dated ahead, keeps no later edit by the author '
+        'from showing', (tester) async {
+      final ahead = _signedEvent(
+        EventKind.streamMessageEdit,
+        'Stranger edit',
+        createdAt: 400,
+        names: _lostPost.id,
+        by: _stranger,
+      );
+      final relay = await _deleteOnlyEditSeen(
+        tester,
+        lookup: _effectiveEdit(ahead),
+      );
+      expect(_lostCardText(_unavailable), findsOneWidget);
+
+      // The deletion asks again, and the relay names the same edit, which
+      // it chose before the deletion.
+      relay.emit(_deletionOf(ahead, createdAt: 410));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(2));
+
+      relay.emit(_lostPostEdit('Newest edit', createdAt: 340));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Newest edit'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(2));
+      await _unmount(tester);
+    });
+
     for (final duringLookup in [true, false]) {
       final when = duringLookup
           ? 'arrived during the lookup, and left the channel\'s data'
