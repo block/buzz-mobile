@@ -1075,5 +1075,7 @@ void main() {
     });
   });
 
+  // Last: its large-text journey loads the app's font, which stays loaded
+  // for the tests that run after it.
   _forumListStatusRoomJourneys();
 }

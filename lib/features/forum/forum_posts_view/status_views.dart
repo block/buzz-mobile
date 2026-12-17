@@ -85,9 +85,14 @@ class _StatusBanner extends StatelessWidget {
             ),
           ),
           ForumListStatus.offline => const _StatusText(_offlineText),
-          ForumListStatus.failed => Row(
+          // Retry goes under the message when the two do not fit side by
+          // side, so large text leaves the message its width.
+          ForumListStatus.failed => Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            runAlignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              const Expanded(child: _StatusText('Couldn’t load all posts')),
+              const _StatusText('Couldn’t load all posts'),
               TextButton(onPressed: onRetry, child: const Text('Retry')),
             ],
           ),

@@ -1,5 +1,8 @@
 part of 'forum_widgets_test.dart';
 
+/// The largest text size iOS offers, as a scale of the default.
+const _largestTextScale = 3.12;
+
 /// The forum list's room for its status: the list ends with room for the
 /// tallest banner the status can show, so at the end of the list the last
 /// post is clear of the banner, and no post moves as the banner comes and
@@ -124,6 +127,54 @@ void _forumListStatusRoomJourneys() {
         findsOneWidget,
       );
       semantics.dispose();
+      await _unmount(tester);
+    });
+
+    testWidgets('at the largest text size, the last post is clear of the '
+        'failure, which wraps, and Retry reads again', (tester) async {
+      // The app's font, for the widths its text has on a phone. It stays
+      // loaded for the tests that run after this one.
+      await tester.runAsync(
+        () => (FontLoader(
+          'Inter',
+        )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
+      );
+      final relay = await openAtEnd(
+        tester,
+        window: _bridgeDown,
+        textScale: _largestTextScale,
+      );
+      final message = find.descendant(
+        of: banner,
+        matching: find.text(partlyFailed),
+      );
+      final oneLine =
+          tester.widget<Text>(message).style!.fontSize! * _largestTextScale;
+      // The message takes more than two lines, and Retry is under it.
+      expect(tester.getSize(message).height, greaterThan(2 * oneLine));
+      expect(
+        tester.getRect(retry).top,
+        greaterThanOrEqualTo(tester.getRect(message).bottom),
+      );
+
+      final place = tester.getRect(lastCard);
+      expect(place.bottom, lessThanOrEqualTo(tester.getRect(banner).top));
+      expect(lastCard.hitTestable(), findsOneWidget);
+      // The room is the banner's own: its width and its height.
+      expect(
+        tester.getRect(
+          find.descendant(of: room, matching: find.byType(IndexedStack)),
+        ),
+        rectMoreOrLessEquals(tester.getRect(banner), epsilon: 0.01),
+      );
+
+      final reads = relay.windowReads.length;
+      relay.window = [_windowEnd()];
+      await tester.tap(retry);
+      await _settle(tester);
+      expect(relay.windowReads, hasLength(reads + 1));
+      expect(banner, findsNothing);
+      expect(tester.getRect(lastCard), place);
       await _unmount(tester);
     });
   });
