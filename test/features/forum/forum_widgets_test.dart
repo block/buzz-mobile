@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -24,8 +25,10 @@ import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/channels/saved_message_store.dart';
+import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/relay/relay_author_provider.dart';
+import 'package:buzz/shared/relay/relay_query_response.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
@@ -38,6 +41,7 @@ part 'forum_reply_draft.dart';
 part 'forum_stored_edit_journeys.dart';
 part 'forum_test_support.dart';
 part 'forum_thread_journeys.dart';
+part 'forum_unavailable_text_journeys.dart';
 
 void main() {
   setUp(() async {
@@ -200,6 +204,7 @@ void main() {
   _forumChannelRetryJourneys();
   _forumListJourneys();
   _forumStoredEditJourneys();
+  _forumUnavailableTextJourneys();
   _forumThreadJourneys();
 
   group('ForumPostCard', () {

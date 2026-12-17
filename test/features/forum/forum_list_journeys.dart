@@ -107,6 +107,15 @@ class _ForumRelay extends RelaySessionNotifier {
   /// The filter of every request for history that can hold a desktop or an
   /// agent message, oldest first.
   final messageRequests = <NostrFilter>[];
+
+  /// What an effective-edit lookup answers: the JSON the relay would send,
+  /// or the error the request fails with. Null leaves the request in
+  /// [lookupReads] for the test to answer.
+  Object? lookup;
+
+  /// The filter of every effective-edit lookup, oldest first.
+  final lookupRequests = <Map<String, Object?>>[];
+  final lookupReads = <Completer<RelayQueryBody>>[];
   final _listeners =
       <({NostrFilter filter, void Function(NostrEvent) deliver})>[];
 
@@ -174,6 +183,29 @@ class _ForumRelay extends RelaySessionNotifier {
   }
 
   @override
+  Future<RelayQueryBody> queryRelayBody(
+    List<Map<String, Object?>> filters, {
+    required int maxBytes,
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    lookupRequests.add(filters.single);
+    // A forum that asks again for every answer fails its test here, where
+    // it would otherwise never settle.
+    if (lookupRequests.length > 8) throw StateError('lookup asked 9 times');
+    final read = Completer<RelayQueryBody>();
+    lookupReads.add(read);
+    switch (lookup) {
+      case null:
+        break;
+      case final Exception error:
+        read.completeError(error);
+      case final answer:
+        read.complete(_lookupBody(answer));
+    }
+    return read.future;
+  }
+
+  @override
   Future<List<NostrEvent>> fetchHistory(
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
@@ -220,6 +252,11 @@ class _ForumRelay extends RelaySessionNotifier {
     Future<bool> Function()? mayPublish,
   }) async => event;
 }
+
+/// The body of the relay's answer to an effective-edit lookup that holds
+/// [answer] as JSON.
+RelayQueryBody _lookupBody(Object answer) =>
+    (bytes: utf8.encode(jsonEncode(answer)), contentType: 'application/json');
 
 /// Stands for the channel page, which shows the forum list and reads the
 /// channel's messages for every channel it shows.
@@ -388,6 +425,7 @@ void _forumListJourneys() {
       await _elapse(tester, seconds: 1);
       expect(_shownPosts(tester).first, 'Live post');
       expect(relay.messageRequests, hasLength(1));
+      expect(relay.lookupRequests, isEmpty);
       await _unmount(tester);
     });
 

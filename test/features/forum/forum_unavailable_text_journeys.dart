@@ -1,0 +1,254 @@
+part of 'forum_widgets_test.dart';
+
+/// The author of the post these journeys edit, and someone who has no
+/// right to edit it.
+final _poster = nostr.Keys.generate();
+final _stranger = nostr.Keys.generate();
+
+/// A signed event of [_channelId], which names event [names] if given.
+NostrEvent _signedEvent(
+  int kind,
+  String content, {
+  required int createdAt,
+  String? names,
+  nostr.Keys? by,
+}) => NostrEvent.fromJson(
+  signNostrEvent(
+    secretKey: (by ?? _poster).secret,
+    kind: kind,
+    content: content,
+    createdAt: createdAt,
+    tags: [
+      ['h', _channelId],
+      if (names != null) ['e', names],
+    ],
+  ).toMap(),
+);
+
+final _lostPost = _signedEvent(
+  EventKind.streamMessage,
+  'Original text',
+  createdAt: 300,
+);
+final _earlierEdit = _signedEvent(
+  EventKind.streamMessageEdit,
+  'Earlier edit',
+  createdAt: 310,
+  names: _lostPost.id,
+);
+final _laterEdit = _signedEvent(
+  EventKind.streamMessageEdit,
+  'Later edit',
+  createdAt: 320,
+  names: _lostPost.id,
+);
+
+/// The relay's version-1 answer to a lookup of [_lostPost].
+Map<String, Object?> _effectiveEdit(NostrEvent? edit) => {
+  'effective_edit': 1,
+  'original': _lostPost.toJson(),
+  'edit': edit?.toJson(),
+};
+
+const _unavailable = 'Text unavailable';
+
+Finder _lostCard() => find.descendant(
+  of: find.byKey(ValueKey(_lostPost.id)),
+  matching: find.byType(ForumPostCard),
+);
+
+/// Whether the card of [_lostPost] shows [text].
+Finder _lostCardText(String text) =>
+    find.descendant(of: _lostCard(), matching: find.text(text));
+
+/// Opens a forum whose post has two edits, lets the channel read a window
+/// that returns none of the three, and then deletes the later edit. The
+/// forum kept the later edit alone, so it cannot tell which text applies.
+///
+/// The lookup answers [lookup], or waits for the test when that is null.
+Future<_ForumRelay> _deleteLaterEdit(
+  WidgetTester tester, {
+  Object? lookup,
+}) async {
+  final relay = _ForumRelay()
+    ..window = [_lostPost, _windowEnd()]
+    ..lookup = lookup;
+  await tester.pumpWidget(_buildForumList(relay));
+  await _settle(tester);
+  relay.emit(_earlierEdit);
+  relay.emit(_laterEdit);
+  await _elapse(tester, seconds: 1);
+  await _rereadWindow(tester, relay, const []);
+  expect(_lostCardText('Later edit'), findsOneWidget);
+  expect(relay.lookupRequests, isEmpty);
+
+  relay.emit(
+    _signedEvent(EventKind.deletion, '', createdAt: 330, names: _laterEdit.id),
+  );
+  await _elapse(tester, seconds: 1);
+  return relay;
+}
+
+/// A later publish of the channel, four turns of the forum's timer and a
+/// pull to refresh.
+Future<void> _publishPollAndRefresh(
+  WidgetTester tester,
+  _ForumRelay relay,
+) async {
+  relay.emit(_desktopPost(9001, 'Another live post', createdAt: 9001));
+  await _elapse(tester, seconds: 60);
+  await tester.fling(
+    find.byType(ForumPostCard).first,
+    const Offset(0, 300),
+    1000,
+  );
+  await tester.pumpAndSettle();
+}
+
+/// A kept post whose edit a deletion took while no earlier edit was held:
+/// what its card shows, and the one lookup that can restore its text.
+void _forumUnavailableTextJourneys() {
+  group('forum list text a deletion left unknown', () {
+    testWidgets('the card says its text is unavailable in its place, asks '
+        'the relay once, and shows the earlier edit the relay names', (
+      tester,
+    ) async {
+      final relay = await _deleteLaterEdit(tester);
+      final card = tester.element(_lostCard());
+      final place = tester.getTopLeft(_lostCard());
+
+      // The rest of the card is as it was, and its text is not offered.
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(_lostCardText('Later edit'), findsNothing);
+      expect(_lostCardText('Original text'), findsNothing);
+      expect(_shownPosts(tester), ['Live post', '']);
+      await tester.longPress(_lostCard());
+      await tester.pumpAndSettle();
+      expect(find.text('Copy text'), findsNothing);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      expect(relay.lookupRequests.single, {
+        'kinds': [9, 40002, 40008, 45001, 45003],
+        'ids': [_lostPost.id],
+        '#h': [_channelId],
+        'effective_edit': 1,
+        'consistency': 'strong',
+      });
+
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+      expect(tester.element(_lostCard()), same(card));
+      expect(tester.getTopLeft(_lostCard()), place);
+
+      await _publishPollAndRefresh(tester, relay);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
+    testWidgets('shows the post\'s own text when the relay says no edit '
+        'applies', (tester) async {
+      final relay = await _deleteLaterEdit(
+        tester,
+        lookup: _effectiveEdit(null),
+      );
+      expect(_lostCardText('Original text'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
+    final unanswered = <String, Object>{
+      'a relay without the lookup answers with an event array': [
+        _lostPost.toJson(),
+      ],
+      'the relay answers 404': RelayQueryException(
+        404,
+        '{"error":"message not found"}',
+      ),
+      'the request fails': const SocketException('offline'),
+      'the edit the relay names is signed by someone who may not edit':
+          _effectiveEdit(
+            _signedEvent(
+              EventKind.streamMessageEdit,
+              'Stranger edit',
+              createdAt: 315,
+              names: _lostPost.id,
+              by: _stranger,
+            ),
+          ),
+      'the edit the relay names is one a deletion took': _effectiveEdit(
+        _laterEdit,
+      ),
+    };
+    for (final MapEntry(key: name, value: lookup) in unanswered.entries) {
+      testWidgets('keeps the card, with its text unavailable, when $name, '
+          'and does not ask again', (tester) async {
+        final relay = await _deleteLaterEdit(tester, lookup: lookup);
+        final card = tester.element(_lostCard());
+        expect(_lostCardText(_unavailable), findsOneWidget);
+        expect(relay.lookupRequests, hasLength(1));
+
+        await _publishPollAndRefresh(tester, relay);
+        expect(_lostCardText(_unavailable), findsOneWidget);
+        expect(tester.element(_lostCard()), same(card));
+        expect(relay.lookupRequests, hasLength(1));
+        await _unmount(tester);
+      });
+    }
+
+    testWidgets('an edit that arrives shows without a request, and an '
+        'answer that comes after it changes nothing', (tester) async {
+      final relay = await _deleteLaterEdit(tester);
+      final card = tester.element(_lostCard());
+      final place = tester.getTopLeft(_lostCard());
+      expect(_lostCardText(_unavailable), findsOneWidget);
+
+      relay.emit(
+        _signedEvent(
+          EventKind.streamMessageEdit,
+          'Newest edit',
+          createdAt: 340,
+          names: _lostPost.id,
+        ),
+      );
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Newest edit'), findsOneWidget);
+      expect(tester.element(_lostCard()), same(card));
+      expect(tester.getTopLeft(_lostCard()), place);
+
+      // The channel lets the newest edit go, and the answer arrives late.
+      await _rereadWindow(tester, relay, const []);
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText('Newest edit'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
+    testWidgets('an answer that comes after another account signs in '
+        'changes nothing', (tester) async {
+      final relay = await _deleteLaterEdit(tester);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+
+      // The other account's channel holds the post, with no edit.
+      relay.window = [_lostPost, _windowEnd()];
+      _switchAccount(tester);
+      await _settle(tester);
+      expect(_lostCardText('Original text'), findsOneWidget);
+
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText('Original text'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+      await _unmount(tester);
+    });
+  });
+}

@@ -17,6 +17,11 @@ class ForumPost {
   final List<List<String>> tags;
   final ForumThreadSummary? threadSummary;
 
+  /// Whether the text that applies to the post is not known, so [content]
+  /// is empty and [tags] hold nothing. The list shows the post in its place
+  /// and says its text is unavailable.
+  final bool textUnavailable;
+
   const ForumPost({
     required this.eventId,
     required this.pubkey,
@@ -26,6 +31,7 @@ class ForumPost {
     required this.channelId,
     required this.tags,
     this.threadSummary,
+    this.textUnavailable = false,
   });
 
   factory ForumPost.fromJson(Map<String, dynamic> json) {
@@ -78,8 +84,8 @@ class ForumPost {
       });
 
   /// Returns posts in [next] order. Reuses a post from [previous] when its
-  /// event ID, author, content, kind, timestamp, channel, tags and reply
-  /// summary all match. Returns [previous] itself when every post matches
+  /// event ID, author, content, kind, timestamp, channel, tags, reply
+  /// summary and whether its text is unavailable all match. Returns [previous] itself when every post matches
   /// and the order is unchanged. The forum view uses list identity to skip
   /// rebuilding cards after an unchanged refresh.
   static List<ForumPost> keepUnchanged(
@@ -106,7 +112,8 @@ class ForumPost {
       createdAt == other.createdAt &&
       channelId == other.channelId &&
       _sameTags(tags, other.tags) &&
-      threadSummary == other.threadSummary;
+      threadSummary == other.threadSummary &&
+      textUnavailable == other.textUnavailable;
 }
 
 bool _sameTags(List<List<String>> a, List<List<String>> b) {

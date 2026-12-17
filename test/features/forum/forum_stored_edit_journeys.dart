@@ -174,6 +174,8 @@ void _forumStoredEditJourneys() {
       await _rereadWindow(tester, relay, [post, edit]);
       expect(_shownPosts(tester), ['Live post', 'Original text']);
       expect(_card(tester, 1), same(card));
+      // The post never had another edit, so the relay was not asked.
+      expect(relay.lookupRequests, isEmpty);
       await _unmount(tester);
     });
 
@@ -201,6 +203,8 @@ void _forumStoredEditJourneys() {
       await _rereadWindow(tester, relay, [post, later]);
       expect(_shownPosts(tester), ['Live post', 'Earlier edit']);
       expect(_card(tester, 1), same(card));
+      // The channel held the earlier edit, so the relay was not asked.
+      expect(relay.lookupRequests, isEmpty);
       await _unmount(tester);
     });
   });
