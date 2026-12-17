@@ -134,9 +134,11 @@ Future<_ForumRelay> _deleteOnlyEditSeen(
 /// forum kept the later edit alone, so it cannot tell which text applies.
 ///
 /// The lookup answers [lookup], or waits for the test when that is null.
+/// The relay delivers [before], if given, just before the deletion.
 Future<_ForumRelay> _deleteLaterEdit(
   WidgetTester tester, {
   Object? lookup,
+  NostrEvent? before,
 }) async {
   final relay = _ForumRelay()
     ..window = [_lostPost, _windowEnd()]
@@ -150,6 +152,11 @@ Future<_ForumRelay> _deleteLaterEdit(
   expect(_lostCardText('Later edit'), findsOneWidget);
   expect(relay.lookupRequests, isEmpty);
 
+  if (before != null) {
+    relay.emit(before);
+    await _elapse(tester, seconds: 1);
+    expect(relay.lookupRequests, isEmpty);
+  }
   relay.emit(_deletionOf(_laterEdit, createdAt: 330));
   await _elapse(tester, seconds: 1);
   return relay;
@@ -300,6 +307,83 @@ void _forumUnavailableTextJourneys() {
       );
       await _settle(tester);
       expect(_lostCardText('Newest edit'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
+    for (final duringLookup in [true, false]) {
+      final when = duringLookup
+          ? 'arrived during the lookup, and left the channel\'s data'
+          : 'the channel holds from before the lookup';
+      testWidgets('an answer that names an edit whose deletion $when '
+          'changes nothing, and nothing asks again', (tester) async {
+        // The deletion names an edit the phone does not hold.
+        final deletionOfEarlier = _deletionOf(_earlierEdit, createdAt: 325);
+        final relay = await _deleteLaterEdit(
+          tester,
+          before: duringLookup ? null : deletionOfEarlier,
+        );
+        expect(_lostCardText(_unavailable), findsOneWidget);
+        if (duringLookup) {
+          // The relay chose the earlier edit before that edit was deleted.
+          relay.emit(deletionOfEarlier);
+          await _elapse(tester, seconds: 1);
+          await _rereadWindow(tester, relay, const []);
+        }
+        expect(relay.lookupRequests, hasLength(1));
+        relay.lookupReads.single.complete(
+          _lookupBody(_effectiveEdit(_earlierEdit)),
+        );
+        await _settle(tester);
+        expect(_lostCardText(_unavailable), findsOneWidget);
+        expect(_lostCardText('Earlier edit'), findsNothing);
+
+        await _publishPollAndRefresh(tester, relay);
+        expect(_lostCardText(_unavailable), findsOneWidget);
+        expect(relay.lookupRequests, hasLength(1));
+        await _unmount(tester);
+      });
+    }
+
+    testWidgets('deletions of events the forum does not hold, and a second '
+        'deletion of the same edit, send no request and leave a later '
+        'answer in use', (tester) async {
+      final relay = await _deleteLaterEdit(tester);
+
+      relay.emit(_deletionOfUnknown(1));
+      relay.emit(_deletionOf(_laterEdit, createdAt: 331));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+
+      relay.emit(_deletionOfUnknown(2));
+      relay.emit(_deletionOf(_laterEdit, createdAt: 332));
+      await _elapse(tester, seconds: 1);
+      expect(_lostCardText('Earlier edit'), findsOneWidget);
+      expect(relay.lookupRequests, hasLength(1));
+      await _unmount(tester);
+    });
+
+    testWidgets('the text stays unavailable once more deletions arrive '
+        'during the lookup than it records', (tester) async {
+      final relay = await _deleteLaterEdit(tester);
+
+      for (var n = 0; n < 16; n++) {
+        relay.emit(_deletionOfUnknown(n));
+      }
+      await _elapse(tester, seconds: 1);
+      relay.lookupReads.single.complete(
+        _lookupBody(_effectiveEdit(_earlierEdit)),
+      );
+      await _settle(tester);
+      expect(_lostCardText(_unavailable), findsOneWidget);
+      expect(_lostCardText('Earlier edit'), findsNothing);
       expect(relay.lookupRequests, hasLength(1));
       await _unmount(tester);
     });

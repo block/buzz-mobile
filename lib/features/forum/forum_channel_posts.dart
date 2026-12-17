@@ -13,6 +13,9 @@ import 'forum_models.dart';
 /// The most desktop and agent posts kept for one forum.
 const _retainedPostLimit = 50;
 
+/// The most ids of deleted events recorded for one pending lookup.
+const _lookupDeletionLimit = 16;
+
 /// How far the channel's own read of its history has come, as the forum
 /// list reports it.
 enum ForumChannelHistory {
@@ -68,8 +71,10 @@ typedef ForumChannelPosts = ({
 /// those edits, which are not retained. Two limits follow. An edit that is
 /// in effect but ranks at or below the cutoff shows only if a lookup names
 /// it. A deletion that names an edit neither stored nor held by the
-/// channel cannot be matched to a post, and is not recorded. What is
-/// retained for a post goes with the post.
+/// channel cannot be matched to a post: it is recorded only while a lookup
+/// is pending, and if that edit ranks above the cutoff it can show when
+/// the channel delivers it later. What is retained for a post goes with
+/// the post.
 ///
 /// When a deletion names the stored edit of a post, and no edit above the
 /// cutoff qualifies, the forum cannot establish which text applies. The
@@ -110,9 +115,18 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// Bound: at most [_retainedPostLimit] posts. Each has its original
   /// event, at most one edit and at most one cutoff, which is a timestamp
   /// and an event id: at most 100 events and 50 cutoffs. While a lookup is
-  /// pending for a post, it also has the id of the edit whose deletion
-  /// started the lookup. An edit that lost to another is not kept.
+  /// pending for a post, it also has at most [_lookupDeletionLimit] ids:
+  /// at most 800 ids. An edit that lost to another is not kept.
   var _kept = <String, _KeptPost>{};
+
+  /// The ids the channel's deletion events named at the last publish. A
+  /// later publish that names another id shows that a deletion arrived.
+  /// Held only while a lookup is pending.
+  ///
+  /// Bound: one id for each deletion event the channel holds, replaced on
+  /// every publish.
+  Set<String>? _deletedAtLastPublish;
+
   var _judgedEdits = 0;
   var _posts = const <ForumPost>[];
   var _history = ForumChannelHistory.pending;
@@ -178,6 +192,7 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
 
   void _forgetPosts() {
     _kept = {};
+    _deletedAtLastPublish = null;
     _keptSince = Object();
     _deletedByLookup.clear();
     _judgedEdits = 0;
@@ -201,10 +216,15 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   ///
   /// Work per publish: one pass over [events] for its deletions and one for
   /// its posts and edits, then the edit rules once over those posts and
-  /// edits and the kept ones, which are at most 100. A kept post
+  /// edits and the kept ones, which are at most 100. While a lookup is
+  /// pending, one more pass over the ids the deletions name. A kept post
   /// contributes one edit, however many edits of it there have been.
   List<ForumPost> _mergeAndRetain(List<NostrEvent> events) {
     final deleted = deletionTargets(events);
+    final deletedBefore = _deletedAtLastPublish;
+    final arrived = deletedBefore == null
+        ? const <String>{}
+        : deleted.difference(deletedBefore);
     // Only the posts, with what can change or remove one, are judged: the
     // list shows no replies, reactions or notices.
     final posts = <String, NostrEvent>{};
@@ -274,6 +294,7 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
         earlier: _kept[post.id],
         cutoff: cutoffs[id],
         deleted: deleted,
+        arrived: arrived,
       );
       merged[post.id] = kept;
       candidates.add(_shownPost(post, winner, kept.textUnknown));
@@ -283,25 +304,31 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     ).take(_retainedPostLimit).toList();
     final earlier = _kept;
     _kept = {for (final post in shown) post.eventId: merged[post.eventId]!};
+    var lookupPending = false;
     for (final MapEntry(key: id, value: kept) in _kept.entries) {
       final lookup = kept.lookup;
-      if (lookup != null && !identical(lookup, earlier[id]?.lookup)) {
+      if (lookup == null) continue;
+      lookupPending = true;
+      if (!identical(lookup, earlier[id]?.lookup)) {
         unawaited(_lookUp(id, lookup));
       }
     }
+    _deletedAtLastPublish = lookupPending ? deleted : null;
     return ForumPost.keepUnchanged(_posts, shown);
   }
 
   /// What is kept for [post] after a publish in which [winner] is the edit
   /// that wins for it, [earlier] is what was kept for it before, [cutoff]
-  /// is its cutoff after the publish, and the channel's deletion events
-  /// name [deleted].
+  /// is its cutoff after the publish, the channel's deletion events name
+  /// [deleted], and [arrived] are the ids among those that the publish
+  /// before did not name.
   _KeptPost _keep(
     NostrEvent post, {
     required NostrEvent? winner,
     required _KeptPost? earlier,
     required EditRank? cutoff,
     required Set<String> deleted,
+    required Set<String> arrived,
   }) {
     if (winner != null) {
       // An edit that qualifies establishes the text, with no request. An
@@ -322,12 +349,16 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
         lookup: _EditLookup(stored.id),
       );
     }
+    final lookup = earlier?.lookup;
     return _KeptPost(
       post,
       edit: stored,
       cutoff: cutoff,
       textUnknown: earlier?.textUnknown ?? false,
-      lookup: earlier?.lookup,
+      // A deletion that arrives during a lookup may name the edit the
+      // relay has already chosen. Once the ids no longer fit, the lookup
+      // is given up, and the text stays unknown.
+      lookup: lookup != null && lookup.record(arrived) ? lookup : null,
     );
   }
 
@@ -340,7 +371,9 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
   /// discarded. The forum sends no automatic retries. If the lookup cannot
   /// establish the text, the card stays unavailable until the channel
   /// supplies an edit that qualifies. That edit must rank above the post's
-  /// cutoff.
+  /// cutoff. A response that names an edit which a deletion event named
+  /// while the lookup was pending is discarded, and the card stays
+  /// unavailable.
   Future<void> _lookUp(String postId, _EditLookup lookup) async {
     final answer = await lookUpEffectiveEdit(
       ref.read(relaySessionProvider.notifier),
@@ -350,34 +383,44 @@ class ForumChannelPostsNotifier extends Notifier<ForumChannelPosts> {
     if (!ref.mounted) return;
     // A superseded answer is discarded: the post was let go, with every
     // other post on a change of account or community or on a refusal of
-    // access, or by newer posts; or an edit that qualifies arrived
-    // meanwhile.
+    // access, or by newer posts; an edit that qualifies arrived meanwhile;
+    // or the lookup was given up.
     final kept = _kept[postId];
     if (kept == null || !identical(kept.lookup, lookup)) return;
     final edit = answer?.edit;
-    if (answer == null || edit?.id == lookup.deletedEditId) {
+    final editDeleted =
+        edit != null &&
+        (lookup.names(edit.id) ||
+            (_deletedAtLastPublish?.contains(edit.id) ?? false));
+    if (answer == null || editDeleted) {
       // Nothing is established. That includes a 404, whose cause is
       // unknown: the card is not removed on it, and its text stays
-      // unavailable.
+      // unavailable. An edit the relay chose before its deletion is now
+      // known as a deleted edit of the post, so the cutoff covers it.
       _kept[postId] = _KeptPost(
         kept.post,
-        cutoff: kept.cutoff,
+        cutoff: editDeleted
+            ? _laterRank(kept.cutoff, editRankOf(edit))
+            : kept.cutoff,
         textUnknown: true,
       );
-      return;
+    } else {
+      // With no edit in effect the post shows its own text. An edit is
+      // stored, where the cutoff does not apply to it, for the next
+      // publish to judge with the shared rules: the relay does not check
+      // who may edit, so the text stays unknown until the edit qualifies.
+      // The cutoff stays as it is in both cases.
+      _kept[postId] = _KeptPost(
+        kept.post,
+        edit: edit,
+        cutoff: kept.cutoff,
+        textUnknown: edit != null,
+      );
+      ref.invalidateSelf();
     }
-    // With no edit in effect the post shows its own text. An edit is
-    // stored, where the cutoff does not apply to it, for the next publish
-    // to judge with the shared rules: the relay does not check who may
-    // edit, so the text stays unknown until the edit qualifies. The cutoff
-    // stays as it is in both cases.
-    _kept[postId] = _KeptPost(
-      kept.post,
-      edit: edit,
-      cutoff: kept.cutoff,
-      textUnknown: edit != null,
-    );
-    ref.invalidateSelf();
+    if (_kept.values.every((kept) => kept.lookup == null)) {
+      _deletedAtLastPublish = null;
+    }
   }
 
   /// Asks the relay for the deletions of the posts kept, and lets go of
@@ -492,10 +535,11 @@ class _KeptPost {
   final NostrEvent? edit;
 
   /// The place of the latest edit of [post] that a deletion is known to
-  /// have named: the stored edit, or an edit the channel held with its
-  /// deletion. An edit from the channel is judged only if it ranks above
-  /// this. It stands for every such edit, so no ids are kept, and it
-  /// never goes down while the post is kept.
+  /// have named: the stored edit, an edit the channel held with its
+  /// deletion, or an edit a lookup named after its deletion arrived. An
+  /// edit from the channel is judged only if it ranks above this. It
+  /// stands for every such edit, so no ids are kept, and it never goes
+  /// down while the post is kept.
   final EditRank? cutoff;
 
   /// Whether the text that applies to [post] cannot be established: a
@@ -509,9 +553,26 @@ class _KeptPost {
 /// One lookup of which edit of a post is in effect, from the deletion that
 /// starts it until its answer is used or discarded.
 class _EditLookup {
-  _EditLookup(this.deletedEditId);
+  _EditLookup(String deletedEditId) : _deleted = {deletedEditId};
 
-  /// The id of the stored edit whose deletion started the lookup. An
-  /// answer that names this edit is discarded.
-  final String deletedEditId;
+  /// The id of the stored edit whose deletion started the lookup, and the
+  /// ids that deletion events have named since. Such an id can be an edit
+  /// the forum has never held, which is why the ids are recorded and not
+  /// matched to a post.
+  ///
+  /// Bound: at most [_lookupDeletionLimit] ids.
+  final Set<String> _deleted;
+
+  /// Whether a deletion named [editId] at the start of the lookup or since.
+  bool names(String editId) => _deleted.contains(editId);
+
+  /// Records [arrived], the ids that deletion events newly name. Returns
+  /// false, and records none, when they do not fit within the bound.
+  bool record(Set<String> arrived) {
+    if (arrived.isEmpty) return true;
+    final added = arrived.where((id) => !_deleted.contains(id)).length;
+    if (_deleted.length + added > _lookupDeletionLimit) return false;
+    _deleted.addAll(arrived);
+    return true;
+  }
 }
